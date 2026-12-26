@@ -1,5 +1,6 @@
 #include "selected_capacity_csv_reader.hpp"
 #include "open_quote.hpp"
+#include "twin_columns.hpp"
 
 #include <pineforge/run_failure.hpp>
 
@@ -214,6 +215,11 @@ bool assign_field(Bar& bar, std::size_t column, const char* text, std::size_t si
     return true;
 }
 
+double field_value(const Bar& bar, std::size_t column) {
+    const double values[] = {static_cast<double>(bar.timestamp), bar.open, bar.high, bar.low, bar.close, bar.volume};
+    return values[column];
+}
+
 }  // namespace
 
 int CsvReader::read_byte(CsvRead& result, bool peek) {
@@ -369,8 +375,9 @@ CsvRead CsvReader::read_header() {
         if (!read_field(value, column, result)) return result;
         for (std::size_t i = 0; i < columns_.size(); ++i) {
             const std::string_view name(kColumns[i]);
-            if (field_.size() == name.size() && std::equal(field_.begin(), field_.end(), name.begin()))
-                columns_[i] = column;
+            if (field_.size() != name.size() || !std::equal(field_.begin(), field_.end(), name.begin())) continue;
+            if (columns_[i] != kNoColumn) twins_.push_back({columns_[i], i, {}});
+            columns_[i] = column;
         }
         // No editor shows a BOM as a character of the line.
         if (column == 0 && field_.size() > 2 && field_[0] == '\xef' && field_[1] == '\xbb' && field_[2] == '\xbf')
@@ -390,8 +397,33 @@ CsvRead CsvReader::read_header() {
             return result;
         }
     }
+    std::sort(twins_.begin(), twins_.end(), [](const Twin& a, const Twin& b) { return a.column < b.column; });
     header_read_ = true;
     return result;
+}
+
+// Whether all columns with one name say the same in this row. The bar holds the last one of each name in `seen`.
+bool CsvReader::twins_agree(unsigned seen, CsvRead& result) {
+    const auto same = [](const std::optional<double>& a, const std::optional<double>& b) {
+        return a == b || (a && b && std::isnan(*a) && std::isnan(*b));
+    };
+    for (const std::size_t name : {1, 2, 3, 4, 5, 0}) {  // the prices first, as in pineforge-run
+        const Twin* first = nullptr;
+        const auto differs = [&](const Twin& other) {
+            if (!first) first = &other;
+            if (same(first->says, other.says)) return false;
+            refusal_ = "CSV" + twin_columns_text(line_, first->column + 1, other.column + 1, kColumns[name]);
+            format_error(result, CsvReason::Value, refusal_.c_str());
+            return true;
+        };
+        for (const auto& twin : twins_)
+            if (twin.name == name && differs(twin)) return false;
+        if (!first) continue;
+        Twin last{columns_[name], name, {}};
+        if ((seen & (1u << name)) != 0) last.says = field_value(result.bar, name);
+        if (differs(last)) return false;
+    }
+    return true;
 }
 
 CsvRead CsvReader::next() {
@@ -419,18 +451,33 @@ CsvRead CsvReader::next() {
         return result;
     }
     unsigned seen = 0;
+    const char* bad = nullptr;  // why a cell holds no value, if that waits for the other columns of its name
+    auto twin = twins_.begin();
+    for (auto& other : twins_) other.says.reset();
     for (std::uint64_t column = 0;; ++column) {
         if (!read_field(value, column, result)) return result;
+        if (twin != twins_.end() && twin->column == column) {
+            if (!number_text(field_, result)) return result;
+            const auto token = decimal_token(field_, twin->name == 0);
+            Bar bar{};
+            if (assign_field(bar, twin->name, token.data(), token.size())) twin->says = field_value(bar, twin->name);
+            ++twin;
+        }
         for (std::size_t i = 0; i < columns_.size(); ++i) {
             if (columns_[i] != column) continue;
             if (!number_text(field_, result)) return result;
             const auto token = decimal_token(field_, i == 0);
             if (!assign_field(result.bar, i, token.data(), token.size())) {
-                format_error(result, CsvReason::Value, i == 0
+                const char* const why = i == 0
                     ? "CSV timestamp must be an int64 integer count of Unix milliseconds"
                     : i == 5 ? "CSV chart volume must be nonnegative finite or NaN, never missing"
-                             : "CSV OHLC price must be a finite decimal double");
-                return result;
+                             : "CSV OHLC price must be a finite decimal double";
+                if (twins_.empty()) {
+                    format_error(result, CsvReason::Value, why);
+                    return result;
+                }
+                if (!bad) bad = why;
+                continue;
             }
             seen |= 1u << i;
         }
@@ -438,6 +485,11 @@ CsvRead CsvReader::next() {
         value = read_byte(result);
     }
     if (!finish_line(value, result)) return result;
+    if (!twins_.empty() && !twins_agree(seen, result)) return result;
+    if (bad) {
+        format_error(result, CsvReason::Value, bad);
+        return result;
+    }
     if (seen != (1u << columns_.size()) - 1) {
         format_error(result, CsvReason::Value, "CSV record is missing a required chart value");
         return result;

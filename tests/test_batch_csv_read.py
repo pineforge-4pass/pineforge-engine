@@ -96,7 +96,7 @@ def rows(runner, work):
         "another order, and a column of any text":
             "note,volume,close,low,high,open,timestamp\n"
             '"a ""b"",\r\nc",3,1.5,0.5,2,1,1000\n,4,2,1,2.5,1.5,61000\n',
-        "a column named twice": "open," + HEADER + "9," + GOOD + "9," + NEXT,
+        "a column named twice": "open," + HEADER + "1," + GOOD + "1.5," + NEXT,
     }
     for name, text in both.items():
         path.write_bytes(text.encode())
@@ -133,9 +133,9 @@ def rows(runner, work):
             ("dates in UTC and ahead of it", dates.replace("01:59:00-05:00", "06:59:00Z")
                                                   .replace("03:00:00-04:00", "12:30:00+05:30")),
             ("a mark at the start", "\ufeff" + seconds),
-            ("our names go first, then the last", "time,open,Open,HIGH,low,close,Volume,VOLUME\n"
-                                                  "1710053940,1,9,2,0.5,1.5,9,3\n"
-                                                  "1710054000,1.5,9,2.5,1,2,9,4\n")):
+            ("our names go first, two other spellings say the same",
+             "time,open,Open,HIGH,low,close,Volume,VOLUME\n"
+             "1710053940,1,9,2,0.5,1.5,3,3\n1710054000,1.5,9,2.5,1,2,4,4\n")):
         path.write_bytes(text.encode())
         got = read(runner, work, path, path)
         assert got == ours, (name, got)

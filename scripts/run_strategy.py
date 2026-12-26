@@ -3931,7 +3931,9 @@ def _numpy_ohlcv(np, stream, *, timestamps_only: bool = False,
     start again, when csv has to read the file instead."""
     header = next(csv.reader(stream), ())
     names = ("timestamp",) if timestamps_only else tuple(name for name, _ in _OHLCV_BAR_DTYPE)
-    if header and not timestamps_only and "volume" not in header:
+    # Two columns with one name go to csv as well: _price_rows compares them, and reads the last one.
+    if any(header.count(name) > 1 for name in (*names, "time_close")) or (
+            header and not timestamps_only and "volume" not in header):
         stream.seek(0)
         yield None
         return

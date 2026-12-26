@@ -36,6 +36,10 @@ and names the line and the column of the mark, unless it stands in the last cell
 hides nothing. It can't see a missing mark if the next cell in marks begins with a comma or a
 line end, spaces aside.
 
+Two joined tables can give a file two columns with one name, such as `close`. The run reads the
+last one, and refuses the file if the two differ. It names both columns and the first line in which
+they do. Take one of them out, or give it another name.
+
 If you have no prices at hand, the first block on
 [the image's page](https://github.com/pineforge-4pass/pineforge-release#see-a-backtest)
 fetches an example.

@@ -101,7 +101,9 @@ def refusal(output):
     return line["error"], line["code"], line["args"].get("reason")
 
 
-def batch(runner, module, work):
+def price_readers(runner, module, work):
+    """Every reader of the price file `path`, by its name: what stands in front of the place in a refusal, its code and
+    reason, and what gives the bars or the refusal. Those in `refusing` show their refusals alone."""
     path, plain, coarse, out = (work / name for name in ("prices.csv", "plain.csv", "coarse.csv", "out.bin"))
     plain.write_text(file({}), encoding="utf-8")
     coarse.write_text("timestamp,open,high,low,close,volume\n" + "".join(
@@ -153,7 +155,6 @@ def batch(runner, module, work):
     older = SimpleNamespace(strategy_set_aux_security_feed=None)  # a library that reads no CSV
     chart = "chart_bars_unreadable", "value"
     feed = "symbol_feeds_refused", "feed_not_utf8_csv"
-    # What stands in front of the place in a refusal, its code and reason, and what gives the bars or the refusal.
     readers = {
         "pineforge-run, chart": (f"--ohlcv: {path}", *chart, lambda: loaded("chart", path)),
         "pineforge-run, another symbol": (
@@ -178,7 +179,6 @@ def batch(runner, module, work):
         "run_strategy.py without NumPy": (f"OHLCV CSV {path}", None, None, lambda: python(without_numpy)),
         "run_strategy.py, the file for the image": (f"OHLCV CSV {path}", None, None, lambda: python(trimmed)),
     }
-    # These show their refusals alone.
     refusing = {
         "pineforge-run, the exchange's own file": (
             f"--symbol-feeds: {path}", *feed, lambda: loaded("feed", plain, plain, own_feeds={"1": str(path)})),
@@ -191,30 +191,38 @@ def batch(runner, module, work):
             lambda: program(sys.executable, "-B", ROOT / "docker" / "run_json.py", "--so", module,
                             "--ohlcv", path, "--input-tf", "1", "--script-tf", "1")),
     }
-    wrong = []
+    return SimpleNamespace(path=path, plain=plain, loaded=loaded, feed=feed, readers=readers, refusing=refusing)
 
-    def ask(name, reader, read, expected):
-        got = read()
-        if got != expected:
-            got = f"{len(got) // 48} bars and not a word" if isinstance(got, bytes) else got
-            wrong.append(f"{name}: {reader}: {got}")
 
+def differs(name, reader, read, expected):
+    """What this reader answers, if it isn't what is expected."""
+    got = read()
+    if got == expected:
+        return []
+    got = f"{len(got) // 48} bars and not a word" if isinstance(got, bytes) else got
+    return [f"{name}: {reader}: {got}"]
+
+
+def batch(runner, module, work):
+    files, wrong = price_readers(runner, module, work), []
+    path, plain, feed = files.path, files.plain, files.feed
     for name, (text, line, column, *end) in BROKEN.items():
         path.write_bytes(text.encode())
         words = LATER.format(*end) if end else NEVER
-        for reader, (front, code, reason, read) in {**readers, **refusing}.items():
+        for reader, (front, code, reason, read) in {**files.readers, **files.refusing}.items():
             # run_strategy.py looks for its names first, and takes no byte order mark.
             if not (reader.startswith("run_strategy.py") and text[0] == "\ufeff"):
-                ask(f"open {name}", reader, read, (f"{front} line {line}, column {column}: {words}", code, reason))
+                wrong += differs(f"open {name}", reader, read,
+                                 (f"{front} line {line}, column {column}: {words}", code, reason))
     for name, text in WHOLE.items():
         path.write_bytes(text.encode())
-        for reader, (_, _, _, read) in readers.items():
-            ask(name, reader, read, b"".join(packed(map(bar, range(8)))))
+        for reader, (_, _, _, read) in files.readers.items():
+            wrong += differs(name, reader, read, b"".join(packed(map(bar, range(8)))))
     path.write_text("chart_open_ms,value,note\n" + "".join(
         f"{START + k * MINUTE},{k}," + ('"thin\n' if k == 1 else "\n") for k in range(4)), encoding="utf-8")
-    ask("open in a column that nobody reads", "pineforge-run, a recorded series",
-        lambda: loaded("feed", plain, plain, recorded=[{"key": "score", "file": str(path)}]),
-        (f"--symbol-feeds: recorded score ({path}) line 3, column 17: {NEVER}", *feed))
+    wrong += differs("open in a column that nobody reads", "pineforge-run, a recorded series",
+                     lambda: files.loaded("feed", plain, plain, recorded=[{"key": "score", "file": str(path)}]),
+                     (f"--symbol-feeds: recorded score ({path}) line 3, column 17: {NEVER}", *feed))
     assert not wrong, "\n".join(["", *wrong])
 
 

@@ -240,6 +240,16 @@ struct Bars {
     }
     const int64_t* ends() const { return static_cast<const int64_t*>(closes.get()); }
 };
+// Several columns of a CSV file can answer to one name. The last one is read, so all have to say the same in every row.
+class Twins {
+    struct Name { string name; vector<std::size_t> places; };
+    vector<Name> names_;
+public:
+    void add(string name, vector<std::size_t> places);  // all columns that answer to it
+    bool empty() const { return names_.empty(); }
+    // Why this row is refused, to stand behind the file's name. Empty: it isn't.
+    string part(const vector<string_view>& row, int64_t line) const;
+};
 // Named columns of a CSV file, one value for each row. An empty cell is an absent value, NaN.
 struct Columns {
     string where, time;  // how a refusal begins; the column with the times, if one is read
@@ -247,6 +257,7 @@ struct Columns {
     vector<int64_t> times;
     vector<vector<double>> values;
     vector<std::size_t> places;
+    Twins twins;
     void find(const vector<string_view>& header, std::size_t rows);
     void add(const vector<string_view>& row, int64_t line);
 };

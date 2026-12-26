@@ -396,10 +396,40 @@ def price_rows(stream, refusal):
     good file only a comma or a line end stands there, or spaces in front of them.
 
     If an open mark stands in the last row and hides no cell of a named column either, nothing is lost, and the
-    file is read as csv reads it. src/open_quote.hpp has the same rules and words for the C++ programs."""
+    file is read as csv reads it. src/open_quote.hpp has the same rules and words for the C++ programs.
+
+    Several columns can answer to one of our names, as two joined tables give them. The last one is read. So a file
+    is refused, too, at the first row in which they differ. src/twin_columns.hpp has the words for the C++ programs."""
     rows = csv.DictReader(())
     rows.reader = _PriceRows(stream, refusal)
     return rows
+
+
+def _twin_columns(header):
+    """Our names to which several columns of this header answer alike, each with the places of these columns. A file
+    with `time` and no `timestamp` is TradingView's. There other capitals answer as well, but the name itself goes
+    before them."""
+    titles = [title if at else title.removeprefix("\ufeff") for at, title in enumerate(header)]
+    theirs = "timestamp" not in header and "time" in titles
+    if not theirs:
+        titles = header
+    found = {}
+    for name in (*_CSV_COLUMNS[:5], "time" if theirs else "timestamp", "time_close"):
+        places = [at for at, title in enumerate(titles) if title == name]
+        if theirs and not places:
+            places = [at for at, title in enumerate(titles) if title.lower() == name]
+        if len(places) > 1:
+            found[name] = places
+    return found
+
+
+def _same_cells(one, two):
+    """Whether two cells say the same: one text, or one number. An empty volume is no number."""
+    one, two = one.strip() or "nan", two.strip() or "nan"
+    try:
+        return one == two or float(one) == float(two) or math.isnan(float(one)) and math.isnan(float(two))
+    except ValueError:
+        return False
 
 
 class _PriceRows:
@@ -409,7 +439,7 @@ class _PriceRows:
         self._stream, self._refusal = stream, refusal
         self._lines = []  # of the row that csv reads; append() returns None, so each line goes on to csv
         self._csv = csv.reader(chain(filterfalse(self._lines.append, stream), self._end()))
-        self._ended, self._names, self.line_num = False, None, 0
+        self._ended, self._names, self._twins, self.line_num = False, None, {}, 0
 
     def _end(self):
         self._ended = True  # csv asks for a line behind the last one
@@ -432,14 +462,26 @@ class _PriceRows:
                 raise self._refused(mark, end) from None
             raise
         self.line_num = self._csv.line_num
-        if self._names is None:
+        header = self._names is None
+        if header:
             self._names = len(row)
         # With its lines at an end csv gives a row only if the last cell is open. No other row of one line hides any.
         if self._ended or len(self._lines) > 1:
             mark, end = self._hiding_mark()
             if mark and (end or self._loses(row, *mark)):
                 raise self._refused(mark, end)
+        if header:
+            self._twins = _twin_columns(row)
+        elif self._twins and row:
+            self._compare(row)
         return row
+
+    def _compare(self, row):
+        for name, (first, *others) in self._twins.items():
+            for other in others:
+                if not _same_cells(*(row[at] if at < len(row) else "" for at in (first, other))):
+                    raise self._refusal(f" line {self.line_num}: columns {first + 1} and {other + 1} are both read as "
+                                        f"{name}, and they differ here; take one of them out or rename it")
 
     def _loses(self, row, index, at):
         """Whether a cell of a named column or a further row stands behind this open mark."""
@@ -586,12 +628,13 @@ def _read_csv_pieces(read, file, timestamp, marked, whole, room, first_ms, last_
 
 
 def _csv_header(text, size, marked):
-    """The names in the first line, and where the next one starts. None for a line without the columns."""
+    """The names in the first line, and where the next one starts. None for a line without the columns, or with one of
+    our names twice: price_rows compares those."""
     start = 3 if marked and text.startswith(b"\xef\xbb\xbf") else 0
     ends = [at for at in (text.find(b"\n", start, size), text.find(b"\r", start, size)) if at >= 0]
     if ends:
         names = next(csv.reader([text[start:min(ends)].decode("ascii")], strict=True), [])
-        if all(names.count(name) == 1 for name in _CSV_COLUMNS):
+        if all(names.count(name) == 1 for name in _CSV_COLUMNS) and names.count("time_close") < 2:
             return names, min(ends) + 1
     return None, 0
 

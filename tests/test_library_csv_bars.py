@@ -49,7 +49,7 @@ FILES = {
     "nothing at all": "",
     "no line end behind the names": HEADER[:-1],
     "a missing column": "timestamp,open,high,low,close\n1000,1,2,0.5,1.5\n",
-    "a column named twice": "open," + HEADER + "9," + GOOD + "9," + NEXT,
+    "a column named twice": "open," + HEADER + "1," + GOOD + "1.5," + NEXT,
     "a price that is no number": HEADER + GOOD + "61000,x,2,0.5,1.5,3\n",
     "a time with a fraction": HEADER + GOOD + "61000.5,1,2,0.5,1.5,3\n",
     "a time beyond 64 bits": HEADER + GOOD + "9223372036854775808,1,2,0.5,1.5,3\n",

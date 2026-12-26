@@ -2,6 +2,7 @@
 #include "batch.hpp"
 #include "bar_csv.hpp"
 #include "open_quote.hpp"
+#include "twin_columns.hpp"
 #include <pineforge/detail/heap_files.hpp>
 #include <cerrno>
 #include <climits>
@@ -334,25 +335,37 @@ void validate_feed(const Bars& bars, const string& path) {
 // The columns of a price file that has `time` and no `timestamp`, as TradingView writes it:
 // `time` is the open time of each bar. The other names count in any capitals; the name as
 // written here goes before other spellings, and of equals the last counts. False, with
-// `index` as it was, for a file without `time`.
+// `places` as it was, for a file without `time`.
 bool time_columns(const vector<string_view>& header, const char* const (&names)[7],
-                  std::array<std::size_t, 7>& index) {
-    auto found = index;
+                  std::array<vector<std::size_t>, 7>& places) {
+    std::array<vector<std::size_t>, 7> found;
     for (std::size_t k = 0; k < found.size(); ++k) {
         const string_view name = k == 5 ? "time" : names[k];
-        auto exact = string::npos, other = string::npos;
+        vector<std::size_t> other;
         for (std::size_t i = 0; i < header.size(); ++i) {
             auto title = header[i];
             // TradingView's file may begin with a byte-order mark.
             if (!i && title.substr(0, 3) == "\xef\xbb\xbf") title.remove_prefix(3);
-            if (title == name) exact = i;
-            else if (k != 5 && lowercase(string(title)) == name) other = i;
+            if (title == name) found[k].push_back(i);
+            else if (k != 5 && lowercase(string(title)) == name) other.push_back(i);
         }
-        found[k] = exact != string::npos ? exact : other;
+        if (found[k].empty()) found[k] = std::move(other);
     }
-    if (found[5] == string::npos) return false;
-    index = found;
+    if (found[5].empty()) return false;
+    places = std::move(found);
     return true;
+}
+
+// Whether two cells say the same: one text, or one number. An empty volume is no number.
+bool same_cells(string one, string two) {
+    for (auto* cell : {&one, &two}) if (cell->empty()) *cell = "nan";
+    if (one == two) return true;
+    try {
+        const auto a = number<double>(one), b = number<double>(two);
+        return a == b || (std::isnan(a) && std::isnan(b));
+    } catch (const std::invalid_argument&) {
+        return false;
+    }
 }
 
 // Whether `text` begins as `shape` does: a `d` there stands for a digit, any other
@@ -428,20 +441,25 @@ Bars csv_bars(const string& path, std::size_t expected, const string& frame, Csv
                        : security ? "--aux-security-feed: " : aux ? "--symbol-feeds: " : "--ohlcv: ";
     const bool whole = mode != CsvMode::Values || extras; // also the digest of the file itself
     Sha256 raw;
-    Csv csv(path, [&](const string& why) {
+    const auto refuse = [&](const string& why) {
         throw Failure(label + path + why, aux ? "symbol_feeds_refused" : "chart_bars_unreadable",
                       object({{"reason", aux ? "feed_not_utf8_csv" : "value"}}));
-    });
+    };
+    Csv csv(path, refuse);
     csv.begin(whole ? &raw : nullptr, aux || security);
     const auto& header = csv.next();
     const char* names[] = {"open","high","low","close","volume","timestamp","time_close"};
-    std::array<std::size_t, 7> index{};
-    for (std::size_t k = 0; k < index.size(); ++k) {
-        index[k] = string::npos;
-        for (std::size_t i = 0; i < header.size(); ++i) if (header[i] == names[k]) index[k] = i;
-    }
+    std::array<vector<std::size_t>, 7> places;
+    for (std::size_t k = 0; k < places.size(); ++k)
+        for (std::size_t i = 0; i < header.size(); ++i) if (header[i] == names[k]) places[k].push_back(i);
     // Without `timestamp`, a column `time` gives the open times.
-    const bool by_time = index[5] == string::npos && time_columns(header, names, index);
+    const bool by_time = places[5].empty() && time_columns(header, names, places);
+    std::array<std::size_t, 7> index{};
+    Twins twins;
+    for (std::size_t k = 0; k < index.size(); ++k) {
+        index[k] = places[k].empty() ? string::npos : places[k].back();
+        twins.add(by_time && k == 5 ? "time" : names[k], std::move(places[k]));
+    }
     for (std::size_t k = 0; k < index.size(); ++k)
         if (aux && k != 4 && k != 6 && index[k] == string::npos)
             throw Failure(string("no column ") + names[k], "symbol_feeds_refused",
@@ -469,9 +487,9 @@ Bars csv_bars(const string& path, std::size_t expected, const string& frame, Csv
     for (std::size_t k = 0; k < index.size(); ++k)
         piece.column[k] = index[k] > INT_MAX || (k == 6 && !aux) ? -1 : static_cast<int32_t>(index[k]);
     // Without a first column no row is read here, each goes the way below: a `time` column has rules
-    // of its own, and only a feed can do without a volume.
+    // of its own, and only a feed can do without a volume. Columns with one name are compared there.
     // Read extra cells together with their bar, including rows the bulk reader would take.
-    if (extras || by_time || (!aux && index[4] == string::npos)) piece.column[0] = -1;
+    if (extras || by_time || !twins.empty() || (!aux && index[4] == string::npos)) piece.column[0] = -1;
     std::optional<bool> dated;  // whether a `time` column holds dates
     for (;;) {
         piece.bars = rows.end();
@@ -495,6 +513,7 @@ Bars csv_bars(const string& path, std::size_t expected, const string& frame, Csv
         }
         const auto& row = csv.next();
         if (row.empty()) continue;
+        if (const auto why = twins.part(row, csv.line); !why.empty()) refuse(why);
         auto cell = [&](std::size_t k) -> string_view {
             if (!aux && k != 4 && index[k] == string::npos)
                 throw Failure(label + path + ": no column " + names[k], "chart_bars_unreadable",
@@ -680,16 +699,29 @@ Bars load_magnifier_chart(const string& path, std::size_t expected) {
     return bars;
 }
 
+void Twins::add(string name, vector<std::size_t> places) {
+    if (places.size() > 1) names_.push_back({std::move(name), std::move(places)});
+}
+string Twins::part(const vector<string_view>& row, int64_t line) const {
+    const auto cell = [&](std::size_t at) { return at < row.size() ? trim(row[at]) : string{}; };
+    for (const auto& [name, places] : names_)
+        for (const auto other : places)
+            if (other != places[0] && !same_cells(cell(places[0]), cell(other)))
+                return twin_columns_text(static_cast<std::uint64_t>(line), places[0] + 1, other + 1, name);
+    return {};
+}
+
 void Columns::find(const vector<string_view>& header, std::size_t rows) {
     auto wanted = names;
     if (!time.empty()) wanted.insert(wanted.begin(), time);
     string missing;
     for (const auto& name : wanted) {
-        // Of two columns with one name the last is read, as for the bars.
-        auto place = header.size();
-        for (std::size_t i = 0; i < header.size(); ++i) if (header[i] == name) place = i;
-        if (place == header.size()) missing += (missing.empty() ? "" : ", ") + name;
-        places.push_back(place);
+        // Of columns with one name the last is read, as for the bars.
+        vector<std::size_t> found;
+        for (std::size_t i = 0; i < header.size(); ++i) if (header[i] == name) found.push_back(i);
+        if (found.empty()) missing += (missing.empty() ? "" : ", ") + name;
+        else places.push_back(found.back());
+        twins.add(name, std::move(found));
     }
     if (!missing.empty())
         throw Failure(where + ": no column " + missing, "symbol_feeds_refused",
@@ -699,6 +731,8 @@ void Columns::find(const vector<string_view>& header, std::size_t rows) {
     for (auto& column : values) column.reserve(rows);
 }
 void Columns::add(const vector<string_view>& row, int64_t line) {
+    if (const auto why = twins.part(row, line); !why.empty())
+        throw Failure(where + why, "symbol_feeds_refused", object({{"reason","feed_not_utf8_csv"}}));
     auto place = places.begin();
     const auto cell = [&] {
         if (*place >= row.size()) throw std::invalid_argument("the row ends before this column");

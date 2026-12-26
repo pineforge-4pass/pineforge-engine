@@ -788,7 +788,7 @@ TIME_SECONDS = TIME_HEADER + "1710053940,1,2,0.5,1.5,3,,x\n1710054000,1.5,2.5,1,
     TIME_DATES.replace("01:59:00-05:00", "06:59:00Z").replace("03:00:00-04:00", "12:30:00+05:30"),
     "\ufeff" + TIME_SECONDS,
     "time,open,Open,HIGH,low,close,Volume,VOLUME\n"
-    "1710053940,1,9,2,0.5,1.5,9,3\n1710054000,1.5,9,2.5,1,2,9,4\n",
+    "1710053940,1,9,2,0.5,1.5,3,3\n1710054000,1.5,9,2.5,1,2,4,4\n",
 ], ids=["seconds", "offsets", "utc-and-ahead", "mark", "our-names-first"])
 def test_a_price_file_with_a_time_column_gives_our_bars_and_sum(tmp_path, text):
     ours, theirs = tmp_path / "ours.csv", tmp_path / "theirs.csv"
