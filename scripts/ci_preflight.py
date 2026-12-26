@@ -100,11 +100,11 @@ PR_FAST_ROWS_SHA256 = '2cb4ca445fbf30f813a8bc036e5a88e7b157be40496d9502445581dcd
 # standard x86 image and the reviewed released-archive comparison.
 HOSTED_X86_RUNNER = 'ubuntu-24.04'
 HOSTED_ARM_RUNNER = 'ubuntu-24.04-arm'
-# Only these jobs run on macOS, none with a credential: the pull request job of
-# macos.yml, which builds the library there; the play, mac-archive and guide
-# jobs of macos-parity.yml, which run the public strategies (there and on
-# Linux), build the Mac archive and follow the Mac guide with it; and the
-# release's Mac archive build.
+# Only these jobs run on macOS: the pull request job of macos.yml, which builds
+# the library there; the play, mac-archive and guide jobs of macos-parity.yml,
+# which run the strategies of the corpus (there and on Linux), build the Mac
+# archive and follow the Mac guide with it; and the release's Mac archive build.
+# None has a credential but play, whose checkout step takes the corpus's read key.
 HOSTED_MAC_RUNNER = 'macos-26'
 MAC_PARITY_WORKFLOW = 'macos-parity.yml'
 PR_RUNNER = HOSTED_X86_RUNNER
@@ -2148,6 +2148,7 @@ CORPUS_KEY_CALL = r'''    secrets:
 CORPUS_KEY_PLACES = {
     'gke-pr.yml': (CORPUS_CHECKOUT_STEP, ('corpus-parity-subset',)),
     'corpus-parity.yml': (CORPUS_CHECKOUT_STEP, ('corpus-parity', 'corpus-parity-subset')),
+    MAC_PARITY_WORKFLOW: (CORPUS_CHECKOUT_STEP, ('play',)),
     'ci-post.yml': (CORPUS_KEY_CALL, ('corpus-parity-subset',)),
 }
 
@@ -2954,8 +2955,8 @@ def workflow_fleet_findings(workflows: dict[str, str]) -> list[str]:
         reachable = routes[name]
         if events is None:
             findings.append(f'{name} must use readable events for fleet routing')
-        # The one workflow that a pull request and a manual dispatch both start:
-        # it holds no credential and its jobs name their images themselves.
+        # The one workflow that a pull request and a manual dispatch both start: it holds
+        # no credential but the corpus's read key, and its jobs name their images themselves.
         both = name == MAC_PARITY_WORKFLOW and reachable == {'pull_request', 'workflow_dispatch'}
         if 'pull_request' in reachable and reachable & POST_EVENTS and not both:
             findings.append(f'{name} must split pull_request and post-merge events into separate workflows')
@@ -3370,7 +3371,9 @@ def _gke_cap_findings(workflows: dict[str, str]) -> list[str]:
 
 
 def mac_parity_workflow_findings(workflow: str) -> list[str]:
-    """The play of the public strategies: both systems, four parts, read only, no secret."""
+    """The play of the corpus: both systems, four parts, read only, no secret but its read key.
+
+    runner_findings has taken out the one step that may name the key (without_corpus_key)."""
     findings = []
     jobs = _jobs(workflow)
     if _job_block(jobs.get('play', ''), 'strategy') != _code(MAC_PARITY_STRATEGY):
@@ -3381,7 +3384,8 @@ def mac_parity_workflow_findings(workflow: str) -> list[str]:
                    for body in jobs.values())):
         findings.append(f'{MAC_PARITY_WORKFLOW} must only read the repository')
     if re.search(r'\bsecrets\b', '\n'.join(_code(workflow))):
-        findings.append(f'{MAC_PARITY_WORKFLOW} must use no secret')
+        findings.append(f'{MAC_PARITY_WORKFLOW} must use no secret but the read key of the corpus, '
+                        'in the checkout step of play')
     return findings
 
 
@@ -6999,6 +7003,8 @@ def check_commands(source: Path, output: Path | None = None,
          [sys.executable, str(source / 'scripts/test_check_kernel_residuals.py')]),
         ('corpus-parity-identity-tests',
          [sys.executable, str(source / 'scripts/test_corpus_trades_identity.py')]),
+        ('macos-parity-tests',
+         [sys.executable, str(source / 'scripts/test_macos_parity.py')]),
         ('seeded-risk-experiment-tests',
          [sys.executable, str(source / 'scripts/test_check_seeded_risk_experiment.py')]),
         ('verify-corpus-metrics-tests',

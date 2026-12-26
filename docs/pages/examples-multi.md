@@ -15,15 +15,15 @@ even across `.so` files compiled at different runtime versions.
 $ python3 multi.py strategies/*.so
 loaded 12 strategies, 672 bars
 running 12 backtests across 8 workers...
-  [ ✓] macd_cross                trades= 46  pnl=  +584.48  1.2 ms
-  [ ✓] rsi_meanreversion         trades= 87  pnl=  +412.30  2.1 ms
-  [ ✓] supertrend                trades= 23  pnl= +1840.55  0.9 ms
-  [ ✓] bbands_squeeze            trades= 14  pnl=  -382.00  0.7 ms
+  [ ✓] macd_cross                trades= 49  pnl=   +33.51  1.2 ms
+  [ ✓] rsi_meanreversion         trades= 87  pnl=   +21.30  2.1 ms
+  [ ✓] supertrend                trades= 23  pnl=   +84.55  0.9 ms
+  [ ✓] bbands_squeeze            trades= 14  pnl=   -18.00  0.7 ms
   ...
 ranking:
-   1. supertrend                pnl=+1840.55  trades=23
-   2. ema_ribbon                pnl= +905.20  trades=31
-   3. macd_cross                pnl= +584.48  trades=46
+   1. supertrend                pnl=  +84.55  trades=23
+   2. ema_ribbon                pnl=  +45.20  trades=31
+   3. macd_cross                pnl=  +33.51  trades=49
    ...
 ```
 
@@ -71,7 +71,7 @@ sys.path.insert(0, str(Path(__file__).parent / "../../tutorial"))
 from run import BarC, ReportC          # noqa: E402
 
 ROOT  = Path(__file__).resolve().parent.parent.parent
-OHLCV = ROOT / "tutorial" / "data" / "btcusdt_15m_7d.csv"
+OHLCV = ROOT / "tutorial" / "data" / "made_up_15m_7d.csv"
 
 def load_bars():
     with OHLCV.open(newline="") as f:

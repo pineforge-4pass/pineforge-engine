@@ -54,6 +54,8 @@ __pycache__/
 
 # Tutorial backtest output
 tutorial/**/trades.csv
+# A week of real prices, which tutorial/data/fetch_btcusdt.py fetches
+/tutorial/data/btcusdt_*.csv
 
 # Claude Code session state
 .claude/*

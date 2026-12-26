@@ -11,23 +11,23 @@ inputs via the C ABI, and runs a clean backtest.
 ```
 $ python3 sweep.py
 sweeping 12 combos
-  fast=08 slow=21 sig=09  trades= 63  pnl= -3512.57  win=25.4%
-  fast=08 slow=26 sig=09  trades= 60  pnl= -3801.00  win=26.7%
-  fast=08 slow=32 sig=09  trades= 54  pnl= -3424.44  win=27.8%
-  fast=08 slow=40 sig=09  trades= 50  pnl= -3377.17  win=28.0%
-  fast=12 slow=21 sig=09  trades= 51  pnl= -3052.39  win=29.4%
-  fast=12 slow=26 sig=09  trades= 46  pnl= -2285.80  win=30.4%   <- baseline params
+  fast=08 slow=21 sig=09  trades= 55  pnl=    -9.84  win=29.1%
+  fast=08 slow=26 sig=09  trades= 55  pnl=    -7.60  win=30.9%
+  fast=08 slow=32 sig=09  trades= 55  pnl=    -7.34  win=32.7%
+  fast=08 slow=40 sig=09  trades= 51  pnl=   -12.17  win=35.3%
+  fast=12 slow=21 sig=09  trades= 49  pnl=    +7.10  win=34.7%
+  fast=12 slow=26 sig=09  trades= 49  pnl=    -5.92  win=36.7%   <- baseline params
   ...
 12 runs in <time> ms (<time> ms/run)
 
 top 3 by net pnl:
-  (12,32, 9)  pnl=-1515.80
-  (16,21, 9)  pnl=-2272.80
-  (16,26, 9)  pnl=-2274.73
+  (12,21, 9)  pnl=+7.10
+  (12,26, 9)  pnl=-5.92
+  ( 8,32, 9)  pnl=-7.34
 ```
 
-Numbers depend on the OHLCV snapshot — refresh with
-`python3 tutorial/data/fetch_btcusdt.py` for current Binance bars.
+These are the tutorial's made-up prices. For real ones run
+`python3 tutorial/data/fetch_btcusdt.py` and name the file that it writes in `OHLCV`.
 
 ## Fresh handles keep sweeps isolated
 
@@ -62,7 +62,7 @@ from run import BarC, ReportC          # noqa: E402
 
 ROOT  = Path(__file__).resolve().parent.parent.parent
 SO    = ROOT / "tutorial" / "macd"  / "strategy.so"
-OHLCV = ROOT / "tutorial" / "data"  / "btcusdt_15m_7d.csv"
+OHLCV = ROOT / "tutorial" / "data"  / "made_up_15m_7d.csv"
 
 def load_bars():
     with OHLCV.open(newline="") as f:

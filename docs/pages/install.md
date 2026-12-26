@@ -104,7 +104,7 @@ the install above (every archive, `include/pineforge/`, `lib/cmake/PineForge/`),
 with `LICENSE`, `NOTICE` and `VERSION` beside them:
 
 ```bash
-V=2.0.3   # the release you want
+V=2.0.2   # the release you want
 curl -LO https://github.com/pineforge-4pass/pineforge-engine/releases/download/v$V/pineforge-v$V-linux-x86_64.tar.gz
 curl -LO https://github.com/pineforge-4pass/pineforge-engine/releases/download/v$V/pineforge-v$V-linux-x86_64.tar.gz.sha256
 sha256sum -c pineforge-v$V-linux-x86_64.tar.gz.sha256
@@ -145,7 +145,7 @@ transpiles the `.pine` with its own codegen:
 ```bash
 docker run --rm \
   -v "$(pwd)/tutorial/macd/strategy.pine:/in/strategy.pine:ro" \
-  -v "$(pwd)/tutorial/data/btcusdt_15m_7d.csv:/in/ohlcv.csv:ro" \
+  -v "$(pwd)/tutorial/data/made_up_15m_7d.csv:/in/ohlcv.csv:ro" \
   ghcr.io/pineforge-4pass/pineforge-release:latest > report.json
 ```
 

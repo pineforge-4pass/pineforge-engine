@@ -256,7 +256,7 @@ def test_tutorial_main_fails_a_code_only_run(tutorial):
 def test_tutorial_main_prints_the_summary_of_a_run_that_succeeded(tutorial):
     status, out, err = tutorial(FakeLib(**CASES["clean"]))
     assert (status, err) == (0, "")
-    assert out.splitlines()[0] == ("MACD(12,26,9) on BTCUSDT 15m \u2014 2 bars, "
+    assert out.splitlines()[0] == ("MACD(12,26,9) on tape.csv \u2014 2 bars, "
                                    "2025-04-07 13:30 \u2192 2025-04-07 13:45 UTC")
     assert out.splitlines()[1] == "  trades:    0  (0W / 0L, 0.0% win)"
 

@@ -14,8 +14,8 @@ never leaves the container**. A pre-transpiled `strategy.cpp` is still
 accepted for back-compat. JSON report on stdout, build/transpile noise on
 stderr.
 
-This checkout documents the **2.0.3 release**, pairing engine 2.0.3 with
-codegen 2.0.3. [CHANGELOG.md](../CHANGELOG.md) lists what changed. The
+This checkout documents the **2.0.2 release**, pairing engine 2.0.2 with
+codegen 2.0.2. [CHANGELOG.md](../CHANGELOG.md) lists what changed. The
 harness uses checked settings when the strategy exports that API.
 Use the same-version engine/codegen pair, regenerate the C++ and
 relink; an older image keeps its own harness behavior.
@@ -32,7 +32,7 @@ pair; same-version pairing starts at 1.0.0), for Linux `amd64` and `arm64`.
 docker pull ghcr.io/pineforge-4pass/pineforge-release:latest
 # or pin a hub release (its own X.Y.Z) or an engine/codegen pair:
 docker pull ghcr.io/pineforge-4pass/pineforge-release:X.Y.Z
-docker pull ghcr.io/pineforge-4pass/pineforge-release:engine2.0.3-codegen2.0.3
+docker pull ghcr.io/pineforge-4pass/pineforge-release:engine2.0.2-codegen2.0.2
 ```
 
 A stable release is tagged `X.Y.Z`, `X.Y`, `latest`,
@@ -1286,33 +1286,33 @@ read-only mounts; the image performs no network I/O at run time.
   },
   "elapsed_seconds":   0.0031,
   "summary": {
-    "total_trades":   45,
-    "wins":           15,
-    "losses":         30,
-    "win_rate_pct":   33.3333,
-    "net_pnl":        584.48,
-    "avg_trade":      12.9884,
-    "best_trade":     1149.00,
-    "worst_trade":    -1111.97,
-    "max_drawdown":   -2978.05,
+    "total_trades":   48,
+    "wins":           19,
+    "losses":         29,
+    "win_rate_pct":   39.5833,
+    "net_pnl":        33.51,
+    "avg_trade":      0.6981,
+    "best_trade":     20.65,
+    "worst_trade":    -5.41,
+    "max_drawdown":   -20.76,
     "bars_processed": 672
   },
   "trades": [
     {
       "n":            1,
-      "side":         "long",
-      "entry_time":   1777533300000,
-      "exit_time":    1777545900000,
-      "entry_price":  75806.01,
-      "exit_price":   76043.02,
+      "side":         "short",
+      "entry_time":   1777524300000,
+      "exit_time":    1777532400000,
+      "entry_price":  1004.11,
+      "exit_price":   1005.93,
       "qty":          1,
-      "pnl":          237.01,
-      "pnl_pct":      0.3127,
-      "max_runup":    533.37,
-      "max_drawdown": 23.45,
+      "pnl":          -1.82,
+      "pnl_pct":      -0.1813,
+      "max_runup":    2.73,
+      "max_drawdown": 3.21,
       "commission":   0,
-      "entry_bar_index":   52,
-      "exit_bar_index":    66,
+      "entry_bar_index":   42,
+      "exit_bar_index":    51,
       "open_at_end":       false,
       "entry_incarnation": 1,
       "entry_commission":  0
@@ -1332,9 +1332,9 @@ read-only mounts; the image performs no network I/O at run time.
 }
 ```
 
-Engine 2.0.0 gives this for the tutorial's strategy and prices, here with rounded numbers
-and the first of its 46 trades alone. `total_trades` in `summary` counts closed trades, so
-it says 45: the 46th is still open when the data end and has `open_at_end` true. A report
+This is the report of the tutorial's strategy on its made-up prices, here with rounded numbers
+and the first of its 49 trades alone. `total_trades` in `summary` counts closed trades, so
+it says 48: the 49th is still open when the data end and has `open_at_end` true. A report
 also holds `metrics`, `equity_curve` and the [`fingerprint`](#backtest-fingerprint); the
 [report schema](../docs/pages/report-schema.md) names every key.
 
@@ -1505,12 +1505,12 @@ gets the same lines. A mounted `strategy.cpp` gets none of them.
 ## Smoke test
 
 The repo's `tutorial/macd/strategy.pine` and
-`tutorial/data/btcusdt_15m_7d.csv` make a convenient smoke pair:
+`tutorial/data/made_up_15m_7d.csv` make a convenient smoke pair:
 
 ```bash
 docker run --rm \
   -v $(pwd)/tutorial/macd/strategy.pine:/in/strategy.pine:ro \
-  -v $(pwd)/tutorial/data/btcusdt_15m_7d.csv:/in/ohlcv.csv:ro \
+  -v $(pwd)/tutorial/data/made_up_15m_7d.csv:/in/ohlcv.csv:ro \
   pineforge | jq '.summary'
 ```
 

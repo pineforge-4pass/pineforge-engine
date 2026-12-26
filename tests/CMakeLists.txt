@@ -3885,7 +3885,7 @@ endif()
 # The runtime-budget candidate is a Pine-bound TU: no target, no row.
 if(TARGET test_l4g_runtime_budget)
     target_compile_definitions(test_l4g_runtime_budget PRIVATE
-        PINEFORGE_L4G_TUTORIAL_CSV="${PROJECT_SOURCE_DIR}/tutorial/data/btcusdt_15m_7d.csv")
+        PINEFORGE_L4G_TUTORIAL_CSV="${PROJECT_SOURCE_DIR}/tutorial/data/made_up_15m_7d.csv")
     set(_pf_runtime_budget_mode)
     if(NOT CMAKE_BUILD_TYPE STREQUAL "Release")
         set(_pf_runtime_budget_mode --candidate-only)
@@ -3902,7 +3902,7 @@ if(TARGET test_l4g_runtime_budget)
             COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/scripts/check_runtime_budget.py
                 --candidate $<TARGET_FILE:test_l4g_runtime_budget>
                 --source ${CMAKE_CURRENT_SOURCE_DIR}/test_l4g_runtime_budget.cpp
-                --csv ${PROJECT_SOURCE_DIR}/tutorial/data/btcusdt_15m_7d.csv
+                --csv ${PROJECT_SOURCE_DIR}/tutorial/data/made_up_15m_7d.csv
                 --compiler ${CMAKE_CXX_COMPILER}
                 --generated-include ${PROJECT_BINARY_DIR}/include
                 --compile-commands ${PROJECT_BINARY_DIR}/compile_commands.json
@@ -8613,7 +8613,7 @@ endif()
 # --- lane issue-962 begin ---
 if(TARGET test_map_scratch_buffered_io)
     target_compile_definitions(test_map_scratch_buffered_io PRIVATE
-        PINEFORGE_ISSUE_962_FEED="${PROJECT_SOURCE_DIR}/tutorial/data/btcusdt_15m_7d.csv")
+        PINEFORGE_ISSUE_962_FEED="${PROJECT_SOURCE_DIR}/tutorial/data/made_up_15m_7d.csv")
     target_link_options(test_map_scratch_buffered_io PRIVATE
         "-Wl,--wrap=pread" "-Wl,--wrap=pwrite" "-Wl,--wrap=fdatasync"
         "-Wl,--wrap=fsync" "-Wl,--wrap=posix_fadvise")

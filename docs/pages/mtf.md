@@ -1419,13 +1419,13 @@ Expected (excerpt):
 ```
 Table A — script_tf sweep, fixed input (HTF .so)
  script_tf  in_s  sc_s ratio agg?  in_bars  sc_bars  trades    net_pnl
-        ""   900   900     1    0      672      672       2    -381.64
-      "15"   900   900     1    0      672      672       2    -381.64
-      "60"   900  3600     4    1      672      168       6   -1920.32
+        ""   900   900     1    0      672      672       9     -48.95
+      "15"   900   900     1    0      672      672       9     -48.95
+      "60"   900  3600     4    1      672      168       5      -8.35
      "240"   900 14400    16    1      672       42       0      +0.00
 ```
 
-Numbers depend on the OHLCV snapshot.
+These are the numbers of the tutorial's made-up prices.
 
 ## See also
 

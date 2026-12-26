@@ -54,13 +54,13 @@ You see `Successfully installed pineforge-codegen-2.0.2`.
 
 ## 4. The example
 
-The example is the MACD strategy of the engine's tutorial, seven days of
-15-minute BTC prices, and the program that runs a strategy and writes its report
+The example is the MACD strategy of the engine's tutorial, a made-up week of
+15-minute prices, and the program that runs a strategy and writes its report
 (`run_json.py` and two files it uses).
 
 ```bash
 curl -fLO https://raw.githubusercontent.com/pineforge-4pass/pineforge-engine/v$V/tutorial/macd/strategy.pine
-curl -fLO https://raw.githubusercontent.com/pineforge-4pass/pineforge-engine/v$V/tutorial/data/btcusdt_15m_7d.csv
+curl -fLO https://raw.githubusercontent.com/pineforge-4pass/pineforge-engine/main/tutorial/data/made_up_15m_7d.csv
 curl -fLO https://raw.githubusercontent.com/pineforge-4pass/pineforge-engine/v$V/docker/run_json.py
 curl -fLO https://raw.githubusercontent.com/pineforge-4pass/pineforge-engine/v$V/docker/pf_bars.py
 curl -fLO https://raw.githubusercontent.com/pineforge-4pass/pineforge-engine/v$V/docker/pf_sink.py
@@ -93,7 +93,7 @@ This takes less than a minute, and you see `strategy.dylib`. Keep
 ## 7. Run it
 
 ```bash
-python3 run_json.py --so strategy.dylib --ohlcv btcusdt_15m_7d.csv > report.json
+python3 run_json.py --so strategy.dylib --ohlcv made_up_15m_7d.csv > report.json
 ```
 
 You see nothing when it works. The report is in `report.json`.
@@ -112,7 +112,7 @@ the last bar. The list of trades is in `report.json` under `trades`.
 ## Your own script
 
 Save your script as `strategy.pine`, put your price file in place of
-`btcusdt_15m_7d.csv`, and run sections 5 to 8 again. A price file has the
+`made_up_15m_7d.csv`, and run sections 5 to 8 again. A price file has the
 columns `timestamp` (Unix milliseconds), `open`, `high`, `low`, `close` and
 `volume`; TradingView's "Download chart data" file works as it is, with the
 volume shown on the chart.

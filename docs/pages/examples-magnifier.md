@@ -25,20 +25,20 @@ $ python3 magnifier_ab.py
 input_bars=672 -> script_bars=168 (ratio 4:1)
 
 without magnifier:
-  trades:  15   net pnl: -5825.26   sub_bars:     0   ticks:     0
+  trades:   9   net pnl:    -8.19   sub_bars:     0   ticks:     0
 with magnifier (4 samples, ENDPOINTS):
-  trades:  15   net pnl: -5825.26   sub_bars:   671   ticks:  2684
+  trades:   9   net pnl:    -8.19   sub_bars:   671   ticks:  2684
 delta:
   trades:    +0
   net pnl:     +0.00
 
 per-mode comparison:
-  ENDPOINTS    : trades= 15  pnl=-5825.26
-  UNIFORM      : trades= 15  pnl=-5825.26
-  COSINE       : trades= 15  pnl=-5825.26
-  TRIANGLE     : trades= 15  pnl=-5825.26
-  FRONT_LOADED : trades= 15  pnl=-5825.26
-  BACK_LOADED  : trades= 15  pnl=-5825.26
+  ENDPOINTS    : trades=  9  pnl=   -8.19
+  UNIFORM      : trades=  9  pnl=   -8.19
+  COSINE       : trades=  9  pnl=   -8.19
+  TRIANGLE     : trades=  9  pnl=   -8.19
+  FRONT_LOADED : trades=  9  pnl=   -8.19
+  BACK_LOADED  : trades=  9  pnl=   -8.19
 ```
 
 @note The magnifier changes nothing here because the MACD condition
@@ -66,7 +66,7 @@ from run import BarC, ReportC          # noqa: E402
 
 ROOT  = Path(__file__).resolve().parent.parent.parent
 SO    = ROOT / "tutorial" / "macd"  / "strategy.so"
-OHLCV = ROOT / "tutorial" / "data"  / "btcusdt_15m_7d.csv"
+OHLCV = ROOT / "tutorial" / "data"  / "made_up_15m_7d.csv"
 
 PF_MAGNIFIER_UNIFORM      = 0
 PF_MAGNIFIER_COSINE       = 1

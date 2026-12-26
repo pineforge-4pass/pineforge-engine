@@ -2,16 +2,24 @@
 """Verify a strategy in the corpus against TradingView's exported trades.
 
 Reads `tv_trades.csv` and `engine_trades.csv` from a strategy folder under
-`corpus/`, pairs entries by exact time and direction within the entry-price
-gate, and reports the largest deviations in entry price, exit price, and
-per-trade P&L.
+`corpus/` and compares them trade by trade.
 
-This mirrors the canonical corpus summary used by the runtime docs:
-it applies common-window edge trimming, honours per-strategy metadata,
+Excellent: our list of trades is TradingView's list. Every trade that
+TradingView prints stands in ours with the same side, the same bars, the same
+entry price, the same exit price and the same size; none is missing and none is
+extra. A profit agrees to half a cent, because TradingView prints whole cents;
+above about 130,000 it no longer keeps every cent, and there it is the same
+number as TradingView keeps.
+
+A list with any difference gets one of the grades below, by the percentiles of
+the differences, and the first trade that differs is named with both values.
+For these grades entries are paired by exact time and direction within the
+entry-price gate. This mirrors the canonical corpus summary used by the runtime
+docs: it applies common-window edge trimming, honours per-strategy metadata,
 and reports the five parity labels used in the corpus README.
 
-Prices are judged in ticks, profits in the money of a tick and sizes in
-quantity steps. A strategy names these units in its `inputs.json`; one that
+Below the best grade, prices are judged in ticks, profits in the money of a
+tick and sizes in quantity steps. A strategy names these units in its `inputs.json`; one that
 runs on the corpus's own market takes the missing ones from `market.json` at
 the top of the corpus. A strategy of the corpus on other prices has to name all
 three, or the check stops with its name. A folder outside a corpus, or in one
@@ -32,7 +40,7 @@ Usage:
   scripts/verify_corpus.py --all --include-anomalies     # + parity-anomalies/
   scripts/verify_corpus.py --category validation         # one category
   scripts/verify_corpus.py --category parity-anomalies   # anomaly probes only
-  scripts/verify_corpus.py corpus/... --show-diffs 5     # show first 5 diffs
+  scripts/verify_corpus.py corpus/... --show-diffs 5     # the first 5 trades that differ
 """
 from __future__ import annotations
 
@@ -40,6 +48,7 @@ import argparse
 import csv
 import json
 import re
+import struct
 import sys
 from collections import Counter
 from collections.abc import Iterable
@@ -56,6 +65,10 @@ from parity_paths import resolve_paths
 # THIS FILE IS THE CANONICAL PARITY RUBRIC (single source of truth).
 # pineforge-utils/validator/validate.py and any other comparator must track
 # THESE thresholds/semantics, not the other way around.
+#
+# The best grade knows no limits: every trade has to be the same
+# (compare_every_trade). The limits here are for the grades below it, and those
+# of the two profiles mark in the report which percentiles lie close.
 #
 # Prices are judged in ticks, profits in the money of a tick for the size of
 # the trade. Their shares (*_DELTA) judge only where the unit is missing, and
@@ -340,6 +353,11 @@ class TradePair:
     # close, ``open_at_end``). pair_range_end_marks pairs the two marks of
     # one lot before any other comparison sees them.
     open_mark: bool = False
+    # The name that the list prints on the exit row, None where the list has no
+    # such column. TradingView's newer lists print none at all for a position
+    # that is still open, and one for every order that closed a position, even
+    # when the script named it with a space (_still_open_rows).
+    exit_signal: str | None = None
 
 
 @dataclass
@@ -426,6 +444,11 @@ class VerificationResult:
     grading_policy: dict | None = field(default=None, repr=False)
     comparison_status: dict[str, str] = field(default_factory=dict)
     units_absent: list[str] = field(default_factory=list)
+    # Every trade of both lists as printed (compare_every_trade). This alone,
+    # with the entries that TradingView proves to be two, decides "excellent".
+    every_trade: TradeComparison | None = field(default=None, repr=False)
+    # Why whole parts of the lists differ (_range_hints), one sentence each.
+    range_hints: list[str] = field(default_factory=list)
     # Trades left out on either side because the tape was cut before they ended.
     cut_rows: list[tuple[str, TradePair]] = field(default_factory=list, repr=False)
     # What was judged otherwise because something is missing, one sentence each.
@@ -434,6 +457,11 @@ class VerificationResult:
     @property
     def tier(self) -> str:
         return self.label
+
+    @property
+    def every_trade_ok(self) -> bool:
+        """Whether both lists hold the same trades."""
+        return self.every_trade is not None and not self.every_trade.differences
 
     @property
     def eng_common_window_trimmed_count(self) -> int | None:
@@ -489,6 +517,17 @@ class VerificationResult:
             "eng_common_window_trimmed_count": self.eng_common_window_trimmed_count,
             "common_window_start": self.common_window_start,
         }
+        if self.every_trade is not None:
+            differences = self.every_trade.differences
+            row["every_trade"] = {
+                "ok": self.every_trade_ok,
+                "rows": self.every_trade.tv_rows,
+                "equal": self.every_trade.equal_rows,
+                "different": len(differences),
+                "only_in_ours": self.every_trade.only_ours,
+                "ours_outside_the_range": self.every_trade.outside_rows,
+                "first": differences[0].said if differences else None,
+            }
         if self.qty_mismatches:
             row["qty_ok"] = self.qty_ok
             row["qty_mismatch_count"] = len(self.qty_mismatches)
@@ -641,6 +680,7 @@ def parse_trades(csv_path: Path, *, tz) -> list[TradePair]:
                 r["exit_price"] = price
                 r["open_mark"] = (_is_open_mark(row.get("Signal"))
                                   or _is_open_mark(row.get(ENGINE_RANGE_END_COLUMN)))
+                r["exit_signal"] = row.get("Signal")
 
     pairs: list[TradePair] = []
     for n in sorted(by_num):
@@ -662,9 +702,45 @@ def parse_trades(csv_path: Path, *, tz) -> list[TradePair]:
             mfe=r.get("mfe", 0.0),
             mae=r.get("mae", 0.0),
             open_mark=bool(r.get("open_mark", False)),
+            exit_signal=r.get("exit_signal"),
         ))
     pairs.sort(key=lambda t: t.entry_time)
     return pairs
+
+
+def _odd_numbers(csv_path: Path) -> list[str]:
+    """The trade numbers of a list that aren't one entry row and one exit row of
+    one side and one size, in words.
+
+    parse_trades keeps one row of each kind and the side and size of the last
+    one, so nothing else notices them: a list with a trade written twice would
+    pass for the list without it.
+    """
+    rows: dict[str, list[tuple[bool, bool, str]]] = {}
+    with csv_path.open(encoding="utf-8-sig") as f:
+        reader = csv.reader(f)
+        head = next(reader, [])
+        number = next(i for i, name in enumerate(head) if name in ("Trade #", "Trade number"))
+        size = next((i for i, name in enumerate(head) if name in ("Position size (qty)", "Size (qty)", "Qty")), None)
+        kind = head.index("Type")
+        for row in reader:
+            if row:
+                rows.setdefault(row[number], []).append(
+                    (row[kind].startswith("Entry"), "long" in row[kind].lower(), row[size] if size is not None else ""))
+    told = []
+    for name, both in rows.items():
+        entries = sum(entry for entry, _, _ in both)
+        exits = len(both) - entries
+        if (entries, exits) != (1, 1):
+            told.append(f"trade {name} has {entries} entry row{'' if entries == 1 else 's'} "
+                        f"and {exits} exit row{'' if exits == 1 else 's'}")
+            continue
+        (_, side, qty), (_, other_side, other_qty) = both
+        if side != other_side:
+            told.append(f"trade {name} is long in one row and short in the other")
+        elif qty != other_qty and float(qty or 0.0) != float(other_qty or 0.0):
+            told.append(f"trade {name} has the size {qty} in one row and {other_qty} in the other")
+    return told
 
 
 def pair_range_end_marks(
@@ -1237,26 +1313,6 @@ def _tv_trades_cut_end_ms(meta: dict) -> int | None:
     return end_ms
 
 
-def _apply_declared_tier_override(label: str, meta: dict) -> str:
-    """Apply documented-divergence metadata without masking a real TV match.
-
-    ``expected_tier`` owns explicit anomaly/engine-only declarations.  The
-    canonical ``validation_overrides.expect_tv_match=false`` spelling then
-    resolves to engine-only, matching the historical precedence when both are
-    present.  Metadata is evaluated before the excellent guards, preserving
-    the normal path's fail-closed behavior for malformed override objects.
-    """
-    expected_tier = str(meta.get("expected_tier", "")).strip().lower()
-    if expected_tier in {"anomaly", "engine_only"} and label != "excellent":
-        label = expected_tier
-
-    val_overrides = meta.get("validation_overrides") or {}
-    if (not bool(val_overrides.get("expect_tv_match", True))
-            and label != "excellent"):
-        label = "engine_only"
-    return label
-
-
 def tv_timezone_offset(meta: dict) -> int:
     tz_name = str(meta.get("tv_trades_csv_tz", "")).lower()
     return TV_TZ_BY_NAME.get(tz_name, TV_CSV_TZ_OFFSET_HOURS)
@@ -1578,6 +1634,336 @@ def percentile(xs: list[float | Fraction], p: float | Fraction) -> float | Fract
     return s[f] * (c - k) + s[c] * (k - f)
 
 
+# The best grade: every trade. Both lists are compared as they are printed, one
+# row per trade number, before anything is joined, trimmed or paired for the
+# grades below.
+EXCELLENT_RULE = "every_trade"
+EXCELLENT_MEANS = (
+    "Excellent: our list of trades is TradingView's list. Every trade that TradingView prints stands\n"
+    "in ours with the same side, the same bars, the same entry price, the same exit price and the same\n"
+    "size; none is missing and none is extra. A profit agrees to half a cent, because TradingView prints\n"
+    "whole cents; above about 130,000 it no longer keeps every cent, and there it is the same number as\n"
+    "TradingView keeps."
+)
+# 3085.7400000000002 is 3085.74: less than a millionth of the market's step, or
+# less than 1e-12 of the number itself, is the noise of a floating-point number.
+SAME_NUMBER_STEPS = Fraction(1, 10**6)
+SAME_NUMBER_SHARE = Fraction(1, 10**12)
+# So many comparisons for the rows left over in one bar and direction; beyond
+# them the rows are named in list order.
+MAX_NAMING_PAIRS = 40_000
+
+
+@dataclass
+class TradeDifference:
+    """One trade that isn't the same in both lists, and what differs, in words.
+
+    ``tv`` is None for a trade that only our list has, ``ours`` for one that
+    our list lacks. Both are None for a trade number that isn't one entry row
+    and one exit row (_odd_numbers).
+    """
+
+    said: str
+    tv: TradePair | None = None
+    ours: TradePair | None = None
+
+
+@dataclass
+class TradeComparison:
+    """Both lists, row by row (compare_every_trade)."""
+
+    tv_rows: int = 0
+    equal_rows: int = 0
+    # Rows of ours outside the compared range that TradingView's list lacks.
+    # They say nothing: TradingView's run doesn't reach there.
+    outside_rows: int = 0
+    differences: list[TradeDifference] = field(default_factory=list)
+
+    @property
+    def only_ours(self) -> int:
+        return sum(d.tv is None and d.ours is not None for d in self.differences)
+
+    @property
+    def odd_numbers(self) -> int:
+        return sum(d.tv is None and d.ours is None for d in self.differences)
+
+    def counts(self) -> str:
+        """How many trades differ, in words."""
+        rows = f"{self.tv_rows} trade{'' if self.tv_rows == 1 else 's'}"
+        if not self.differences:
+            return f"all {rows} of TradingView's list are in ours, with the same bars, prices and sizes, and no other"
+        extra, odd = self.only_ours, self.odd_numbers
+        changed = len(self.differences) - extra - odd
+        more = " and ".join(filter(None, (
+            f"{extra} {'is' if extra == 1 else 'are'} only in ours" if extra else "",
+            f"{odd} trade number{' has' if odd == 1 else 's have'} other rows than one entry and its exit" if odd else "")))
+        if not changed:
+            return f"all {rows} of TradingView's list are in ours, but {more}"
+        return f"{changed} of {rows} differ{'s' if changed == 1 else ''}" + (f", and {more}" if more else "")
+
+    def said(self) -> str:
+        """The comparison in one sentence, with the first trade that differs."""
+        outside = (f" ({self.outside_rows} of ours lie{'s' if self.outside_rows == 1 else ''} outside the range "
+                   "of TradingView's run)" if self.outside_rows else "")
+        first = f". The first: {self.differences[0].said}" if self.differences else ""
+        return f"{self.counts()}{outside}{first}"
+
+
+def _same_number(a: float, b: float, step: Decimal | None = None) -> bool:
+    """Whether two printed numbers are one number; ``step`` is the market's tick or quantity step."""
+    if a == b:
+        return True
+    if not (isfinite(a) and isfinite(b)):
+        return False
+    left, right = _printed_number(a), _printed_number(b)
+    gap = abs(left - right)
+    return (gap < SAME_NUMBER_SHARE * max(abs(left), abs(right))
+            or (step is not None and gap < SAME_NUMBER_STEPS * Fraction(step)))
+
+
+def _as_kept_by_tradingview(profit: float) -> float:
+    """The nearest 32-bit floating-point number, which is all that TradingView keeps of a profit."""
+    try:
+        return struct.unpack("f", struct.pack("f", profit))[0]
+    except OverflowError:
+        return profit
+
+
+def _same_profit(tv: float, ours: float) -> bool:
+    """At most half a cent apart, or the same number once both are kept as TradingView keeps a profit.
+
+    Of 5,641,588 closed trades recorded from TradingView 4,037 lay more than
+    half a cent from ours, up to 416.56 in a trade of 11.7 billion. Every one
+    of them was the same 32-bit number.
+
+    >>> _same_profit(10.0, 10.005), _same_profit(10.0, 10.0051)
+    (True, False)
+    >>> _same_profit(4250000.0, 4250000.2), _same_profit(4250000.0, 4250000.4)
+    (True, False)
+    """
+    if tv == ours:
+        return True
+    if not (isfinite(tv) and isfinite(ours)):
+        return False
+    return (abs(_printed_number(tv) - _printed_number(ours)) <= _printed_number(TV_PNL_ROUNDING_EPSILON_USD)
+            or _as_kept_by_tradingview(tv) == _as_kept_by_tradingview(ours))
+
+
+def _still_open_rows(tv: list[TradePair]) -> set[int]:
+    """The positions with which TradingView's list ends open, by id().
+
+    An older list says "Open" on such an exit row. A newer one names no order
+    there, and names one on every other exit; so a list that lacks earlier
+    names as well, such as one from another tool, says nothing with it.
+    """
+    last = max((t.exit_time for t in tv), default=0)
+    names = not any(t.exit_signal == "" and t.exit_time < last for t in tv)
+    return {id(t) for t in tv
+            if t.open_mark or (names and t.exit_signal == "" and t.exit_time == last)}
+
+
+def _pair_by_profit(
+    tv: list[TradePair], ours: list[TradePair],
+) -> tuple[list[tuple[TradePair, TradePair]], list[TradePair], list[TradePair]]:
+    """Pair rows that agree in everything but perhaps the profit, as many as possible with the same one.
+
+    Returns the pairs with the same profit and the rows left over on each side.
+    """
+    tv, ours = (sorted(rows, key=lambda t: t.pnl) for rows in (tv, ours))
+    pairs, tv_left, ours_left = [], [], []
+    i = j = 0
+    while i < len(tv) and j < len(ours):
+        if _same_profit(tv[i].pnl, ours[j].pnl):
+            pairs.append((tv[i], ours[j]))
+            i, j = i + 1, j + 1
+        elif tv[i].pnl < ours[j].pnl:
+            tv_left.append(tv[i])
+            i += 1
+        else:
+            ours_left.append(ours[j])
+            j += 1
+    return pairs, tv_left + tv[i:], ours_left + ours[j:]
+
+
+def compare_every_trade(
+    tv: list[TradePair],
+    eng: list[TradePair],
+    *,
+    window_ms: tuple[int, int] | None = None,
+    mintick: Decimal | None = None,
+    qty_step: Decimal | None = None,
+    tz=timezone.utc,
+) -> TradeComparison:
+    """Compare both lists as bags of trades, and name every trade that isn't the same.
+
+    A closed trade is its side, both bars, both prices and its size; a trade
+    that stands twice counts twice, and trade numbers and the order of the
+    rows don't matter. Its profit is compared too (_same_profit). A position
+    that is still open at the end of TradingView's run has no exit yet: its
+    side, entry bar, entry price and size count, its closing price, time and
+    profit don't. Its partner is a position that is open in ours, or a trade
+    of ours that closes in the very bar and at the very price of
+    TradingView's last one: a list without our end mark prints it so.
+
+    Every row of TradingView's needs a partner. A row of ours that begins
+    outside ``window_ms`` (UTC, both ends included) isn't compared and is
+    counted in ``outside_rows``. ``tz`` is the time zone of TradingView's
+    list, in which the differences name their bars.
+
+    >>> mk = lambda n, xp, p, **more: TradePair("long", 60, 10.0, 120, xp, 1.0, p, n, **more)
+    >>> compare_every_trade([mk(1, 12.0, 2.0), mk(2, 12.0, 2.0)], [mk(7, 12.0, 2.004), mk(9, 12.0, 2.0)]).said()
+    "all 2 trades of TradingView's list are in ours, with the same bars, prices and sizes, and no other"
+    >>> compare_every_trade([mk(1, 12.0, 2.0)], [mk(1, 12.5, 2.5)]).said()
+    "1 of 1 trade differs. The first: TradingView's trade 1, long, entered 1970-01-01 00:01: exit price 12, ours 12.5"
+    """
+    def bar(seconds: int) -> str:
+        return f"{datetime.fromtimestamp(seconds, tz=tz):%Y-%m-%d %H:%M}"
+
+    def said(value: float) -> str:
+        return format(Decimal(str(value)).normalize(), "f") if isfinite(value) else str(value)
+
+    def entry(t: TradePair) -> tuple[str, int, float, float]:
+        return t.direction, t.entry_time, t.entry_price, t.qty
+
+    def row(t: TradePair) -> tuple:
+        return (*entry(t), t.exit_time, t.exit_price)
+
+    result = TradeComparison(tv_rows=len(tv))
+    still_open = _still_open_rows(tv)
+    ours: dict[tuple, list[TradePair]] = {}
+    for e in eng:
+        ours.setdefault(row(e), []).append(e)
+    closed: dict[tuple, list[TradePair]] = {}
+    for t in tv:
+        if id(t) not in still_open:
+            closed.setdefault(row(t), []).append(t)
+    left: list[TradePair] = []
+    for key, rows in closed.items():
+        if key not in ours:
+            left += rows
+            continue
+        pairs, tv_left, ours[key] = _pair_by_profit(rows, ours[key])
+        result.equal_rows += len(pairs)
+        left += tv_left
+    open_ours: dict[tuple, list[TradePair]] = {}
+    for rows in ours.values():
+        for e in rows:
+            if e.open_mark:
+                open_ours.setdefault(entry(e), []).append(e)
+    taken: set[int] = set()
+    for t in tv:
+        if id(t) not in still_open:
+            continue
+        partner = next((e for e in (*open_ours.get(entry(t), ()), *ours.get(row(t), ()))
+                        if id(e) not in taken), None)
+        if partner is None:
+            left.append(t)
+        else:
+            taken.add(id(partner))
+            result.equal_rows += 1
+
+    # What is left over is paired within its entry bar and direction, the most
+    # alike first, only to say what differs.
+    def differs(t: TradePair, e: TradePair) -> list[str]:
+        told = []
+        if not _same_number(t.entry_price, e.entry_price, mintick):
+            told.append(f"entry price {said(t.entry_price)}, ours {said(e.entry_price)}")
+        if not _same_number(t.qty, e.qty, qty_step):
+            told.append(f"size {said(t.qty)}, ours {said(e.qty)}")
+        same_bar = t.exit_time == e.exit_time
+        same_price = _same_number(t.exit_price, e.exit_price, mintick)
+        if id(t) in still_open:
+            if not (e.open_mark or (same_bar and same_price)):
+                told.append(f"still open at the end of TradingView's list on {bar(t.exit_time)}, "
+                            f"ours closed on {bar(e.exit_time)} at {said(e.exit_price)}")
+            return told
+        if not same_bar:
+            theirs, own = bar(t.exit_time), bar(e.exit_time)
+            told.append(f"closed on {theirs}, ours {own[11:] if own[:10] == theirs[:10] else own}")
+        if not same_price:
+            told.append(f"exit price {said(t.exit_price)}, ours {said(e.exit_price)}")
+        # Another price or size brings another profit with it.
+        if not told and not _same_profit(t.pnl, e.pnl):
+            told.append(f"profit {said(t.pnl)}, ours {said(e.pnl)}")
+        return told
+
+    bars: dict[tuple[str, int], tuple[list[TradePair], list[TradePair]]] = {}
+    for t in left:
+        bars.setdefault((t.direction, t.entry_time), ([], []))[0].append(t)
+    for rows in ours.values():
+        for e in rows:
+            if id(e) not in taken:
+                bars.setdefault((e.direction, e.entry_time), ([], []))[1].append(e)
+    changed: list[TradeDifference] = []
+    extra: list[TradeDifference] = []
+    for (direction, entry_time), (theirs, own) in bars.items():
+        theirs.sort(key=lambda t: t.trade_num)
+        own.sort(key=lambda e: e.trade_num)
+        if len(theirs) * len(own) <= MAX_NAMING_PAIRS:
+            order = sorted(
+                (len(differs(t, e)), abs(t.exit_time - e.exit_time), relative_max(t.entry_price, e.entry_price),
+                 relative_max(t.exit_price, e.exit_price), relative_max(t.qty, e.qty), i, j)
+                for i, t in enumerate(theirs) for j, e in enumerate(own))
+        else:
+            order = [(0, i, i) for i in range(min(len(theirs), len(own)))]
+        tv_named, ours_named = set(), set()
+        for *_, i, j in order:
+            if i in tv_named or j in ours_named:
+                continue
+            tv_named.add(i)
+            ours_named.add(j)
+            t, e = theirs[i], own[j]
+            told = differs(t, e)
+            if not told:
+                result.equal_rows += 1
+                continue
+            changed.append(TradeDifference(
+                f"TradingView's trade {t.trade_num}, {direction}, entered {bar(entry_time)}: {'; '.join(told)}", t, e))
+        for i, t in enumerate(theirs):
+            if i not in tv_named:
+                changed.append(TradeDifference(
+                    f"TradingView's trade {t.trade_num}, {direction}, entered {bar(entry_time)} "
+                    f"at {said(t.entry_price)}: missing in ours", t))
+        for j, e in enumerate(own):
+            if j in ours_named:
+                continue
+            if window_ms is not None and not window_ms[0] <= e.entry_time * 1000 <= window_ms[1]:
+                result.outside_rows += 1
+                continue
+            extra.append(TradeDifference(
+                f"our trade {e.trade_num}, {direction}, entered {bar(entry_time)} "
+                f"at {said(e.entry_price)}: only in ours", ours=e))
+    changed.sort(key=lambda d: d.tv.trade_num)
+    extra.sort(key=lambda d: (d.ours.entry_time, d.ours.trade_num))
+    result.differences = changed + extra
+    return result
+
+
+def _range_hints(
+    compared: TradeComparison, tv: list[TradePair], prices_from_ms: int | None, tz,
+) -> list[str]:
+    """Why whole parts of the lists differ: our run didn't begin or end where TradingView's did."""
+    def bar(seconds: int) -> str:
+        return f"{datetime.fromtimestamp(seconds, tz=tz):%Y-%m-%d %H:%M}"
+
+    if not compared.differences or not tv:
+        return []
+    hints = []
+    still_open = _still_open_rows(tv)
+    first = min(t.entry_time for t in tv)
+    if prices_from_ms is not None and first * 1000 < prices_from_ms:
+        hints.append(f"TradingView's first trade is on {bar(first)}, your price file begins on "
+                     f"{bar(prices_from_ms // 1000)}: give prices from the beginning of TradingView's run, "
+                     "or export its list for dates that your prices cover")
+    ends = [d.tv.exit_time for d in compared.differences
+            if d.tv is not None and d.ours is not None and id(d.tv) in still_open
+            and d.ours.exit_time > d.tv.exit_time]
+    if ends:
+        hints.append(f"TradingView's run ends on {bar(max(ends))} with a position still open, ours goes on: "
+                     "cut the price file behind that bar")
+    return hints
+
+
 # Grids measured on TradingView with owned scripts. Map (slots, points) to
 # (chart milliseconds, lower seconds, required input seconds) for magnified bars.
 _HISTORY_TICK_GRIDS = {
@@ -1852,6 +2238,7 @@ def analyze_strategy(strategy_dir: Path) -> VerificationResult:
     # trim, schedule aggregate or percentile ever sees a mark's cent-rounded
     # P&L or its exit. Nothing pairs on a tape without Open rows or an
     # engine CSV without a marked row, and the lists pass through as read.
+    tv_printed, eng_printed = tv_raw_all, eng_raw_all
     mark_pairs, tv_raw_all, eng_raw_all = pair_range_end_marks(tv_raw_all, eng_raw_all)
     tv = list(tv_raw_all)
     eng = list(eng_raw_all)
@@ -1876,8 +2263,8 @@ def analyze_strategy(strategy_dir: Path) -> VerificationResult:
     # last bar is in the window on both sides (trim_to_common_match_window).
     window_pairs = matched + mark_pairs
     served_range = _tv_served_range_ms(meta)
-    window_start = (_common_window_ms(window_pairs, served_range)[2]
-                    if window_pairs else None)
+    window_lo, window_hi, window_start = (
+        _common_window_ms(window_pairs, served_range) if window_pairs else (None, None, None))
     tv_cmp, eng_cmp = trim_to_common_match_window(tv, eng, window_pairs, served_range)
     matched = align_by_time(tv_cmp, eng_cmp)
 
@@ -1890,6 +2277,16 @@ def analyze_strategy(strategy_dir: Path) -> VerificationResult:
     declared_bar_ms = meta.get("bar_ms")
     if type(declared_bar_ms) is int and declared_bar_ms > 0:
         bar_ms = declared_bar_ms
+    # The best grade: both lists as they are printed, row by row. It knows no
+    # edge and no warm-up bars, and its range is the one above.
+    every_trade = compare_every_trade(
+        tv_printed, eng_printed,
+        window_ms=((window_lo, window_hi if served_range is None else served_range[1])
+                   if window_pairs else None),
+        mintick=mintick, qty_step=qty_step, tz=tv_tzinfo(meta))
+    every_trade.differences += [TradeDifference(f"{whose} {said}")
+                                for whose, path in (("TradingView's", tv_path), ("our", eng_path)) for said in _odd_numbers(path)]
+    range_hints = _range_hints(every_trade, tv_printed, first_ms, tv_tzinfo(meta))
     bounds = interior_time_bounds(trim_bars, warmup_bars, first_ms, last_ms, bar_ms)
     if bounds is not None:
         tv_gate = [t for t in tv_cmp if is_interior(t.entry_time * 1000, bounds)]
@@ -1902,11 +2299,10 @@ def analyze_strategy(strategy_dir: Path) -> VerificationResult:
         count_abs_delta = tv_gate_n + eng_gate_n
         closed_tv = sum(not t.open_mark for t in tv_gate)
         count_ok = count_abs_delta == 0
-        label = _apply_declared_tier_override("minimal", meta)
         return with_history(VerificationResult(
             strategy_dir=strategy_dir,
             rel=rel,
-            label=label,
+            label="minimal",
             profile=resolve_profile(strategy_dir, meta),
             notes=str(meta.get("notes", "")).strip() or "no aligned trades",
             tv_path=tv_path,
@@ -1932,6 +2328,8 @@ def analyze_strategy(strategy_dir: Path) -> VerificationResult:
             net_count_abs_delta=abs(tv_gate_n - eng_gate_n),
             gross_unmatched_count=count_abs_delta,
             count_ok=count_ok,
+            every_trade=every_trade,
+            range_hints=range_hints,
         ))
 
     # Resolve parity profile (strict vs production) per probe.
@@ -1940,6 +2338,7 @@ def analyze_strategy(strategy_dir: Path) -> VerificationResult:
     # reporting. A resolver or report consumer cannot change this receipt.
     thresh = dict(parity_for_profile(profile))
     grading_policy = {
+        "excellent": EXCELLENT_RULE,
         "profile": profile,
         "thresholds": thresh,
         "aggregation": "p90",
@@ -2169,9 +2568,7 @@ def analyze_strategy(strategy_dir: Path) -> VerificationResult:
 
     entry_ok = (entry_gap <= entry_limit if entry_gap is not None
                 else entry_p90 < thresh["entry"])
-    # Count mismatch is a primary reproduction signal. Percent thresholds can
-    # hide dozens of missing/extra trades in large strategies, so excellent
-    # requires zero unmatched gated trades on either side. An engine-only and
+    # Count mismatch is a primary reproduction signal. An engine-only and
     # a TV-only trade are two mismatches, even if their net count is zero.
     # Any mismatch is an engine/codegen gap unless separately proven as a
     # TV/export anomaly.
@@ -2183,8 +2580,8 @@ def analyze_strategy(strategy_dir: Path) -> VerificationResult:
     #     two lists of one fill can lie as far apart as that;
     #   - the mechanistic exit-coupled PnL forgiveness (pnl_deltas loop above)
     #     stops double-counting a tolerated exit drift as a PnL failure;
-    #   - TV-side impossibilities go through the documented anomaly pipeline
-    #     (inputs.json expected_tier + ANOMALY.md proof), never hidden gates.
+    #   - no word in inputs.json excuses a strategy: its grade is made from the
+    #     two lists alone.
     # A failing gate therefore names a distinct bug class:
     #   count    -> missing/extra trades (signal logic, order lifecycle)
     #   entry    -> entry fill semantics
@@ -2242,21 +2639,12 @@ def analyze_strategy(strategy_dir: Path) -> VerificationResult:
     tier_matched_n = max(count_matched_n - qty_mismatch_count, 0)
     tier_cov_matched = max(cov_matched - qty_mismatch_count, 0)
     tier_coverage = (tier_cov_matched / cov_denom_n) if cov_denom_n else 1.0
-    tier_cov_excellent = tier_coverage >= COVERAGE_EXCELLENT
     tier_cov_strong    = tier_coverage >= COVERAGE_STRONG
     tier_cov_moderate  = tier_coverage >= COVERAGE_MODERATE
 
-    all_ok = (
-        count_ok
-        and qty_ok
-        and entry_ok
-        and exit_ok
-        and pnl_ok
-        and cov_excellent
-        and tier_cov_excellent
-        and distinct_entry_identity_ok
-    )
-    if all_ok:
+    # Excellent is no matter of percentiles: every trade is the same, and where
+    # TradingView proves two entries at one bar and price, ours has two as well.
+    if not every_trade.differences and distinct_entry_identity_ok:
         label = "excellent"
     elif (
         tier_cov_strong
@@ -2276,16 +2664,11 @@ def analyze_strategy(strategy_dir: Path) -> VerificationResult:
     else:
         label = "minimal"
 
-    # Documented-divergence metadata is shared with the no-alignment path.
-    # Keeping the precedence in one helper prevents an early-return branch
-    # from silently turning declared engine-only/anomaly probes into Minimal.
-    label = _apply_declared_tier_override(label, meta)
-
     notes = ""
     if label != "excellent":
         notes = str(meta.get("notes", "")).strip()
         if not notes:
-            failures = []
+            failures = [every_trade.said()] if every_trade.differences else []
             if not count_ok:
                 failures.append(f"count Δ {count_delta*100:.2f}%")
             if not qty_ok:
@@ -2370,6 +2753,8 @@ def analyze_strategy(strategy_dir: Path) -> VerificationResult:
         units_absent=units_absent,
         cut_rows=cut_rows,
         remarks=remarks,
+        every_trade=every_trade,
+        range_hints=range_hints,
     ))
 
 
@@ -2417,8 +2802,15 @@ def _print_verification(result: VerificationResult, *, show_diffs: int = 0) -> N
             f"({check(result.qty_ok)}{qty_suffix})\n"
         )
     remark_lines = "".join(f"  {remark}\n" for remark in result.remarks)
+    hint_lines = "".join(f"  {hint}\n" for hint in result.range_hints)
+    said = result.every_trade.said()
+    if result.every_trade_ok and not result.distinct_entry_identity_ok:
+        said += (f". But {result.distinct_entry_mismatches} of the entries that TradingView made by separate orders "
+                 "at one bar and price can't be told apart in ours")
     print(
         f"{result.rel}\n"
+        f"{hint_lines}"
+        f"  {result.label}: {said}\n"
         f"  Profile:       {result.profile}\n"
         f"  TV trades:     {result.tv_count}  (raw {result.tv_raw_count})\n"
         f"  Engine trades: {result.eng_count}  (raw {result.eng_raw_count})\n"
@@ -2443,28 +2835,11 @@ def _print_verification(result: VerificationResult, *, show_diffs: int = 0) -> N
         f"max miss ${result.open_mark_pnl_max_abs_usd:.2f})\n"
         f"  -> {result.label}"
     )
-    if show_diffs > 0:
-        # Preserve the historical diagnostic display. Metrics and the tier are
-        # already fixed in ``result``; this formatting cannot affect grading.
-        ranked = sorted(
-            zip(result.matched, result.entry_deltas, result.exit_deltas, result.pnl_deltas),
-            key=lambda x: -max(x[1], x[2], x[3]),
-        )
-        print(f"\n  worst {show_diffs} matched trades by max-of-(entry, exit, pnl) delta:")
-        for (tv_t, e_t), ed, xd, pd in ranked[:show_diffs]:
-            print(
-                f"    TV  #{tv_t.trade_num:4d} {tv_t.direction:5s} "
-                f"@{datetime.fromtimestamp(tv_t.entry_time, tz=timezone.utc):%Y-%m-%d %H:%M} "
-                f"entry={tv_t.entry_price:10.4f} exit={tv_t.exit_price:10.4f} pnl={tv_t.pnl:+10.4f}"
-            )
-            print(
-                f"    eng #{e_t.trade_num:4d} {e_t.direction:5s} "
-                f"@{datetime.fromtimestamp(e_t.entry_time, tz=timezone.utc):%Y-%m-%d %H:%M} "
-                f"entry={e_t.entry_price:10.4f} exit={e_t.exit_price:10.4f} pnl={e_t.pnl:+10.4f}"
-            )
-            print(
-                f"           deltas: entry={ed*100:.4f}% exit={xd*100:.4f}% pnl={pd*100:.4f}%"
-            )
+    if show_diffs > 0 and result.every_trade.differences:
+        shown = result.every_trade.differences[:show_diffs]
+        print(f"\n  the first {len(shown)} of {len(result.every_trade.differences)} differences:")
+        for difference in shown:
+            print(f"    {difference.said}")
 
 
 def verify_one(strategy_dir: Path, *, verbose: bool = True, show_diffs: int = 0) -> str:
@@ -2497,7 +2872,7 @@ def main() -> int:
                          "pineforge-utils/parity-anomalies/. Folding them in degrades the headline "
                          "tier counts, so off by default.")
     ap.add_argument("--show-diffs", type=int, default=0,
-                    help="With single-strategy mode, show this many worst-deviation matched trades")
+                    help="With single-strategy mode, show this many of the trades that differ")
     ap.add_argument("--quiet", action="store_true", help="Print only summary")
     args = ap.parse_args()
 
@@ -2509,9 +2884,7 @@ def main() -> int:
     if args.strategy_dir:
         label = verify_one(Path(args.strategy_dir).resolve(),
                            show_diffs=args.show_diffs)
-        # `anomaly` and `engine_only` are documented success outcomes
-        # (probe is meeting its declared expected_tier).
-        return 0 if label in {"excellent", "strong", "anomaly", "engine_only"} else 1
+        return 0 if label in {"excellent", "strong"} else 1
 
     if args.all or args.category:
         if args.category:
@@ -2527,6 +2900,8 @@ def main() -> int:
             )
             return 1
         n_total = 0
+        # No strategy gets "anomaly" or "engine_only" any more; the two stay in
+        # the line for the programs that read it.
         counts = {k: 0 for k in ("excellent", "strong", "moderate", "weak",
                                   "minimal", "anomaly", "engine_only", "missing")}
         n_fail: list[str] = []
@@ -2549,9 +2924,7 @@ def main() -> int:
                     print()
                 n_total += 1
                 counts[label] = counts.get(label, 0) + 1
-                # `anomaly` and `engine_only` are documented success outcomes
-                # (declared via inputs.json::expected_tier) — not failures.
-                if label not in {"excellent", "strong", "anomaly", "engine_only"}:
+                if label not in {"excellent", "strong"}:
                     n_fail.append(f"{cat}/{strat.name}")
         if n_total == 0:
             print(
@@ -2569,6 +2942,7 @@ def main() -> int:
             f"minimal={counts['minimal']}, anomaly={counts['anomaly']}, "
             f"engine_only={counts['engine_only']}, missing={counts['missing']}"
         )
+        print(EXCELLENT_MEANS)
         # Emit a one-liner about parity-anomalies/ when --all skipped them, so
         # the user knows there's more to inspect on demand.
         anomaly_dir = corpus_root / "parity-anomalies"

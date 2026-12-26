@@ -2076,7 +2076,9 @@ class OptionCAdmission(unittest.TestCase):
 
 
 class MacosJobRunner(unittest.TestCase):
-    """The macOS jobs, without a credential: build of macos.yml; play, mac-archive, guide of macos-parity.yml."""
+    """The macOS jobs: build of macos.yml; play, mac-archive and guide of macos-parity.yml.
+
+    Only play has a credential, the read key of the corpus in its checkout step."""
 
     PARITY = '''name: macOS parity
 on:
@@ -2145,6 +2147,29 @@ jobs:
         live = (ROOT / '.github/workflows/macos-parity.yml').read_text()
         for workflow in (self.PARITY, live):
             self.assertEqual(ci_preflight.runner_findings({'macos-parity.yml': workflow}), [])
+
+    def test_the_corpus_key_stands_in_the_checkout_step_of_play_alone(self):
+        step, name = ci_preflight.CORPUS_CHECKOUT_STEP, 'macos-parity.yml'
+        workflow = in_job(self.PARITY, 'play', '    steps:\n', '    steps:\n' + step)
+        self.assertEqual(ci_preflight.runner_findings({name: workflow}), [])
+        for title, changed in {
+                'another job': in_job(self.PARITY, 'compare', '    steps:\n', '    steps:\n' + step),
+                'another job on a Mac': in_job(self.PARITY, 'guide', '    steps:\n', '    steps:\n' + step),
+                'twice': workflow.replace(step, step + step),
+                'another key': workflow.replace('PINEFORGE_CORPUS_READ_KEY', 'PINEFORGE_APP_PRIVATE_KEY'),
+                'a key that stays behind': workflow.replace(
+                    'persist-credentials: false', 'persist-credentials: true'),
+                'a step that runs code': workflow.replace(
+                    '      - run: python3 scripts/macos_parity.py play',
+                    '      - env:\n          KEY: ${{ secrets.PINEFORGE_CORPUS_READ_KEY }}\n'
+                    '        run: python3 scripts/macos_parity.py play')}.items():
+            with self.subTest(title=title):
+                self.assertNotEqual(changed, workflow)
+                self.assertIn(f'{name} must use no secret but the read key of the corpus, '
+                              'in the checkout step of play',
+                              ci_preflight.runner_findings({name: changed}))
+        self.assertTrue(ci_preflight.runner_findings(
+            {'macos.yml': self.WORKFLOW.replace('    steps:\n', '    steps:\n' + step)}))
 
     def test_only_play_with_its_exact_matrix_takes_its_image_from_a_matrix(self):
         path = '.github/workflows/macos-parity.yml'
@@ -5306,7 +5331,7 @@ class RunnerGroupAllowlist(unittest.TestCase):
             'cr150-source-gate-tests', 'rng-draw-order-tests', 'rng-draw-order', 'verifier-tests',
             'preflight-tests', 'unittest-shards-tests', 'verifier-paths-tests',
             'native-c-surface-tests', 'native-x86-release-tests', 'kernel-residuals-tests',
-            'corpus-parity-identity-tests',
+            'corpus-parity-identity-tests', 'macos-parity-tests',
             'seeded-risk-experiment-tests',
             'verify-corpus-metrics-tests', 'verify-corpus-money-tests', 'verify-corpus-limits-tests',
             'corpus-parity-subset-cover-tests', 'corpus-sha-validation-tests',
@@ -5364,8 +5389,10 @@ class RunnerGroupAllowlist(unittest.TestCase):
             # the check of the cancellation receipt went with that receipt.
             # expectation corrected: 85 -> 83, 78 -> 77, 6 -> 5 and 76 -> 75,
             # because the guard for retired test files went with those files.
-            self.assertEqual(len(expected) + 1, 83)
-            self.assertEqual(len(check_commands(ROOT, tier='fast')), 77)
+            # expectation corrected: 83 -> 84, 77 -> 78 and 75 -> 76, because the
+            # tests of the Mac comparison run in the full and fast tiers.
+            self.assertEqual(len(expected) + 1, 84)
+            self.assertEqual(len(check_commands(ROOT, tier='fast')), 78)
             self.assertEqual(len(check_commands(ROOT, tier='slow')), 5)
             self.assertEqual(len(check_commands(ROOT, tier='github-only')), 9)
         for platform in ('darwin', 'win32'):
@@ -5374,7 +5401,7 @@ class RunnerGroupAllowlist(unittest.TestCase):
                                      if name not in ('prebuilt-bookworm-tests', 'prebuilt-glibc-tests')]
                 self.assertEqual([entry[0] for entry in check_commands(ROOT, env={})],
                                  expected_platform)
-                self.assertEqual(len(check_commands(ROOT, tier='fast')), 75)
+                self.assertEqual(len(check_commands(ROOT, tier='fast')), 76)
 
 
 class PrebuiltGlibcRegistration(unittest.TestCase):

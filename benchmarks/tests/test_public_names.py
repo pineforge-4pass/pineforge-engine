@@ -120,6 +120,19 @@ class GateColumn(unittest.TestCase):
         self.assertEqual(compare.failing_gates(r),
                          "count Δ 16.65%; pnl p90 50.0000%; distinct-entry multiplicity Δ 3")
 
+    def test_trades_that_differ_are_counted_first(self) -> None:
+        extra = compare.verify_corpus.TradeDifference(
+            "a trade that only ours has", ours=compare.verify_corpus.TradePair("long", 60, 10.0, 120, 12.0, 1.0, 2.0, 1))
+        r = self.result(every_trade=compare.verify_corpus.TradeComparison(
+            tv_rows=12, equal_rows=12, differences=[extra]), coverage_ok=False, coverage=0.982)
+        self.assertEqual(compare.failing_gates(r),
+                         "all 12 trades of TradingView's list are in ours, but 1 is only in ours; coverage 98.2%")
+
+    def test_a_result_without_a_list_of_trades_has_no_comparison(self) -> None:
+        r = compare.verify_corpus.analyze_strategy(Path("no-such-folder"))
+        self.assertEqual((r.label, r.every_trade), ("missing", None))
+        self.assertNotIn("differ", compare.failing_gates(r))
+
     def test_no_aligned_trades(self) -> None:
         r = self.result(label="minimal", no_aligned_trades=True, notes="declared")
         self.assertEqual(compare.failing_gates(r), "no aligned trades")
