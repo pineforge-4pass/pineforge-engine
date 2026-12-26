@@ -193,8 +193,12 @@ def old_layout_refusal_proof(probe, declared=2):
         assert result.returncode == 1, (
             'a mismatched engine layout stamp must end the run with status 1',
             result.returncode, result.stdout, result.stderr)
+        # expectation corrected: the two numbers alone -> what to do as well, because runner/README.md
+        # ("The saved state") promises it.
         refusal = ('pineforge-live: strategy engine layout mismatch: '
-                   f'module={declared} runtime={engine_layout_stamp()}')
+                   f'module={declared} runtime={engine_layout_stamp()}: the strategy\'s library was built with '
+                   'another version of PineForge than this program. Compile the script again with this version '
+                   'and give the run a new --ledger')
         assert refusal in result.stderr.decode('utf-8', 'replace').splitlines(), (
             'the refusal line is missing', result.stderr)
         assert result.stdout == b'', ('a refused module must produce no output', result.stdout)

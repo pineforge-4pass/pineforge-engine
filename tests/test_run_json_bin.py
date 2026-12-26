@@ -593,9 +593,10 @@ def check_strategy_module_abi_epoch(first_current, previous_path, current_path, 
         error = refusal.value
         assert error.code == "strategy_library_incompatible"
         assert error.code_args == {"reason": "abi_mismatch", "abi": stamp}
+        # expectation corrected: "rebuild." -> what to do in full, because docs/pages/abi-stability.md promises it
         assert str(error) == (
-            f"pineforge ABI mismatch: .so reports {stamp}, harness expects "
-            f"{current_stamp}; rebuild.")
+            f"pineforge ABI mismatch: .so reports {stamp}, harness expects {current_stamp}: the strategy's library "
+            "was built with another version of PineForge than this program. Compile the script again with this version")
         assert module.pf_test_abi_calls() == 1
         assert module.pf_test_strategy_calls() == 0
 

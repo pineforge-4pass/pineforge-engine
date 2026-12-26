@@ -870,7 +870,9 @@ def test_harness_abi_constants_follow_the_header():
      "strategy .so predates pf_abi_version (ABI v1); rebuild it against the current "
      "pineforge runtime (pf_report_t grew)."),
     (None, {"pf_abi_version": 3}, CORE, {"reason": "abi_mismatch", "abi": 3},
-     "pineforge ABI mismatch: .so reports 3, harness expects 10; rebuild."),
+     # expectation corrected: "rebuild." -> what to do in full, because docs/pages/abi-stability.md promises it
+     "pineforge ABI mismatch: .so reports 3, harness expects 10: the strategy's library was built with another "
+     "version of PineForge than this program. Compile the script again with this version"),
     (None, {}, tuple(n for n in CORE if n != "run_backtest_full"),
      {"reason": "symbol_missing", "missing": "run_backtest_full"},
      "the strategy library has no run_backtest_full"),
