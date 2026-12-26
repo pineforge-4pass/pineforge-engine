@@ -7978,12 +7978,17 @@ struct source::PineStrategyHost::CountedPeriods {
     }
     // The last one that opens before `next`. Trading on a holiday belongs to a
     // later date, so an instant before `next` can still answer with `next`. Days
-    // further back it can lie before that day's opening: go on from the answer.
+    // further back it can lie before that day's opening: go on from the answer,
+    // as long as each one ends later and opens before `next`.
     std::optional<SessionPeriod> before(std::int64_t next) {
         auto ms = next - 1;
         auto period = at(ms);
         while (period && period->open >= next) period = at(ms -= 86'400'000);
-        while (period && period->close < next) period = at(period->close);
+        while (period && period->close < next) {
+            const auto behind = at(period->close);
+            if (!behind || behind->open >= next || behind->close <= period->close) break;
+            period = behind;
+        }
         return period;
     }
     // The year of the date that trades at `ms`. The trading of a day off opens the next trading day, and that can be

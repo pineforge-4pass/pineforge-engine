@@ -402,6 +402,51 @@ bool special_monday_in_one_entry() {
     symbol.session_corrections.emplace_back(20300107, "1015-1200");
     return days_turn(symbol, {{{2030, 1, 4, 14, 15}, {2030, 1, 7, 10, 15}, true}});
 }
+
+// A live chart of days whose script asks when two days end, and then whether two new
+// ones begin. Friday, the 18th, is off, and what trades there counts for the Monday
+// behind it. That one trades up to 19:00 by hours of its own, two hours into
+// Tuesday's by the usual ones. `long_days` have rows from 7:00 to 19:00 as well.
+bool live_run_over_a_friday_off(const char* monday, const std::vector<int>& long_days) {
+    class Script final : public source::PineStrategyHost {
+    public:
+        explicit Script(const char* own) {
+            set_syminfo_type("futures");
+            set_syminfo_timezone("UTC");
+            set_syminfo_session("1700-1600");
+            told = add_session_holiday(20300118) && add_session_correction(20300121, own);
+        }
+        bool told = false;
+
+    private:
+        void on_source_bar(const Bar& bar) override {
+            const auto &zone = syminfo_.timezone, &hours = syminfo_.session;
+            (void)pine_time_close(bar.timestamp, "2D", "", "", "D", zone, hours);
+            (void)(last_ && tf_change(last_, bar.timestamp, "2D", zone, hours));
+            last_ = bar.timestamp;
+        }
+        Stamp last_ = 0;
+    };
+    constexpr Stamp hour = 60 * minute_ms, day = 24 * hour;
+    const auto on = [](int date, int clock) { return stamp("UTC", {2030, 1, date, clock, 0}); };
+    std::vector<Bar> rows;
+    std::size_t history = 0;
+    for (Stamp at = on(6, 17); at < on(25, 16); at += 30 * minute_ms) {
+        const auto weekday = ((at + 7 * hour) / day + 3) % 7;  // of its trading date, 0 is a Monday
+        bool trades = weekday < 5 && (at % day < 16 * hour || 17 * hour <= at % day);
+        for (const int date : long_days) trades = trades || (on(date, 7) <= at && at < on(date, 19));
+        if (trades) rows.push_back({50, 51, 49, 50, 1, at});
+        if (at < on(13, 17)) history = rows.size();
+    }
+    Script script(monday);
+    const bool begun = script.told && script.stream_begin(rows.data(), static_cast<int>(history), "30", "D");
+    auto taken = history;
+    while (begun && taken < rows.size() && script.stream_push_bar(rows[taken])) ++taken;
+    if (begun && taken == rows.size() && script.stream_end()) return true;
+    std::cerr << "expected all of the " << rows.size() << " rows to be taken, got " << taken << ", '"
+              << script.last_error() << "'\n";
+    return false;
+}
 }  // namespace
 
 int main() {
@@ -416,5 +461,8 @@ int main() {
     ok &= passes("two years without trading", trading_resumes_after_two_years);
     ok &= passes("days before the first hours", days_before_the_first_hours);
     ok &= passes("a special Monday, one entry", special_monday_in_one_entry);
+    ok &= passes("a live run over a Friday off", [] { return live_run_over_a_friday_off("0700-1900", {21}); });
+    ok &= passes("a live run over a Friday off that Monday's own hours name, too",
+                 [] { return live_run_over_a_friday_off("0700F3-1900F3,0700-1900", {18, 21}); });
     return ok ? 0 : 1;
 }
