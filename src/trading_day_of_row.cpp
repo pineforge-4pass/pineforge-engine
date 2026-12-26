@@ -92,7 +92,11 @@ bool made_of_openings(const std::vector<Bar>& rows, CalendarPeriod unit, int cou
         const auto named = by_clock(row.timestamp, tz).named;
         const auto day = named ? trading_day_of(*named, tz, session) : std::nullopt;
         const auto next = day ? trading_day_behind(*named, tz, session) : std::nullopt;
-        if (!next || begins(next->date) != begins(*named)) continue;
+        if (!next) continue;
+        if (begins(next->date) != begins(*named)) {
+            --made;
+            continue;
+        }
         const auto midnight = wall_minute_ms(*named * 1440, tz);
         const auto* const end = run.bars + run.count;
         const auto* first = std::lower_bound(run.bars, end, day->opens,

@@ -74,7 +74,8 @@ bool stands_for_no_day(std::int64_t stamp, RowStamps how, const std::string& tz,
 // next. Each of them bears that Monday then, and begins with the Tuesday, whose day opens on the evening. The rows of
 // the `run` tell it: on most of these Mondays the own day has some on an evening in front, and the week doesn't open
 // with them. So it is with months from one 1st to the next. Such a file holds other days than the weeks and months of
-// the exchange do.
+// the exchange do. These can bear the date on whose evening they open. Behind a day off that nobody has told it looks
+// the same for one of them. But most of these dates lie in the week or month in front, and that speaks against it.
 bool made_of_openings(const std::vector<Bar>& rows, CalendarPeriod unit, int count, const std::string& tz,
                       const std::string& session, const FinerBars& run);
 

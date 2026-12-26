@@ -16,7 +16,9 @@
 // exchange's own week, whose first day has opened on that Monday, and which is over on the Friday.
 //
 // Beside days off such a week can come too early or too late, so the run warns of the file (`days_cut_elsewhere`,
-// docs/pages/report-schema.md). Weeks of the exchange's own with the same stamps give no warning.
+// docs/pages/report-schema.md). Weeks of the exchange's own with the same stamps give no warning. Nor do such weeks and
+// months that bear the date on whose evening each of them opens, though behind a Friday off that nobody has told one of
+// them looks like the others: the Thursday lies in its week by the hours, and the week doesn't open with that day.
 //
 // "With lookahead off, a chart bar sees the last period that has ended by the chart bar's end" (docs/pages/mtf.md). The
 // k-th row trades at k, so a close says with which row its period ends. The hours, the dates and the prices are made
@@ -29,6 +31,7 @@ using Stamp = std::int64_t;
 constexpr Stamp minute = 60'000;
 constexpr Stamp on(int month, int day) { return native_calendar::native_civil_days(2036, month, day); }
 constexpr Stamp from = on(7, 7), until = on(10, 31);  // a Monday and a Friday, and no 1st between them on a weekend
+constexpr Stamp friday_off = on(8, 29);               // the last one of its month
 constexpr std::array units{"1D", "1W", "1M"};
 using Numbers = std::array<Stamp, units.size()>;  // of the day, the week and the month of a row
 
@@ -74,20 +77,25 @@ struct Data {
     std::array<std::vector<Bar>, units.size()> files;
 };
 
-// `by_utc`: whether the Mondays and the 1sts are midnights by UTC or by the exchange's clock. `own`: the exchange's own
-// weeks and months, by the trading dates.
-Data made(const Market& market, bool by_utc, bool own) {
+// Weeks and months of the days' openings, or the exchange's own ones, by the trading dates. These bear their Monday and
+// the 1st as well, or the date on whose evening they open, and then the Friday is off.
+enum class Files { of_openings, own, own_by_evenings };
+
+// `by_utc`: whether these dates are midnights by UTC or by the exchange's clock.
+Data made(const Market& market, bool by_utc, Files files) {
     Data data;
+    const bool own = files != Files::of_openings, by_evenings = files == Files::own_by_evenings;
     for (Stamp date = from, last = from - 3; date <= until; ++date) {
-        if ((date + 3) % 7 > 4) continue;
+        if ((date + 3) % 7 > 4 || (by_evenings && date == friday_off)) continue;
         const Stamp evening = market.night_on_friday ? last : date - 1, counted = own ? date : evening;
         const auto civil = native_calendar::native_civil_date(counted);
         const Stamp monday = counted - (counted + 3) % 7;
         const Numbers its{date, monday, civil.year * 12 + civil.month}, before = data.numbers.back();
         const Stamp first_of_month = native_calendar::native_civil_days(civil.year, civil.month, 1);
         const Stamp clock = by_utc ? 0 : market.ahead;
-        const Numbers stamps{evening * 1440 + market.parts[0][0] - market.ahead, monday * 1440 - clock,
-                             first_of_month * 1440 - clock};
+        const Numbers stamps{evening * 1440 + market.parts[0][0] - market.ahead,
+                             (by_evenings ? evening : monday) * 1440 - clock,
+                             (by_evenings ? evening : first_of_month) * 1440 - clock};
         const auto first = static_cast<double>(data.rows.size() + 1);
         for (std::size_t part = 0; part < market.parts.size(); ++part)
             for (int at = market.parts[part][0]; at < market.parts[part][1]; at += 60) {
@@ -108,8 +116,9 @@ Data made(const Market& market, bool by_utc, bool own) {
 }
 
 // The weeks beside the chart alone, or with the months and the days as well.
-bool check(const Market& market, bool by_utc, bool with_days, const char* chart, bool own = false) {
-    const Data data = made(market, by_utc, own);
+bool check(const Market& market, bool by_utc, bool with_days, const char* chart, Files files) {
+    const Data data = made(market, by_utc, files);
+    const bool own = files != Files::of_openings, by_evenings = files == Files::own_by_evenings;
     const auto asked = with_days ? units.size() : 2;
     Script script(market);
     bool ok = true;
@@ -118,13 +127,13 @@ bool check(const Market& market, bool by_utc, bool with_days, const char* chart,
                                                    static_cast<int>(data.files[unit].size()));
     if (ok) script.run(data.rows.data(), static_cast<int>(data.rows.size()), "60", chart);
     const std::string name = std::string("[") + market.hours + (by_utc ? ", midnights by UTC" : ", its own midnights")
-        + (with_days ? ", with months and days" : "") + (own ? ", the exchange's own" : "") + ", a chart of " + chart
-        + "] ";
+        + (with_days ? ", with months and days" : "") + (own ? ", the exchange's own" : "")
+        + (by_evenings ? " by the evenings" : "") + ", a chart of " + chart + "] ";
     if (!ok || !script.last_error().empty() || script.looks.size() < 80) {
         std::cerr << "NOT COMPARED " << name << script.looks.size() << " chart bars, '" << script.last_error() << "'\n";
         return false;
     }
-    for (std::size_t unit = 1; unit < asked; ++unit) {
+    for (std::size_t unit = 1; unit < asked && !by_evenings; ++unit) {  // beside a day off only the word is asked
         const auto number_of = [&](int row) { return data.numbers[static_cast<std::size_t>(row)][unit]; };
         int over = 0, row = 0;  // the last row of the period that has ended last
         for (const auto& look : script.looks) {
@@ -155,9 +164,10 @@ int main() {
     for (const Market& market : markets)
         for (const bool by_utc : {true, false})
             for (const char* const chart : {"60", "1D"}) {
-                ok &= check(market, by_utc, false, chart, true);
+                ok &= check(market, by_utc, false, chart, Files::own);
                 for (const bool with_days : {false, true})
-                    if (market.night_on_friday || !with_days) ok &= check(market, by_utc, with_days, chart);
+                    for (const Files files : {Files::of_openings, Files::own_by_evenings})
+                        if (market.night_on_friday || !with_days) ok &= check(market, by_utc, with_days, chart, files);
             }
     return ok ? 0 : 1;
 }
