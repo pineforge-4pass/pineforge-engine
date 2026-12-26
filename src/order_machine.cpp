@@ -612,12 +612,11 @@ void State::Names::lift(Place& place) {
     change(place.root, [&](Node& node) { node.visit = first; });
 }
 
-void State::Names::tree(Place& place, bool from_list) {
+void State::Names::tree(Place& place) {
     place.root = place.first;
     auto previous = none;
     for (auto i = place.first; i != none;) {
         auto node = nodes[i];
-        if (from_list) node.next = routes[i].next;
         node.previous = previous;
         node.parent = node.child[0] = node.child[1] = none;
         node.red = false;
@@ -636,84 +635,139 @@ void State::Names::tree(Place& place, bool from_list) {
     }
 }
 
-// A wider mask sorts short lists directly by hash. Materialize its splits
-// only on a path that can form a tree or already has one. Split in bit
-// order: a tree rebuilt at an intermediate width determines the next split.
-std::size_t State::Names::slot(std::uint32_t hash, const State& state) {
-    auto i = hash & (State::first_places - 1);
-    for (auto bit = State::first_places; bit < state.name_places; bit *= 2) {
-        const auto old = places[i];
-        const bool upper_half = (hash & bit) != 0;
-        if (old.halves != none) {
-            i = old.halves + upper_half;
-            continue;
-        }
-        if (old.size + 1 < tree_size) break;
-        const auto differing = (old.any ^ hash) | (old.all ^ hash);
-        if (!(differing & (state.name_places - 1))) break;
-        const auto halves = places.size();
-        Place low, high;
-        if (!((old.any ^ old.all) & bit)) {
-            // Even a large collision tree moves intact in constant work.
-            (old.any & bit ? high : low) = old;
-        } else {
-            std::size_t lower = none, upper = none;
-            const auto link = [&](std::size_t tail, std::size_t next) {
-                if (old.root != none) {
-                    change(tail, [&](Node& node) { node.next = next; });
-                } else {
-                    auto row = routes[tail];
-                    if (row.next == next) return;
-                    row.next = next;
-                    routes.set(tail, row);
-                }
-            };
-            for (auto j = old.first; j != none;) {
-                auto node = routes[j];
-                if (old.root != none) node.next = nodes[j].next;
-                const bool up = (node.hash & bit) != 0;
-                auto& tail = up ? upper : lower;
-                auto& half = up ? high : low;
-                if (tail == none) half.first = j;
-                else link(tail, j);
-                tail = j;
-                half.include(node.hash);
-                j = node.next;
-            }
-            for (auto tail : {lower, upper}) link(tail, none);
-            for (auto* half : {&low, &high}) {
-                if (old.root == none) continue;
-                if (half->size <= list_size) {
-                    // Preserve visit order; subsequent list insertions precede these.
-                    auto order = nodes.size();
-                    for (auto j = half->first; j != none;) {
-                        auto node = nodes[j];
-                        node.visit = none;
-                        node.order = --order;
-                        nodes.set(j, node);
-                        routes.set(j, {node.next, node.hash});
-                        j = node.next;
-                    }
-                } else tree(*half, false);
-            }
-        }
-        places.push_back(low);
-        places.push_back(high);
-        Place branch;
-        branch.halves = halves;
-        places.set(i, branch);
-        i = halves + upper_half;
+// The bucket for this hash. As long as there is one leaf, nobody has to ask which.
+std::size_t State::Names::bucket(std::uint32_t hash) const {
+    const auto end = hash % leaf_buckets;
+    if (leaves.size() == 1) return end;
+    return leaves[(hash / leaf_buckets) & (leaves.size() - 1)] / leaf_unit * leaf_buckets + end;
+}
+
+void State::Names::put(std::uint32_t hash, std::uint32_t entry) {
+    for (;;) {
+        const auto at = bucket(hash);
+        auto names = buckets[at];
+        if (names.add(hash, entry)) return buckets.set(at, names);
+        part(hash);
     }
-    return i;
+}
+
+// Parts the leaf of this hash. No leaf goes by more bits than the table has places for: with so many
+// a bucket has the names of one place, and they become a tree before it is full.
+void State::Names::part(std::uint32_t hash) {
+    const auto row = leaves[(hash / leaf_buckets) & (leaves.size() - 1)];
+    const std::size_t leaf = row / leaf_unit, bits = row % leaf_unit;
+    const auto step = std::size_t{1} << bits; // the rows of this leaf are so far apart
+    const auto bit = leaf_buckets << bits;
+    // Its other half is there before anything moves.
+    const auto fresh = buckets.size() / leaf_buckets;
+    while (buckets.size() < (fresh + 1) * leaf_buckets) buckets.push_back({});
+    if (step == leaves.size())
+        for (std::size_t i = 0; i < step; ++i) leaves.push_back(leaves[i]);
+    // The names of such a tree can belong to both halves.
+    const auto both = [&](std::uint32_t entry) {
+        return (entry & Bucket::tree) && trees[entry ^ Bucket::tree].places <= bit;
+    };
+    for (std::size_t end = 0; end < leaf_buckets; ++end) {
+        const auto names = buckets[leaf * leaf_buckets + end];
+        Bucket half[2];
+        for (std::size_t i = 0; i < Bucket::room; ++i)
+            if (const auto entry = names.entry[i])
+                half[(names.hash[i] & bit) && !both(entry)].add(names.hash[i], entry);
+        buckets.set(leaf * leaf_buckets + end, half[0]);
+        buckets.set(fresh * leaf_buckets + end, half[1]);
+    }
+    for (auto i = (hash / leaf_buckets) & (step - 1); i < leaves.size(); i += step)
+        leaves.set(i, static_cast<std::uint32_t>(((i & step) ? fresh : leaf) * leaf_unit + bits + 1));
+    // Until now such a tree has stood in the lower half. It is alone in its bucket, where all names are
+    // its own.
+    for (std::size_t end = 0; end < leaf_buckets && !trees.empty(); ++end) {
+        const auto at = leaf * leaf_buckets + end;
+        const auto entry = buckets[at].entry[0];
+        if (!both(entry)) continue;
+        buckets.set(at, {});
+        split(entry ^ Bucket::tree, 2 * bit);
+    }
+}
+
+// Splits a tree for so many places. Its entry has left its bucket, and those of its parts come there.
+// It goes bit by bit: a tree rebuilt at an intermediate width determines the next split.
+void State::Names::split(std::uint32_t number, std::size_t places) {
+    auto place = trees[number];
+    for (; place.places < places; place.places *= 2) {
+        const auto bit = place.places;
+        if (!((place.any ^ place.all) & bit)) continue; // even a large collision tree moves intact in constant work
+        Place half[2];
+        std::size_t tail[2] = {none, none};
+        for (auto i = place.first; i != none;) {
+            const auto node = nodes[i];
+            const bool upper = (node.hash & bit) != 0;
+            if (tail[upper] == none) half[upper].first = i;
+            else change(tail[upper], [&](Node& row) { row.next = i; });
+            tail[upper] = i;
+            half[upper].include(node.hash);
+            i = node.next;
+        }
+        for (const auto last : tail) change(last, [](Node& row) { row.next = none; });
+        for (auto& one : half) {
+            one.places = 2 * bit;
+            if (one.size > list_size) {
+                tree(one);
+                auto own = number; // the lower half keeps it
+                if (&one == half) {
+                    trees.set(own, one);
+                } else {
+                    own = static_cast<std::uint32_t>(trees.size());
+                    trees.push_back(one);
+                }
+                split(own, places);
+                continue;
+            }
+            // Preserve visit order; subsequent list insertions precede these.
+            auto order = nodes.size();
+            for (auto i = one.first; i != none;) {
+                auto node = nodes[i];
+                node.visit = none;
+                node.order = --order;
+                nodes.set(i, node);
+                put(node.hash, static_cast<std::uint32_t>(i + 1));
+                i = node.next;
+            }
+        }
+        return;
+    }
+    trees.set(number, place);
+    put(place.all, Bucket::tree | number);
+}
+
+// The tree that has this hash, if there is one. Nobody splits a tree before it is asked for: only then
+// does it follow the table that has grown since.
+std::optional<std::uint32_t> State::Names::tree_at(std::uint32_t hash, std::size_t places) {
+    if (trees.empty()) return {};
+    const auto at = bucket(hash);
+    auto names = buckets[at];
+    for (auto& entry : names.entry) {
+        if (!(entry & Bucket::tree)) continue;
+        const auto number = entry ^ Bucket::tree;
+        const auto place = trees[number];
+        if (!place.holds(hash)) continue;
+        if (place.places == places) return number;
+        entry = 0;
+        buckets.set(at, names);
+        split(number, places);
+        return tree_at(hash, places); // one of its parts can have it
+    }
+    return {};
 }
 
 // The ids already placed decide whether the table doubles before the next.
 void State::Names::lookup(State& state) {
-    if (places.empty()) {
-        places.prefer(24 * 1024);
-        routes.prefer(32 * 1024);
+    if (leaves.empty()) {
+        // The rows that every look needs lie in memory before all others.
+        buckets.prefer(32 * 1024);
+        leaves.prefer(8 * 1024);
+        while (buckets.size() < leaf_buckets) buckets.push_back({});
+        leaves.push_back(0);
     }
-    while (places.size() < State::first_places) places.push_back({});
     // Each insertion adds at most one name. Test the current table's
     // threshold directly, including any earlier split due to collisions.
     if (nodes.size() > state.name_places - state.name_places / State::load_divisor)
@@ -727,17 +781,15 @@ std::optional<std::size_t> State::Names::find(storage::Key key) const {
 
 std::optional<std::size_t> State::Names::find(std::string_view name, std::uint32_t hash) const {
     if (nodes.empty()) return {};
-    auto place = places[hash & (first_places - 1)];
-    for (auto bit = first_places; place.halves != none; bit *= 2)
-        place = places[place.halves + ((hash & bit) != 0)];
-    if ((hash & place.all) != place.all || (hash | place.any) != place.any) return {};
-    if (place.root == none) {
-        for (auto i = place.first; i != none;) {
-            const auto row = routes[i];
-            if (row.hash == hash && nodes.pool()->equal(nodes[i].key, name)) return i;
-            i = row.next;
+    const auto names = buckets[bucket(hash)];
+    for (std::size_t at = 0; at < Bucket::room; ++at) {
+        const auto entry = names.entry[at];
+        if (!(entry & Bucket::tree)) {
+            if (entry && names.hash[at] == hash && nodes.pool()->equal(nodes[entry - 1].key, name)) return entry - 1;
+            continue;
         }
-    } else {
+        const auto place = trees[entry ^ Bucket::tree];
+        if (!place.holds(hash)) continue;
         constexpr auto sign_bit = std::numeric_limits<std::int32_t>::max() + 1U;
         for (auto i = place.root; i != none;) {
             const auto row = nodes[i];
@@ -749,29 +801,67 @@ std::optional<std::size_t> State::Names::find(std::string_view name, std::uint32
             }
             i = row.child[right];
         }
+        return {};
     }
     return {};
 }
 
 void State::Names::add(State& state, std::uint32_t hash, storage::Text key, std::string_view name) {
     const auto id = nodes.size();
-    const auto index = slot(hash, state);
-    auto place = places[index];
-    const bool full = place.size + 1 >= tree_size;
-    routes.push_back({place.first, hash});
-    Node node{{}, hash, key, id, place.first};
-    place.include(hash);
-    if (place.root != none) {
-        hang(place, id, node, name);
+    if (id + 1 >= Bucket::tree) throw std::length_error("order name capacity exhausted");
+    if (const auto number = tree_at(hash, state.name_places)) {
+        auto place = trees[*number];
+        place.include(hash);
+        hang(place, id, {{}, hash, key, id}, name);
         lift(place);
-        places.set(index, place);
+        trees.set(*number, place);
         return;
     }
-    nodes.push_back(node);
+    nodes.push_back({{}, hash, key, id});
+
+    // How many names has its place with this one? With fewer than 64 places they stand in several
+    // buckets of the first leaf.
+    const auto own = bucket(hash), leaf = own - hash % leaf_buckets;
+    const auto step = std::min(state.name_places, leaf_buckets);
+    const auto beside = [&](const Bucket& names, std::size_t at) {
+        return names.entry[at] && !(names.entry[at] & Bucket::tree)
+            && !((names.hash[at] ^ hash) & (state.name_places - 1));
+    };
+    std::size_t size = 1;
+    for (auto at = leaf + hash % step; at < leaf + leaf_buckets; at += step) {
+        const auto names = buckets[at];
+        for (std::size_t i = 0; i < Bucket::room; ++i) size += beside(names, i);
+    }
+    if (size < tree_size || state.name_places < tree_places) {
+        put(hash, static_cast<std::uint32_t>(id + 1));
+        if (size >= tree_size) state.name_places *= 2;
+        return;
+    }
+    // Too many for a list. The tree takes them in the order of the list, the youngest first.
+    auto names = buckets[own];
+    std::array<std::pair<std::size_t, std::size_t>, Bucket::room + 1> list; // the order and number of each
+    list[0] = {id, id};
+    size = 1;
+    for (std::size_t i = 0; i < Bucket::room; ++i) {
+        if (!beside(names, i)) continue;
+        const std::size_t number = std::exchange(names.entry[i], 0) - 1;
+        const auto order = nodes[number].order; // less than that of the new name
+        auto at = size++;
+        for (; list[at - 1].first < order; --at) list[at] = list[at - 1];
+        list[at] = {order, number};
+    }
+    Place place;
     place.first = id;
-    if (full && state.name_places >= tree_places) tree(place, true);
-    places.set(index, place);
-    if (full && state.name_places < tree_places) state.name_places *= 2;
+    place.places = state.name_places;
+    for (std::size_t i = 0; i < size; ++i)
+        change(list[i].second, [&](Node& row) {
+            row.next = i + 1 < size ? list[i + 1].second : none;
+            place.include(row.hash);
+        });
+    tree(place);
+    names.add(place.all, Bucket::tree | static_cast<std::uint32_t>(trees.size()));
+    trees.push_back(place);
+    buckets.set(own, names);
 }
 
 void Machine::remember_letters(const Name& id) {
@@ -786,8 +876,9 @@ void Machine::remember_letters(const Name& id) {
     try {
         names.add(state_, hash, key, name);
     } catch (...) {
+        // Its bucket gets the name last, so nothing of it is left. A leaf that was just parting stays as it
+        // is: the run is over.
         state_.seen.pop_back();
-        if (names.routes.size() > at) names.routes.pop_back();
         if (names.size() > at) names.nodes.pop_back();
         throw;
     }
@@ -5128,7 +5219,7 @@ Machine::RankedLot Machine::rank_of(std::size_t index) {
     const auto at = names.at({0, id.letters()});
     auto node = names.nodes[at];
     if (node.visit != State::Names::none) {
-        names.slot(node.hash, state_);
+        names.tree_at(node.hash, state_.name_places); // it can have grown since
         node = names.nodes[at];
     }
     const auto before = node.visit != State::Names::none

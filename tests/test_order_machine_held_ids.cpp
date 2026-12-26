@@ -108,7 +108,10 @@ void nobody_looks_for_a_held_id() {
 struct Count {
     int several = 0; // prices at which exits have closed more than one lot
     int late = 0;    // prices at which the third book has made other trades
+    std::uint64_t sum = 14695981039346656037u; // over all answers and trades
 };
+// This sum was taken from the program before its names were laid in buckets.
+constexpr std::uint64_t known_sum = 14404176265293484588u;
 
 class Game {
     std::mt19937 random_;
@@ -142,6 +145,7 @@ class Game {
         if (ours != looked)
             throw std::runtime_error(std::string(what) + "\n--- no id of a held lot is looked for" + ours
                                      + "\n--- each of them is" + looked);
+        for (const unsigned char letter : said[0]) count_.sum = (count_.sum ^ letter) * 1099511628211u;
         const bool other = said[2] != said[0];
         if (other) late_.restore(now_.state());
         if (late_.state().seen.size() == names) late_.keep_places(places);
@@ -312,9 +316,10 @@ int main() {
         }
         std::cout << "exits have closed several lots at one price " << count.several
                   << " times; a table that grows only with a new name has made other trades " << count.late
-                  << " times\n";
+                  << " times; the sum over all answers and trades is " << count.sum << '\n';
         if (!count.several) throw std::runtime_error("NOT COMPARED: exits must close several lots at one price");
         if (count.late < 20) throw std::runtime_error("NOT COMPARED: names in wrong places must show in the trades");
+        if (count.sum != known_sum) throw std::runtime_error("these games must give the trades that they gave before");
     } catch (const std::exception& e) {
         std::cerr << "test_order_machine_held_ids: " << e.what() << '\n';
         return 1;

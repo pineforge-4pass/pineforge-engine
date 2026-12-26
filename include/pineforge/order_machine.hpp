@@ -2499,28 +2499,51 @@ struct State {
             std::size_t before = 0; // live visits in the left subtree
             bool live = true;
         };
-        // A short list needs neither tree links nor the key's bytes to
-        // split. Its next link moves to Node when the list becomes a tree.
-        struct Route {
-            std::size_t next;
-            std::uint32_t hash;
-        };
+        // The tree of a place that eight names or more share. It is made and split with as many places
+        // as the table has at that moment.
         struct Place {
             std::size_t first = none;
             std::size_t size = 0;
-            std::size_t root = none; // no root means a list
+            std::size_t root = none;
             std::size_t visits = none;
-            std::size_t halves = none;
+            std::size_t places = 0;
             std::uint32_t all = ~0U, any = 0;
             void include(std::uint32_t hash) {
                 all &= hash;
                 any |= hash;
                 ++size;
             }
+            bool holds(std::uint32_t hash) const { return !((hash ^ all) & (places - 1)); }
         };
+        // The names whose hashes end in the same six bits. A tree has one entry there for all its names.
+        // From 64 places on the names of one place stand in one bucket, so it says how many there are, and
+        // that a name is new, without a look at the others.
+        struct Bucket {
+            static constexpr std::size_t room = 14;
+            static constexpr std::uint32_t tree = std::uint32_t{1} << 31;
+            std::uint32_t hash[room] = {};
+            std::uint32_t entry[room] = {}; // the number of a name from 1 on, that of a tree with `tree`. 0: free
+            bool add(std::uint32_t own, std::uint32_t what) {
+                for (std::size_t i = 0; i < room; ++i) {
+                    if (entry[i]) continue;
+                    hash[i] = own;
+                    entry[i] = what;
+                    return true;
+                }
+                return false;
+            }
+        };
+        // So many buckets, one for each end of a hash, are a leaf. A full leaf is parted in two by the bit
+        // ahead of those that its names have in common. Names that count up have hashes that follow each
+        // other. So they stand in one leaf for a while, and one page of the file answers for all of them.
+        static constexpr std::size_t leaf_buckets = 64;
+        // Which leaf is it for the bits of a hash ahead of the last six? Such a row holds its number in this
+        // unit, and below that how many of these bits the leaf goes by.
+        static constexpr std::uint32_t leaf_unit = 32;
         storage::NameRows<Node> nodes;
-        storage::NameRows<Place> places;
-        storage::NameRows<Route> routes;
+        storage::NameRows<Bucket> buckets;
+        storage::NameRows<std::uint32_t> leaves;
+        storage::NameRows<Place> trees;
         storage::NameRows<Visit> visits;
 
         template<class Edit> void change(std::size_t id, Edit edit) {
@@ -2534,13 +2557,18 @@ struct State {
         std::size_t position(std::size_t visit) const;
         std::size_t visit(Place& place, std::size_t position);
         void lift(Place& place);
-        void tree(Place& place, bool from_list);
-        std::size_t slot(std::uint32_t hash, const State& state);
+        void tree(Place& place);
+        std::size_t bucket(std::uint32_t hash) const;
+        void put(std::uint32_t hash, std::uint32_t entry);
+        void part(std::uint32_t hash);
+        void split(std::uint32_t number, std::size_t places);
+        std::optional<std::uint32_t> tree_at(std::uint32_t hash, std::size_t places);
         void lookup(State& state);
         std::optional<std::size_t> find(std::string_view name, std::uint32_t hash) const;
         void add(State& state, std::uint32_t hash, storage::Text key, std::string_view name);
     public:
-        explicit Names(const storage::Shared& pool) : nodes(pool), places(pool), routes(pool), visits(pool) {}
+        explicit Names(const storage::Shared& pool)
+            : nodes(pool), buckets(pool), leaves(pool), trees(pool), visits(pool) {}
         std::size_t size() const { return nodes.size(); }
         bool empty() const { return nodes.empty(); }
         std::optional<std::size_t> find(storage::Key key) const;
