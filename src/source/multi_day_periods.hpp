@@ -445,8 +445,12 @@ public:
         out.ordinal = day->ordinal;
         out.value = own_open ? stamp : session_period_open_ms(ts, zone, calendar.literal(), CalendarPeriod::DAY);
         // Behind a night the usual hours file a date that they leave out, such as a Saturday, under the
-        // next one. With hours of its own it is a date by itself, and the next one begins behind it.
-        if (filed && !filed->carried && filed->date < out.ordinal) {
+        // next one. With hours of its own it is a date by itself, and the next one begins behind it. Beside hours by
+        // weekday the ordinal is right already, but not the end.
+        const auto left_out = [&](std::int64_t date) {
+            return calendar.dated() && !includes_date(calendar.on_day(date).trading_days(), date);
+        };
+        if (filed && !filed->carried && (filed->date < out.ordinal || left_out(filed->date))) {
             out.ordinal = filed->date;
             next_origin_ = filed->bounds.close;
         }
