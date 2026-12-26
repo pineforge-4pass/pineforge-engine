@@ -1898,6 +1898,23 @@ start, whether there is a state or not. Such a run needs a new ledger. You can a
 day off or a short day to the lists and keep the ledger. But the state was saved
 without that day, so the next start plays every input again, once.
 
+A new ledger also notes what it belongs to, part by part, each with a sum of its own.
+Compare the notes of two ledgers to see which part is another one:
+
+```sh
+sqlite3 orders.sqlite3 'SELECT identity_parts FROM metadata'
+```
+
+| Name | The sum of |
+|---|---|
+| `library`, `warmup` | the file itself, as `sha256sum` prints it |
+| `module` | what the library says of itself and of its settings |
+| `facts` | the symbol, its hours, its time zone and its other facts |
+| `listed_days` | the days off and the days with other hours before the warmup's last trading day |
+| `settings` | mode, timeframes, name, `--input`, `--override` and the other options that the ledger is bound to |
+| `webhook` | the receiver and the routes |
+| `zone_rules` | what the system's files say of the time zones, with `--native-config` alone |
+
 When a save fails, for example because the disk is full, the run says so, keeps the
 last state and goes on. It tries again when the next save is due, a minute later at
 the earliest, and at a clean stop.

@@ -738,7 +738,7 @@ Json timezone_rule_identity(std::string_view timezone, bool required) {
     });
 }
 
-static std::string identity_document(const LegacyIdentityFields& fields, const ArtifactDigests& artifacts) {
+Json identity_json(const LegacyIdentityFields& fields, const ArtifactDigests& artifacts) {
     Json j = Json::object({{"schema", Json::string("pineforge-native-ledger/v1")},
                            {"library", Json::string(artifacts.library)},
                            {"warmup", Json::string(artifacts.warmup)},
@@ -773,16 +773,12 @@ static std::string identity_document(const LegacyIdentityFields& fields, const A
     j.members["syminfo"] = metadata;
     j.members["inputs"] = input;
     j.members["overrides"] = overrides;
-    return j.dump();
-}
-
-std::string identity(const LegacyIdentityFields& fields, const ArtifactDigests& artifacts) {
-    return sha256_hex(identity_document(fields, artifacts));
+    return j;
 }
 
 std::string identity_document(const LegacyIdentityFields& fields, const std::string& warmup,
                               const std::string& library) {
-    return identity_document(fields, ArtifactDigests{sha256_hex(warmup), sha256_hex(library)});
+    return identity_json(fields, ArtifactDigests{sha256_hex(warmup), sha256_hex(library)}).dump();
 }
 
 std::string identity(const LegacyIdentityFields& fields, const std::string& warmup,
@@ -790,9 +786,9 @@ std::string identity(const LegacyIdentityFields& fields, const std::string& warm
     return sha256_hex(identity_document(fields, warmup, library));
 }
 
-static std::string native_identity_document(const NativeConfigValues& native, const std::string& mode,
-                                            const std::string& name, const std::string& webhook,
-                                            const ArtifactDigests& artifacts) {
+Json native_identity_json(const NativeConfigValues& native, const std::string& mode,
+                          const std::string& name, const std::string& webhook,
+                          const ArtifactDigests& artifacts) {
     Json execution = Json::object({
         {"initial_capital", json_real(native.initial_capital)},
         {"point_value", json_real(native.point_value)},
@@ -858,26 +854,60 @@ static std::string native_identity_document(const NativeConfigValues& native, co
         rows.kind = Json::Kind::Array;
         rows.items.push_back(json_u64(date));
     }
-    return j.dump();
-}
-
-std::string native_identity(const NativeConfigValues& native, const std::string& mode,
-                            const std::string& name, const std::string& webhook,
-                            const ArtifactDigests& artifacts) {
-    return sha256_hex(native_identity_document(native, mode, name, webhook, artifacts));
+    return j;
 }
 
 std::string native_identity_document(const NativeConfigValues& native, const std::string& mode,
                                      const std::string& name, const std::string& webhook,
                                      const std::string& warmup, const std::string& library) {
-    return native_identity_document(native, mode, name, webhook,
-                                    ArtifactDigests{sha256_hex(warmup), sha256_hex(library)});
+    return native_identity_json(native, mode, name, webhook,
+                                ArtifactDigests{sha256_hex(warmup), sha256_hex(library)}).dump();
 }
 
 std::string native_identity(const NativeConfigValues& native, const std::string& mode,
                             const std::string& name, const std::string& webhook,
                             const std::string& warmup, const std::string& library) {
     return sha256_hex(native_identity_document(native, mode, name, webhook, warmup, library));
+}
+
+// The part that a name of the document belongs to. Whatever isn't named here is a setting of the run.
+static const char* identity_part(const std::string& name) {
+    for (const char* of_module : {"schema", "consumer", "driver", "calendar", "parser", "parser_config"})
+        if (name == of_module) return "module";
+    for (const char* fact : {"symbol", "session", "timezone"})
+        if (name == fact) return "facts";
+    // What the system's own files say of a zone. They can change without the run.
+    if (name == "timezone_dependency" || name == "chart_timezone_dependency") return "zone_rules";
+    return name == "webhook" ? "webhook" : "settings";
+}
+
+std::string identity_parts(const Json& document, const std::vector<IdentityPiece>& bound) {
+    std::map<std::string, Json> parts;
+    for (const char* always : {"module", "facts", "listed_days", "settings", "webhook"})
+        parts[always] = Json::object({});
+    const auto put = [&parts](const std::string& part, const std::string& name, Json value) {
+        parts.try_emplace(part, Json::object({})).first->second.members[name] = std::move(value);
+    };
+    auto sums = Json::object({{"schema_version", Json::string("pineforge-ledger-identity-parts/v1")}});
+    for (const auto& [name, value] : document.members) {
+        if (name == "library" || name == "warmup") {
+            sums.members[name] = value; // the sum of the file itself
+        } else if (name == "clock") {
+            for (const auto& [own, said] : value.members) put(identity_part(own), own, said);
+        } else if (name == "syminfo" || name == "instrument") {
+            auto facts = Json::object({});
+            for (const auto& [own, said] : value.members) {
+                if (own == "session_holidays" || own == "session_corrections") put("listed_days", own, said);
+                else facts.members[own] = said;
+            }
+            put("facts", name, std::move(facts));
+        } else {
+            put(identity_part(name), name, value);
+        }
+    }
+    for (const auto& [part, name, text] : bound) put(part, name, Json::string(text));
+    for (const auto& [part, members] : parts) sums.members[part] = Json::string(sha256_hex(members.dump()));
+    return sums.dump();
 }
 
 }  // namespace pineforge::live

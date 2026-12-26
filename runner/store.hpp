@@ -26,6 +26,9 @@ struct LedgerOptions {
     // always written in pieces. What is longer than SQLite takes for one value,
     // usually 1,000,000,000 bytes, lies in the table report_parts, in rows of 1 MiB.
     bool stream_large_checkpoints = false;
+    // What the identity is made of (identity_parts). A new ledger keeps it beside the identity, and one that is there
+    // already stays as it is.
+    std::string identity_parts;
 };
 
 class ReportByteSink; // report_spool.hpp

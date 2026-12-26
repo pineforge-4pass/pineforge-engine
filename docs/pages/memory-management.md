@@ -1402,7 +1402,7 @@ first report carries every trade the warm-up closed, every point of the equity
 curve and every state hash a module recorded: these rows go to those files one
 at a time (`begin` runner/report.hpp:347), and the ledger compares, hashes and
 stores the report from them (`verify_first_report`
-runner/store.cpp:1829). With
+runner/store.cpp:1831). With
 `--native-event-retention window` only, the
 curve for the exact ratios is the engine's binary curve scratch file, read
 through one 64 KiB window, and the points the reader has taken leave the

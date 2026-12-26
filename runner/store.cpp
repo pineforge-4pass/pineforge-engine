@@ -1435,7 +1435,8 @@ Ledger::Ledger(const std::string& path, const std::string& deployment_identity,
     if (table_count == 0) {
         exec(impl_->db,
             "CREATE TABLE metadata (singleton INTEGER PRIMARY KEY CHECK(singleton=1),"
-            "schema_version INTEGER NOT NULL CHECK(schema_version=1),identity TEXT NOT NULL);"
+            "schema_version INTEGER NOT NULL CHECK(schema_version=1),identity TEXT NOT NULL,"
+            "identity_parts TEXT NOT NULL DEFAULT '');"
             "CREATE TABLE inputs (input_index INTEGER PRIMARY KEY CHECK(input_index>=0),"
             "canonical_json TEXT NOT NULL,state_hash TEXT NOT NULL);"
             "CREATE TABLE events (ordinal INTEGER PRIMARY KEY CHECK(ordinal>0),"
@@ -1446,8 +1447,9 @@ Ledger::Ledger(const std::string& path, const std::string& deployment_identity,
             "acknowledged INTEGER NOT NULL DEFAULT 0 CHECK(acknowledged IN (0,1)),"
             "last_error TEXT NOT NULL DEFAULT '',UNIQUE(input_index,input_position));"
             "CREATE INDEX pending_events ON events(ordinal) WHERE acknowledged=0;");
-        Statement q(impl_->db, "INSERT INTO metadata VALUES(1,1,?)");
+        Statement q(impl_->db, "INSERT INTO metadata VALUES(1,1,?,?)");
         q.bind(1, deployment_identity);
+        q.bind(2, options.identity_parts);
         q.done();
     } else if (!supported_layout(table_count)) {
         throw std::runtime_error("native ledger is not an empty or supported ledger database");

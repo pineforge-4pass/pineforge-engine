@@ -87,12 +87,21 @@ Json timezone_rule_identity(std::string_view timezone, bool required);
 struct ArtifactDigests {
     std::string warmup, library;
 };
-std::string identity(const LegacyIdentityFields& fields, const ArtifactDigests& artifacts);
-std::string native_identity(const NativeConfigValues& native, const std::string& mode,
-                            const std::string& name, const std::string& webhook,
-                            const ArtifactDigests& artifacts);
+// What the run was given, as one document. Its identity begins with the sum of it.
+Json identity_json(const LegacyIdentityFields& fields, const ArtifactDigests& artifacts);
+Json native_identity_json(const NativeConfigValues& native, const std::string& mode,
+                          const std::string& name, const std::string& webhook,
+                          const ArtifactDigests& artifacts);
+// A piece that the identity takes in beside that document, and the part that it belongs to.
+struct IdentityPiece {
+    std::string part, name, text;
+};
+// What an identity is made of, as JSON: a sum for each of its parts. The identity is one sum over all of them, so it
+// tells that something has changed, and not what. A later version compares these sums with those of its own start:
+// what goes into a part, and the way it is written, has to stay as it is.
+std::string identity_parts(const Json& document, const std::vector<IdentityPiece>& bound);
 
-// The same from the whole text of both files.
+// The document and its sum from the whole text of both files.
 std::string identity_document(const LegacyIdentityFields& fields, const std::string& warmup,
                               const std::string& library);
 std::string identity(const LegacyIdentityFields& fields, const std::string& warmup,

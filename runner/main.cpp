@@ -2066,7 +2066,7 @@ std::string symbol_currency(const Config& config) {
 // That day and later ones can turn out to be short or off while the deployment runs. The
 // library's state counts a listed day once a bar of a later day has come, and the replay
 // compares it.
-std::string run_identity(const Config& c, const ArtifactDigests& artifacts, std::int64_t warmup_end) {
+Json run_identity(const Config& c, const ArtifactDigests& artifacts, std::int64_t warmup_end) {
     namespace calendar = pineforge::native_calendar;
     const auto last = calendar::session_day_ordinal(*c.input_calendar, warmup_end);
     const auto coming = [&](std::int32_t date) {
@@ -2079,14 +2079,14 @@ std::string run_identity(const Config& c, const ArtifactDigests& artifacts, std:
         auto native = c.native;
         drop(native.session_corrections, [&](const auto& row) { return coming(row.first); });
         drop(native.session_holidays, coming);
-        return native_identity(native, c.mode, c.name, c.webhook, artifacts);
+        return native_identity_json(native, c.mode, c.name, c.webhook, artifacts);
     }
     auto fields = legacy_fields(c);
     drop(fields.syminfo, [&](const auto& row) {
         return (row.first == "session_corrections" || row.first == "session_holidays")
             && coming(pineforge::parse_session_date(std::string_view(row.second).substr(0, 8)));
     });
-    return identity(fields, artifacts);
+    return identity_json(fields, artifacts);
 }
 int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, SavedRun& saved) {
     c.routing = c.routes_path.empty()
@@ -2229,7 +2229,18 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
     if (c.closing_prints) clock.optional_mask |= PF_NATIVE_SPEC_OPTIONAL_CLOSING_PRINTS;
     if (c.prints_at_breaks) clock.optional_mask |= PF_NATIVE_SPEC_OPTIONAL_PRINTS_AT_BREAKS;
     require_native_warmup(clock, warmup, !c.native.present && c.market_profile.empty());
-    std::string deployment = run_identity(c, artifacts, warmup.back().timestamp);
+    std::string deployment, parts;
+    {
+        const auto given = run_identity(c, artifacts, warmup.back().timestamp);
+        deployment = sha256_hex(given.dump());
+        // All that the identity takes in here and below, sorted by its parts. A new ledger keeps a sum for each.
+        parts = identity_parts(given, {
+            {"module", "capabilities", capabilities_receipt}, {"module", "confirmed_bars", confirmed_bar_receipt},
+            {"module", "settings", settings_receipt}, {"settings", "order_events", c.order_events ? "true" : "false"},
+            {"settings", "limit_fill_penetration_ticks", std::to_string(c.native_limit_fill_penetration_ticks)},
+            {"settings", "ratio_interval", std::to_string(c.ratio_interval)},
+            {"webhook", "routes", c.routing.routed ? c.routing.file_identity : ""}});
+    }
     if (c.native.present && c.native_limit_fill_penetration_ticks > 0)
         deployment = sha256_hex(deployment + ":limit-fill-penetration-ticks-v1:" +
                                 std::to_string(c.native_limit_fill_penetration_ticks));
@@ -2320,6 +2331,7 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
     // the first report was small enough to fit in one frame.
     const bool report_in_files = window_retention || counted;
     ledger_options.stream_large_checkpoints = report_in_files;
+    ledger_options.identity_parts = parts;
     // A spool file that later cannot be created or written (a full disk, a
     // file-size limit) keeps its rows in memory, as 1.13.0 kept them all; the
     // run goes on with the same bytes and says so once.
