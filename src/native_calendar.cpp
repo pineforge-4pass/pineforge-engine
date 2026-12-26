@@ -658,7 +658,8 @@ const std::string& text_of(const SessionCalendar& calendar, const OwnDates* own)
 // The date of the trading day that has opened last by then. None before the first one.
 std::optional<int64_t> listed_date_at(const SessionCalendar& calendar, int64_t ms, const OwnDates* own) {
     const auto told = told_by(own);
-    const auto day = internal::trading_day_at(ms, calendar.timezone(), text_of(calendar, own));
+    const auto day = internal::trading_day_at(ms, calendar.timezone(), text_of(calendar, own),
+                                              internal::AskedFor::bars);
     return day ? std::optional(day->date) : std::nullopt;
 }
 
@@ -666,7 +667,13 @@ std::optional<int64_t> listed_date_at(const SessionCalendar& calendar, int64_t m
 std::optional<internal::TradingDay> trading_day_from(const SessionCalendar& calendar, int64_t date,
                                                      const OwnDates* own) {
     const auto told = told_by(own);
-    return internal::trading_day_behind(date - 1, calendar.timezone(), text_of(calendar, own));
+    return internal::trading_day_behind(date - 1, calendar.timezone(), text_of(calendar, own),
+                                        internal::AskedFor::bars);
+}
+
+// Whether the hours themselves name this date. Any other one, such as a Saturday, trades only if somebody says so.
+bool hours_name(const SessionCalendar& calendar, int64_t date, const OwnDates* own = nullptr) {
+    return internal::named_by_hours(date, calendar.timezone(), text_of(calendar, own));
 }
 
 // An instant in minutes since 1970 on the exchange's clock.
@@ -816,12 +823,22 @@ bool resolve_listed_day(const SessionCalendar& calendar, int64_t date, const Own
     std::optional<internal::TradingDay> found;
     {
         const auto told = told_by(own);
-        found = internal::trading_day_of(date, calendar.timezone(), text_of(calendar, own));
+        found = internal::trading_day_of(date, calendar.timezone(), text_of(calendar, own), internal::AskedFor::bars);
     }
     if (!found) return false;
     const auto next = trading_day_from(calendar, date + 1, own);
+    // The usual hours don't say when a date trades that they leave out, such as a Saturday. Within one date the bars of
+    // such a one are taken as they come then, as by hours of one entry. With a night in front of it the list says it.
+    auto trading = found->parts;
+    if (found->by == internal::TradingDay::By::list && !hours_name(calendar, date, own)) {
+        trading = {};
+        const auto told = told_by(own);
+        const auto listed = each_within_one_date(calendar) ? std::nullopt
+            : internal::trading_day_of(date, calendar.timezone(), text_of(calendar, own));
+        if (listed) trading = listed->parts;
+    }
     day.spans.clear();
-    for (const auto& part : found->parts) day.spans.push_back({part.from, part.to});
+    for (const auto& part : trading) day.spans.push_back({std::max(part.from, found->opens), part.to});
     merge_spans(day.spans);
     day.open_date = civil_from_days(floor_div(local_minute(calendar, found->opens), 1440));
     day.nominal_date = day.trading_date = civil_from_days(date);
@@ -4709,11 +4726,13 @@ const SessionDay* any_day_at(const SessionCalendar& calendar, int64_t ms, Sessio
 
 std::optional<int64_t> close_on_any_day(const SessionCalendar& calendar, int64_t ms, int64_t open,
                                         int64_t next_open, SessionDayMemo& memo) {
-    // Hours of several entries say themselves which dates trade.
-    const auto* const day = calendar.dated() ? nullptr : any_day_at(calendar, ms, memo);
-    if (!day || day_allowed(calendar, day->trading_date)) return std::nullopt;
+    // Hours of several entries say themselves which dates trade. Within one date the list can name one more.
+    const bool several = calendar.dated();
+    const bool listed = several && memo.state(calendar).own.trading_days && each_within_one_date(calendar);
+    const auto* const day = several && !listed ? nullptr : any_day_at(calendar, ms, memo);
+    if (!day) return std::nullopt;
     const auto date = day_number(day->trading_date);
-    if (memo.state(calendar).own.lists(date)) return std::nullopt;
+    if (hours_name(calendar, date) || memo.state(calendar).own.lists(date)) return std::nullopt;
     std::optional<int64_t> close;
     for (const auto& span : day->spans)
         if (span.start_ms < next_open && open < span.end_ms) close = std::min(span.end_ms, next_open);
@@ -5100,10 +5119,9 @@ std::optional<int64_t> left_out_close(const SessionCalendar& calendar, const Per
 }
 
 NativeInterval ended_by_list(const SessionCalendar& calendar, NativeInterval bar, const SessionDates* trading_days) {
-    if (!within_one_date(calendar) || bar.eligible_open_ms >= bar.last_traded_close_ms) return bar;
+    if (!each_within_one_date(calendar) || bar.eligible_open_ms >= bar.last_traded_close_ms) return bar;
     const auto* const day = last_listed(trading_days, bar.open_ms, bar.next_period_open_ms);
-    if (day && bar.last_traded_close_ms < day->second
-        && !day_allowed(calendar, civil_from_days(date_closed_at(calendar, day->second))))
+    if (day && bar.last_traded_close_ms < day->second && !hours_name(calendar, date_closed_at(calendar, day->second)))
         bar.last_traded_close_ms = day->second;
     return bar;
 }

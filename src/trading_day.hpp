@@ -20,6 +20,8 @@
 #include <string>
 #include <vector>
 
+namespace pineforge { class SessionDates; }
+
 namespace pineforge::internal {
 
 struct TradingDay {
@@ -91,17 +93,43 @@ struct TradingDay {
     bool trades_at(std::int64_t ms) const noexcept { return part_at(ms) != nullptr; }
 };
 
+// What a day is asked for. It makes a difference for a date that only the list of all trading days tells.
+enum class AskedFor : std::uint8_t {
+    trading,  // when the market trades: from the opening to the close that the list names
+    // Where the bars of a chart begin and end. They count from the usual opening on such a date, too
+    // (docs/pages/timeframes.md). So the list only says that it trades and on which evening it begins, and all the rest
+    // the usual hours say. A date that they leave out has none where a night stands apart ahead of the day.
+    bars,
+};
+
 // The day that holds this moment: the last one that has opened by then. Behind its end it stays the answer up to where
 // the next one opens. None before the first day that is known.
-std::optional<TradingDay> trading_day_at(std::int64_t ms, const std::string& tz, const std::string& session);
+std::optional<TradingDay> trading_day_at(std::int64_t ms, const std::string& tz, const std::string& session,
+                                         AskedFor what = AskedFor::trading);
 
 // The day of this date. None if it doesn't trade: what trades on it counts for the next day, and is a part of that one.
-std::optional<TradingDay> trading_day_of(std::int64_t date, const std::string& tz, const std::string& session);
+std::optional<TradingDay> trading_day_of(std::int64_t date, const std::string& tz, const std::string& session,
+                                         AskedFor what = AskedFor::trading);
 
 // The next day behind this date, and the last one before it, whether or not the date itself trades. So a week opens
 // with the day behind the Sunday before it, and it is over with the one before the next Monday.
-std::optional<TradingDay> trading_day_behind(std::int64_t date, const std::string& tz, const std::string& session);
+std::optional<TradingDay> trading_day_behind(std::int64_t date, const std::string& tz, const std::string& session,
+                                             AskedFor what = AskedFor::trading);
 std::optional<TradingDay> trading_day_before(std::int64_t date, const std::string& tz, const std::string& session);
+
+// Whether the text of the hours names this date, as 0900-1500:23456 does each Monday to Friday. Any other one, such as
+// a Saturday, trades only if somebody says so.
+bool named_by_hours(std::int64_t date, const std::string& tz, const std::string& session);
+
+// Two questions about hours in several entries, which have no day on a date that they leave out. By one entry the clock
+// goes on there, and the hours open such a date as well. Both say nothing for one entry.
+//
+// The date of the day that has opened last by this moment, where a list of all trading days is in force. Behind the
+// close of a Saturday on it that is the Saturday, and not the Friday that the text names last.
+std::optional<std::int64_t> opened_on_list(std::int64_t ms, const std::string& tz, const std::string& session);
+// Whether a day of this list opens at this very time, on a date that the hours leave out, and just when they would open
+// it. For entries that lie within one date each.
+bool opens_as_usual(std::int64_t ms, const std::string& tz, const std::string& session, const SessionDates& listed);
 
 // The place of a day among those of its year that count in runs of days, from 1 on, and 0 for one that doesn't. To know
 // it takes a look at every date since the first of January, so only whoever makes such runs asks for it.

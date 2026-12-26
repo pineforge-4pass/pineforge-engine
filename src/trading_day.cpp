@@ -216,6 +216,7 @@ struct KeptDays {
     const RowsOfRun* rows = nullptr;
     std::uint64_t used_at = 0;
     std::string tz, session;
+    AskedFor what = AskedFor::trading;
     std::array<Place, 64> places;
     std::array<Year, 2> years;
     std::vector<std::int64_t> listed;  // the dates of the list of all trading days, once it was asked
@@ -235,7 +236,7 @@ struct KeptDays {
     }
 };
 
-KeptDays& kept_days(const std::string& tz, const std::string& session) {
+KeptDays& kept_days(const std::string& tz, const std::string& session, AskedFor what) {
     thread_local std::vector<std::unique_ptr<KeptDays>> kept;
     thread_local std::uint64_t clock = 0;
     const auto told = number_of_told(tz, session);
@@ -243,7 +244,8 @@ KeptDays& kept_days(const std::string& tz, const std::string& session) {
     const auto* const rows = Scope::rows_in_force();
     KeptDays *days = nullptr, *spare = nullptr;
     for (const auto& one : kept) {
-        if (one->told == told && one->on_file == on_file && one->tz == tz && one->session == session) {
+        if (one->told == told && one->on_file == on_file && one->what == what && one->tz == tz
+            && one->session == session) {
             if (one->shown == shown) {
                 one->used_at = ++clock;
                 return *one;
@@ -259,6 +261,7 @@ KeptDays& kept_days(const std::string& tz, const std::string& session) {
         days->rows = rows;
         days->tz = tz;
         days->session = session;
+        days->what = what;
         days->listed.clear();
         days->days_ahead = 0;
     }
@@ -276,11 +279,11 @@ KeptDays& kept_days(const std::string& tz, const std::string& session) {
 // Nothing here asks a function that gives a day itself, for those are to ask here.
 class DaysOfRun {
 public:
-    DaysOfRun(const std::string& tz, const std::string& session)
+    DaysOfRun(const std::string& tz, const std::string& session, AskedFor what = AskedFor::trading)
         : tz_(tz), session_(session), symbol_(Scope::symbol_in_force(tz, session)),
           list_(symbol_ ? Scope::days_in_force() : nullptr), told_(Scope::run_lists_days(tz, session)),
           has_rows_(symbol_ && Scope::rows_in_force()), has_file_(bar_of_date_mark(tz, session) != 0),
-          kept_(kept_days(tz, session)) {
+          what_(list_ && !list_->empty() ? what : AskedFor::trading), kept_(kept_days(tz, session, what_)) {
         if (list_ && list_->empty()) list_ = nullptr;
     }
 
@@ -360,6 +363,18 @@ public:
         return std::nullopt;
     }
 
+    bool is_named(std::int64_t date) const {
+        const auto* const hours = text();
+        return hours && names(hours->on_day(date), date);
+    }
+    std::int64_t date_at(std::int64_t ms) const { return local_date(ms); }
+    // When the usual hours open the date on which this moment lies, whatever weekday it is. None if they say nothing.
+    std::optional<std::int64_t> usual_opening(std::int64_t ms) const {
+        const auto date = local_date(ms);
+        const auto day = day_of(date, windows_on(date, date - 1));
+        return day.parts.empty() ? std::nullopt : std::optional(day.opens);
+    }
+
 private:
     // The first date behind this one, or with a `step` of -1 the last one before it, on which the usual hours can
     // trade, or that has hours of its own or a row on the list. Hours that change on a date can leave out years.
@@ -411,10 +426,6 @@ private:
     const SessionCalendar* own_text(const std::string& hours, std::int64_t date) const {
         (void)text();  // whoever asks for a day can hold the symbol's own hours, so their loan must not end here
         return native_calendar::kept_calendar(native_calendar::hours_of_date(hours, date), tz_);
-    }
-    bool is_named(std::int64_t date) const {
-        const auto* const hours = text();
-        return hours && names(hours->on_day(date), date);
     }
     // The entry of a date. A weekday that no entry names takes the one of the last date before it.
     static const SessionCalendar& entry_of(const SessionCalendar& calendar, std::int64_t date) {
@@ -872,11 +883,15 @@ private:
             day.closes = day.parts.back().to;
         } else if (word.listed) {
             auto windows = windows_of(date, word);
-            day.opens = word.listed->first;
-            day.closes = word.listed->second;
-            open_with(date, windows, day.opens);
-            for (const auto& window : windows) add(day, window);
-            fill(day);
+            open_with(date, windows, word.listed->first);
+            if (what_ == AskedFor::bars && has_usual_hours(date) && !windows.empty()) {
+                day = day_of(date, windows);
+            } else {
+                day.opens = word.listed->first;
+                day.closes = word.listed->second;
+                for (const auto& window : windows) add(day, window);
+                fill(day);
+            }
         } else if (!word.own && !is_named(date)) {
             day = usual_day(date);
         } else {
@@ -903,6 +918,12 @@ private:
         for (const auto& parts : passed) take(day, own, parts_from(parts, over));
         go_on_over_nights(day);
         return day;
+    }
+    // Whether the bars of a chart on this date count by the usual hours. On one that these leave out, as a Saturday,
+    // they do so unless a night stands apart ahead of the day. Then only the list tells whether that one trades.
+    bool has_usual_hours(std::int64_t date) const {
+        const auto* const calendar = text();
+        return calendar && (is_named(date) || !native_calendar::first_day_part(entry_of(*calendar, date)));
     }
     static Parts parts_from(const Parts& parts, std::int64_t ms) {
         Parts left;
@@ -1124,6 +1145,7 @@ private:
     const bool told_;      // whether the user has named any date
     const bool has_rows_;  // whether anybody has shown the rows of the run
     const bool has_file_;  // whether there is a file with a bar for each day
+    const AskedFor what_;
     KeptDays& kept_;
     std::optional<std::int64_t> moment_;  // asked for, where nobody has
     ShownByRows by_moment_;
@@ -1143,17 +1165,20 @@ const TradingDayScope* TradingDayScope::in_force(const std::string& tz, const st
     return scope;
 }
 
-std::optional<TradingDay> trading_day_at(std::int64_t ms, const std::string& tz, const std::string& session) {
+std::optional<TradingDay> trading_day_at(std::int64_t ms, const std::string& tz, const std::string& session,
+                                         AskedFor what) {
     if (const auto* const other = TradingDayScope::in_force(tz, session)) return other->source().at(ms);
-    return DaysOfRun(tz, session).at(ms);
+    return DaysOfRun(tz, session, what).at(ms);
 }
-std::optional<TradingDay> trading_day_of(std::int64_t date, const std::string& tz, const std::string& session) {
+std::optional<TradingDay> trading_day_of(std::int64_t date, const std::string& tz, const std::string& session,
+                                         AskedFor what) {
     if (const auto* const other = TradingDayScope::in_force(tz, session)) return other->source().of(date);
-    return DaysOfRun(tz, session).of(date);
+    return DaysOfRun(tz, session, what).of(date);
 }
-std::optional<TradingDay> trading_day_behind(std::int64_t date, const std::string& tz, const std::string& session) {
+std::optional<TradingDay> trading_day_behind(std::int64_t date, const std::string& tz, const std::string& session,
+                                             AskedFor what) {
     if (const auto* const other = TradingDayScope::in_force(tz, session)) return other->source().behind(date);
-    DaysOfRun days(tz, session);
+    DaysOfRun days(tz, session, what);
     const auto next = days.next(date + 1, 1);
     return next ? days.of(*next) : std::nullopt;
 }
@@ -1162,6 +1187,24 @@ std::optional<TradingDay> trading_day_before(std::int64_t date, const std::strin
     DaysOfRun days(tz, session);
     const auto last = days.next(date - 1, -1);
     return last ? days.of(*last) : std::nullopt;
+}
+bool named_by_hours(std::int64_t date, const std::string& tz, const std::string& session) {
+    return DaysOfRun(tz, session).is_named(date);
+}
+std::optional<std::int64_t> opened_on_list(std::int64_t ms, const std::string& tz, const std::string& session) {
+    const auto* const days = Scope::symbol_in_force(tz, session) ? Scope::days_in_force() : nullptr;
+    const auto* const hours = days && !days->empty() ? native_calendar::kept_calendar(session, tz) : nullptr;
+    if (!hours || !hours->dated()) return std::nullopt;
+    const auto day = trading_day_at(ms, tz, session);
+    return day ? std::optional(day->date) : std::nullopt;
+}
+bool opens_as_usual(std::int64_t ms, const std::string& tz, const std::string& session, const SessionDates& listed) {
+    const auto* const hours = native_calendar::kept_calendar(session, tz);
+    if (!hours || !hours->dated() || !native_calendar::each_within_one_date(*hours)) return false;
+    const auto* const day = dated_session(listed, ms);
+    if (!day || day->first != ms) return false;
+    const DaysOfRun usual(tz, session);
+    return !usual.is_named(usual.date_at(ms)) && usual.usual_opening(ms) == ms;
 }
 int trading_day_number(const TradingDay& day, const std::string& tz, const std::string& session) {
     if (const auto* const other = TradingDayScope::in_force(tz, session)) return other->source().number(day);

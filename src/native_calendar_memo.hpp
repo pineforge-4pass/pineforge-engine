@@ -242,6 +242,10 @@ inline bool extends_past_midnight(const SessionCalendar& calendar) noexcept {
 inline bool within_one_date(const SessionCalendar& hours) noexcept {
     return !hours.dated() && !extends_past_midnight(hours);
 }
+// Whether it is so by one entry or by each of several, such as 0900-1500:3456|0900-1300:2.
+inline bool each_within_one_date(const SessionCalendar& hours) {
+    return hours.every_schedule([](const SessionCalendar& entry) { return !extends_past_midnight(entry); });
+}
 
 // Whether a night before a break opens on the listed trading date before its own.
 inline bool splits_overnight(const SessionCalendar& hours) {

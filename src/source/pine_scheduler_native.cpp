@@ -493,7 +493,7 @@ void PineScheduler::run_begin(PineStrategyHost& host) {
         detail::run_consumer(host).join_nights(shown.dated ? *shown.dated : host.syminfo_, rows.data(), rows.size());
     }
     const auto chart_periods = count_chart_dates(host, first_ms);
-    if (!chart_periods && (needs_aggregation || retained_.is_stream) && !host.symbol_calendar().empty()) {
+    if ((needs_aggregation || retained_.is_stream) && !host.symbol_calendar().empty()) {
         auto& consumer = detail::run_consumer(host);
         consumer.set_trading_days(host, host.symbol_calendar(), retained_.bars.data(), retained_.bars.size());
         // The rows of a run at every tick are older than the list.

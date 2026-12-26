@@ -2278,7 +2278,8 @@ static std::optional<int64_t> break_start_ms(int64_t ms, const std::string& tz, 
 int64_t internal::session_period_key(int64_t ms, const std::string& tz, const std::string& session,
                                      CalendarPeriod period) {
     if (const auto group = internal::TradingPeriod::at(ms, tz, session, period)) return group->first_date;
-    const auto day = calendar_session_day(ms, tz, session);
+    const auto listed = opened_on_list(ms, tz, session);
+    const auto day = listed ? *listed : calendar_session_day(ms, tz, session);
     return session_period_first_day(day, session, period) + trading_date_shift(session);
 }
 static int64_t calendar_key_clock_ms(int64_t ms, const std::string& tz, const std::string& session);

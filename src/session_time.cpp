@@ -3194,6 +3194,9 @@ int64_t internal::dated_opening(int64_t stamp, CalendarPeriod unit, const std::s
 int64_t internal::joined_opening(int64_t stamp, CalendarPeriod unit, const std::string& tz,
                                  const std::string& session, const SessionDates* listed, RowStamps stamps,
                                  bool counted) {
+    // A Saturday on the list keeps its own opening, by several entries as by one (labelled).
+    if (listed && unit == CalendarPeriod::DAY && stamps == RowStamps::plain
+        && opens_as_usual(stamp, tz, session, *listed)) return stamp;
     const auto opens = dated_opening(stamp, unit, tz, session, listed, stamps, counted);
     const auto date = listed && !listed->empty() ? date_by_label(stamp, tz) : std::nullopt;
     const auto first = date ? opening_on_list(stamp, *listed, tz, session, stamps) : std::nullopt;

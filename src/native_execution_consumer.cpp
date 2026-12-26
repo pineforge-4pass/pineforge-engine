@@ -5645,6 +5645,7 @@ void NativeExecutionConsumer::set_trading_days(const NativeStrategyHost& host, c
     // Hours of several entries take their days from the list as well.
     const bool told = calendar_.dated();
     if (told) reset_calendar_memos(symbol->session_corrections, &days);
+    if (script_period_.source) return;  // it counts the days of the list itself
     // Behind a history of the chart's own bars trades can make its days, and then a day on the list that begins
     // with trading on a day off is one bar (early_input_at). An own bar stays with its date.
     if (run_is_stream_ && native_calendar::single_days(input_tf_) && native_calendar::single_days(script_tf_)
