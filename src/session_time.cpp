@@ -9114,6 +9114,17 @@ int64_t internal::TradingCalendarScope::behind_own_dates(
     return behind <= ms ? behind : open;
 }
 
+std::optional<int64_t> internal::TradingCalendarScope::told_ahead(
+        int64_t date, const std::string& tz, const std::string& session) {
+    std::optional<int64_t> opens;
+    if (const auto* const symbol = symbol_in_force(tz, session))
+        each_named_window(date, tz, session, symbol->session_corrections, [&](int64_t, const WallWindow& window, bool) {
+            opens = std::min(window.first, opens.value_or(window.first));
+            return false;
+        });
+    return opens;
+}
+
 int64_t internal::TradingCalendarScope::evening_open(
         int64_t ms, int64_t open, const std::string& tz, const std::string& session) {
     const auto behind = behind_own_dates(ms, open, tz, session);

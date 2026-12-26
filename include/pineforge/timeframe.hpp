@@ -1886,6 +1886,9 @@ public:
     static int64_t behind_own_dates(int64_t ms, int64_t open, const std::string& tz,
                                     const std::string& session,
                                     std::optional<int64_t> date = std::nullopt);
+    // From when on a date behind `date` trades by hours of its own that open on an earlier day: the first of them.
+    // Such a Monday can open on a Wednesday's evening. The Thursday and the Friday in between are off then.
+    static std::optional<int64_t> told_ahead(int64_t date, const std::string& tz, const std::string& session);
     // Hours that open on both evenings beside a weekend answer Friday's as the
     // `open` of a day, a week or a month. Sunday's instead, when the bars show
     // that this one trades and `ms` does not lie before it. Else it opens behind

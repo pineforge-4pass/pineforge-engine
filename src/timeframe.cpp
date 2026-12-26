@@ -2123,7 +2123,10 @@ std::optional<int64_t> internal::TradingPeriod::dated_close(
     const auto dates = joined_period(session_period_key(ms, tz, session, unit), unit, count, weeks);
     const auto first = dates.first - trading_date_shift(session);
     const auto next = dates.last + 1 - trading_date_shift(session);
-    const auto close = listed_close(ms, first, next, tz, session);
+    // A date behind it can say by hours of its own that the last days here are off.
+    const auto close = listed_close(ms, first, next, tz, session,
+                                    TradingCalendarScope::told_ahead(dates.last, tz, session)
+                                        .value_or(std::numeric_limits<int64_t>::max()));
     // Where the chart's own bars date the days, a last day without a bar is missing among them.
     // The usual hours give its close.
     if (close || !charted_days(tz, session)) return close;
