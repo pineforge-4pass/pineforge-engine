@@ -2547,6 +2547,7 @@ void source::PineStrategyHost::scheduler_finish_native_fixed_security(const Bar&
                 return pine_native_fixed_security_clock(state)
                     && state.fixed_clock.cursor_ms.has_value();
             })) return;
+    const auto trading_days = scoped_trading_days();
     const auto horizon = chart_bar_known_until(chart_bar.timestamp);
     if (!horizon) return;
     for (auto& state : security_eval_states_) {
