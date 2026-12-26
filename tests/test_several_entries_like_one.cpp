@@ -5,13 +5,15 @@
 #include <cstdint>
 #include <cstdio>
 #include <iostream>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
 
 // Hours can have several entries, each for some of the weekdays. "0915-1530:3456|0915-1530:2" says the same as
 // "0915-1530:23456". So a run has the same bars by both, the chart's own and requested ones, over history and live, and
-// a live run that one of them stops is stopped at the same row by the other. No expected value stands here, for this
+// a live run that one of them stops is stopped at the same row by the other. So it is with a request that is made while
+// the script runs, alone or beside the exchange's own days, weeks and months. No expected value stands here, for this
 // holds whatever the bars are. Here the list of all trading days alone tells of a special day: it says which date
 // trades and from when until when, and the bars of that day count from the usual opening all the same
 // (docs/pages/timeframes.md, "Holidays and dates with hours of their own"). Or nobody tells of it, and only the rows
@@ -64,24 +66,49 @@ struct Outcome {
 
 const std::vector<std::string> longer{"D", "2D", "W", "M"};
 
+// What generated code builds for a request that is made while the script runs.
+struct Made final : RuntimeContextEvaluator {
+    source::PineRuntimeSecurityCursor cursor;
+    std::pair<Stamp, int> whole;
+
+    explicit Made(source::PineRuntimeSecurityCursor made) : cursor(std::move(made)) {}
+    void consume(RuntimeContextService&, RuntimeContextHandle, const RuntimeContextEvent& event) override {
+        cursor.feed(event, [&](const Bar& bar, bool) { whole = {bar.timestamp, static_cast<int>(bar.close)}; }, [] {});
+    }
+    std::uint64_t storage_bytes() const noexcept override { return sizeof(*this); }
+};
+
 struct Script final : source::PineStrategyHost {
     std::vector<Seen> bars;
     std::vector<std::pair<Stamp, int>> whole = std::vector<std::pair<Stamp, int>>(longer.size());
     std::size_t shorter;  // so many of them are shorter than the chart's bars, and aren't asked
-    Script(const char* hours, std::size_t left_out) : shorter(left_out) {
+    bool during;          // whether the requests are made while the script runs
+    Script(const char* hours, std::size_t left_out, bool made) : shorter(left_out), during(made) {
         set_syminfo_type("stock");
         set_syminfo_timezone("UTC");
         set_syminfo_session(hours);
+        if (during) runtime_contexts().enable_history();
     }
     void configure_security_evaluators() override {
         security_eval_states_.clear();
-        for (std::size_t i = shorter; i < longer.size(); ++i)
+        for (std::size_t i = shorter; !during && i < longer.size(); ++i)
             register_security_eval(static_cast<int>(i), longer[i], input_tf_, false, false);
     }
     void evaluate_security(int id, const Bar& bar, bool complete) override {
         if (complete) whole[static_cast<std::size_t>(id)] = {bar.timestamp, static_cast<int>(bar.close)};
     }
+    void ask() {
+        auto& service = runtime_contexts();
+        for (std::size_t i = shorter; i < longer.size(); ++i) {
+            const auto handle = service.get_or_create({i + 1, longer[i], service.active_context()}, [&] {
+                return std::make_unique<Made>(make_runtime_security_cursor(longer[i], false, false, false));
+            });
+            service.advance(handle, runtime_security_frontier());
+            whole[i] = dynamic_cast<const Made&>(service.published(handle)).whole;
+        }
+    }
     void on_source_bar(const Bar& bar) override {
+        if (during) ask();
         const auto &zone = syminfo_.timezone, &hours = syminfo_.session;
         const auto opening = [&](const char* timeframe) {
             return pine_time(bar.timestamp, timeframe, "", "", script_tf_, zone, hours);
@@ -134,6 +161,9 @@ const std::vector<Chart> charts{{"60", 0}, {"240", 0}, {"1D", 0}, {"2D", 1}, {"1
 // the hours of this date.
 enum class Told { every_day, nothing, day_off, own_hours };
 constexpr const char* words[]{"", " that nobody names", " told as a day off", " with hours of its own"};
+// The exchange's own days, weeks and months beside the rows. Its bars are stamped where they open, or at midnight.
+enum class Files { none, at_openings, at_midnight };
+constexpr const char* beside[]{"", ", files at their openings", ", files at midnight"};
 struct Run {
     const std::vector<Day>& days;
     const std::vector<Bar>& rows;
@@ -142,7 +172,38 @@ struct Run {
     bool live;
     Told told;
     Stamp special;  // its date
+    bool made = false;  // whether its requests are made while the script runs
+    Files files = Files::none;
 };
+
+// Its prices lie 10000 above those of the rows.
+bool lay_files(Script& script, const Run& run) {
+    std::vector<Bar> files[3];
+    Stamp week = 0, month = 0;
+    std::size_t row = 0;
+    for (const Day& day : run.days) {
+        const auto opens = day.date * whole_day + day.parts.front().opens * minute;
+        const auto stamp = run.files == Files::at_midnight ? day.date * whole_day : opens;
+        const auto until = day.date * whole_day + day.parts.back().closes * minute;
+        const double first = 10001 + static_cast<double>(row);
+        while (row < run.rows.size() && run.rows[row].timestamp < until) ++row;
+        const double last = 10000 + static_cast<double>(row);
+        const auto civil = native_calendar::native_civil_date(day.date);
+        const Stamp its_week = (day.date + 3) / 7, its_month = civil.year * 12 + civil.month;
+        const bool begins[]{true, its_week != week, its_month != month};
+        for (std::size_t i = 0; i < 3; ++i) {
+            if (begins[i]) files[i].push_back({first, first, first, first, 1, stamp});
+            files[i].back().high = files[i].back().close = last;
+        }
+        week = its_week;
+        month = its_month;
+    }
+    bool taken = true;
+    for (std::size_t i = 0; i < 3; ++i)
+        taken = taken && script.set_native_security_feed(i ? i > 1 ? "M" : "W" : "D", files[i].data(),
+                                                         static_cast<int>(files[i].size()));
+    return taken;
+}
 
 // Such as "0915-1130,1230-1530".
 std::string hours_of(const std::vector<Part>& parts) {
@@ -157,8 +218,8 @@ std::string hours_of(const std::vector<Part>& parts) {
 }
 
 Outcome play(const char* hours, const Run& run) {
-    const auto& [days, rows, input, chart, live, told, special] = run;
-    Script script(hours, chart.shorter);
+    const auto& [days, rows, input, chart, live, told, special, made, files] = run;
+    Script script(hours, chart.shorter, made);
     SessionDates::Values list;
     std::string own;
     for (const Day& day : days) {
@@ -172,6 +233,7 @@ Outcome play(const char* hours, const Run& run) {
         || (told == Told::day_off && !script.add_session_holiday(written))
         || (told == Told::own_hours && !script.add_session_correction(written, own.c_str())))
         return {{}, 0, "the date was refused"};
+    if (files != Files::none && !lay_files(script, run)) return {{}, 0, "a file was refused"};
     Outcome out;
     if (live) {
         // The first week is known.
@@ -278,12 +340,22 @@ bool check(const Market& market, const Scene& scene, Told told) {
             Outcome finished;
             for (const bool live : {false, true}) {
                 if (live && (!market.live || (daily && stamped_beside && !ahead && chart.shorter > 1))) continue;
-                const Run run{days, rows, input, chart, live, told, scene.date};
+                const Run run{days, rows, input, chart, live, told, scene.date, false, Files::none};
                 const auto several = play(market.several, run);
                 ok &= same(name + (live ? ", live" : ", over history"), play(market.one_entry, run), several);
                 if (!live) finished = several;
                 else if (ahead) ok &= same(name, finished, several, "over history", "live");
             }
+            // A week or a month can begin with a date that the entries leave out. On a chart of days beside files the
+            // two still show a day in two ways, and that isn't asked here.
+            if (chart.shorter < 2) continue;
+            for (const Files files : {Files::none, Files::at_openings, Files::at_midnight})
+                for (const bool made : {false, true}) {
+                    if (files == Files::none && !made) continue;
+                    const Run run{days, rows, input, chart, false, told, scene.date, made, files};
+                    ok &= same(name + beside[static_cast<int>(files)] + (made ? ", made during the run" : ""),
+                               play(market.one_entry, run), play(market.several, run));
+                }
         }
     }
     return ok;

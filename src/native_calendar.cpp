@@ -1575,9 +1575,9 @@ std::optional<PeriodCore> calendar_period(const SessionCalendar& cal, TimeframeU
     const int64_t first_date = day_number(first_trading);
     if (cal.dated() || splits_overnight(cal)) {
         // A period opens with its first trading day, and ends where the first
-        // one after it opens. One of days can begin or end with a date that
-        // the entries leave out, if that has a day by the clock.
-        const bool by_clock = unit == TimeframeUnit::Day && cal.dated() && each_within_one_date(cal);
+        // one after it opens. It can begin or end with a date that the entries
+        // leave out, if that has a day by the clock.
+        const bool by_clock = cal.dated() && each_within_one_date(cal);
         const auto opening = [&](const CivilDate& date) {
             const auto number = day_number(date);
             return by_clock && read_day(number) ? std::optional(number) : trading_date_from(cal, number, own);
