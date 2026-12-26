@@ -413,6 +413,10 @@ A day counts as the date on which it trades, whether your file stamps it at its 
 its close. Its bar holds what trades from the one to the other and nothing of the next day, in
 every request: in shorter and longer bars, in an array, for another symbol and inside another
 request. `time`, `time_close` and `timeframe.change` of several days count it for that date, too.
+On a market that never closes nothing in the stamps tells the two apart: stamp the days at their
+openings there. Otherwise a chart of `2D` or `3D` can show a price too early, also with the
+exchange's own days beside it, and so can a longer request (see the three kinds of files further
+down).
 A chart bar of several days, weeks or months that your file stamps at its close begins behind the
 close of the bar before it: the requests that read a feed beside the chart find all of its days in
 it, and none in the bar before. It ends at its stamp, also where the calendar counts such bars
