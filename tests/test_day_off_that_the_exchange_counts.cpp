@@ -38,6 +38,10 @@
 // late, with nothing on file as well, and isn't asked for on that bar. But where the night of a Monday lies on Friday's
 // evening, a bar that opens there is the Monday's own, and "2D" counts it.
 //
+// A seller can also cut his days at midnight. With 1700-1600 each evening lies in the bar of its own date then, though
+// it is the next trading date's. So a day off has a bar as well, and that shows no trading on it: it stays off, and its
+// month ends with the day before.
+//
 // The k-th row trades at k, and the exchange's own days close a quarter above theirs. The hours are made up.
 
 namespace {
@@ -239,18 +243,20 @@ bool check(const Market& market, const std::vector<int>& off, Filed filed, bool 
     return ok;
 }
 
-struct Pairs final : source::PineStrategyHost {
+// Asks for one timeframe on a ready chart of days.
+struct Ready final : source::PineStrategyHost {
+    std::string request;
     double known = 0;
     std::vector<double> shown;  // on each chart bar
 
-    explicit Pairs(const char* hours) {
+    Ready(const char* hours, std::string timeframe) : request(std::move(timeframe)) {
         set_syminfo_type("futures");
         set_syminfo_timezone("UTC");
         set_syminfo_session(hours);
     }
     void configure_security_evaluators() override {
         security_eval_states_.clear();
-        register_security_eval(0, "2D", input_tf_, false, false);
+        register_security_eval(0, request, input_tf_, false, false);
     }
     void evaluate_security(int, const Bar& bar, bool complete) override {
         if (complete) known = bar.close;
@@ -280,7 +286,7 @@ bool check_in_front_of_a_monday_off(const InFront& scene) {
         if (++number % 2 == 0) over = price;
         expected.push_back(over);
     }
-    Pairs script(scene.hours);
+    Ready script(scene.hours, "2D");
     const bool taken = script.set_native_security_feed("D", rows.data(), static_cast<int>(rows.size()))
         && script.add_session_holiday(20310303);
     if (taken) script.run(rows.data(), static_cast<int>(rows.size()), "1D", "1D");
@@ -297,10 +303,43 @@ bool check_in_front_of_a_monday_off(const InFront& scene) {
     }
     return true;
 }
+
+// The last weekday of April is off, a Wednesday, and nobody trades on it before the evening, which is the Thursday's.
+bool check_cut_at_midnight() {
+    constexpr Stamp off = native_calendar::native_civil_days(2031, 4, 30);
+    const auto trades = [](Stamp date) { return (date + 3) % 7 < 5 && date != off; };
+    std::vector<Bar> rows;
+    double april = 0;  // the close of its last day
+    std::size_t first = 0;  // the chart bar of the day off
+    for (Stamp date = native_calendar::native_civil_days(2031, 4, 1); date <= off + 14; ++date) {
+        // By day the date itself trades, and in the evening the next one.
+        if (!trades(date) && !trades(date + 1)) continue;
+        const auto price = static_cast<double>(rows.size() + 1);
+        if (date < off) april = price;
+        if (date == off) first = rows.size();
+        rows.push_back({price, price, price, price, 1, date * 1440 * minute});
+    }
+    Ready script("1700-1600:23456", "M");
+    const bool taken = script.set_native_security_feed("D", rows.data(), static_cast<int>(rows.size()))
+        && script.add_session_holiday(20310430);
+    if (taken) script.run(rows.data(), static_cast<int>(rows.size()), "1D", "1D");
+    if (!taken || !script.last_error().empty() || script.shown.size() != rows.size()) {
+        std::cerr << "FAIL [days that are cut at midnight]: " << script.shown.size() << " chart bars of " << rows.size()
+                  << ", '" << script.last_error() << "'\n";
+        return false;
+    }
+    for (auto bar = first; bar < rows.size(); ++bar) {
+        if (script.shown[bar] == april) continue;
+        std::cerr << "FAIL [days that are cut at midnight] M on chart bar " << bar + 1 << ": expected the close "
+                  << april << ", got " << script.shown[bar] << '\n';
+        return false;
+    }
+    return true;
+}
 }  // namespace
 
 int main() {
-    bool ok = true;
+    bool ok = check_cut_at_midnight();
     for (const InFront& scene : in_front) ok &= check_in_front_of_a_monday_off(scene);
     const std::vector<std::vector<int>> days_off{{23}, {25}, {28}, {24, 25}};
     for (const Market& market : markets)

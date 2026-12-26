@@ -10239,11 +10239,36 @@ void internal::TradingCalendarScope::drop_traded_evenings(SymInfo& symbol, const
     }), off.end());
 }
 
+// Whether a file of days has at `bar` what trades on its date by the clock, as where a seller cuts his days at a
+// midnight. Then the next date in front of it or behind it that the hours leave out, though they trade on it, has a bar
+// as well: a Sunday on whose evening they open the Monday. With a bar for each trading date it has none.
+static bool cut_at_midnights(const Bar* bars, std::size_t count, const Bar& bar, const std::string& tz,
+                             const std::string& session) {
+    const auto own = date_by_label(bar.timestamp, tz);
+    if (!own) return false;
+    const internal::TradingCalendarScope usual(nullptr, nullptr, nullptr);
+    for (const int step : {-1, 1})
+        for (int days = step; -7 <= days && days <= 7; days += step) {
+            const auto at = bar.timestamp + days * kMsPerDay;
+            if (internal::named_by_hours(*own + days, tz, session)
+                || session_covered_instant_ms(at, tz, session) >= at + kMsPerDay) continue;
+            // The clock can have changed in between.
+            const auto* const its = std::lower_bound(bars, bars + count, at - kMsPerDay / 2,
+                [](const Bar& one, int64_t ms) { return one.timestamp < ms; });
+            if (its != bars + count && date_by_label(its->timestamp, tz) == *own + days) return true;
+            break;
+        }
+    return false;
+}
+
 // Which of these days off have a bar of their own in a file of days, the exchange's or a ready chart. A bar with the
 // stamp of such a date shows that somebody has traded on it, and the list of trading days (trading_day.hpp) says
 // whether the next trading date has the same bar. It also knows the bar of a Saturday, which by the hours alone stands
 // for the Monday behind it. But the night of a Monday can lie on Friday's evening, and a bar that opens there is the
 // Monday's own.
+//
+// Where the hours run over midnight in one piece, a file that is cut there has a bar on a day off in any case: the
+// evening of the next trading date lies in it. That shows nothing, and the day stays off.
 static SessionHolidays days_off_with_bars(const SessionHolidays& off, const SymInfo& symbol, const Bar* bars,
                                           std::size_t count, internal::RowStamps how, const std::string& directory) {
     const auto &tz = symbol.timezone, &session = symbol.session;
@@ -10255,6 +10280,11 @@ static SessionHolidays days_off_with_bars(const SessionHolidays& off, const SymI
     if (auto file = internal::days_on_file(bars, count, bars, how, internal::FileCut::none, {}, tz, session, directory))
         files.days_on_file.push_back(std::move(file));
     const internal::TradingCalendarScope with_file(nullptr, nullptr, &symbol, &files);
+    const auto in_one_piece = [&](const internal::TradingDay& day) {
+        const internal::TradingCalendarScope usual(nullptr, nullptr, nullptr);
+        const auto next = internal::trading_day_behind(day.date, tz, session);
+        return day.parts.size() == 1 || (next && next->parts.size() == 1);
+    };
     SessionHolidays found;
     for (const auto key : off) {
         const auto date = native_calendar::native_civil_days(key / 10000, key / 100 % 100, key % 100);
@@ -10269,7 +10299,8 @@ static SessionHolidays days_off_with_bars(const SessionHolidays& off, const SymI
         if (own && own->date < date && own->closes <= its->opens && (!front || front->date < own->date)) continue;
         // Round the clock its opening is the close of the day in front, so its last moment is asked for.
         const auto day = internal::trading_day_at(its->closes - 1, tz, session);
-        if (day && day->by == internal::TradingDay::By::file && day->date == date) found.push_back(key);
+        if (day && day->by == internal::TradingDay::By::file && day->date == date
+            && !(in_one_piece(*its) && cut_at_midnights(bars, count, *bar, tz, session))) found.push_back(key);
     }
     return found;
 }
