@@ -9,6 +9,7 @@
 #include <ctime>
 #include <filesystem>
 #include <sstream>
+#include <tuple>
 
 namespace pineforge::batch {
 namespace fs = std::filesystem;
@@ -183,70 +184,102 @@ static void load_feed(const Options& o, const Inputs& in, const string& frame, c
     feeds.push_back({frame, std::move(b), std::move(extras)});
 }
 
-// Refuses the exchange's own days of the chart if a program has filled them up with the days on which the market is
-// closed, as ffill() in pandas does. Each of these rows is the bar in front once more, or one that is flat at its
-// close. The run would take it for a trading day: an average of twenty days would have such rows in it, and a week
-// would show the one before on its last bar.
+// Refuses the exchange's own days of the chart if they look as in a file that a program has filled up with the days on
+// which the market is closed, as ffill() in pandas does. Each of these rows is the bar in front once more, or one that
+// is flat at its close. The run would take it for a trading day: an average of twenty days would have such rows in it,
+// and a week would show the one before on its last bar.
 //
 // The rows say it themselves, because a day with trades has prices of its own. So a file with bars of weekends that
 // have traded is never refused, whatever the hours name. One such row, as for a day off that somebody forgot, is no
 // reason either. The same two days of the week have to repeat the bar in front of them in three of four weeks. Where
-// nobody has told the hours it takes four weeks at least, and more than half of the other days have to be new, because
-// a coin at a fixed price can repeat itself, too. A row without a volume doesn't count if the run leaves it out by
-// itself: the hours are told, and it is stamped with its date (internal::stands_for_no_day). filled_days in
-// docker/pf_bars.py has the same rule and words for run_json.py.
-static void refuse_filled_days(const Bars& days, const string& path, const Value& facts) {
-    const string &hours = facts.get("session").value, &zone = facts.get("timezone").value;
+// nobody has told the hours it takes four weeks at least, more than half of the other days have to be new, and a row
+// with a volume of its own is one like the others: a coin at a fixed price can repeat its prices, too.
+//
+// A row without a volume doesn't count if the run leaves it out by itself: the hours are told, and it is stamped with
+// its date (internal::stands_for_no_day). Where nobody has told the hours, such rows can be right as well. An exchange
+// that trades every day writes them for the days on which nobody has traded. So the run goes on and warns.
+// filled_days in docker/pf_bars.py has the same rule and words for run_json.py.
+static void judge_filled_days(Inputs& in, const Bars& days, const string& path) {
+    const string &hours = in.info.get("session").value, &zone = in.info.get("timezone").value;
     std::set<char> named; // the days of the week in the hours; without any they mean Monday to Friday
     for (auto colon = hours.find(':'); colon != string::npos; colon = hours.find(':', colon + 1))
         for (auto at = colon + 1; at < hours.size() && '1' <= hours[at] && hours[at] <= '7'; ++at)
             named.insert(hours[at]);
     if (days.count < 7 || named.size() > 5 || hours.compare(0, 4, "24x7") == 0
-        || facts.get("type").value == "crypto") return;
+        || in.info.get("type").value == "crypto") return;
 
     const auto* const rows = days.data();
-    const auto dated = [&zone](int64_t stamp) { // a midnight by the exchange's clock or by UTC
-        std::tm local{};
-        decompose_ms_local(stamp, zone, local);
-        return stamp % 86'400'000 == 0 || (local.tm_hour == 0 && local.tm_min == 0);
-    };
     const auto repeats = [&](int at) {
         const auto &row = rows[at], &front = rows[at - 1];
         const auto has = [&row](double open, double high, double low, double close) {
             return row.open == open && row.high == high && row.low == low && row.close == close;
         };
-        return (has(front.open, front.high, front.low, front.close)
-                || has(front.close, front.close, front.close, front.close))
-            && (row.volume > 0 || hours.empty() || !dated(row.timestamp));
+        if (hours.empty() && row.volume > 0 && row.volume != front.volume) return false;
+        return has(front.open, front.high, front.low, front.close)
+            || has(front.close, front.close, front.close, front.close);
+    };
+    const auto clock_at = [&](int at) { // the exchange's clock, or that of UTC for its midnights
+        std::tm clock{};
+        const auto stamp = rows[at].timestamp;
+        decompose_ms_local(stamp, stamp % 86'400'000 ? zone : string("UTC"), clock);
+        return clock;
+    };
+    const auto stays = [&](int at) { // without a volume, although the hours are told
+        const auto clock = clock_at(at);
+        return !hours.empty() && (clock.tm_hour != 0 || clock.tm_min != 0);
     };
     // The number of a row's day from the first one on. Where the clocks change, the stamps move by an hour.
     const auto day = [rows](int at) { return (rows[at].timestamp - rows[0].timestamp + 43'200'000) / 86'400'000; };
-    struct Pair { int weeks = 0, news = 0; }; // how often it repeats, and how many of the four days in front are new
-    std::array<Pair, 7> pairs; // by the day of the week of the second one
-    for (int at = 6; at < days.count; ++at) {
-        if (day(at) - day(at - 6) != 6 || !repeats(at - 1) || !repeats(at)) continue;
-        auto& pair = pairs[static_cast<std::size_t>(day(at) % 7)];
-        ++pair.weeks;
-        for (int front = at - 5; front < at - 1; ++front) pair.news += !repeats(front);
-    }
     const auto weeks = (day(days.count - 1) + 1) / 7;
-    const int least = hours.empty() ? 4 : 1;
-    const auto filled = std::find_if(pairs.begin(), pairs.end(), [weeks, least](const Pair& pair) {
-        return pair.weeks >= least && 4 * pair.weeks >= 3 * weeks && pair.news > 2 * pair.weeks;
-    });
-    if (filled == pairs.end()) return;
+    // In how many of them the same two days are like that, or none if it is too seldom, and the first such row. `all`:
+    // whether every row without a volume counts.
+    const auto filled_in = [&](bool all) -> std::pair<int, int> {
+        const auto counts = [&](int at) { return repeats(at) && (all || rows[at].volume > 0 || stays(at)); };
+        struct Pair { int weeks = 0, news = 0; }; // how often, and how many of the four days in front are new
+        std::array<Pair, 7> pairs; // by the day of the week of the second one
+        for (int at = 6; at < days.count; ++at) {
+            if (day(at) - day(at - 6) != 6 || !counts(at - 1) || !counts(at)) continue;
+            auto& pair = pairs[static_cast<std::size_t>(day(at) % 7)];
+            ++pair.weeks;
+            for (int front = at - 5; front < at - 1; ++front) pair.news += !counts(front);
+        }
+        const int least = hours.empty() ? 4 : 1;
+        for (const auto& pair : pairs) {
+            if (pair.weeks < least || 4 * pair.weeks < 3 * weeks || pair.news <= 2 * pair.weeks) continue;
+            int first = 1;
+            while (!counts(first)) ++first;
+            return {pair.weeks, first};
+        }
+        return {};
+    };
 
-    int first = 1;
-    while (!repeats(first)) ++first;
+    auto [found, first] = filled_in(false);
+    if (!found && hours.empty()) {
+        std::tie(found, first) = filled_in(true);
+        if (!found) return;
+        int count = 0;
+        for (int at = 1; at < days.count; ++at) count += repeats(at);
+        const auto clock = clock_at(first);
+        char date[32] = "";
+        std::strftime(date, sizeof date, "%Y-%m-%d", &clock);
+        in.warnings.push_back(object({{"args", object({{"count",count},{"first_day",string(date)},
+            {"hint","In " + std::to_string(found) + " of " + std::to_string(weeks) + " weeks the same two days of the "
+                    "exchange's own daily bars only repeat the bar in front of them, as in a file that a program has "
+                    "filled up. The run takes these rows for trading days. Leave them out if the market was closed "
+                    "then. If it trades every day, say `session`: \"24x7\" in its facts"},
+            {"timeframe","1D"}})},{"code","filled_rows_on_days_off"}}));
+        return;
+    }
+    if (!found) return;
     const std::time_t seconds = rows[first].timestamp / 1000 - (rows[first].timestamp % 1000 < 0);
     std::tm calendar{};
     char when[64] = "";
     if (::gmtime_r(&seconds, &calendar)) std::strftime(when, sizeof when, "%A, %Y-%m-%d %H:%M UTC", &calendar);
     throw Failure((days.binary ? "binary bars: " : "--symbol-feeds: ") + path + ": the file has a bar for every day of "
-                      "the calendar, and in " + std::to_string(filled->weeks) + " of " + std::to_string(weeks)
+                      "the calendar, and in " + std::to_string(found) + " of " + std::to_string(weeks)
                       + " weeks the same two days only repeat the bar in front of them, first bar "
-                      + std::to_string(first + 1) + " (" + when + "). So a program has filled it up. From three of "
-                      "four weeks on the run refuses that, because it would take these rows for trading days. "
+                      + std::to_string(first + 1) + " (" + when + "), as in a file that a program has filled up. From "
+                      "three of four weeks on the run refuses that, because it would take these rows for trading days. "
                       + (hours.empty() ? "" : "By its hours this market is closed then. ")
                       + "Leave out the rows of days on which the market was closed"
                       + (hours.empty() ? ". If it trades every day, say `session`: \"24x7\" in its facts" : ""),
@@ -269,7 +302,7 @@ static void load_own_feeds(const Options& o, const Value& table, Inputs& in) {
         for (const auto& [frame, file] : files) {
             load_feed(o, in, frame, file, in.own_feeds, records);
             judge_feed(in, in.own_feeds.back(), Whose::OwnDays, file.string(), "own_feeds", at_zero);
-            if (frame == "1D") refuse_filled_days(in.own_feeds.back().bars, file.string(), in.info);
+            if (frame == "1D") judge_filled_days(in, in.own_feeds.back().bars, file.string());
         }
     } catch (const FeedInputError& error) {
         throw feed_error("own_feeds: " + string(error.what()), error.reason);

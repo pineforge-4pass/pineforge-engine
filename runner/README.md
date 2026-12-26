@@ -190,6 +190,9 @@ A daily file that a program has filled up with the days on which the market is
 closed is refused, such as one from `resample("D").ffill()` in pandas. On the same
 two days of the week it only repeats the bar in front of them, in three of four
 weeks or more, and the run would take these rows for trading days. Leave them out.
+If they have no volume and no `session` is told, they can be right, so the run
+goes on and warns (`filled_rows_on_days_off`). For a market that is open every
+day say `session`: `"24x7"`.
 
 ## Batch runner names and comments
 

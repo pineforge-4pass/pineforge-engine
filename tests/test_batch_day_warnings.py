@@ -161,7 +161,8 @@ def bar_ends(runner, module, work):
 
 
 def lists(runner, module, work):
-    """Both programs name the same warnings, and the engine raises each of them."""
+    """Both programs name the same warnings, and the engine raises each of them, but for one of a file beside the chart,
+    which the programs raise."""
     names = []
     for path, start, end in ((RUN_JSON, "_DAY_WARNINGS = ", "))"),
                              (ROOT / "runner" / "batch_report.cpp", "void say_day_warnings", "continue;")):
@@ -198,9 +199,11 @@ def lists(runner, module, work):
     # (docs/pages/report-schema.md, days_missing_in_daily_file)
     # expectation corrected: 32 -> 33, because one more tells of bars of several days and nobody has named a day off
     # (docs/pages/report-schema.md, days_off_not_named)
-    assert names[0] == names[1] and len(names[0]) == 33, names
+    # expectation corrected: 33 -> 34, because one more tells of rows that a program can have filled in
+    # (docs/pages/report-schema.md, filled_rows_on_days_off): the programs see them, not the engine
+    assert names[0] == names[1] and len(names[0]) == 34, names
     engine = "".join(path.read_text(encoding="utf-8") for path in (ROOT / "src").rglob("*.[ch]pp"))
-    assert [name for name in names[0] if f'"{name}"' not in engine] == []
+    assert [name for name in names[0] if f'"{name}"' not in engine] == ["filled_rows_on_days_off"]
 
 
 def short_list(runner, module, work):

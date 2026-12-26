@@ -5827,7 +5827,7 @@ _DAY_WARNINGS = frozenset((
     "days_missing_in_daily_file", "days_off_not_named",
     "days_stamped_at_a_close", "days_without_last_bar", "entries_below_smallest_quantity",
     "entries_not_paid_for", "entry_served_by_earlier_close", "exchange_bars_stamped_at_a_close",
-    "holidays_counted_as_days", "listed_days_begin_late", "listed_days_end_early",
+    "filled_rows_on_days_off", "holidays_counted_as_days", "listed_days_begin_late", "listed_days_end_early",
     "no_bars_outside_regular_hours", "other_symbol_beside_daily_bars", "other_symbol_beside_unlisted_day",
     "other_symbol_stamped_early", "other_symbol_stamped_late", "price_step_not_given", "price_step_too_coarse",
     "session_cut_at_midnight",
@@ -5891,7 +5891,7 @@ def _add_run_warnings(lib, state, diagnostics, resources, args, sink):
         resources._window_budget = _artifact_windows(resources if sink is None else sink)
         return _JSONColumn(resources, args.spill_dir if sink is None else sink.directory)
 
-    warnings = _engine_warnings(lib, state, new_column)
+    warnings = _engine_warnings(lib, state, new_column) + getattr(args, "_feed_warnings", [])
     if warnings:
         diagnostics["warnings"] = warnings
         _say_day_warnings(warnings)
@@ -12301,11 +12301,11 @@ def _judged_chart(args, loaded):
 
 def _judged_feeds(args, symbols):
     """The same symbols, unless a row of a file can't be right (pf_bars.OddRows), or a program has filled up the days of
-    the exchange (pf_bars.filled_days). What only stands out goes into the report (_add_notes). The exchange's own days
-    come first, and their market is the chart's."""
+    the exchange (pf_bars.filled_days). What only stands out goes into the report (_add_notes, _add_run_warnings). The
+    exchange's own days come first, and their market is the chart's."""
     import pf_bars
 
-    args._feed_notes = []
+    args._feed_notes, args._feed_warnings = [], []
     for one in sorted(symbols or (), key=lambda one: one["symbol"] is not None):
         own = one["symbol"] is None
         name = "own_feeds" if own else one["symbol"]
@@ -12319,9 +12319,11 @@ def _judged_feeds(args, symbols):
                     at_zero=lambda: _chart_at_zero(args) if own else _says_at_zero(one["syminfo"]))
             if own and tf == "1D":
                 syminfo = getattr(args, "syminfo", None)
-                why = pf_bars.filled_days(feed["bars"], _symbol_record(syminfo) if syminfo else {})
+                why, told = pf_bars.filled_days(feed["bars"], _symbol_record(syminfo) if syminfo else {})
                 if why:
                     raise SymbolFeedsError(f"{where}: {why}", "feed_close_time_invalid")
+                if told:
+                    args._feed_warnings.append({"args": told, "code": "filled_rows_on_days_off"})
     return symbols
 
 

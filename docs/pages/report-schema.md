@@ -866,6 +866,20 @@ for the next week or month then, and a request shows its price there. `args` hol
 how many such dates there are; `first_day` (string, `yyyy-mm-dd`), the earliest of them; `hint`
 (string); and `session` (string), the hours of the run.
 
+`filled_rows_on_days_off` appears once when `pineforge-run` or `docker/run_json.py` reads the exchange's
+own daily bars of the chart (`own_feeds`), nobody has told the hours, and the same two days of the week
+only repeat the bar in front of them: they have its four prices, or all four are its close, and no
+volume. It takes three of four weeks of the file, four at least, and more than half of the other days
+have to be new. A program that fills a file up for every day of the calendar leaves such rows, as
+`ffill()` in pandas does. An exchange that is open every day writes the same for days on which nobody has
+traded. The run can't tell the two apart and takes these rows for trading days, so an average of twenty
+days has them in it. If the market was closed then, leave them out. If it trades every day, say
+`session`: `"24x7"` in its facts: the values stay, and nothing is said. `args` holds `count` (integer), how
+many rows of the file only repeat the one in front of them; `first_day` (string, `yyyy-mm-dd`), the date of
+the first one; `hint` (string), what to do; and `timeframe` (string), that of the file. If such rows repeat
+the volume, too, or hours are told and the run wouldn't leave the rows out by itself, the file is refused
+(`symbol_feeds_refused`). A row with a volume of its own is a day like the others.
+
 `other_symbol_beside_daily_bars` appears once when a run over history requests another symbol
 without lookahead, the chart's bars last longer than an hour, also if the run joins them from
 shorter ones, and nobody told the run about its days: no `session_holidays`, no
@@ -1013,7 +1027,8 @@ the screen (stderr) that tell of a wrong or untold day: `weekday_without_bars_co
 `bars_outside_named_hours`, `bars_stamped_at_their_end`, `bars_stamped_on_another_date`,
 `chart_bars_stamped_ahead`, `closing_print_before_day_off`, `dates_named_by_day_session`,
 `days_cut_elsewhere`, `days_missing_in_daily_file`, `days_off_not_named`, `days_stamped_at_a_close`,
-`days_without_last_bar`, `exchange_bars_stamped_at_a_close`, `holidays_counted_as_days`,
+`days_without_last_bar`, `exchange_bars_stamped_at_a_close`, `filled_rows_on_days_off`,
+`holidays_counted_as_days`,
 `listed_days_begin_late`, `listed_days_end_early`, `bars_on_unlisted_day`, `bars_on_unnamed_day`,
 `no_bars_outside_regular_hours`, `other_symbol_beside_daily_bars`,
 `other_symbol_beside_unlisted_day`, `other_symbol_stamped_early`, `other_symbol_stamped_late`,

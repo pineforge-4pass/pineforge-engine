@@ -288,6 +288,7 @@ struct Inputs {
     Bars magnifier_chart;
     Value ignored_names; // For the report: what note_ignored_names has said, or null.
     vector<string> notes; // for the report and the screen: what stands out in the files beside the chart
+    vector<Value> warnings; // the same with a code, as the engine's own warnings
     std::map<string, std::uint64_t> csv_rows; // of each CSV file, once they are counted
     std::size_t rows_of(const string& path) const {
         const auto at = csv_rows.find(path);

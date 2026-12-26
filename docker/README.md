@@ -200,8 +200,8 @@ When a run has ended well, its warnings of a wrong or untold day
 `closing_print_before_day_off`, `dates_named_by_day_session`, `days_cut_elsewhere`,
 `days_missing_in_daily_file`, `days_off_not_named`,
 `days_stamped_at_a_close`, `days_without_last_bar`,
-`exchange_bars_stamped_at_a_close`, `holidays_counted_as_days`, `listed_days_begin_late`,
-`listed_days_end_early`, `no_bars_outside_regular_hours`, `other_symbol_beside_daily_bars`,
+`exchange_bars_stamped_at_a_close`, `filled_rows_on_days_off`, `holidays_counted_as_days`,
+`listed_days_begin_late`, `listed_days_end_early`, `no_bars_outside_regular_hours`, `other_symbol_beside_daily_bars`,
 `other_symbol_beside_unlisted_day`, `other_symbol_stamped_early`,
 `other_symbol_stamped_late`, `session_cut_at_midnight`, `untold_days_without_bars`,
 `weekday_without_bars_counted` and `whole_session_on_day_off`), those of a price step that nobody
@@ -1139,6 +1139,11 @@ for trading days, so an average of twenty days would have them in it, and `W` co
 week before on its last bar. It takes the same two days of the week in three of four weeks,
 and without a `session` four weeks at least. One day off that has such a row stops nothing.
 Leave out the rows of all days on which the market was closed.
+
+If these rows have no volume and you gave no `session`, the run goes on and warns once
+(`filled_rows_on_days_off`). An exchange that is open every day writes the same for days on
+which nobody has traded, and then they are right: say `session`: `"24x7"`, and the warning is
+gone. If the market was closed on these days, leave the rows out.
 
 A completed period uses the matching
 bar's open, high, low, close and volume. Weekly and monthly requests without

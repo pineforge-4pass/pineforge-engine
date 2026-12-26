@@ -229,7 +229,8 @@ Column warning_column(const Run& run, const string& directory, std::size_t list)
         WarningText::read(run, [&](std::size_t number, const string& row) { if (number == list) take(row); });
     });
 }
-Value run_warnings(const Run& run, const string& directory, vector<Column>& lists) {
+// The engine's warnings, and behind them those of the files beside the chart.
+Value run_warnings(const Run& run, const string& directory, vector<Column>& lists, const vector<Value>& of_files) {
     vector<Column> columns;
     vector<std::size_t> places;
     auto result = WarningText::read(run, [&](std::size_t list, const string& row) {
@@ -240,6 +241,7 @@ Value run_warnings(const Run& run, const string& directory, vector<Column>& list
         lists.push_back(std::move(columns[list]));
         lists.back().rewind();
     }
+    result.items.insert(result.items.end(), of_files.begin(), of_files.end());
     return result;
 }
 // The warnings without which somebody takes wrong figures for right ones. They stand first on the screen and, each as
@@ -270,7 +272,7 @@ void say_day_warnings(const Value& warnings, vector<Column>& lists, bool first) 
              && code != "days_missing_in_daily_file" && code != "days_off_not_named"
              && code != "days_stamped_at_a_close" && code != "days_without_last_bar"
              && code != "entries_below_smallest_quantity" && code != "entries_not_paid_for"
-             && code != "entry_served_by_earlier_close"
+             && code != "entry_served_by_earlier_close" && code != "filled_rows_on_days_off"
              && code != "exchange_bars_stamped_at_a_close" && code != "holidays_counted_as_days"
              && code != "listed_days_begin_late" && code != "listed_days_end_early"
              && code != "no_bars_outside_regular_hours"
@@ -356,7 +358,7 @@ Value diagnostics(const Options& o, const Inputs& inputs, const Run& run, const 
             d["allocation_bypass_count"] = bypasses;
         }
     }
-    if (auto warnings = run_warnings(run, directory, rows.report.warnings); !warnings.items.empty()) {
+    if (auto warnings = run_warnings(run, directory, rows.report.warnings, inputs.warnings); !warnings.items.empty()) {
         for (const bool first : {true, false}) say_day_warnings(warnings, rows.report.warnings, first);
         // Where many prices lie between two steps, the first of them has its old place in the report, too.
         for (const auto& warning : warnings.items) {
