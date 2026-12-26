@@ -14900,9 +14900,9 @@ bool NativeExecutionConsumer::admit_stream_label(
         const std::int64_t expected = previous + step;
         if (bar.timestamp < expected || (bar.timestamp - expected) % step != 0) {
             processing_input_ = false;
-            present_refusal(engine,
-                "native confirmed bar timestamp is out of order or off the input grid",
-                RunFailureCode::stream_input_rejected);
+            present_refusal(engine, native_calendar::misplaced_bar_text(
+                "native confirmed bar timestamp is out of order or off the input grid", calendar_, engine.syminfo_,
+                input_tf_, previous, bar.timestamp, calendar_memo_).c_str(), RunFailureCode::stream_input_rejected);
             return false;
         }
         for (std::int64_t missing = expected; missing < bar.timestamp;) {
@@ -17325,8 +17325,8 @@ bool NativeExecutionConsumer::stream_push_bar(NativeStrategyHost& engine, const 
         }
         const Bar& row = dated ? *dated : bar;
         if (row.timestamp < quiet_until()) {
-            present_refusal(engine, "native confirmed bar timestamp is out of order or off the input grid",
-                            RunFailureCode::stream_input_rejected);
+            present_refusal(engine, "native confirmed bar timestamp is out of order or off the input grid: the run is"
+                " at a later time already, by a bar or a time that it was told", RunFailureCode::stream_input_rejected);
             return false;
         }
         if (last_accepted_input_ && input_tf_.is_fixed() && row.timestamp == last_accepted_input_->open_ms) {

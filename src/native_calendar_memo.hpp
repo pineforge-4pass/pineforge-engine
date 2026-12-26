@@ -1038,6 +1038,10 @@ std::string gap_text(const char* words, const char* outside, const SessionCalend
 // The refusal of a second bar with the time `ms`. At a close a feed's own print can meet one that was handed in.
 std::string second_bar_text(const char* words, const SessionCalendar& calendar, const SymInfo& symbol, int64_t ms,
                             SessionDayMemo& memo);
+// The refusal of a bar at `ms` that opens ahead of the newest one, at `previous`, or beside the openings of the bars of
+// `timeframe`. A closing print that is a bar of its own does so where the close cuts the feed's last bar short.
+std::string misplaced_bar_text(const char* words, const SessionCalendar& calendar, const SymInfo& symbol,
+                               const Timeframe& timeframe, int64_t previous, int64_t ms, SessionDayMemo& memo);
 
 }  // inline namespace native_calendar_v2
 }  // namespace pineforge::native_calendar

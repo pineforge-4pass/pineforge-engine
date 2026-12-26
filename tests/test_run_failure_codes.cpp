@@ -814,6 +814,7 @@ void recorded_failure_rows() {
 void stream_refusal_rows(const std::vector<pineforge::Bar>& minute) {
     Handle h(rfc::kForged);
     h.input("Case", "0");
+    strategy_set_syminfo_timezone(h.s, "UTC");
     const auto* warmup = reinterpret_cast<const pf_bar_t*>(minute.data());
     CHECK_EQ("stream begin", std::to_string(strategy_stream_begin(h.s, warmup, 10, "1", "1")),
              "0");
@@ -823,9 +824,33 @@ void stream_refusal_rows(const std::vector<pineforge::Bar>& minute) {
              "-1");
     Observed got = observe(h.s);
     got.trades = -1;
+    // expectation corrected: these words alone -> with the time of the bar and of the newest one, because a refusal
+    // says which bar it means and what to do ("the text names it", below).
     expect_row("stream_bar_out_of_order", got,
                {"stream_input_rejected", "{}",
-                "native confirmed bar timestamp is out of order or off the input grid", 1, -1});
+                "native confirmed bar timestamp is out of order or off the input grid: it opens at 2026-01-05 00:03 "
+                "(UTC), ahead of the run's newest bar, which opened at 2026-01-05 00:09 (UTC)", 1, -1});
+
+    // Bars of an hour from 9:30 on can't have a print at noon. The text says where they open, and what to do.
+    Handle hours(rfc::kForged);
+    hours.input("Case", "0");
+    strategy_set_syminfo_timezone(hours.s, "UTC");
+    strategy_set_syminfo_session(hours.s, "0930-1200,1300-1600");
+    pf_bar_t morning[4]{};
+    const int opens[]{570, 630, 690, 720};
+    for (std::size_t i = 0; i < 4; ++i) {
+        std::memcpy(&morning[i], &minute[i], sizeof morning[i]);
+        morning[i].timestamp = minute[0].timestamp + opens[i] * std::int64_t{60'000};
+    }
+    CHECK_EQ("stream begin with hours", std::to_string(strategy_stream_begin(hours.s, morning, 3, "60", "60")), "0");
+    CHECK_EQ("stream push of a print at noon", std::to_string(strategy_stream_push_bar(hours.s, morning + 3)), "-1");
+    got = observe(hours.s);
+    got.trades = -1;
+    expect_row("stream_bar_beside_the_grid", got,
+               {"stream_input_rejected", "{}",
+                "native confirmed bar timestamp is out of order or off the input grid: it opens at 2026-01-05 12:00 "
+                "(UTC), and the feed's bars open at 2026-01-05 11:30 (UTC) and at 2026-01-05 13:00 (UTC) there. A "
+                "closing print has to fit the feed's own bars: leave it out, or send shorter bars", 1, -1});
 
     // The minute of the last warmup bar once more: the text names it.
     Handle again(rfc::kForged);

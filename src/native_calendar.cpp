@@ -5813,5 +5813,24 @@ std::string second_bar_text(const char* words, const SessionCalendar& calendar, 
         + (trading_ends_at(calendar, symbol, ms, memo) ? ". Send one bar at a close, your own or the feed's" : "");
 }
 
+std::string misplaced_bar_text(const char* words, const SessionCalendar& calendar, const SymInfo& symbol,
+                               const Timeframe& timeframe, int64_t previous, int64_t ms, SessionDayMemo& memo) {
+    const auto time_of = [&](int64_t at) {
+        std::tm local{};
+        decompose_ms_local(at, calendar.timezone(), local);
+        return clock_text(calendar, local);
+    };
+    auto text = std::string(words) + ": it opens at " + time_of(ms);
+    if (ms <= previous) return text + ", ahead of the run's newest bar, which opened at " + time_of(previous);
+    const auto slot = interval_containing(calendar, timeframe, ms, memo);
+    if (!slot || ms == slot->open_ms || ms == slot->eligible_open_ms)
+        return text + ", and the run's newest bar opened at " + time_of(previous);
+    text += ", and the feed's bars open at " + time_of(slot->open_ms) + " and at " + time_of(slot->next_input_open_ms)
+        + " there";
+    if (trading_ends_at(calendar, symbol, ms, memo))
+        text += ". A closing print has to fit the feed's own bars: leave it out, or send shorter bars";
+    return text;
+}
+
 }  // inline namespace native_calendar_v2
 }  // namespace pineforge::native_calendar
