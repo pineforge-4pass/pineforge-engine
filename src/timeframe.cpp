@@ -814,10 +814,12 @@ static int closing_date_shift(const native_calendar::SessionCalendar& calendar) 
 /// -> 1440), and from the first window's open to the last window's close for a
 /// session with breaks (0900-1130,1230-1500 -> 360, not the first window's
 /// 150). Extensions never move the daily close.
-static int trading_date_shift(const std::string& session) {
-    const auto* calendar = native_calendar::kept_calendar(session, {});
+static int trading_date_shift(const native_calendar::SessionCalendar* calendar) {
     if (!calendar || calendar->dated()) return 0;
     return std::max(closing_date_shift(*calendar), native_calendar::named_date_ahead(*calendar));
+}
+static int trading_date_shift(const std::string& session) {
+    return trading_date_shift(native_calendar::kept_calendar(session, {}));
 }
 
 /// Days from a session-day's nominal OPEN date to its TradingView trading
@@ -1138,8 +1140,10 @@ int64_t session_period_open_ms(int64_t ms, const std::string& tz,
     // The period's bar opens where its first session-day's D bar does: the
     // day stamp (the first window's open).
     const int64_t d = session_period_first_day(calendar_session_day(ms, tz, session), session, period);
-    const auto open = session_day_stamp_real_ms(d, tz, session);
-    const auto first = d + trading_date_shift(session);
+    // One look at the hours gives the opening and the trading date. Several entries number their days by that date.
+    const auto numbered = numbered_day(session, tz, d);
+    const auto open = session_wall_minute_ms(numbered.opens, tz);
+    const auto first = d + (numbered.closes ? 0 : trading_date_shift(numbered.hours));
     // A date with hours of its own in front of this day can have taken its first window.
     return period == CalendarPeriod::DAY
         ? internal::TradingCalendarScope::behind_own_dates(ms, open, tz, session, first)
