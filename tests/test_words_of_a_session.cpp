@@ -142,6 +142,12 @@ const std::vector<Scene> scenes{
     {"a day that opens late", "0930-1600", 15, regular_share,
      {{12, day_off}, {15, {{{0, 1130, 1600}}, {{0, 1130, 1600}}, {{0, 1130, "1010"}, {0, 1545, "0101"}}}}}, {12},
      {{15, "1130-1600"}}},
+    // Friday has a day of its own, and in its evening Monday's opens. By daylight that Monday is a date like any other.
+    {"a Monday that opens on Friday's evening, and bars behind its close", "0930-1600", 15, regular_share,
+     {{15, {{{-3, 1800, 2000}, {0, 930, 1600}}, {{-3, 1800, 2000}, {0, 930, 1630}},
+            {{-3, 1800, "1010"}, {-3, 1945, "0101"}, {0, 930, "1010"}, {0, 1545, "0001"}, {0, 1615, "0100"}},
+            {{{-3, 1800, "1010"}, {-3, 1945, "0101"}, {0, 930, "1010"}, {0, 1545, "0101"}}}}}}, {},
+     {{15, "1800F3-2000F3,0930-1600"}}},
     {"a night of its own in front of each day", "1900-0745,0830-1320:23456", 15,
      {corn, corn, {{-1, 1900, "1010"}, {-1, 3130, "0101"}, {0, 830, "1010"}, {0, 1315, "0101"}}}, {}},
     {"the same night joined to its day", "1900-0745U0830-1320:23456", 15,

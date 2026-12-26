@@ -99,6 +99,11 @@ const SessionWords::Stretch& SessionWords::around(const Asked& bar, const SymInf
         on.until = std::numeric_limits<std::int64_t>::max();
         if (behind) on.until = std::max(bar.open, behind->opens - bar.width) + 1;
         if (day) on.day = *day;
+        // A day can open on the evening of an earlier date that has a day itself. By daylight it is asked for like any
+        // date, or the answer would hang on the bar that a run asks for first.
+        const auto its_date = wall_minute_ms(on.day.date * 1440, tz);
+        if (day && bar.open < its_date && internal::trading_on_date(its_date, tz, session, hours))
+            on.until = std::min(on.until, its_date);
         const internal::TradingCalendarScope text_alone(nullptr, nullptr, nullptr);
         if (const auto usual = internal::trading_day_behind(on.day.date - 1, tz, session)) on.usual = *usual;
     }
