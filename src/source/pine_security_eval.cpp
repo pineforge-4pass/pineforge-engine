@@ -273,8 +273,12 @@ bool source::PineStrategyHost::same_requested_bucket(
         const SecurityEvalState& state, const Bar& bar) {
     // A sparse first child can be stamped later than its bucket's open.
     const auto previous = state.current_bar.timestamp;
-    return previous == bar.timestamp
-        || state.aggregator.bucket_open_ms(previous) == state.aggregator.bucket_open_ms(bar.timestamp);
+    if (previous == bar.timestamp) return true;
+    // The bar that runs is found by its first input. Where a day opens at the close of the one before, its label can be
+    // the stamp of the closing print in front of a day off, and that print is of the bar before.
+    const auto& rows = state.aggregator;
+    const auto stamp = bar.timestamp == rows.current().timestamp ? rows.first_input_ms() : bar.timestamp;
+    return rows.bucket_open_ms(previous) == rows.bucket_open_ms(stamp);
 }
 
 void source::PineStrategyHost::scope_inner_requests(
@@ -1677,9 +1681,11 @@ bool source::PineStrategyHost::request_ends_without_row(
         NativeExecutionConsumer::bound(*this).pump_ambient(), days_of_rows(state.tf),
         !trading_days.daily_feed() || session_grid_policy::night_leg_first(
             chart_day_partition_.session, chart_day_partition_.tz, opening));
-    // A bar that opened behind an early close lasts to its own end.
+    // A bar that opened behind an early close lasts to its own end. Any other one is found by its first input, as in
+    // same_requested_bucket().
     const auto late = late_request_bar(aggregator, state.tf, opening);
-    if (!known || (late ? *known < late->close : requested_close_ahead(aggregator, state.tf, opening, *known)))
+    if (!known || (late ? *known < late->close
+                        : requested_close_ahead(aggregator, state.tf, aggregator.first_input_ms(), *known)))
         return false;
     // The print at the close belongs to its day, and to a bar within the day that goes on there. It can still come.
     if (print_follows(*known, &aggregator) && (aggregator.calendar_period() != CalendarPeriod::NONE
