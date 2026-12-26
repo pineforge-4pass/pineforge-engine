@@ -1301,6 +1301,9 @@ public:
     /// begin inside a week. There the hours name the first trading day. Only
     /// a week that begins the period itself names it by its own opening.
     int64_t bar_label_ms(int64_t ms) const;
+    /// Whether inputs at these two instants join one bar. Their labels can differ all the same, where one of them
+    /// trades ahead of the opening that the hours give this bar.
+    bool holds_both(int64_t one, int64_t other) const;
 
     /// Whether each input of a day or longer counts by its date: in weeks, in months
     /// and in several trading days that an installed partition counts.
@@ -2686,6 +2689,21 @@ std::optional<std::vector<Bar>> priced_as_rows(const std::vector<Bar>& bars, Cal
 // one was off. A stamp inside the first day behind them says which week or month it is.
 int64_t bar_counts_from(const std::vector<Bar>& bars, std::size_t at, CalendarPeriod unit, const std::string& tz,
                         const std::string& session, const std::vector<Bar>* file = nullptr);
+// The last moment of trading in a bar on file that lasts so many `seconds`, less than a day. Such a file says where its
+// bars open and not where they end. One is over with its full length, with the next one on file or with the last
+// trading ahead of both, whichever comes first. The run's `rows` tell what the hours don't know: where the next of them
+// lies in a later day, or several lie behind the close, the last row in the bar is its last trading. So it is on a
+// short day, on a long one and on a Saturday that nobody told. Without hours and rows there it is the stamp, and so for
+// a longer bar.
+//
+// A bar on file can go on behind the run's own bar in which it opens, as on a day that opens late without a word to the
+// run, or beside a file that is cut at other times. Nobody knows its last price when that one ends. So whoever looks
+// for the run's own bar of a bar on file asks for the one that holds this moment.
+int64_t last_on_file(const std::vector<Bar>& bars, std::size_t at, int64_t seconds, const FinerBars& rows,
+                     const std::string& tz, const std::string& session);
+// Whether the bar on file with this stamp, one within the day, still goes on at `ms`.
+bool goes_on_behind(const std::vector<Bar>& bars, int64_t stamp, int64_t seconds, int64_t ms, const FinerBars& rows,
+                    const std::string& tz, const std::string& session);
 // The bars of a file that is cut at its stamps as the periods of a request: each from its opening (opened_rows) to its
 // last price, the end of the last of the `rows` ahead of the next bar. A bar opens sooner, with the session of its
 // stamp, if the file has none for what trades there, such as a Sunday's evening. The list of all trading days, if the

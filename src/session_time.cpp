@@ -6071,6 +6071,46 @@ int64_t internal::bar_counts_from(const std::vector<Bar>& bars, std::size_t at, 
     return trades_at(session_period_close_ms(opens, tz, session, unit));
 }
 
+int64_t internal::last_on_file(const std::vector<Bar>& bars, std::size_t at, int64_t seconds, const FinerBars& rows,
+                               const std::string& tz, const std::string& session) {
+    const auto opens = bars[at].timestamp;
+    if (seconds <= 0 || seconds >= kSecPerDay) return opens;
+    auto until = opens + seconds * 1000;
+    if (at + 1 < bars.size()) until = std::min(until, bars[at + 1].timestamp);
+    const auto* const end = rows.bars + (rows.ms < kMsPerDay ? rows.count : 0);
+    const auto row_from = [&](int64_t ms) { return std::lower_bound(rows.bars, end, ms, stamped_before); };
+    const auto in_hours = [&](int64_t ms) {
+        const auto day = trading_day_at(ms, tz, session);
+        return day && std::any_of(day->parts.begin(), day->parts.end(),
+                                  [ms](const auto& its) { return its.from <= ms && ms < its.to; });
+    };
+    const auto* const behind = row_from(until);
+    const auto day = trading_day_at(until - 1, tz, session);
+    for (auto part = day ? day->parts.size() : 0; part-- > 0;) {
+        const auto& its = day->parts[part];
+        if (its.from >= until || its.to <= opens) continue;
+        // A single row behind the close can be its print. With another one next to it trading goes on there.
+        const auto* const next = its.to < until ? row_from(its.to) : behind;
+        if (behind - next > 1
+            || (next != behind && behind != end && behind->timestamp == until && !in_hours(until))) break;
+        until = std::min(until, its.to);
+        if (next == rows.bars || next == end || next[-1].timestamp < opens) return until - 1;
+        const auto later = trading_day_at(next->timestamp, tz, session);
+        return later && later->opens > next[-1].timestamp ? next[-1].timestamp : until - 1;
+    }
+    return behind == rows.bars ? opens : std::max(opens, behind[-1].timestamp);
+}
+
+bool internal::goes_on_behind(const std::vector<Bar>& bars, int64_t stamp, int64_t seconds, int64_t ms,
+                              const FinerBars& rows, const std::string& tz, const std::string& session) {
+    // Nearly every bar is over by its length alone, or opens just then.
+    if (seconds <= 0 || seconds >= kSecPerDay || ms - stamp >= seconds * 1000) return false;
+    const auto its = std::lower_bound(bars.begin(), bars.end(), stamp, stamped_before);
+    if (its == bars.end() || its->timestamp != stamp) return false;
+    return ms <= stamp
+        || last_on_file(bars, static_cast<std::size_t>(its - bars.begin()), seconds, rows, tz, session) >= ms;
+}
+
 static bool names_date(const native_calendar::SessionCalendar& calendar, int64_t date, const std::string& session);
 
 std::vector<int64_t> internal::count_by_first_rows(const SessionDates& days, const FinerBars& rows,

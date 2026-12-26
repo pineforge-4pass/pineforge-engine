@@ -3686,6 +3686,9 @@ private:
     double closed_return_percent(int idx) const;
     ClosedLotExcursion open_excursion_percent(int idx) const;
     ClosedLotExcursion closed_excursion_percent(int idx) const;
+    // Whether the file's bar with this stamp still goes on at `ms`, where a bar of the run is over. For files within
+    // the day (internal::goes_on_behind).
+    bool goes_on_behind(const NativeSecurityFeed& file, std::int64_t stamp, std::int64_t ms) const;
     // One conversion decided under the rule above: the supplied rate it reads,
     // or the refusal it ends in (pine_strategy_host.cpp). `rate_ms` is the time
     // of the rate where it isn't the opening of the bar that is running.

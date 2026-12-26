@@ -2213,12 +2213,10 @@ void BacktestEngine::prepare_native_security_feeds(const Bar* input_bars, int n_
             if (row != input_bars && state.aggregator.input_instant_ms(row[-1].timestamp) >= usual) return;
             if (internal::opens_late(usual, opens, input_bars, n_input, tz, session)) filed.put(usual, first);
         };
-        // (a) A feed of the requested timeframe itself: one native bar per
-        // bucket, its stamps the evaluator's period partition (a calendar
-        // aggregator; an intraday RATIO grid keeps its own buckets, so the
-        // stamps are inert there). A later native bar under one label (a
-        // session the run's calendar coalesces) is the period's final print:
-        // keep it.
+        // (a) A feed of the requested timeframe itself: one native bar per bucket, its stamps the evaluator's period
+        // partition (a calendar aggregator; an intraday RATIO grid keeps its own buckets, so the stamps are inert
+        // there). A later native bar under one label (a session the run's calendar coalesces, or a second bar that
+        // ends in one cell) is the period's final print: keep it.
         for (std::size_t i = 0; i < native_security_feeds_.size(); ++i) {
             if (keys[i] != requested_key) continue;
             state.native_feed_index = static_cast<int>(i);
@@ -2237,44 +2235,46 @@ void BacktestEngine::prepare_native_security_feeds(const Bar* input_bars, int n_
             const auto file_unit = calendar_period_for(native_security_feeds_[i].tf);
             for (std::size_t k = 0; k < bars.size(); ++k) {
                 const Bar& bar = bars[k];
-                // A shifted session changes the bucket key, but the feed
-                // may still stamp its bars on the nominal grid.
+                // A shifted session changes the bucket key, but the feed may still stamp its bars on the nominal grid.
                 const auto from = !requested ? bar.timestamp
                     : internal::bar_counts_from(bars, k, file_unit, syminfo_.timezone, syminfo_.session);
                 const auto bounds = !requested ? std::nullopt : internal::period_on_list(
                     state.aggregator, daily_stamp_calendar_, state.aggregator.input_instant_ms(from), bars, k,
                     *requested, syminfo_.timezone, syminfo_.session);
-                const auto label = bounds ? bounds->open : nominal_label(bar.timestamp);
-                if (fixed_clock && bar.timestamp != label
-                    && (!bounds || bar.timestamp != nominal_label(bar.timestamp))) {
-                    throw coded<std::runtime_error>(
-                        RunFailureCode::security_feed_refused,
+                auto label = bounds ? bounds->open : nominal_label(bar.timestamp);
+                if (fixed_clock && bar.timestamp != label && (!bounds || bar.timestamp != nominal_label(bar.timestamp)))
+                    throw coded<std::runtime_error>(RunFailureCode::security_feed_refused,
                         {{"reason", "native_feed_grid"}, {"requested_tf", state.tf}},
                         "native fixed-period bar is off the requested grid");
+                // Within the day one can go on behind the cell in which it opens (internal::last_on_file). It counts
+                // for the one that ends it, and that cell asks for it by its own opening.
+                const auto opening = [&](int64_t ms) {
+                    const auto its = scheduled(ms);
+                    return its ? its->open : state.aggregator.bar_label_ms(ms);
+                };
+                const auto seconds = state.aggregator.target_seconds();
+                if (!in_days && !fixed_clock && (bar.timestamp != label
+                        || !state.aggregator.holds_both(bar.timestamp, bar.timestamp + seconds * 1000 - 1))) {
+                    const auto last = internal::last_on_file(bars, k, seconds,
+                        {input_bars, static_cast<std::size_t>(n_input)}, syminfo_.timezone, syminfo_.session);
+                    if (last != bar.timestamp) label = opening(opening(last));
                 }
-                if (!first_label_ms || from >= *first_label_ms)
-                    state.native_bars_by_label.put(label, bar);
+                if (!first_label_ms || from >= *first_label_ms) state.native_bars_by_label.put(label, bar);
             }
             file_at_usual_opening();
             break;
         }
         if (state.native_feed_index >= 0) continue;
-        // (b) A calendar week / month with no feed of its own: TradingView's
-        // W/M bar is the native daily bars of the period aggregated (see the
-        // header above), so build it from the installed daily feed, whose
-        // stamps become this evaluator's period partition as well. A daily
-        // bar belongs to the W/M period of its TRADE DATE -- the session-day
-        // its last chart bar falls in, the aggregator's own group under the
-        // native partition (a 13:30Z-stamped NYSE:US_EQ_B bar is its session
-        // date's week; a 22:00Z-stamped ES1! bar opens the 17:00 CT session
-        // of the NEXT trading date, so Sunday's bar is Monday's and starts
-        // the week; the Thu 07-03 17:00 stamp that runs through the
-        // Independence-Day session to Mon 07-07 is Monday's week) -- and the
-        // bucket is labelled by the group's first stamp, which is where the
-        // aggregator labels the bucket the chart's first bar of that period
-        // opens (a holiday Monday leaves both on Tuesday). Periods the daily
-        // feed only partly covers yield partial buckets, exactly as a partly
-        // covered chart would. Not so a script's last one (open_native_feeds).
+        // (b) A calendar week / month with no feed of its own: TradingView's W/M bar is the native daily bars of the
+        // period aggregated (see the header above), so build it from the installed daily feed, whose stamps become this
+        // evaluator's period partition as well. A daily bar belongs to the W/M period of its TRADE DATE -- the
+        // session-day its last chart bar falls in, the aggregator's own group under the native partition (a
+        // 13:30Z-stamped NYSE:US_EQ_B bar is its session date's week; a 22:00Z-stamped ES1! bar opens the 17:00 CT
+        // session of the NEXT trading date, so Sunday's bar is Monday's and starts the week; the Thu 07-03 17:00 stamp
+        // that runs through the Independence-Day session to Mon 07-07 is Monday's week) -- and the bucket is labelled
+        // by the group's first stamp, which is where the aggregator labels the bucket the chart's first bar of that
+        // period opens (a holiday Monday leaves both on Tuesday). Periods the daily feed only partly covers yield
+        // partial buckets, exactly as a partly covered chart would. Not so a script's last one (open_native_feeds).
         const CalendarPeriod period = state.aggregator.calendar_period();
         if (period != CalendarPeriod::WEEK && period != CalendarPeriod::MONTH) {
             continue;

@@ -134,6 +134,14 @@ others isn't missing for a shorter request. The bar before it lasts up to the ne
 that of a holiday which the exchange joins with the day behind it. Where no rows of the run
 divide the requested timeframe, the request keeps its last value.
 
+Within the day a bar on file shows once it is over, and never sooner: at the end of its full
+length, where the next bar on file opens or at the close, whichever comes first. It can go on
+behind the bar of the run in which it opens. A day opens late behind a holiday, say, it closes
+late, or a Saturday trades, and nobody told the run, or the file is cut at whole hours where the
+market opens at half past. Then it shows with the bar of the run in which it ends, so late by a
+part of its length, and a bar of the run in which none on file ends shows its own rows. Give such
+a date its hours (`session_corrections`), and each bar shows from its very end on.
+
 They can also go on behind the chart's end. With lookahead on, the week and the month in
 which the chart ends then hold those later days, too, as recorded on TradingView.
 

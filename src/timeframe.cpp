@@ -4533,6 +4533,16 @@ int64_t TimeframeAggregator::bar_label_ms(int64_t ms) const {
     return own ? own->first : behind_own_periods(counted_label_ms(ms));
 }
 
+bool TimeframeAggregator::holds_both(int64_t one, int64_t other) const {
+    if (mode_ != Mode::RATIO) return bucket_open_ms(one) == bucket_open_ms(other);
+    const native_calendar::CalendarUse use(calendar_, anchor_session_, anchor_tz_);
+    IntradayClock anchor{anchor_tz_, anchor_session_, nullptr, hours_end_bars_};
+    const auto key = [&](int64_t ms) {
+        return intraday_bucket(ms, target_seconds_, anchor, &native_late_opens_, ms).key;
+    };
+    return !(key(one) != key(other));
+}
+
 int64_t TimeframeAggregator::counted_label_ms(int64_t ms) const {
     const native_calendar::CalendarUse use(calendar_, anchor_session_, anchor_tz_);
     switch (mode_) {

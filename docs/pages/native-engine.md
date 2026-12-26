@@ -3277,12 +3277,12 @@ script_tf`; on an aggregated chart the Pine adapter keeps its own drive, in this
 same order. Pinned by the lazy-seal section of
 `tests/test_native_htf_subscriptions.cpp` and by `tests/test_cut_bar_ends_first.cpp`.
 
-**Authoritative bars.** `authoritative_bars` are the exchange's own bars of
-that timeframe. A completed bucket takes its OHLCV from the bar keyed to the
-same period; the aggregator still decides *when* the bucket completes. Any finite
-price will do, also zero or below, and NaN as the volume, because nothing trades
-on these bars. `native_security_substitutions()` and `native_security_misses()`
-report how many completed buckets took one and how many found none.
+**Authoritative bars.** `authoritative_bars` are the exchange's own bars of that timeframe. A completed
+bucket takes its OHLCV from the bar keyed to the same period; the aggregator still decides *when* the
+bucket completes. Within the day a bar can open inside a bucket and go on behind it. It belongs to the
+bucket in which it ends, so that none shows a price from behind its close. Any finite price will do, also
+zero or below, and NaN as the volume, because nothing trades on these bars. `native_security_substitutions()`
+and `native_security_misses()` report how many completed buckets took one and how many found none.
 
 **Inherited TradingView calibration.** The feed store these bars go into is
 TradingView-calibrated, and a host that supplies them inherits its rules:

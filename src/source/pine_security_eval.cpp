@@ -2600,9 +2600,8 @@ std::int64_t source::PineStrategyHost::reads_file_until(
         const internal::TradingCalendarScope& trading_days, std::optional<std::int64_t>& chart_end) const {
     const auto& rows = feed.rows();
     const bool own = is_chart_timeframe(timeframe);
-    // With lookahead the script reads the bar that opened last by the chart bar's
-    // opening. Without it a bar belongs to the chart bar in which it closes. The
-    // bars before it enter the requested history in the same feed order.
+    // With lookahead the script reads the bar that opened last by the chart bar's opening. Without it a bar belongs to
+    // the chart bar in which it closes. The bars before it enter the requested history in the same feed order.
     auto until = chart_open;
     if (lookahead) {
         // The stamp of a chart of days can lie before that opening, as midnight does.
@@ -2686,17 +2685,17 @@ std::int64_t source::PineStrategyHost::reads_file_until(
     const auto* lasts = feed.lasting(open);
     if (!lasts && !feed.own_periods && feed.late_ends) lasts = dated_session(*feed.late_ends, open);
     if (lasts) return lasts->second > until ? open : until;
-    // The days on file say for which date a night counts, as for the requested days that are
-    // put together from rows.
+    // Within the day the file itself says whether it goes on behind this chart bar (internal::last_on_file).
+    if (calendar_period_for(timeframe) == CalendarPeriod::NONE) return goes_on_behind(feed, open, until) ? open : until;
+    // The days on file say for which date a night counts, as for the requested days that are put together from rows.
     const detail::RequestedDayPartitionScope chart_days(
         NativeExecutionConsumer::bound(*this).pump_ambient(), chart_day_partition_,
         calendar_period_for(timeframe) == CalendarPeriod::DAY && chart_dates_requests(trading_days, open));
     // Where the file cuts its days behind the close of the hours, that one lasts up to the cut.
     const auto close = internal::end_on_file(
         feed.cut_days.get(), end_of_bar(open, own_close(open, timeframe), timeframe));
-    // The hours can end the last bar of a short day behind that day. Only a
-    // bar that goes on in the next chart bar has to wait. Outside the hours
-    // that one begins where the chart bar ends.
+    // The hours can end the last bar of a short day behind that day. Only a bar that goes on in the next chart bar has
+    // to wait. Outside the hours that one begins where the chart bar ends.
     const auto bar = close > until
         ? NativeExecutionConsumer::bound(*this).script_calendar_interval(until - 1) : std::nullopt;
     if (bar && (close > bar->next_period_open_ms || bar->last_traded_close_ms <= bar->open_ms)) return open;
@@ -2906,11 +2905,15 @@ void source::PineStrategyHost::publish_native_intrabar_requests(const Bar& chart
             }
             if (own) feed_native_request_rows(state, pine, rows, until, pine.lookahead_on);
             else feed_file_and_rows(state, pine, feed, until, pine.lookahead_on);
-            // In the chart's own timeframe a chart bar that the file lacks reads itself. So does, without
-            // lookahead, a day, a week or a month that has none between two bars of the file, such as a stray
-            // Sunday's. The file goes on from its own last bar: the next one can have opened by now.
+            // In the chart's own timeframe a chart bar that the file lacks reads itself. Without lookahead so does one
+            // within the day whose only bar on file ends in the next one, and a day, week or month without any between
+            // two on file, such as a stray Sunday's. The file goes on from its own last bar: the next can have opened.
             const auto reads_itself = [&] {
-                return lacks_chart_bar(feed, chart) || (calendar_period_for(script_tf_) != CalendarPeriod::NONE
+                if (!pine.lookahead_on && goes_on_behind(feed, pine.last_published_label, chart.timestamp))
+                    return false;
+                return (!pine.lookahead_on && state.feed_count == count && until < *chart_end
+                        && goes_on_behind(feed, until, *chart_end))
+                    || lacks_chart_bar(feed, chart) || (calendar_period_for(script_tf_) != CalendarPeriod::NONE
                     && (evening ? reads_evening(pine.lookahead_on) : !pine.lookahead_on)
                     && count > 0 && state.feed_count == count && !goes_on);
             };
@@ -3159,6 +3162,12 @@ void source::PineStrategyHost::take_official_prices(const PineRuntimeSecurityCur
         };
         while (end != first && counts_from(end[-1], chart->next_period_open_ms)) --end;
         while (first != begin && counts_from(first[-1], chart->open_ms)) --first;
+        if (cursor.period_ == CalendarPeriod::NONE && !cursor.lookahead_on) {
+            // Within the day one can open inside this chart bar and go on behind it. It comes with the one in which it
+            // ends, if that has no bar of its own.
+            if (end != first && goes_on_behind(file, end[-1].timestamp, chart->next_period_open_ms)) --end;
+            if (end == first && first != begin && goes_on_behind(file, first[-1].timestamp, chart->open_ms)) --first;
+        }
         if (const auto filed = own_period_on_file(file.rows(), bar.timestamp)) {
             first = filed->first;
             end = filed->second;
@@ -3193,13 +3202,17 @@ void source::PineStrategyHost::take_official_prices(const PineRuntimeSecurityCur
             return of_days ? counted_from(cursor.aggregator, file, at, inputs.data(), inputs.size())
                            : internal::bar_counts_from(file.rows(), at, calendar_period_for(file.tf), tz, session);
         };
-        // The stamps of days, weeks and months are the aggregator's own periods.
+        // The stamps of days, weeks and months are the aggregator's own periods. Within the day a bar on file can go on
+        // behind the run's bar in which it opens. It counts for the one that ends it (internal::last_on_file).
         const auto label_of = [&](const Bar& row) {
             const auto at = stamp_of(row);
             if (cursor.aggregator.has_native_periods()) return label(at, of_days ? nullptr : &row);
-            return label(cursor.period_ == CalendarPeriod::NONE
-                             ? internal::TradingCalendarScope::trades_from(at, tz, session)
-                             : session_covered_instant_ms(at, tz, session));
+            if (cursor.period_ != CalendarPeriod::NONE) return label(session_covered_instant_ms(at, tz, session));
+            const auto opens = label(internal::TradingCalendarScope::trades_from(at, tz, session));
+            if (opens.open == at && cursor.aggregator.holds_both(at, at + file.seconds * 1000 - 1)) return opens;
+            const auto last = internal::last_on_file(file.rows(), static_cast<std::size_t>(&row - begin), file.seconds,
+                                                     {inputs.data(), inputs.size()}, tz, session);
+            return last == at ? opens : label(label(last).open);  // the run's bar asks by its own opening
         };
         // The list can end inside a week that these bars begin later than the list does. Then the two openings of
         // the week differ, and these bars say that it is one (prepare_native_security_feeds has the same rule).
@@ -3209,10 +3222,10 @@ void source::PineStrategyHost::take_official_prices(const PineRuntimeSecurityCur
         };
         const auto rows = request_chart(cursor.timeframe).rows;
         auto its = label(bar.timestamp);
-        // The first day on file can open later on its date than the hours say. Beside rows of a day its stamp can carry
-        // that date alone.
-        if (internal::opens_late(its.open, cursor.aggregator.input_instant_ms(begin->timestamp), rows.data(),
-                                 static_cast<int>(rows.size()), tz, session))
+        // The first day on file can open later than the hours say. Beside rows of a day its stamp can be a date alone.
+        if (cursor.period_ != CalendarPeriod::NONE
+            && internal::opens_late(its.open, cursor.aggregator.input_instant_ms(begin->timestamp), rows.data(),
+                                    static_cast<int>(rows.size()), tz, session))
             its = label_of(*begin);
         const Bar* const at_opening = std::lower_bound(begin, behind, its.open, opens_before);
         // From one day to the next one on file, as long as they are of this period.
@@ -3287,6 +3300,7 @@ void source::PineStrategyHost::take_official_prices(const PineRuntimeSecurityCur
         const auto last = end[-1].timestamp;
         const auto unit = calendar_period_for(file.tf);
         if (last >= row) return true;
+        if (unit == CalendarPeriod::NONE) return goes_on_behind(file, last, row);
         if (unit < CalendarPeriod::WEEK || (end != behind && end->timestamp <= row)) return false;
         // A week or a month on file goes on up to the last day in it that trades.
         const auto &tz = syminfo_.timezone, &session = syminfo_.session;
@@ -3423,7 +3437,10 @@ bool source::PineStrategyHost::reads_beside_file(const PineRuntimeSecurityCursor
     const bool on_file = next != file.end()
         && (next->timestamp == open || next->timestamp < chart_bar_end(open).value_or(open));
     if (on_file || opens_at(feed, open)) return true;
-    if (next == file.begin() || std::prev(next)->timestamp <= cursor.slot_open) return false;
+    if (next == file.begin()) return false;
+    const auto before = std::prev(next)->timestamp;  // it can go on into this chart bar (take_official_prices)
+    if (!cursor.lookahead_on && goes_on_behind(feed, before, open)) return true;
+    if (before <= cursor.slot_open) return false;
     chart = *std::prev(next);
     return true;
 }
@@ -4041,9 +4058,8 @@ std::size_t source::PineStrategyHost::publish_lower_tf_range(
     // The hours are asked once for all children up to their next edge.
     auto& kept = request_inputs(state).periods;
     if (count > 1) kept.under(internal::TradingCalendarScope::mark(symbol_calendar_));
-    // Each child belongs to the interval
-    // (open, close] containing its close. The final traded millisecond
-    // locates that interval on the session clock.
+    // Each child belongs to the interval (open, close] containing its close. The final traded millisecond locates that
+    // interval on the session clock.
     const auto input_close = [&](const Bar& child) {
         using Days = internal::TradingCalendarScope;
         const auto ms = child.timestamp;
@@ -4328,11 +4344,9 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
         chart_dates_requests(trading_days, input_bar.timestamp));
     auto& request = request_inputs(state);
     PineSecurityEvalState& pine = request.site ? *request.site : pine_security_state(state.sec_id);
-    // No bar of the requested timeframe is loaded (no_loaded_bars): the
-    // site is never evaluated, so it and its TA read na throughout. An
-    // array gets no row, so every chart bar publishes it empty.
-    // A bound site takes its rows at the chart callback, independently
-    // of the first or last available input bar.
+    // No bar of the requested timeframe is loaded (no_loaded_bars): the site is never evaluated, so it and its TA read
+    // na throughout. An array gets no row, so every chart bar publishes it empty. A bound site takes its rows at the
+    // chart callback, independently of the first or last available input bar.
     if (pine.no_loaded_bars || pine.uses_native_intrabar_feed() || pine.takes_chart_bar()) return;
     // The day of a live run can still wait for the print at its close. That one comes next then.
     if (in_days) {
@@ -4410,9 +4424,8 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
         if (state.feed_count && reads_request_periods(state.tf, pine.lookahead_on))
             state.fixed_clock.cursor_ms = pine.last_published_label;
     }
-    // Arrays are filtered at the opens of the assembled rows.
-    // Scalars must be filtered before their aggregators see any input.
-    // Once the request has begun, none of its data is left out (request_input_excluded).
+    // Arrays are filtered at the opens of the assembled rows. Scalars must be filtered before their aggregators see any
+    // input. Once the request has begun, none of its data is left out (request_input_excluded).
     const bool in_its_data = state.feed_count != 0 && !outside_request_data(input_bar.timestamp)
         && !scheduler_.before_last_bars();
     if (!in_its_data && request_input_excluded(state, input_bar.timestamp, request.periods.excluded)) {
@@ -4767,10 +4780,9 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
         // it is over (release_held_request_rows), the script sees the bar running.
         dispatch_partial_request(state, ab.bar, true);
     } else if (ab.is_complete) {
-        // The aggregator decided WHEN the bucket completes; a native feed for
-        // this timeframe decides WHAT it closed at (the settlement / official
-        // print), before any Heikin-Ashi derivation. Partial (lookahead_on)
-        // peeks keep the running aggregate.
+        // The aggregator decided WHEN the bucket completes; a native feed for this timeframe decides WHAT it closed at
+        // (the settlement / official print), before any Heikin-Ashi derivation. Partial (lookahead_on) peeks keep the
+        // running aggregate.
         substitute_native_security_bar(state, ab.bar);
         take_chart_days(state, ab.bar);
         // A live run gives a bar of whole hours out at an early close and again with each later
@@ -4780,31 +4792,24 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
         if (again) pine.ha_prev_close = pine.ha_prev_open;
         pine.apply_heikin_ashi(ab.bar, true);
         if (!again) state.eval_complete_count++;
-        // An input bar can open a new bucket while the aggregator returns
-        // the previous bucket. For example, the 21:54 bucket on Thanksgiving
-        // holds only the 21:56 minute. It comes out when the 21:59 minute
-        // opens the 21:57 bucket.
+        // An input bar can open a new bucket while the aggregator returns the previous bucket. For example, the 21:54
+        // bucket on Thanksgiving holds only the 21:56 minute. It comes out when the 21:59 minute opens the 21:57
+        // bucket.
         //
-        // Under lookahead_on, the first sub-bar of the previous bucket
-        // already opened a history slot with compute. Finish that slot
-        // with recompute. A second compute would add an extra bar and
-        // shift later values such as RSI. The input bar that opened the
-        // new bucket still needs its own slot. Open it here, just as the
-        // merge branch below does for the first sub-bar.
+        // Under lookahead_on, the first sub-bar of the previous bucket already opened a history slot with compute.
+        // Finish that slot with recompute. A second compute would add an extra bar and shift later values such as RSI.
+        // The input bar that opened the new bucket still needs its own slot. Open it here, just as the merge branch
+        // below does for the first sub-bar.
         //
-        // With lookahead_off there are no partial readings. Each completed
-        // bucket gets a new history slot.
+        // With lookahead_off there are no partial readings. Each completed bucket gets a new history slot.
         //
-        // Compare the returned bucket with the aggregator's current one.
-        // At a boundary, feed_calendar_mode and feed_ratio_mode return the
-        // previous bucket and leave the new one current. A bucket completed
-        // by count, end time, session close or the last input of a calendar
-        // period is still current.
+        // Compare the returned bucket with the aggregator's current one. At a boundary, feed_calendar_mode and
+        // feed_ratio_mode return the previous bucket and leave the new one current. A bucket completed by count, end
+        // time, session close or the last input of a calendar period is still current.
         //
-        // For a week or month, bar_label_ms(input) gives the day's stamp.
-        // Using it here could count the same week twice on its last day.
-        // A weekly calculation would then update its state twice and
-        // compare the week's value with a copy of itself.
+        // For a week or month, bar_label_ms(input) gives the day's stamp. Using it here could count the same week
+        // twice on its last day. A weekly calculation would then update its state twice and compare the week's value
+        // with a copy of itself.
         const bool boundary_emission = pine.lookahead_on
             && state.aggregator.is_active()
             && ab.bar.timestamp != state.aggregator.current().timestamp;
@@ -4823,17 +4828,12 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
         clear_gapped_request(state, pine);
     }
 
-    // The calling chart bar's last finer bar left the finer bucket it
-    // opened (or merged into) partial: its count, real end and session
-    // close all lie beyond the chart bar's last sub-bar (the Thanksgiving
-    // 21:57 3m bucket holding the 21:59 minute alone; the 2-minute 20:57
-    // bucket of a day whose 20:59 minute did not trade). As recorded on
-    // TradingView, the chart bar's close reads that last bucket: the
-    // 21:59 minute's RSI is 72.64, while the previous bucket reads 38.87.
-    // Finalize it now unless it extends past the chart bar's end.
-    // A dense feed whose final bucket completed on its
-    // count has no pending partial and is untouched
-    // (calling_close_completes_partial).
+    // The calling chart bar's last finer bar left the finer bucket it opened (or merged into) partial: its count, real
+    // end and session close all lie beyond the chart bar's last sub-bar (the Thanksgiving 21:57 3m bucket holding the
+    // 21:59 minute alone; the 2-minute 20:57 bucket of a day whose 20:59 minute did not trade). As recorded on
+    // TradingView, the chart bar's close reads that last bucket: the 21:59 minute's RSI is 72.64, while the previous
+    // bucket reads 38.87. Finalize it now unless it extends past the chart bar's end. A dense feed whose final bucket
+    // completed on its count has no pending partial and is untouched (calling_close_completes_partial).
     if (calling_bar_complete && pine.calling_close_completes_partial && state.aggregator.has_pending_partial()) {
         // Outside the hours the chart's own bar lasts from its opening, not from this row.
         auto chart_open = input_bar.timestamp;
@@ -7672,6 +7672,13 @@ double source::PineStrategyHost::get_syminfo_metadata(const std::string& key) co
     double number = 0;
     const auto* text = written_field(foreign_context_->facts, key);
     return text && parse_fact_number(*text, number) ? number : na<double>();
+}
+
+bool source::PineStrategyHost::goes_on_behind(const NativeSecurityFeed& file, std::int64_t stamp,
+                                              std::int64_t ms) const {
+    const auto given = rows_beside_file();
+    return internal::goes_on_behind(file.rows(), stamp, file.seconds, ms, {given.rows.data(), given.rows.size(),
+        std::int64_t{1000} * request_clock_seconds(given.timeframe)}, syminfo_.timezone, syminfo_.session);
 }
 
 }  // namespace pineforge
