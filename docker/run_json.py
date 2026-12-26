@@ -12302,10 +12302,10 @@ def _judged_chart(args, loaded):
 
 
 def _judged_feeds(args, symbols):
-    """The same symbols, unless a row of a file can't be right (pf_bars.OddRows), or a program has filled up the days of
-    the exchange (pf_bars.filled_days). What only stands out goes into the report (_add_notes, _add_run_warnings), and
-    so does a file that version 2.0.2 refused (pf_bars.refused_before). The exchange's own days come first, and their
-    market is the chart's."""
+    """The same symbols, unless a row of a file can't be right (pf_bars.OddRows). What only stands out goes into the
+    report (_add_notes, _add_run_warnings), and so do a file that version 2.0.2 refused (pf_bars.refused_before) and
+    days of the exchange that a program has filled up (pf_bars.filled_days). The exchange's own days come first, and
+    their market is the chart's."""
     import pf_bars
 
     args._feed_notes, args._feed_warnings = [], []
@@ -12326,9 +12326,7 @@ def _judged_feeds(args, symbols):
                     "code": "file_refused_before"})
             if own and tf == "1D":
                 syminfo = getattr(args, "syminfo", None)
-                why, told = pf_bars.filled_days(feed["bars"], _symbol_record(syminfo) if syminfo else {})
-                if why:
-                    raise SymbolFeedsError(f"{where}: {why}", "feed_close_time_invalid")
+                told = pf_bars.filled_days(feed["bars"], _symbol_record(syminfo) if syminfo else {})
                 if told:
                     args._feed_warnings.append({"args": told, "code": "filled_rows_on_days_off"})
     return symbols

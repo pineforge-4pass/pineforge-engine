@@ -198,13 +198,12 @@ clock than the market's, or stamped where its bars end, looks the same. Compare 
 with the chart. If they are right, a column `time_close` with the time at which each of
 them closes ends the warning, and no value changes.
 
-A daily file that a program has filled up with the days on which the market is
-closed is refused, such as one from `resample("D").ffill()` in pandas. On the same
-two days of the week it only repeats the bar in front of them, in three of four
-weeks or more, and the run would take these rows for trading days. Leave them out.
-If they have no volume and no `session` is told, they can be right, so the run
-goes on and warns (`filled_rows_on_days_off`). For a market that is open every
-day say `session`: `"24x7"`.
+A daily file that a program has filled up with the days on which the market is closed,
+such as one from `resample("D").ffill()` in pandas, gives a warning
+(`filled_rows_on_days_off`). On the same two days of the week it only repeats the bar in
+front of them, in three of four weeks or more. The run takes these rows for trading days,
+so a request for a day, a week or a month can show one a bar too early or too late until
+they are left out. For a market that is open every day say `session`: `"24x7"`.
 
 ## Batch runner names and comments
 

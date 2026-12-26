@@ -214,22 +214,22 @@ static void tell_refused_before(Inputs& in, const Feed& feed) {
     in.warnings.push_back(object({{"args",std::move(args)},{"code","file_refused_before"}}));
 }
 
-// Refuses the exchange's own days of the chart if they look as in a file that a program has filled up with the days on
-// which the market is closed, as ffill() in pandas does. Each of these rows is the bar in front once more, or one that
-// is flat at its close. The run would take it for a trading day: an average of twenty days would have such rows in it,
-// and a week would show the one before on its last bar.
+// Warns if the exchange's own days of the chart look as in a file that a program has filled up with the days on which
+// the market is closed, as ffill() in pandas does. Each of these rows is the bar in front once more, or one that is
+// flat at its close. The run takes it for a trading day: an average of twenty days has such rows in it, and a week can
+// show the one before on its last bar.
 //
 // The rows say it themselves, because a day with trades has prices of its own. So a file with bars of weekends that
-// have traded is never refused, whatever the hours name. One such row, as for a day off that somebody forgot, is no
+// have traded gives no warning, whatever the hours name. One such row, as for a day off that somebody forgot, is no
 // reason either. The same two days of the week have to repeat the bar in front of them in three of four weeks. Where
 // nobody has told the hours it takes four weeks at least, more than half of the other days have to be new, and a row
-// with a volume of its own is one like the others: a coin at a fixed price can repeat its prices, too.
+// with a volume of its own is one like the others: a coin at a fixed price can repeat its prices, too. Such rows can
+// also be right there: an exchange that trades every day writes them for the days on which nobody has traded.
 //
 // A row without a volume doesn't count if the run leaves it out by itself: the hours are told, and it is stamped with
-// its date (internal::stands_for_no_day). Where nobody has told the hours, such rows can be right as well. An exchange
-// that trades every day writes them for the days on which nobody has traded. So the run goes on and warns.
+// its date (internal::stands_for_no_day).
 // filled_days in docker/pf_bars.py has the same rule and words for run_json.py.
-static void judge_filled_days(Inputs& in, const Bars& days, const string& path) {
+static void judge_filled_days(Inputs& in, const Bars& days) {
     const string &hours = in.info.get("session").value, &zone = in.info.get("timezone").value;
     std::set<char> named; // the days of the week in the hours; without any they mean Monday to Friday
     for (auto colon = hours.find(':'); colon != string::npos; colon = hours.find(':', colon + 1))
@@ -284,36 +284,23 @@ static void judge_filled_days(Inputs& in, const Bars& days, const string& path) 
     };
 
     auto [found, first] = filled_in(false);
-    if (!found && hours.empty()) {
-        std::tie(found, first) = filled_in(true);
-        if (!found) return;
-        int count = 0;
-        for (int at = 1; at < days.count; ++at) count += repeats(at);
-        const auto clock = clock_at(first);
-        char date[32] = "";
-        std::strftime(date, sizeof date, "%Y-%m-%d", &clock);
-        in.warnings.push_back(object({{"args", object({{"count",count},{"first_day",string(date)},
-            {"hint","In " + std::to_string(found) + " of " + std::to_string(weeks) + " weeks the same two days of the "
-                    "exchange's own daily bars only repeat the bar in front of them, as in a file that a program has "
-                    "filled up. The run takes these rows for trading days. Leave them out if the market was closed "
-                    "then. If it trades every day, say `session`: \"24x7\" in its facts"},
-            {"timeframe","1D"}})},{"code","filled_rows_on_days_off"}}));
-        return;
-    }
+    if (!found && hours.empty()) std::tie(found, first) = filled_in(true);
     if (!found) return;
-    const std::time_t seconds = rows[first].timestamp / 1000 - (rows[first].timestamp % 1000 < 0);
-    std::tm calendar{};
-    char when[64] = "";
-    if (::gmtime_r(&seconds, &calendar)) std::strftime(when, sizeof when, "%A, %Y-%m-%d %H:%M UTC", &calendar);
-    throw Failure((days.binary ? "binary bars: " : "--symbol-feeds: ") + path + ": the file has a bar for every day of "
-                      "the calendar, and in " + std::to_string(found) + " of " + std::to_string(weeks)
-                      + " weeks the same two days only repeat the bar in front of them, first bar "
-                      + std::to_string(first + 1) + " (" + when + "), as in a file that a program has filled up. From "
-                      "three of four weeks on the run refuses that, because it would take these rows for trading days. "
-                      + (hours.empty() ? "" : "By its hours this market is closed then. ")
-                      + "Leave out the rows of days on which the market was closed"
-                      + (hours.empty() ? ". If it trades every day, say `session`: \"24x7\" in its facts" : ""),
-                  "symbol_feeds_refused", object({{"reason","feed_close_time_invalid"}}));
+    int count = 0;
+    for (int at = 1; at < days.count; ++at)
+        count += repeats(at) && (hours.empty() || rows[at].volume > 0 || stays(at));
+    const auto clock = clock_at(first);
+    char date[32] = "";
+    std::strftime(date, sizeof date, "%Y-%m-%d", &clock);
+    in.warnings.push_back(object({{"args", object({{"count",count},{"first_day",string(date)},
+        {"hint","In " + std::to_string(found) + " of " + std::to_string(weeks) + " weeks the same two days of the "
+                "exchange's own daily bars only repeat the bar in front of them, as in a file that a program has "
+                "filled up. The run takes these rows for trading days. "
+                + (hours.empty() ? "" : "By its hours this market is closed then. ")
+                + "Until those rows are left out, a request for a day, a week or a month can show one a bar too early "
+                "or too late"
+                + (hours.empty() ? ". If the market trades every day, say `session`: \"24x7\" in its facts" : "")},
+        {"timeframe","1D"}})},{"code","filled_rows_on_days_off"}}));
 }
 
 static void load_own_feeds(const Options& o, const Value& table, Inputs& in) {
@@ -333,7 +320,7 @@ static void load_own_feeds(const Options& o, const Value& table, Inputs& in) {
             load_feed(o, in, frame, file, in.own_feeds, records);
             judge_feed(in, in.own_feeds.back(), Whose::OwnDays, file.string(), "own_feeds", at_zero);
             tell_refused_before(in, in.own_feeds.back());
-            if (frame == "1D") judge_filled_days(in, in.own_feeds.back().bars, file.string());
+            if (frame == "1D") judge_filled_days(in, in.own_feeds.back().bars);
         }
     } catch (const FeedInputError& error) {
         throw feed_error("own_feeds: " + string(error.what()), error.reason);

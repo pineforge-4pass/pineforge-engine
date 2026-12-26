@@ -1144,18 +1144,17 @@ them are right, but one that is cut or dated by another clock than the market's,
 its bars end, looks the same. Compare a few bars with the chart. If they are right, a column
 `time_close` with the time at which each of them closes ends the warning, and no value changes.
 
-A daily file that a program has filled up with the days on which the market is closed is
-refused, too. `resample("D").ffill()` in pandas makes such a file: its rows for Saturdays and
-Sundays are the bar in front of them once more, or flat at its close. The run would take them
-for trading days, so an average of twenty days would have them in it, and `W` could show the
-week before on its last bar. It takes the same two days of the week in three of four weeks,
-and without a `session` four weeks at least. One day off that has such a row stops nothing.
-Leave out the rows of all days on which the market was closed.
+A daily file that a program has filled up with the days on which the market is closed gives a
+warning (`filled_rows_on_days_off`). `resample("D").ffill()` in pandas makes such a file: its
+rows for Saturdays and Sundays are the bar in front of them once more, or flat at its close.
+The run takes them for trading days. So an average of twenty days has them in it, and a
+request for a day, a week or a month can show one a bar too early or too late, until you leave
+out the rows of all days on which the market was closed. The warning takes the same two days
+of the week in three of four weeks, and without a `session` four weeks at least. One day off
+that has such a row gives none.
 
-If these rows have no volume and you gave no `session`, the run goes on and warns once
-(`filled_rows_on_days_off`). An exchange that is open every day writes the same for days on
-which nobody has traded, and then they are right: say `session`: `"24x7"`, and the warning is
-gone. If the market was closed on these days, leave the rows out.
+An exchange that is open every day writes such rows for days on which nobody has traded, and
+then they are right: say `session`: `"24x7"`, and the warning is gone.
 
 A completed period uses the matching
 bar's open, high, low, close and volume. Weekly and monthly requests without

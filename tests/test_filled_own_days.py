@@ -2,10 +2,10 @@
 """The exchange's own days of a chart (own_feeds) that look as in a file that a program has filled up.
 
 ffill() in pandas gives a row to each day on which the market is closed, too: the bar in front once more, or one that is
-flat at its close. The run would take these rows for trading days. So pineforge-run and run_json.py refuse such a file
-in the same words. Without a volume and with no hours told it can be right as well, because an exchange that is open
-every day writes such rows for days without a trade: the run goes on and warns. What the words tell a person to do
-helps, and files with bars of their own are read as before. All prices, hours and days off are made up.
+flat at its close. The run takes these rows for trading days. So pineforge-run and run_json.py warn of such a file in
+the same words, and go on. With no hours told it can be right as well, because an exchange that is open every day writes
+such rows for days without a trade. What the words tell a person to do helps, and files with bars of their own are read
+without a word. All prices, hours and days off are made up.
 
 usage: test_filled_own_days.py <pineforge-run-test> <library of own_feeds_strategy>
 """
@@ -66,60 +66,54 @@ def file(days, stamped=OPENING):
         for day, row in sorted(days.items()))
 
 
-def words(weeks, first, told=True):
-    return (f"the file has a bar for every day of the calendar, and in {weeks} weeks the same two days only repeat the "
-            f"bar in front of them, first bar {first}, as in a file that a program has filled up. From three of four "
-            "weeks on the run refuses that, because it would take these rows for trading days. "
+def hint(weeks, told):
+    return (f"In {weeks} weeks the same two days of the exchange's own daily bars only repeat the bar in front of "
+            "them, as in a file that a program has filled up. The run takes these rows for trading days. "
             + ("By its hours this market is closed then. " if told else "")
-            + "Leave out the rows of days on which the market was closed"
-            + ("" if told else '. If it trades every day, say `session`: "24x7" in its facts'))
+            + "Until those rows are left out, a request for a day, a week or a month can show one a bar too early or "
+            "too late" + ("" if told else '. If the market trades every day, say `session`: "24x7" in its facts'))
 
 
-SATURDAY = "6 (Saturday, 2030-01-12 14:30 UTC)"
 SPECIAL = {date(2030, 2, 2): (90, 95, 88, 93, 700)}  # a Saturday on which this market trades
-# The file, what the run is told of the market, and the words of the refusal.
-REFUSED = {
-    "copied, all told": (file(filled(own())), TOLD, words("10 of 10", SATURDAY)),
-    "flat, all told": (file(filled(own(), "flat")), TOLD, words("10 of 10", SATURDAY)),
-    "copied, no days off told": (file(filled(own())), HOURS, words("10 of 10", SATURDAY)),
-    "flat, no days off told": (file(filled(own(), "flat")), HOURS, words("10 of 10", SATURDAY)),
-    "copied, nothing told": (file(filled(own())), None, words("10 of 10", SATURDAY, False)),
-    "flat, nothing told": (file(filled(own(), "flat")), None, words("10 of 10", SATURDAY, False)),
-    "stamped at midnight": (
-        file(filled(own()), MIDNIGHT), HOURS, words("10 of 10", "6 (Saturday, 2030-01-12 05:00 UTC)")),
-    "stamped with the dates": (
-        file(filled(own(), "flat"), DATE), None, words("10 of 10", "6 (Saturday, 2030-01-12 00:00 UTC)", False)),
-    "stamped at the closes": (
-        file(filled(own()), CLOSE), None, words("10 of 10", "6 (Saturday, 2030-01-12 21:00 UTC)", False)),
-    "midnights in the east": (
-        file(filled(own(), "flat"), (time(), EAST)), {"timezone": "Asia/Tokyo", "session": "0900-1500"},
-        words("10 of 10", "6 (Friday, 2030-01-11 15:00 UTC)")),
-    "nights": (file(filled(own()), EVENING), NIGHTS, words("10 of 10", "6 (Friday, 2030-01-11 22:00 UTC)")),
-    "filled from behind": (
-        file(filled(own(), "behind")), TOLD, words("10 of 10", "7 (Sunday, 2030-01-13 14:30 UTC)")),
-    "a market that is closed on Fridays and Saturdays": (
-        file(filled(own(closed=(4, 5)))), {**HOURS, "session": "0930-1600:12345"},
-        words("9 of 10", "5 (Friday, 2030-01-11 14:30 UTC)")),
-    "a Saturday that trades": (file(filled({**own(), **SPECIAL})), TOLD, words("9 of 10", SATURDAY)),
-    "three weekends of four": (file(filled(own(29), only=weekends(0, 1, 2))), HOURS, words("3 of 4", SATURDAY)),
-    "one week and a half": (file(filled(own(12))), HOURS, words("1 of 1", SATURDAY)),
-    "four weeks, nothing told": (file(filled(own(29))), None, words("4 of 4", SATURDAY, False)),
-    # The run leaves out a row without a volume only if hours are told and the row is stamped with its date.
-    "the volume 0, all told": (file(filled(own(), volume=0)), TOLD, words("10 of 10", SATURDAY)),
-    "no volume, hours told": (file(filled(own(), "flat", volume="")), HOURS, words("10 of 10", SATURDAY)),
-}
 TOKEN = filled(own(), "flat", volume=0)  # traded at an exchange that is open every day, but by nobody at weekends
 THIN = filled({**own(), **{day: own(closed=())[day] for day in weekends(3, 7)}}, "flat", volume=0)
-# The file, what the run is told, in how many weeks it is so, and how many rows there are. The run goes on and warns.
-# expectation corrected: "the volume 0, nothing told" refused -> warned, because such a file can be right
+SATURDAY, FRIDAY, SUNDAY = "2030-01-12", "2030-01-11", "2030-01-13"
+# The file, what the run is told, in how many weeks it is so, how many rows there are, and the date of the first one.
+# expectation corrected: refused -> warned for each file down to "no volume, hours told", because the owner wants no run
+# to stop where it can go on
 WARNED = {
-    "a share as a token": (file(TOKEN, DATE), None, "10 of 10", 21),
-    "a thin coin that trades on two weekends": (file(THIN, DATE), None, "8 of 10", 17),
+    "copied, all told": (file(filled(own())), TOLD, "10 of 10", 21, SATURDAY),
+    "flat, all told": (file(filled(own(), "flat")), TOLD, "10 of 10", 21, SATURDAY),
+    "copied, no days off told": (file(filled(own())), HOURS, "10 of 10", 21, SATURDAY),
+    "flat, no days off told": (file(filled(own(), "flat")), HOURS, "10 of 10", 21, SATURDAY),
+    "copied, nothing told": (file(filled(own())), None, "10 of 10", 21, SATURDAY),
+    "flat, nothing told": (file(filled(own(), "flat")), None, "10 of 10", 21, SATURDAY),
+    "stamped at midnight": (file(filled(own()), MIDNIGHT), HOURS, "10 of 10", 21, SATURDAY),
+    "stamped with the dates": (file(filled(own(), "flat"), DATE), None, "10 of 10", 21, SATURDAY),
+    "stamped at the closes": (file(filled(own()), CLOSE), None, "10 of 10", 21, SATURDAY),
+    "midnights in the east": (
+        file(filled(own(), "flat"), (time(), EAST)), {"timezone": "Asia/Tokyo", "session": "0900-1500"}, "10 of 10", 21,
+        SATURDAY),
+    "nights": (file(filled(own()), EVENING), NIGHTS, "10 of 10", 21, FRIDAY),  # where the night of the Saturday begins
+    # Here a Sunday repeats the Saturday, and the day behind both repeats the Sunday.
+    "filled from behind": (file(filled(own(), "behind")), TOLD, "10 of 10", 21, SUNDAY),
+    "a market that is closed on Fridays and Saturdays": (
+        file(filled(own(closed=(4, 5)))), {**HOURS, "session": "0930-1600:12345"}, "9 of 10", 21, FRIDAY),
+    "a Saturday that trades": (file(filled({**own(), **SPECIAL})), TOLD, "9 of 10", 20, SATURDAY),
+    "three weekends of four": (file(filled(own(29), only=weekends(0, 1, 2))), HOURS, "3 of 4", 6, SATURDAY),
+    "one week and a half": (file(filled(own(12))), HOURS, "1 of 1", 2, SATURDAY),
+    "four weeks, nothing told": (file(filled(own(29))), None, "4 of 4", 8, SATURDAY),
+    # The run leaves out a row without a volume only if hours are told and the row is stamped with its date.
+    "the volume 0, all told": (file(filled(own(), volume=0)), TOLD, "10 of 10", 21, SATURDAY),
+    "no volume, hours told": (file(filled(own(), "flat", volume="")), HOURS, "10 of 10", 21, SATURDAY),
+    # These can be right, too.
+    "a share as a token": (file(TOKEN, DATE), None, "10 of 10", 21, SATURDAY),
+    "a thin coin that trades on two weekends": (file(THIN, DATE), None, "8 of 10", 17, SATURDAY),
     "flat without a volume, stamped at the openings": (
-        file(filled(own(), "flat", volume="")), None, "10 of 10", 21),
-    "the volume 0, nothing told": (file(filled(own(), volume=0), DATE), None, "10 of 10", 21),
+        file(filled(own(), "flat", volume="")), None, "10 of 10", 21, SATURDAY),
+    "the volume 0, nothing told": (file(filled(own(), volume=0), DATE), None, "10 of 10", 21, SATURDAY),
     "a time zone, but no hours": (
-        file(filled(own(), volume=0), (time(), EAST)), {"timezone": "Asia/Tokyo"}, "10 of 10", 21),
+        file(filled(own(), volume=0), (time(), EAST)), {"timezone": "Asia/Tokyo"}, "10 of 10", 21, SATURDAY),
 }
 STILL = dict.fromkeys(filled(own()), (100, 101, 99, 100, 5))  # every day like the one before
 # At weekends the prices of the Friday once more, but each day has traded, and its volume is its own.
@@ -188,42 +182,42 @@ def run(runner, module, work):
     (work / "chart.csv").write_text(chart(), encoding="utf-8")
     (work / "every-hour.csv").write_text(chart(every_hour=True), encoding="utf-8")
 
-    def refused(name, source, facts, why):
+    def warned(name, source, facts, weeks, count, first):
+        words, values = hint(weeks, told="session" in (facts or {})), []
         for program, command in programs.items():
-            front = (f"binary bars: {source}" if source == binary else f"--symbol-feeds: {source}"
-                     if program == "pineforge-run" else f"--symbol-feeds: feed own_feeds@1D ({source})")
             got = answer(command, module, work, source, facts)
-            if got != (f"{front}: {why}", "symbol_feeds_refused", "feed_close_time_invalid"):
-                wrong.append(f"{name}, {source.suffix}, {program}: {got if isinstance(got[0], str) else 'taken'}")
+            values.append(got[0])
+            if not got[0] or got[1:] != (
+                    [{"count": count, "first_day": first, "hint": words, "timeframe": "1D"}],
+                    [f"warning: {WARNING}: {words} (count: {count}, first_day: {first}, timeframe: 1D)"]):
+                wrong.append(f"{name}, {source.suffix}, {program}: {got if isinstance(got[0], str) else got[1:]}")
+        if values[0] != values[1]:
+            wrong.append(f"{name}, {source.suffix}, the two programs show other days: {values}")
 
-    for name, (text, facts, why) in REFUSED.items():
+    for name, (text, *told) in WARNED.items():
         path.write_text(text, encoding="utf-8")
-        refused(name, path, facts, why)
-    path.write_text(REFUSED["copied, all told"][0], encoding="utf-8")
+        warned(name, path, *told)
+    text, *told = WARNED["copied, all told"]
+    path.write_text(text, encoding="utf-8")
     with patch.object(pf_bars, "_feed_pair_error", lambda *rows: None):  # csv2bin asks when the bars close
         pf_bars.convert_csv(path, binary, symbol=KEY, tf="1D", feed=True)
-    refused("a binary file", binary, TOLD, REFUSED["copied, all told"][2])
+    warned("a binary file", binary, *told)
     for program, command in programs.items():
-        for name, (text, facts, weeks, count) in WARNED.items():
-            path.write_text(text, encoding="utf-8")
-            hint = (f"In {weeks} weeks the same two days of the exchange's own daily bars only repeat the bar in front "
-                    "of them, as in a file that a program has filled up. The run takes these rows for trading days. "
-                    "Leave them out if the market was closed then. If it trades every day, say `session`: \"24x7\" in "
-                    "its facts")
-            got = answer(command, module, work, path, facts)
-            if not got[0] or got[1:] != (
-                    [{"count": count, "first_day": "2030-01-12", "hint": hint, "timeframe": "1D"}],
-                    [f"warning: {WARNING}: {hint} (count: {count}, first_day: 2030-01-12, timeframe: 1D)"]):
-                wrong.append(f"{name}, {program}: {got if isinstance(got[0], str) else got[1:]}")
         for name, (text, facts) in TAKEN.items():
             path.write_text(text, encoding="utf-8")
             got = answer(command, module, work, path, facts)
             if not got[0] or got[1:] != ([], []):
                 wrong.append(f"{name}, {program}: {got}")
+        # The run takes the rows of such a file for trading days. Of those on which the chart has no bar the script sees
+        # the last one, on the first bar behind them.
+        #
         # What the words tell a person to do: without these rows the script sees the exchange's own days. So it does
         # beside rows that the run leaves out by itself. And each day of a token is one, whether or not the run is told
         # that it trades every day. The script sees each of them once and in turn, so an average of them is right, too.
         for name, text, facts, bars, days in (
+                *((how, file(filled(own(), how)), TOLD, "chart.csv",
+                   {day: row for day, row in filled(own(), how).items()
+                    if day in own() or day + timedelta(days=1) in own()}) for how in ("copied", "flat")),
                 ("without these rows", file(own()), TOLD, "chart.csv", own()),
                 ("the same, stamped with the dates", file(own(), DATE), TOLD, "chart.csv", own()),
                 ("copied, left out by the run", file(filled(own(), volume=0), DATE), TOLD, "chart.csv", own()),

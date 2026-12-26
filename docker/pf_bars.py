@@ -1110,26 +1110,24 @@ def _clock_of(zone):
 
 
 def filled_days(records, facts):
-    """Whether the exchange's own days of a chart look as in a file that a program has filled up with the days on which
-    the market is closed, as ffill() in pandas does. Two answers: the words that refuse such a file, or an empty text,
-    and what a warning says of it, or None. facts: the record of the symbol.
+    """What a warning says if the exchange's own days of a chart look as in a file that a program has filled up with the
+    days on which the market is closed, as ffill() in pandas does. Else None. facts: the record of the symbol.
 
-    Each of these rows is the bar in front once more, or one that is flat at its close. The run would take it for a
-    trading day: an average of twenty days would have such rows in it, and a week would show the one before on its last
-    bar. The rows say it themselves, because a day with trades has prices of its own. So a file with bars of weekends
-    that have traded is never refused, whatever the hours name. One such row, as for a day off that somebody forgot, is
-    no reason either. The same two days of the week have to repeat the bar in front of them in three of four weeks.
-    Where nobody has told the hours it takes four weeks at least, more than half of the other days have to be new, and
-    a row with a volume of its own is one like the others: a coin at a fixed price can repeat its prices, too.
+    Each of these rows is the bar in front once more, or one that is flat at its close. The run takes it for a trading
+    day: an average of twenty days has such rows in it, and a week can show the one before on its last bar. The rows say
+    it themselves, because a day with trades has prices of its own. So a file with bars of weekends that have traded
+    gives no warning, whatever the hours name. One such row, as for a day off that somebody forgot, is no reason either.
+    The same two days of the week have to repeat the bar in front of them in three of four weeks. Where nobody has told
+    the hours it takes four weeks at least, more than half of the other days have to be new, and a row with a volume of
+    its own is one like the others: a coin at a fixed price can repeat its prices, too. Such rows can also be right
+    there: an exchange that trades every day writes them for the days on which nobody has traded.
 
     A row without a volume doesn't count if the run leaves it out by itself: the hours are told, and it is stamped with
-    its date. Where nobody has told the hours, such rows can be right as well. An exchange that trades every day writes
-    them for the days on which nobody has traded. So the run goes on and warns. judge_filled_days in
-    runner/batch_feeds.cpp has the same rule and words for the C++ programs."""
+    its date. judge_filled_days in runner/batch_feeds.cpp has the same rule and words for the C++ programs."""
     hours, zone = str(facts.get("session") or ""), _clock_of(str(facts.get("timezone") or ""))
     named = set("".join(re.findall(":([1-7]+)", hours)))  # the days of the week; without any, Monday to Friday
     if len(records) < 7 or len(named) > 5 or hours.startswith("24x7") or facts.get("type") == "crypto":
-        return "", None
+        return None
     with memoryview(records) as view, view.cast("B") as raw:
         rows = list(BAR_RECORD.iter_unpack(raw))
     repeats = [False, *(row[:4] in (front[:4], front[3:4] * 4) and not (hours == "" and 0 < row[4] != front[4])
@@ -1152,24 +1150,19 @@ def filled_days(records, facts):
                 return len(pairs), counts.index(True)
         return 0, 0
 
-    found, first = filled_in([again and (row[4] > 0 or (hours != "" and f"{moment(row):%H%M}" != "0000"))
-                              for again, row in zip(repeats, rows)])
-    if found:
-        stamp = datetime(1970, 1, 1) + timedelta(milliseconds=rows[first][5])
-        return (f"the file has a bar for every day of the calendar, and in {found} of {weeks} weeks the same two days "
-                f"only repeat the bar in front of them, first bar {first + 1} ({stamp:%A, %Y-%m-%d %H:%M} UTC), as in "
-                "a file that a program has filled up. From three of four weeks on the run refuses that, because it "
-                "would take these rows for trading days. "
-                + ("By its hours this market is closed then. " if hours else "")
-                + "Leave out the rows of days on which the market was closed"
-                + ("" if hours else '. If it trades every day, say `session`: "24x7" in its facts')), None
-    found, first = (0, 0) if hours else filled_in(repeats)
+    counts = [again and (row[4] > 0 or (hours != "" and f"{moment(row):%H%M}" != "0000"))
+              for again, row in zip(repeats, rows)]
+    found, first = filled_in(counts)
+    if not found and not hours:
+        found, first = filled_in(repeats)
     if not found:
-        return "", None
-    return "", {
-        "count": sum(repeats), "first_day": f"{moment(rows[first]):%Y-%m-%d}",
+        return None
+    return {
+        "count": sum(counts if hours else repeats), "first_day": f"{moment(rows[first]):%Y-%m-%d}",
         "hint": f"In {found} of {weeks} weeks the same two days of the exchange's own daily bars only repeat the bar "
                 "in front of them, as in a file that a program has filled up. The run takes these rows for trading "
-                "days. Leave them out if the market was closed then. If it trades every day, say `session`: \"24x7\" "
-                "in its facts",
+                "days. " + ("By its hours this market is closed then. " if hours else "")
+                + "Until those rows are left out, a request for a day, a week or a month can show one a bar too early "
+                "or too late"
+                + ("" if hours else '. If the market trades every day, say `session`: "24x7" in its facts'),
         "timeframe": "1D"}

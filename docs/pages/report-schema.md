@@ -872,18 +872,18 @@ how many such dates there are; `first_day` (string, `yyyy-mm-dd`), the earliest 
 (string); and `session` (string), the hours of the run.
 
 `filled_rows_on_days_off` appears once when `pineforge-run` or `docker/run_json.py` reads the exchange's
-own daily bars of the chart (`own_feeds`), nobody has told the hours, and the same two days of the week
-only repeat the bar in front of them: they have its four prices, or all four are its close, and no
-volume. It takes three of four weeks of the file, four at least, and more than half of the other days
-have to be new. A program that fills a file up for every day of the calendar leaves such rows, as
-`ffill()` in pandas does. An exchange that is open every day writes the same for days on which nobody has
-traded. The run can't tell the two apart and takes these rows for trading days, so an average of twenty
-days has them in it. If the market was closed then, leave them out. If it trades every day, say
-`session`: `"24x7"` in its facts: the values stay, and nothing is said. `args` holds `count` (integer), how
-many rows of the file only repeat the one in front of them; `first_day` (string, `yyyy-mm-dd`), the date of
-the first one; `hint` (string), what to do; and `timeframe` (string), that of the file. If such rows repeat
-the volume, too, or hours are told and the run wouldn't leave the rows out by itself, the file is refused
-(`symbol_feeds_refused`). A row with a volume of its own is a day like the others.
+own daily bars of the chart (`own_feeds`), and the same two days of the week only repeat the bar in front of
+them: they have its four prices, or all four are its close. It takes three of four weeks of the file. If
+nobody has told the hours, it takes four weeks at least, more than half of the other days have to be new,
+and a row with a volume of its own is a day like the others. If they are told, a row without a volume that
+is stamped with its date doesn't count, because the run leaves it out by itself. A program that fills a file
+up for every day of the calendar leaves such rows, as `ffill()` in pandas does. The run takes them for
+trading days, so an average of twenty days has them in it, and a request for a day, a week or a month can
+show one a bar too early or too late. If the market was closed then, leave them out. An exchange that is
+open every day writes the same for days on which nobody has traded: say `session`: `"24x7"` in its facts
+then, the values stay, and nothing is said. `args` holds `count` (integer), how many rows of the file only
+repeat the one in front of them; `first_day` (string, `yyyy-mm-dd`), the date of the first one; `hint`
+(string), what to do; and `timeframe` (string), that of the file.
 
 `file_refused_before` appears once for each file of the exchange's own bars of the chart (`own_feeds`)
 that version 2.0.2 refused and that `pineforge-run` and `docker/run_json.py` read now: one of its bars
