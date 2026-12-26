@@ -58,6 +58,7 @@ const Hours lunch{"0900-1130,1230-1500:23456", {{0, 900, 1130}, {0, 1230, 1500}}
 const Hours night{"1500-0500,0845-1345", {{-1, 1500, 2900}, {0, 845, 1345}}};
 const Hours named_night{"1900-0745,0830-1320:23456", {{-1, 1900, 3145}, {0, 830, 1320}}};
 const Hours whole_days{"1700-1700:23456", {{-1, 1700, 4100}}};
+const Hours evenings{"1800-1700:23456", {{-1, 1800, 4100}}};
 const Hours auction{"0930-1600E0930-1606:23456", {{0, 930, 1600, 1606}}};
 const Hours evening{"1900F-2300F,0700-1830:23456", {{-1, 1900, 2300}, {0, 700, 1830}}};
 
@@ -79,6 +80,7 @@ struct Scene {
     Parts parts = {};            // of this date, where its night lies on another evening
     bool goes_on_live = false;   // whether a live run takes the single row at its opening for trading
     bool prints = false;         // whether the run was told that its feed sends them
+    bool of_the_night = false;   // whether a history sees by its next row that the evening is none by itself
 };
 
 const std::vector<Scene> scenes{
@@ -123,6 +125,13 @@ const std::vector<Scene> scenes{
      no, Part{24, 2206, 2400}},
     {"an evening alone up to the next night", evening, 60, {{23, 700, 800}, {24, 1830, 1930}, {25, 700, 800}}, 24, {},
      true, no, Part{24, 1830, 1900}},
+    // The night opens at 19:00. It cuts the first of these rows of an hour, and the next one comes right then.
+    {"the same with a night behind it", evening, 60,
+     {{23, 700, 800}, {24, 1830, 1900}, {24, 1900, 2200}, {25, 700, 800}}, 24, {}, true, no, Part{24, 1830, 1900}},
+    {"a row that goes on into the night", evening, 60, {{23, 700, 800}, {24, 1830, 2130}, {25, 700, 800}}, 24, {}, true,
+     no, Part{24, 1830, 1900}, nothing, false, {}, false, false, true},
+    {"a row on a Sunday, just ahead of Monday's opening", evenings, 30,
+     {{18, 1800, 4100}, {21, 1730, 1800}, {21, 1800, 4100}}, 21, {}, true, no},
     // The 22nd is a Monday. The text puts its night on the evening of Friday, the 19th.
     {"a Monday's night on Sunday", named_night, 60,
      {{19, 830, 930}, {21, 1900, 3145}, {22, 830, 1320}, {23, 830, 930}}, 22, {0, 1}, true, yes, {}, yes},
@@ -191,7 +200,7 @@ ShownByRows right(const Scene& scene, bool in_a_live_run) {
         shown.by_day = true;
     }
     if (!in_a_live_run || !scene.by_later_ones) shown.night_right_before = answer(scene.right_before);
-    if (const auto& late = scene.late_alone) {
+    if (const auto& late = scene.late_alone; late && (in_a_live_run || !scene.of_the_night)) {
         const auto from = at(late->day, late->from), to = at(late->day, late->to);
         shown.late_alone = TradingDay::Part{from, to, to, from};
     }

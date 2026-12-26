@@ -302,11 +302,19 @@ ShownByRows shown_by_rows(const TradingDay& before, const TradingDay& day, const
         const bool by_day = day.parts.size() == 1 || (midnight <= part.from && part.from < next_midnight);
         if (by_day && (trades || (shown.all_known && !shown.by_day))) shown.by_day = trades;
     }
-    if (shown.traded.empty()) {
+    // Where a date has no part of its own by day, its hours end in the pause in front of the next date.
+    if (shown.traded.empty() && midnight <= day.parts.back().from) {
         const auto until = behind.parts.empty() ? next_midnight : std::min(next_midnight, behind.opens);
         const auto first = first_from(*rows, ends);
-        if (first && *first < until) {
-            const auto to = std::min(last_before(*rows, until).value_or(*first) + rows->width_ms, until);
+        auto last = last_before(*rows, until);
+        // The next opening cuts such a row, and then another one opens right there. Where the next one comes a whole
+        // length behind it, the row goes on into the next date and is of that one. Live nobody knows it when the row
+        // comes, so only a history tells it.
+        const auto* const next = last ? history_from(*rows, *last + 1) : nullptr;
+        if (next && next != rows->history + rows->count && next->timestamp == *last + rows->width_ms
+            && until < next->timestamp && until < next_midnight) last = last_before(*rows, *last);
+        if (first && last && *first <= *last) {
+            const auto to = std::min(*last + rows->width_ms, until);
             shown.late_alone = Part{*first, to, to, *first, Part::Begins::anew};
         }
     }

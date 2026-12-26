@@ -40,7 +40,10 @@ struct ShownByRows {
     std::optional<bool> by_day;
     // Trading behind the end of a day without a row in its parts, such as an evening on a holiday: from the first of
     // these rows up to the end of the last one. The exchange's midnight ends it, and so does the opening of the next
-    // date. A later row of a live run can move its end, for nobody knows there which one is the last.
+    // date. A row that goes on over this opening is of the next date, but only a history can show that it does, and a
+    // live run takes nothing back. A later row of a live run can move its end, for nobody knows there which one is the
+    // last. Hours that run from evening to evening, as 1800-1700, have none: a row behind their end comes just ahead
+    // of the next opening.
     std::optional<TradingDay::Part> late_alone;
     // Behind dates that the hours leave out, as on a Monday, the text can put the night on the evening of the last date
     // that it names, also where it names its days, and a market can trade it on the one right before its own. Whether
