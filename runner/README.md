@@ -6,8 +6,8 @@
 
 ```python
 # event: each event that you are about to send, also one inside a `batch`; BAR_MS: how long a bar of your feed is, 300000 for five minutes; left_out: how many trades you have left out so far, 0 at first
-if event["type"] == "bar" and any(event["bar"][price] == 0 for price in "ohlc"): event = {"type": "time", "ts": event["bar"]["ts_open"] + BAR_MS}
-if event["type"] == "tick" and event["price"] == 0: event = {"type": "time", "ts": event["ts"]}; left_out += 1
+if event["type"] == "bar" and any(event["bar"][price] <= 0 for price in "ohlc"): event = {"type": "time", "ts": event["bar"]["ts_open"] + BAR_MS}
+if event["type"] == "tick" and event["price"] <= 0: event = {"type": "time", "ts": event["ts"]}; left_out += 1
 if event["type"] == "tick": event["seq"] -= left_out
 ```
 
