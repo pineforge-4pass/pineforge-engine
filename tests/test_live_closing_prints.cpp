@@ -27,7 +27,8 @@
 // - Days that are other than most: Monday's night on a Friday; the night in front of a day off, and a day off that
 //   trades; a date with a night alone or with a day part alone; an early close, a late one, and an evening alone; a
 //   holiday that halts at noon and goes on in the evening; hours with the day part first in the text; the list of all
-//   trading days with a short one in it, or with one that goes on behind the usual close.
+//   trading days with a short one in it, or with one that goes on behind the usual close, also in the middle of a bar
+//   that hours with a comma or in several entries end there.
 // - On such a holiday requests of 300 minutes, which don't divide a day: each evening begins its own count.
 // - Beside that list the chart's last bar holds the print, as one of 45 minutes does. A request in the chart's own
 //   timeframe has this very bar, also if nothing trades right in front of the print.
@@ -75,6 +76,7 @@ const Market day_alone{"0845-1345", {{525, 825}}, 60};
 const Market moving{"0915-1530#20250116/0915-1515", {{555, 915}}, 60};  // from day 10 on it closes at 15:15
 const Market two_parts{"0930-1200,1300-1600", {{570, noon, false}, {780, 960}}};
 const Market joined{"0930-1200U1300-1600", {{570, noon, false}, {780, 960}}};
+const Market by_entries{"0930-1600:3456|0930-1600:2", {{570, 960}}};  // the same as `share`, Monday by itself
 const Market night{"1700-1600", {{-420, 960}}};
 const Market night_by_days{"1700-1600:23456", {{-420, 960}}};
 // The evening is the next day's, and Friday's is Monday's.
@@ -423,6 +425,12 @@ int main() {
             for (const Odd& days : {listed_evening, listed_later})
                 count({share, chart, requests, false, at(live_day, 570), trades, days});
         }
+    // Hours with a comma or in several entries end the chart's last bar at their close, and it goes on all the same.
+    const Odd late_afternoon{"such a late close behind a break", {{10, {{570, noon, false}, {780, 1140}}}}, {}, true};
+    for (const char* const chart : {"30", "45", "60", "240", "1D"}) {
+        count({two_parts, chart, requests_on(chart), false, at(live_day, 570), false, late_afternoon});
+        count({by_entries, chart, requests_on(chart), false, at(live_day, 570), false, listed_late});
+    }
     // The holiday's trading belongs to the next day. Where the run knows no close at noon, a row there is like any
     // other.
     odd(night, {"15", "30", "60"}, {"a holiday that is off halts at noon", {{10, {{-420, noon}}}}, {{10, "off"}}});
