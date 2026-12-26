@@ -1022,16 +1022,16 @@ What to know when both send orders:
   With a tick of 1 and a rising price a sell limit of the program at 120.6 is met
   before one of the script at 121.
 - The run of a script has the words of `order_rules` on (*The rules of a run*). A
-  native order beside it goes by none of these eight, as if they were off:
-  `limit_without_slippage`, `limit_distance_with_smaller_bars`,
-  `limit_distance_behind_stop`, `trail_counts_call`, `trail_meets_at_best`,
-  `group_ends_other_side`, `market_trades_on_the_way` and
+  native order beside it goes by none of these ten, as if they were off:
+  `zero_level_unseen`, `limit_without_slippage`, `limit_distance_with_smaller_bars`,
+  `limit_distance_behind_stop`, `trail_counts_call`, `zero_start_is_none`,
+  `trail_meets_at_best`, `group_ends_other_side`, `market_trades_on_the_way` and
   `priced_orders_on_close`. The others hold for it, too, such as
-  `limit_distance_at_opening`, `limit_level_at_start`,
-  `chart_open_and_close_trade`, those of the account and `zero_level_unseen`: a stop
-  at exactly 0 hides the stops behind it, whether the script or the program has sent
-  it. A stop whose level the price has passed unseen trades at the price where the
-  bar's path stops next, also when it stops there for an order of the other one.
+  `limit_distance_at_opening`, `limit_level_at_start`, `chart_open_and_close_trade`
+  and those of the account. So 0 is a price like any other for it. A stop of the
+  script at exactly 0 hides only the script's own stops behind it. One whose level
+  the price has passed unseen trades at the price where the bar's path stops next,
+  also when it stops there for an order of the program.
 - A native market order that you send inside a bar waits for the next opening, also
   for that of a smaller bar, or for the chart's own close where the smaller bars end at
   another price. In a backtest that calculates at every history tick it trades at the

@@ -1152,8 +1152,8 @@ struct Machine::Round {
         return due.reached(side, price, tick, beyond)
             || (onward && beyond && due.reached(side, price, tick) && due.reached(side, *onward, tick, true));
     }
-    // The same for a price of this order. One that goes on no tick meets the print itself. Only where
-    // both name a tick, that is what counts. The way doesn't see an order at Market::unseen as it leaves there.
+    // The same for a price of this order. One that goes on no tick meets the print itself. Only where both name
+    // a tick, that is what counts. Any other one at Market::unseen isn't seen by the way that leaves there.
     bool reached(const Machine& machine, const Order& order, const Price& own, bool beyond = false) const {
         const auto due = machine.trigger(own, order.side, order.terms);
         const bool in_ticks = !order.terms.as_sent || (machine.on_a_tick(due.level) && machine.on_a_tick(chart));
@@ -1161,7 +1161,7 @@ struct Machine::Round {
         const auto leaves = [&] {
             const bool raw = order.terms.as_sent && !machine.on_a_tick(toward);
             return due.reached(order.side, raw ? toward : *onward, raw ? 0 : tick, true)
-                && due.level != machine.unseen_level(/*falls=*/*onward < here);
+                && (order.terms.as_sent || due.level != machine.unseen_level(/*falls=*/*onward < here));
         };
         return due.reached(order.side, here, tick, beyond)
             || (onward && beyond && due.reached(order.side, here, tick) && leaves());
@@ -1198,13 +1198,13 @@ struct Machine::Round {
             const auto unseen = machine.unseen_level(/*falls=*/to < from);
             return unseen && std::min(from, to) < *unseen && std::max(from, to) > *unseen;
         };
-        // An order whose prices stay what they are goes from the last price itself to this print. No halt has shown
-        // that a single trade jumps over such a limit where its level counts for the tick of the trade.
+        // An order whose prices stay what they are is seen at every level, and goes from the last price itself to
+        // this print. No halt has shown that a single trade jumps over such a limit where its level counts for the
+        // tick of the trade.
         const double last = halted.value_or(origin); // the others have had no turn at a halt between two ticks
         const bool ticks = across(origin, price);
-        const bool raw = (chart == price ? ticks : across(origin, chart)) && across(last, chart) && machine.sends_in();
-        const bool jumped = !raw && jumps() && (chart != price || machine.mark(origin) == price) && machine.sends_in();
-        if (!ticks && !raw && !jumped) return;
+        const bool jumped = jumps() && (chart != price || machine.mark(origin) == price) && machine.sends_in();
+        if (!ticks && !jumped) return;
         // On the tick of that level the step has run past nothing.
         const bool falls = price < origin;
         const bool beyond = !ticks
@@ -1214,11 +1214,11 @@ struct Machine::Round {
         const auto meet = [&](Ticket place, Price order, Side side, const Instruction& terms) {
             if (order.kind == Price::Market || order.kind == Price::Trail) return;
             const bool own = terms.as_sent;
-            if (own ? !raw && !jumped : !ticks) return;
+            if (own ? !jumped : !ticks) return;
             const double from = own ? last : before, to = here(terms), size = own ? 0 : tick;
             const auto due = machine.trigger(order, side, terms);
             if (due.reached(side, from, size) || !due.reached(side, to, size)) return;
-            if (!(own && jumped) && beyond && due.reached(side, to, size, true) && !machine.on_tick_of(due, side, to))
+            if (!own && beyond && due.reached(side, to, size, true) && !machine.on_tick_of(due, side, to))
                 machine.state_.run_past.insert(place);
             else if (order.kind == Price::Limit) met.insert(place);
         };
@@ -4244,10 +4244,10 @@ void Machine::bind_trails(const Eligible& eligible) {
 
 bool Machine::runs_from_call(const Order& close) const {
     const auto& sent = close.sent;
-    const double tick = close.terms.as_sent ? 0 : market_.tick == 0 ? market_.levels.tick : market_.tick;
-    // Only a start within a tick can count as 0, and one that stays as it was sent only if it is 0. One that is missing
-    // is no number.
-    if (!market_.zero_start_is_none || sent.kind != Price::Trail || !(std::abs(sent.level) <= tick)) return false;
+    const double tick = market_.tick == 0 ? market_.levels.tick : market_.tick;
+    // Only a start within a tick can count as 0, and none that stays as it was sent. A missing one is no number.
+    if (close.terms.as_sent || !market_.zero_start_is_none || sent.kind != Price::Trail
+        || !(std::abs(sent.level) <= tick)) return false;
     return closing_price(sent, close.side).level == closing_price({sent.kind, 0, sent.limit}, close.side).level;
 }
 
@@ -6365,29 +6365,29 @@ std::optional<double> Machine::next_to_tick(double from, double to, double end, 
     const bool rises = to > from;
     from = mark(from);
     const auto unseen = unseen_level(/*falls=*/end < from);
-    std::optional<double> stop[2], limit[2], other[2]; // the nearest of each kind on a tick, and between two
-    // Says whether the price is met at `from`. So is a stop that rides the unseen level there: the way that
-    // leaves doesn't see it, and it hides no other one.
+    std::optional<double> stop, limit, other[2]; // the nearest of each kind, of the others on a tick and between two
+    // Says whether the price is met at `from`. So is a stop that rides the unseen level there: the way that leaves
+    // doesn't see it, and it hides no other one. An order whose prices stay what they are is seen at every level.
     const auto consider = [&](Price price, Side side, const Instruction& terms, bool beyond = false) {
         const auto due = trigger(price, side, terms);
         // Between two ticks a level is asked with the prices themselves, from where the way stands.
-        const bool raw = terms.as_sent && !(on_a_tick(due.level) && on_a_tick(state_.here) && on_a_tick(to));
+        const bool own = terms.as_sent, raw = own && !(on_a_tick(due.level) && on_a_tick(state_.here) && on_a_tick(to));
         const double begin = raw ? state_.here : from, tick = raw ? 0 : market_.tick;
         // A stop-limit that waits for its stop is one of the stops.
-        auto& nearest = due.kind == Price::Stop || due.kind == Price::StopLimit ? stop
-                      : due.kind == Price::Limit ? limit : other;
-        const bool met = due.reached(side, begin, tick, beyond && leaving && due.level != unseen);
-        if (!met && due.reached(side, nearest[raw].value_or(raw ? to : end), tick, beyond)) nearest[raw] = due.level;
+        auto& nearest = own ? other[raw] : due.kind == Price::Stop || due.kind == Price::StopLimit ? stop
+                      : due.kind == Price::Limit ? limit : other[0];
+        const bool met = due.reached(side, begin, tick, beyond && leaving && (own || due.level != unseen));
+        if (!met && due.reached(side, nearest.value_or(raw ? to : end), tick, beyond)) nearest = due.level;
         return met;
     };
     const auto next_point = [&] {
         // Decide visibility only after the nearest of each kind has hidden the rest.
-        std::optional<double> first;
         const auto nearer = [&](const std::optional<double>& a, const std::optional<double>& b) {
             return !a || (b && (rises ? *b < *a : *b > *a)) ? b : a;
         };
-        for (const auto* kind : {other, stop, limit})
-            if (const auto at = nearer(kind[0], kind[1]); kind == other || at != unseen) first = nearer(first, at);
+        auto first = nearer(other[0], other[1]);
+        for (const auto& at : {stop, limit})
+            if (at != unseen) first = nearer(first, at);
         return first;
     };
     // An order that the way's end leaves alone has nothing on the way either. Where the way

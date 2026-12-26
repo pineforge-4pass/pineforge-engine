@@ -1544,8 +1544,8 @@ struct Instruction {
     Funding funding = {};
     bool account_call = false; // the account's own margin call: no caller has sent it
     // In a run with a tick every price of an order goes on whole ticks. Those of this one stay what
-    // they are: a level between two ticks works from there on, and what the order pays goes on no
-    // tick. A trail whose stop lies at its best price waits for one beyond.
+    // they are: a level between two ticks works from there on, what the order pays goes on no tick, and
+    // 0 is a price like any other. A trail whose stop lies at its best price waits for one beyond.
     bool as_sent = false;
     // How many ticks past its limit a price has to go before the order trades.
     // At 0 a touch is enough. Without a number of its own the order needs the
@@ -2942,9 +2942,9 @@ struct Market {
     double through = 0;  // how far past its limit a price has to go, unless the order has a distance of its own
     double unit = 0; // the price step, 1 / pricescale; 0 = infer the counts from the tick
     // The level that the way doesn't see. Where it is the nearest one of the stops, those of the
-    // stop-limits among them, or of the limits, no order of that kind is seen on that step. Those
-    // that the step runs past have their turn behind the first round where it ends. Empty: every
-    // level is seen.
+    // stop-limits among them, or of the limits, no order of that kind is seen on that step. Those that
+    // the step runs past have their turn behind the first round where it ends. An order that keeps its
+    // prices (Instruction::as_sent) is always seen and hides no other one. Empty: every level is seen.
     std::optional<double> unseen = 0.0;
     bool limits_slip = false; // a limit has slippage too, as far as its own level
     TickGrid fills = {};
@@ -2968,8 +2968,8 @@ struct Market {
     // Does the price at which a trail is sent count for its start and for its best price, or does it
     // begin with the first price after its call?
     bool trail_counts_call = true;
-    // The start of a trail that counts to 0 is none. The trail runs from its call on, and its best
-    // price so far is 0. Otherwise 0 is a start like any other.
+    // The start of a trail that counts to 0 is none. The trail runs from its call on, and its best price
+    // so far is 0. Otherwise, and for one that keeps its prices, 0 is a start like any other.
     bool zero_start_is_none = true;
     // The stop of a trail is an order of its own, with a place of its own (Machine::stops_to_back()). So
     // a price there meets it even where it lies at the best price. That one is the price itself then,

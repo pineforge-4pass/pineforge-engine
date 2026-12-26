@@ -170,7 +170,7 @@ On each move visit the working prices and trail starts in the order the path mee
 Look up the next one again after each visit. An open that gaps past a price does not visit it.
 On each look take the nearest waiting stop, the nearest waiting limit and the nearest start of a trail, and go to the nearest of the three.
 If the nearest stop or the nearest limit is exactly 0, no order of that kind is seen on that step. A stop-limit that waits for its stop is one of the stops. For a limit that needs extra ticks (rule 13) that is the place where it is reached, not its own price.
-Without `zero_level_unseen` an order is seen at 0 as at any other level.
+Without `zero_level_unseen` an order is seen at 0 as at any other level. One that keeps its prices (below) always is, and hides no other one.
 What the way runs past unseen has its turn behind the first round of the next point it reaches: at a pause in the second round (rule 2); at another order's level, and where a live leg ends, right there. It has it right there, too, where a trail was to start at just this pause and its lot has gone in that first round (derived). A stop fills at that point's price, a limit at its own level. The first round takes what the price meets at this very tick and what those fills bring into being: the exit of a lot opened there, or an order that its group has lowered there, since it has a new place. Such an order fills at once, a limit too at the price here. A pause without a second round, at a smaller close or at the chart's close, gives no turn to what has been run past: from the next opening on it is an order like any other. With `process_orders_on_close` it fills behind the closing calculation, at the price there.
 An order whose level the bar opens beyond fills at that open, also at 0.
 Measured for stops, limits, stop-limits and trails. The turn behind the first round is measured at an extreme and at another order's level. It is derived at the closes, for an order lowered or made there, and where a live leg ends.
@@ -188,7 +188,7 @@ Put every finite level, a stop, a limit or a trail's start, on its tick by rule 
 Compare those tick counts to decide whether the order was reached. This applies whether the product rounds above or below the written decimal. One tick short does not count.
 Buy stops and sell limits fill when the high reaches their tick; sell stops and buy limits fill when the low reaches theirs.
 A raw price comparison can miss fills in either rounding direction.
-An order can keep its prices as they were sent (`Instruction::as_sent`). Those that a host sends beside a script do, the script's own never. A level that names a tick is compared as above. One between two ticks works from there on: the way halts at it for such orders alone, and every other order has its turn at the next tick. What such an order pays goes on no tick.
+An order can keep its prices as they were sent (`Instruction::as_sent`). Those that a host sends beside a script do, the script's own never. A level that names a tick is compared as above. One between two ticks works from there on: the way halts at it for such orders alone, and every other order has its turn at the next tick. What such an order pays goes on no tick, and 0 is a price like any other for it (rules 1 and 12b).
 Rule 13 covers a level that overflows.
 Mark the account at `count × tick` (rules 1 and 17); an account without a tick takes the price as it is. Use the raw chart prices to choose the first extreme and update a trail's best price at a print (rule 12b).
 
