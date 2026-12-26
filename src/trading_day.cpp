@@ -372,7 +372,7 @@ private:
             return;
         }
         // Only the night in front of it has traded. So the date is off, and its night counts for the next day.
-        if (!counts && rows.all_known && !rows.traded.empty() && !rows.by_day.value_or(true)) {
+        if (!told_ && rows.all_known && !rows.traded.empty() && !rows.by_day.value_or(true)) {
             word.trades = false;
             word.parts = rows.traded;
             return;

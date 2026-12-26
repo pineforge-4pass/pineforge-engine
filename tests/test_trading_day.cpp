@@ -266,6 +266,7 @@ void reads_the_rows_of_the_run() {
         std::vector<Day> days;
         std::vector<std::pair<std::int32_t, std::string>> own = {};
         SessionDates list = {};
+        const char* type = "stock";
     };
     const std::vector<Shown> shown{
         // A week opens with such a date all the same, but it has no place among the days that count.
@@ -330,6 +331,11 @@ void reads_the_rows_of_the_run() {
          {{24, 1500, 2900}, {25, 845, 1345}, {25, 1500, 2900}, {29, 845, 1345}},
          {{25, 19, By::hours, {{24, 1500, 2900}, {25, 845, 1345}}},
           {29, 20, By::hours, {{25, 1500, 2900}, {26, 1500, 2900}, {29, 845, 1345}}}}},
+        {"a night in front of a Friday without a day, of any kind of symbol", "1500-0500,0845-1345:23456", {},
+         {{24, 1500, 2900}, {25, 845, 1345}, {25, 1500, 2900}, {29, 845, 1345}},
+         {{25, 19, By::hours, {{24, 1500, 2900}, {25, 845, 1345}}},
+          {29, 20, By::hours, {{25, 1500, 2900}, {26, 1500, 2900}, {29, 845, 1345}}}},
+         {}, {}, "crypto"},
         // Monday is off and trades for Tuesday. The text puts its night on Friday's evening, ahead of the Saturday.
         {"a Monday off behind a Saturday", "1500-0500,0845-1345:23456", {20290129},
          {{25, 1500, 2900}, {26, 845, 1345}, {26, 1500, 2900}, {27, 900, 1200}, {29, 845, 1345}, {29, 1500, 2900},
@@ -358,7 +364,7 @@ void reads_the_rows_of_the_run() {
         symbol.session = scene.hours;
         symbol.session_holidays = scene.off;
         symbol.session_corrections = scene.own;
-        symbol.type = "stock";
+        symbol.type = scene.type;
         const auto bars = hourly(scene.rows);
         internal::RowsOfRun rows;
         rows.take_history(bars.data(), bars.size(), 60 * minute);
