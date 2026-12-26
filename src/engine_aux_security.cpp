@@ -898,6 +898,39 @@ static bool listed_as_off(int64_t ms, const SymInfo& symbol) {
     return std::find(off.begin(), off.end(), date.year * 10000 + date.month * 100 + date.day) != off.end();
 }
 
+// A file of days can stamp them at closes, or with their dates alone. The text of several entries says nothing of a
+// date that it leaves out, such as a Saturday, and gives its bar the opening of the next one that it names. The list of
+// trading days (trading_day.hpp) knows by the file that the date trades, and that the next one opens behind it.
+static void open_left_out_dates(const std::vector<Bar>& bars, std::vector<Bar>& opened, internal::RowStamps how,
+                                const internal::FinerBars& rows, const SymInfo& symbol, const std::string& directory) {
+    const auto &tz = symbol.timezone, &session = symbol.session;
+    const auto* const hours = native_calendar::kept_calendar(session, tz);
+    if (!hours || !hours->dated()) return;
+    internal::EarlyOpenings files;
+    files.days_on_file.push_back(internal::days_on_file(
+        bars.data(), bars.size(), opened.empty() ? bars.data() : opened.data(), how, internal::FileCut::none, rows, tz,
+        session, directory));
+    const auto& file = files.days_on_file.front();
+    if (!file || (!file->dates && how == internal::RowStamps::plain)) return;
+    internal::RowsOfRun shown;
+    if (rows.bars) shown.take_history(rows.bars, rows.count, rows.ms);
+    const internal::TradingCalendarScope known(nullptr, nullptr, &symbol, &files, nullptr, nullptr, nullptr, nullptr,
+                                               nullptr, false, nullptr, &shown);
+    bool behind = false;  // whether the bar before is that of such a date
+    for (std::size_t i = 0; i < bars.size(); ++i) {
+        const auto stamp = (*file->stamps)[i];
+        const auto day = file->dates ? internal::trading_day_of(stamp, tz, session)
+                                     : internal::trading_day_of_row(stamp, how, tz, session);
+        const bool left_out = day && day->by == internal::TradingDay::By::file
+            && !internal::named_by_hours(day->date, tz, session);
+        if (day && (left_out || behind)) {
+            if (opened.empty()) opened = bars;
+            opened[i].timestamp = day->opens;
+        }
+        behind = left_out;
+    }
+}
+
 void BacktestEngine::open_native_feeds(const Bar* rows, int n, bool carry_on, bool at_openings) {
     const auto row_unit = calendar_period_for(input_tf_);
     for (auto& feed : native_security_feeds_) feed.take_given_stamps();
@@ -1162,8 +1195,11 @@ void BacktestEngine::open_native_feeds(const Bar* rows, int n, bool carry_on, bo
             // name.
             const bool uncut = feed.cut == internal::FileCut::none;
             const bool evening = internal::session_trading_date_shift_days(syminfo_.session) > 0;
-            if (uncut && (evening || !below_weeks) && daily_stamp_calendar_.empty() && unit == CalendarPeriod::DAY
-                && frame && frame->count() == 1) {
+            const bool untold = uncut && daily_stamp_calendar_.empty() && unit == CalendarPeriod::DAY && frame
+                && frame->count() == 1;
+            if (untold)
+                open_left_out_dates(feed.bars, feed.opened, how, prices, syminfo_, report_scratch_directory());
+            if (untold && (evening || !below_weeks)) {
                 auto found = internal::sessions_without_bar(feed.bars, feed.rows(), feed.ends_at_stamps,
                                                             syminfo_.timezone, syminfo_.session, rows, n);
                 if (!below_weeks) leave_with_chart_bars(found, calendar_period_for(script_tf_), syminfo_);
@@ -2391,7 +2427,24 @@ void BacktestEngine::prepare_chart_day_partition(const Bar* input_bars,
             if (at < moved.size() && moved[at].timestamp == own) moved[at].timestamp = moved_file[at].timestamp = opens;
         }
         const auto &rows = moves ? moved : feed.rows(), &filed = moves ? moved_file : feed.bars;
-        build(chart_day_partition_, rows, filed);
+        {
+            // Hours of several entries give a Saturday Monday's date, also one with a bar of its own on file. The list
+            // of trading days (trading_day.hpp) knows that by the file and by the rows, which show the days off. A
+            // chart of days or longer has both in one bar, and that one has Monday's date (docs/pages/mtf.md).
+            internal::EarlyOpenings files;
+            internal::RowsOfRun shown;
+            std::optional<internal::TradingCalendarScope> known;
+            const auto* const hours = native_calendar::kept_calendar(syminfo_.session, syminfo_.timezone);
+            if (feed.on_file && hours && hours->dated() && input_bars && n_input > 0
+                && internal::tf_is_shorter_than_day(script_tf_)) {
+                files.days_on_file.push_back(feed.on_file);
+                shown.take_history(input_bars, static_cast<std::size_t>(n_input),
+                                   int64_t{1000} * internal::tf_to_clock_seconds(input_tf_));
+                known.emplace(nullptr, nullptr, &syminfo_, &files, nullptr, nullptr, nullptr, nullptr, nullptr, false,
+                              nullptr, &shown);
+            }
+            build(chart_day_partition_, rows, filed);
+        }
         keep_late_opens_on_file(chart_day_partition_.late_opens, behind);
         if (feed.alone.empty()) return;
         // A day lasts over the session of a later date that has no bar. Its last row has that date then, and a week or

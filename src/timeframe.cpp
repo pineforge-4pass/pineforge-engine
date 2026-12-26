@@ -286,6 +286,7 @@ struct NumberedDay {
     const native_calendar::SessionCalendar* hours = nullptr;
     int64_t opens = 0;  // minutes since 1970 on the exchange clock
     std::optional<int64_t> closes = std::nullopt;  // known with several entries
+    bool is_later = false;  // the next listed day answers for a date that they leave out
 };
 static NumberedDay numbered_day(const std::string& session, const std::string& tz, int64_t day) {
     const auto* calendar = native_calendar::kept_calendar(session, tz);
@@ -293,7 +294,7 @@ static NumberedDay numbered_day(const std::string& session, const std::string& t
     const auto listed = native_calendar::listed_from(*calendar, day);
     if (!listed || (listed->date > day && !native_calendar::named_date_before(*calendar, day)))
         return {nullptr, day * 1440, day * 1440};
-    return {listed->hours, listed->opens, listed->closes};
+    return {listed->hours, listed->opens, listed->closes, listed->date > day};
 }
 static int64_t floor_div_day(int64_t ms);
 static int trading_date_shift(const std::string& session);
@@ -1163,12 +1164,26 @@ static int64_t session_period_next_first_day(int64_t d, const std::string& sessi
 
 /// Exclusive close (real epoch ms) of session-day `d`: its open plus the
 /// session length (16:00 ET on equities, the next 17:00 ET on forex).
+/// A date that several entries leave out, such as a Saturday, can trade all the same, as with a bar of its own on file.
+/// The list of trading days (trading_day.hpp) knows it. It is over with its own close, and not with that of the next.
 static int64_t session_day_close_real_ms(int64_t d, const std::string& tz,
                                          const std::string& session) {
     const auto day = numbered_day(session, tz, d);
+    if (const auto own = day.is_later ? internal::trading_day_of(d, tz, session) : std::nullopt) return own->closes;
     if (day.closes) return session_wall_minute_ms(*day.closes, tz);
     const int length = day.hours ? session_grid_policy::regular_end(*day.hours) : 1440;
     return session_wall_minute_ms(day.opens + length, tz);
+}
+
+/// The day that holds `ms`, if it is such a date with a bar of its own on file. By the text the night of the next
+/// date, a Monday, can have begun before it.
+static std::optional<internal::TradingDay> left_out_day_at(int64_t ms, const std::string& tz,
+                                                           const std::string& session) {
+    const auto* const hours = native_calendar::kept_calendar(session, tz);
+    auto day = hours && hours->dated() ? internal::trading_day_at(ms, tz, session) : std::nullopt;
+    if (day && (day->by != internal::TradingDay::By::file || internal::named_by_hours(day->date, tz, session)))
+        day.reset();
+    return day;
 }
 
 /// Where the usual hours open the week or month of session-day `d`, whose first day is `first`.
@@ -1927,10 +1942,12 @@ bool build_native_day_partition(NativeDayPartition& out,
         const bool by_night = in_opening_night(last_bar, tz, session);
         const auto named = by_night ? day_by_hours(last_in_period, tz, session) : std::nullopt;
         // By the text of several entries a night counts for the date that it names, and the list of all trading days
-        // can have it for an earlier one.
+        // can have it for an earlier one. So can the file, for a date that they leave out: a Saturday with a bar of
+        // its own there has taken the night of the Monday behind it.
         const auto* const listed = several ? dated_session(days, last_in_period) : nullptr;
+        const auto left_out = several && !listed ? left_out_day_at(last_in_period, tz, session) : std::nullopt;
         int64_t shown = listed ? internal::session_trading_date(listed->second, tz, session)
-                               : named.value_or(session_day_index_nominal(last_in_period, tz, session));
+            : left_out ? left_out->date : named.value_or(session_day_index_nominal(last_in_period, tz, session));
         // Where the file goes on, it can tell the day that no input shows: of a bar without any, and of the one in
         // which they end with a night or with a date that the hours leave out, such as a Saturday. A stamp at
         // midnight carries the date, and from the openings the next bar tells it.
@@ -4652,7 +4669,8 @@ namespace {
 int64_t last_slot_close_ms(int64_t ms, int64_t input_seconds, const std::string& tz,
                            const std::string& session) {
     if (input_seconds <= 0 || !session_grid_policy::night_leg_first(session, tz, ms)) return -1;
-    const int64_t close = session_period_close_ms(ms, tz, session, CalendarPeriod::DAY);
+    const auto left_out = left_out_day_at(ms, tz, session);
+    const int64_t close = left_out ? left_out->closes : session_period_close_ms(ms, tz, session, CalendarPeriod::DAY);
     return fills_day(ms, input_seconds, close) ? close : 0;
 }
 

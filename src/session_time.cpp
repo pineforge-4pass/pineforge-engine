@@ -9999,7 +9999,14 @@ bool internal::TradingCalendarScope::holds_extra_date(
             *calendar, native_calendar::window_calendar_memo(*calendar));
         return native_calendar::in_session(any_day.calendar, ms, any_day.memo);
     }
-    return calendar->dated() && passes_session_filter(session, tz, ms);
+    if (!calendar->dated()) return false;
+    if (passes_session_filter(session, tz, ms)) return true;
+    // Such hours say themselves which dates trade. But the exchange's own file can have a bar for one that they leave
+    // out, such as a Saturday, and the rows can show it. A row counts for the next date then, if that has opened by
+    // the text. Else it would count for the date before.
+    const auto by_text = native_calendar::opened_day(*calendar, ms).date;
+    const auto day = trading_day_at(ms, tz, session);
+    return day && day->trades_at(ms) && (day->by == TradingDay::By::file || by_text >= day->date);
 }
 
 int64_t internal::TradingCalendarScope::chart_open_until(

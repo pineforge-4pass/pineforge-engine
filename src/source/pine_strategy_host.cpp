@@ -9405,8 +9405,15 @@ std::int64_t source::PineStrategyHost::time_close_by_openings(
     if (!shows_text_period(bar_ms, asked, session, tz)) return na<std::int64_t>();
     if (session.empty() && within_day(asked)) return shown_end(bar_ms, counted_on(own, day_close), asked);
     // On a chart of the exchange's own days the next bar can show a date that the hours leave out.
-    if (unit == CalendarPeriod::DAY && tf_multiplier(asked) == 1 && tf_is_daily_or_higher(chart))
+    if (unit == CalendarPeriod::DAY && tf_multiplier(asked) == 1 && tf_is_daily_or_higher(chart)) {
         if (const auto day = left_out_day(stamp)) return day->spans.back().second;
+        // Several entries give such a bar the close of the next date. The list of trading days knows its own one.
+        if (const auto& hours = calendar_hours(); hours && hours->dated() && row_unit() == CalendarPeriod::DAY) {
+            const auto day = internal::trading_day_of_row(stamp, own_row_stamps(), sym_tz, sym_session);
+            if (day && day->by == internal::TradingDay::By::file
+                && !internal::named_by_hours(day->date, sym_tz, sym_session)) return day->closes;
+        }
+    }
     // On a chart within the day a week and a month close where the next one opens, as pine_time() tells it.
     if (unit >= CalendarPeriod::WEEK && !tf_is_daily_or_higher(chart)) return read_opening(own);
     // Only the hours and the lists end a day. Where its last bars are missing, it ends at the

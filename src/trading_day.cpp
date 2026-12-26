@@ -655,9 +655,35 @@ private:
             shown = shown_by_rows(usual_day(before), day, usual_day(date + 1), tz_, session_);
             shown.night_right_before = right_before;
         }
+        if (!named && shown.by_day.value_or(false) && in_night_of_next(date)) shown.by_day = false;
         place.shown = std::move(shown);
         place.shown_date = date;
         return place.shown;
+    }
+    // Whether all rows on a date that the hours leave out, such as a Saturday, lie in the night with which the next one
+    // opens on the evening before it, as Monday does by 1700F3-0700F2,0900-1600:2. Where the other weekdays trade in
+    // one piece, as 1700-1600, that night looks like trading by day on the Saturday. It is Monday's all the same, also
+    // if nobody trades on that date.
+    bool in_night_of_next(std::int64_t date) {
+        const auto* const calendar = text();
+        const auto next = next_named(date);
+        if (!calendar || !native_calendar::has_split_night(entry_of(*calendar, next))) return false;
+        auto night = day_of(next, windows_by_text(next));
+        TradingDay left;
+        left.date = date;
+        for (const auto& part : usual_day(date).parts) {
+            auto from = part.from;
+            for (const auto& taken : night.parts) {
+                if (taken.to <= from || part.to <= taken.from) continue;
+                if (from < taken.from) left.parts.push_back({from, taken.from, taken.from, from, Part::Begins::anew});
+                from = night.closes = taken.to;  // a single row there is the print at its close
+            }
+            if (from < part.to) left.parts.push_back({from, part.to, part.late_until, from, Part::Begins::anew});
+        }
+        if (left.parts.empty()) return true;
+        left.opens = left.parts.front().from;
+        left.closes = left.parts.back().to;
+        return shown_by_rows(night, left, usual_day(date + 1), tz_, session_).traded.empty();
     }
     // A date that no entry names, such as a Saturday, has the hours of the last date before it whose entry holds all
     // that the rows show. So beside a short Friday it can trade as long as a Thursday. If none holds it, the date
