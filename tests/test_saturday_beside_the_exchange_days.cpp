@@ -28,7 +28,8 @@
 //
 // A night on Friday's evening that is Monday's by the text stays that, also if nobody trades on the Monday and nobody
 // has told of the day off: it opens the new week, whether the exchange has a bar for that night alone or one for it
-// and the Tuesday.
+// and the Tuesday. And a month can begin with a Saturday or a Sunday that trades. It opens there, and the one before is
+// over by then, also where the bars come from another seller, with the same times and other prices.
 //
 // On a chart of days a request for a day without lookahead "gives the chart's own bars" (the same page), one for
 // each of them. A run that nobody told has the Saturday in Monday's bar, and the file's two bars are one there,
@@ -271,10 +272,14 @@ struct Trading {
     int date;  // whose bar has these parts
     std::vector<Part> parts;
 };
+enum Seller { Exchange, OtherOpenings, OtherPrices };
+constexpr const char* sellers[]{"", ", another seller's openings", ", another seller's openings and closes"};
 
-// The exchange's days lie beside a chart of an hour, alone or with its weeks and months, each bar stamped where it
-// opens. So a request shows each bar of them from its last row on, or with lookahead from its first one.
-bool check_files(const char* hours, const std::string& name, const std::vector<Trading>& exchange, bool longer) {
+// The exchange's days lie beside a chart of an hour, or of days that the run makes of its rows, alone or with its weeks
+// and months, each bar stamped where it opens. Another seller has the same times with other prices. So a request shows
+// each bar of them from its last row on, or with lookahead from its first one.
+bool check_files(const char* hours, const std::string& name, const std::vector<Trading>& exchange, Seller seller,
+                 bool longer, const std::string& chart = "60") {
     struct Filed {
         int period, first, last;
         double close;
@@ -288,12 +293,13 @@ bool check_files(const char* hours, const std::string& name, const std::vector<T
         const auto last = static_cast<int>(rows.size());
         // Whether a night with a bar of its own is over with its last row or with the next one, nobody has told.
         if (day.parts.size() == 1 && day.parts.front().until == 31) night_ends = last;
-        const double open = first, close = last;
+        const double open = first - (seller == Exchange ? 0 : 0.25), close = last + (seller == OtherPrices ? 0.25 : 0);
         const auto civil = native_calendar::native_civil_date(at(day.date, 0) / 86'400'000);
+        const auto opens = rows[static_cast<std::size_t>(first - 1)].timestamp;
         const int periods[]{day.date, day.date / 7, static_cast<int>(civil.year * 12 + civil.month)};
         for (std::size_t i = 0; i < 3; ++i) {
             if (filed[i].empty() || filed[i].back().period != periods[i]) {
-                files[i].push_back({open, close, open, close, 1, rows[static_cast<std::size_t>(first - 1)].timestamp});
+                files[i].push_back({open, close, open, close, 1, opens});
                 filed[i].push_back({periods[i], first, last, close});
             } else {
                 files[i].back().high = files[i].back().close = filed[i].back().close = close;
@@ -308,11 +314,12 @@ bool check_files(const char* hours, const std::string& name, const std::vector<T
         for (std::size_t i = 0; i < (longer ? 3 : 1); ++i)
             taken = taken && script.set_native_security_feed(i ? i > 1 ? "M" : "W" : "D", files[i].data(),
                                                              static_cast<int>(files[i].size()));
-        if (taken) script.run(rows.data(), static_cast<int>(rows.size()), "60", "60");
-        const std::string scene = std::string(hours) + ", " + name
+        if (taken) script.run(rows.data(), static_cast<int>(rows.size()), "60", chart);
+        const std::string scene = std::string(hours) + ", " + name + sellers[seller] + ", chart " + chart
             + (longer ? ", its weeks and months beside it" : "") + (made ? ", made during the run" : "");
-        if (!taken || !script.last_error().empty() || script.reads.size() != rows.size()) {
-            std::cerr << "NOT PLAYED [" << scene << "]: " << script.reads.size() << " chart bars of " << rows.size()
+        const auto bars_due = chart == "60" ? rows.size() : files[0].size();
+        if (!taken || !script.last_error().empty() || script.reads.size() != bars_due) {
+            std::cerr << "NOT PLAYED [" << scene << "]: " << script.reads.size() << " chart bars of " << bars_due
                       << ", '" << script.last_error() << "'\n";
             ok = false;
             continue;
@@ -345,6 +352,35 @@ bool check_files(const char* hours, const std::string& name, const std::vector<T
     return ok;
 }
 
+// One date trades out of turn, and a weekday can be off beside it. Nobody has told of either. Three months of days
+// begin with a Monday, the first of its month.
+bool check_weekends() {
+    const struct {
+        const char* name;
+        int monday;
+        Trading special;
+        int off;
+    } scenes[]{{"a month begins with a Saturday that trades", 217, {278, {{278, 9, 15}}}, 0},
+               {"a month begins with a Sunday that trades", 308, {370, {{370, 9, 15}}}, 0},
+               {"a Saturday trades in front of a Monday off", 217, {229, {{229, 9, 15}}}, 231},
+               {"a Friday trades in its evening alone", 217, {228, {{228, 18, 20}}}, 0}};
+    bool ok = true;
+    for (const auto& scene : scenes) {
+        std::vector<Trading> exchange;
+        for (int date = scene.monday; date < scene.monday + 95; ++date)
+            if (date == scene.special.date) exchange.push_back(scene.special);
+            else if (date % 7 < 5 && date != scene.off) exchange.push_back({date, {{date, 9, 15}}});
+        for (const char* const hours : {"0900-1500", "0900-1500:23456", "0900-1500#20270104/0900-1600",
+                                        "0900-1500:3456|0900-1500:2"})
+            for (const bool longer : {false, true}) {
+                for (const Seller seller : {Exchange, OtherOpenings, OtherPrices})
+                    ok &= check_files(hours, scene.name, exchange, seller, longer);
+                ok &= check_files(hours, scene.name, exchange, Exchange, longer, "1D");
+            }
+    }
+    return ok;
+}
+
 // A Monday off, of which nobody has told, stands behind a night on Friday's evening. That night opens the new week,
 // whether the exchange has a bar for it alone or one for it and the Tuesday. From Tuesday on the days can trade in one
 // piece, from evening to evening.
@@ -373,7 +409,7 @@ bool check_monday_off() {
                      ? std::vector<const char*>{"1700-0700,0900-1600:23456",
                                                 "1700F-0700,0900-1600:3456|1700F3-0700F2,0900-1600:2"}
                      : std::vector<const char*>{"1700-1600:3456|1700F3-0700F2,0900-1600:2"})
-                for (const bool longer : {false, true}) ok &= check_files(hours, name, exchange, longer);
+                for (const bool longer : {false, true}) ok &= check_files(hours, name, exchange, Exchange, longer);
         }
     return ok;
 }
@@ -421,6 +457,7 @@ int main() {
     }
 
     bool ok = check_sunday();
+    ok &= check_weekends();
     ok &= check_monday_off();
     for (const char* const hours : texts) {
         for (const char* const chart : {"60", "1D"}) {

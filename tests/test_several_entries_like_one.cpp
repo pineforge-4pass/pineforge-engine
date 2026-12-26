@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdio>
 #include <iostream>
 #include <string>
 #include <utility>
@@ -13,7 +14,15 @@
 // a live run that one of them stops is stopped at the same row by the other. No expected value stands here, for this
 // holds whatever the bars are. Here the list of all trading days alone tells of a special day: it says which date
 // trades and from when until when, and the bars of that day count from the usual opening all the same
-// (docs/pages/timeframes.md, "Holidays and dates with hours of their own"). The dates and the prices are made up.
+// (docs/pages/timeframes.md, "Holidays and dates with hours of their own"). Or nobody tells of it, and only the rows
+// show that a Saturday trades. Or the run was told that the date is off, and it has rows all the same. Hours that
+// change from a date on, written "0915-1530#20350110/0915-1530", say the same again if they are alike on both sides of
+// it.
+//
+// "A Saturday that trades and that nobody has named belongs to its week in a backtest; a live run learns of it when its
+// first bar comes, so on that Friday the two can differ. Name the day ahead, and they don't" (docs/pages/streaming.md).
+// So with hours of its own for the date, or with the list of all trading days, a live run has the bars of a backtest,
+// to the last value. The dates and the prices are made up.
 
 namespace {
 using namespace pineforge;
@@ -121,19 +130,54 @@ struct Chart {
 };
 const std::vector<Chart> charts{{"60", 0}, {"240", 0}, {"1D", 0}, {"2D", 1}, {"1W", 2}, {"1M", 3}};
 
-Outcome play(const char* hours, const std::vector<Day>& days, const std::vector<Bar>& rows, const std::string& input,
-             const Chart& chart, bool live) {
+// What a run is told of the special day: all trading days, this one among them, or nothing, or that it is a day off, or
+// the hours of this date.
+enum class Told { every_day, nothing, day_off, own_hours };
+constexpr const char* words[]{"", " that nobody names", " told as a day off", " with hours of its own"};
+struct Run {
+    const std::vector<Day>& days;
+    const std::vector<Bar>& rows;
+    const std::string& input;
+    const Chart& chart;
+    bool live;
+    Told told;
+    Stamp special;  // its date
+};
+
+// Such as "0915-1130,1230-1530".
+std::string hours_of(const std::vector<Part>& parts) {
+    std::string text;
+    for (const Part& part : parts) {
+        char window[48];
+        std::snprintf(window, sizeof window, "%02d%02d-%02d%02d", part.opens / 60, part.opens % 60, part.closes / 60,
+                      part.closes % 60);
+        text += (text.empty() ? "" : ",") + std::string(window);
+    }
+    return text;
+}
+
+Outcome play(const char* hours, const Run& run) {
+    const auto& [days, rows, input, chart, live, told, special] = run;
     Script script(hours, chart.shorter);
     SessionDates::Values list;
-    for (const Day& day : days)
+    std::string own;
+    for (const Day& day : days) {
         list.emplace_back(day.date * whole_day + day.parts.front().opens * minute,
                           day.date * whole_day + day.parts.back().closes * minute);
-    if (!script.set_symbol_calendar(SessionDates(list))) return {{}, 0, "the list was refused"};
+        if (day.date == special) own = hours_of(day.parts);
+    }
+    const auto date = native_calendar::native_civil_date(special);
+    const auto written = static_cast<int>(date.year * 10000 + date.month * 100 + date.day);
+    if ((told == Told::every_day && !script.set_symbol_calendar(SessionDates(list)))
+        || (told == Told::day_off && !script.add_session_holiday(written))
+        || (told == Told::own_hours && !script.add_session_correction(written, own.c_str())))
+        return {{}, 0, "the date was refused"};
     Outcome out;
     if (live) {
         // The first week is known.
-        const auto known = static_cast<std::size_t>(std::count_if(rows.begin(), rows.end(), [&](const Bar& row) {
-            return row.timestamp < (days.front().date + 7) * whole_day;
+        const auto from = (days.front().date + 7) * whole_day;
+        const auto known = static_cast<std::size_t>(std::count_if(rows.begin(), rows.end(), [from](const Bar& row) {
+            return row.timestamp < from;
         }));
         bool goes = script.stream_begin(rows.data(), static_cast<int>(known), input, chart.timeframe);
         for (out.taken = known; goes && out.taken < rows.size(); out.taken += goes)
@@ -144,6 +188,9 @@ Outcome play(const char* hours, const std::vector<Day>& days, const std::vector<
         out.taken = script.last_error().empty() ? rows.size() : 0;
     }
     out.bars = script.bars;
+    // When a bar on a day off closes is a question of its own, and the two still answer it in two ways.
+    for (Seen& bar : out.bars)
+        if (told == Told::day_off && bar.opens / whole_day == special) bar.closes = 0;
     out.error = script.last_error();
     return out;
 }
@@ -159,16 +206,17 @@ std::string text(const Seen& bar) {
     return out;
 }
 
-bool same(const std::string& name, const Outcome& one, const Outcome& several) {
-    if (one.bars == several.bars && one.taken == several.taken) return true;
+bool same(const std::string& name, const Outcome& one, const Outcome& other, const char* its = "one entry",
+          const char* others = "several entries") {
+    if (one.taken && one.taken == other.taken && one.bars == other.bars) return true;
     std::cerr << "FAIL [" << name << "] ";
-    const auto apart = std::mismatch(one.bars.begin(), one.bars.end(), several.bars.begin(), several.bars.end());
-    if (one.taken != several.taken)
-        std::cerr << "one entry takes " << one.taken << " rows, several take " << several.taken << " ("
-                  << (one.taken < several.taken ? one : several).error << ")";
+    const auto apart = std::mismatch(one.bars.begin(), one.bars.end(), other.bars.begin(), other.bars.end());
+    if (one.taken != other.taken || !one.taken)
+        std::cerr << its << ": " << one.taken << " rows taken (" << one.error << "); " << others << ": " << other.taken
+                  << " (" << other.error << ")";
     else
-        std::cerr << "one entry: " << (apart.first == one.bars.end() ? "no more bar" : text(*apart.first))
-                  << "; several: " << (apart.second == several.bars.end() ? "no more bar" : text(*apart.second));
+        std::cerr << its << ": " << (apart.first == one.bars.end() ? "no more bar" : text(*apart.first)) << "; "
+                  << others << ": " << (apart.second == other.bars.end() ? "no more bar" : text(*apart.second));
     std::cerr << '\n';
     return false;
 }
@@ -196,24 +244,45 @@ const std::vector<Scene> days_and_nights{
     {"a Wednesday without its night", on(2035, 1, 17), 540, 960},
     {"a Saturday by day", on(2035, 1, 20), 540, 960},
 };
+// Hours that name no weekdays take the rows of a date that nobody names in a live run, too.
+const Market with_a_change{"0915-1530", "0915-1530#20350110/0915-1530", {{555, 930}}};
+const std::vector<Scene> weekends{
+    {"a Saturday", on(2035, 1, 20), 555, 930},
+    {"a Saturday with a morning of its own", on(2035, 1, 20), 600, 750},
+    {"a Sunday", on(2035, 1, 21), 555, 930},
+    {"a month that begins on a Saturday", on(2035, 9, 1), 555, 930},
+};
+const std::vector<Scene> days_off{
+    {"a Wednesday", on(2035, 1, 17), 555, 930},
+    {"a Friday", on(2035, 1, 19), 555, 930},
+    {"a Saturday", on(2035, 1, 20), 555, 930},
+};
 
-bool check(const Market& market, const Scene& scene) {
+bool check(const Market& market, const Scene& scene, Told told) {
     bool ok = true;
     const auto days = days_of(market, scene);
     // Daily bars of such a Saturday stop a live run on weeks or months, by several entries one row later than by one.
     const bool stamped_beside = weekday(scene.date) > 4 && scene.opens != market.parts.front().opens;
+    // Whether a live run knows of a weekend's date ahead of its first bar. If the list alone says that it opens later
+    // than usual, a daily bar has two openings, and the two runs show different ones: that isn't asked here.
+    const bool ahead = weekday(scene.date) > 4
+        && (told == Told::own_hours || (told == Told::every_day && !stamped_beside));
     for (const bool daily : {false, true}) {
         const auto rows = rows_of(days, daily);
         const std::string input = daily ? "1D" : "60";
         for (const Chart& chart : charts) {
             const std::string timeframe = chart.timeframe;
             if (daily && (timeframe == "60" || timeframe == "240")) continue;
+            const auto name = std::string(market.several) + ", " + scene.name + words[static_cast<int>(told)]
+                + ", rows " + input + ", chart " + timeframe;
+            Outcome finished;
             for (const bool live : {false, true}) {
-                if (live && (!market.live || (daily && stamped_beside && chart.shorter > 1))) continue;
-                const auto name = std::string(market.one_entry) + ", " + scene.name + ", rows " + input + ", chart "
-                    + timeframe + (live ? ", live" : ", over history");
-                ok &= same(name, play(market.one_entry, days, rows, input, chart, live),
-                           play(market.several, days, rows, input, chart, live));
+                if (live && (!market.live || (daily && stamped_beside && !ahead && chart.shorter > 1))) continue;
+                const Run run{days, rows, input, chart, live, told, scene.date};
+                const auto several = play(market.several, run);
+                ok &= same(name + (live ? ", live" : ", over history"), play(market.one_entry, run), several);
+                if (!live) finished = several;
+                else if (ahead) ok &= same(name, finished, several, "over history", "live");
             }
         }
     }
@@ -224,7 +293,12 @@ bool check(const Market& market, const Scene& scene) {
 int main() {
     bool ok = true;
     for (const Market& market : by_day)
-        for (const Scene& scene : days_and_evenings) ok &= check(market, scene);
-    for (const Scene& scene : days_and_nights) ok &= check(over_midnight, scene);
+        for (const Scene& scene : days_and_evenings) ok &= check(market, scene, Told::every_day);
+    for (const Scene& scene : days_and_nights) ok &= check(over_midnight, scene, Told::every_day);
+    for (const Market& market : {by_day[0], by_day[1], with_a_change}) {
+        for (const Scene& scene : weekends)
+            for (const Told told : {Told::nothing, Told::own_hours, Told::every_day}) ok &= check(market, scene, told);
+        for (const Scene& scene : days_off) ok &= check(market, scene, Told::day_off);
+    }
     return ok ? 0 : 1;
 }

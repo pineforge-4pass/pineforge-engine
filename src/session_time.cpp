@@ -2814,12 +2814,12 @@ static bool closes_day_at(int64_t ms, const std::string& tz, const std::string& 
 
 // The trading day with the date on which `stamp` lies by the exchange's clock, whether or not the hours name that date.
 // None where the stamp is the exchange's midnight, on a date that the run was told is off, and beside hours that never
-// close or have several entries. The hours alone tell the day. The run's lists count a Saturday's night for the Tuesday
-// where the Monday behind it is off, and the midnight ahead of a short day for that day before it has opened.
+// close or name each date themselves. The hours alone tell the day. The run's lists count a Saturday's night for the
+// Tuesday where the Monday behind it is off, and the midnight ahead of a short day for that day before it has opened.
 static std::optional<native_calendar::NativeSessionDay> day_of_its_date(int64_t stamp, const std::string& tz,
                                                                        const std::string& session) {
     const auto* const hours = native_calendar::kept_calendar(session, tz);
-    if (!hours || hours->all_day() || hours->dated()) return std::nullopt;
+    if (!hours || hours->all_day() || native_calendar::names_each_date(*hours)) return std::nullopt;
     const auto date = session_close_date(stamp + 1, tz);
     const auto midnight = wall_minute_ms(date * 1440, tz);
     const auto* const symbol = internal::TradingCalendarScope::symbol_in_force(tz, session);
@@ -3141,8 +3141,8 @@ std::optional<int64_t> internal::TradingPeriod::close_of_date(int64_t stamp, con
     const auto* const hours = native_calendar::kept_calendar(session, tz);
     if (!hours) return std::nullopt;
     auto& memo = native_calendar::window_calendar_memo(*hours);
-    const auto dates = hours->dated() ? native_calendar::AnyDayHours{*hours, memo}
-                                      : native_calendar::hours_on_any_day(*hours, memo);
+    const auto dates = native_calendar::names_each_date(*hours) ? native_calendar::AnyDayHours{*hours, memo}
+                                                                : native_calendar::hours_on_any_day(*hours, memo);
     const auto date = date_by_label(stamp, tz);
     auto day = native_calendar::session_day_at(dates.calendar, date ? wall_minute_ms(*date * 1440, tz) : stamp,
                                                dates.memo);
@@ -4390,7 +4390,7 @@ std::vector<Bar> internal::opened_rows(const std::vector<Bar>& bars, CalendarPer
     // The session of an instant by the clock, on any date, also on one that the hours leave out.
     const auto by_clock = [&](int64_t ms) -> std::optional<native_calendar::NativeSessionDay> {
         const auto* const usual_hours = native_calendar::kept_calendar(session, tz);
-        if (!usual_hours || usual_hours->dated()) return std::nullopt;
+        if (!usual_hours || native_calendar::names_each_date(*usual_hours)) return std::nullopt;
         const auto any_day = native_calendar::hours_on_any_day(
             *usual_hours, native_calendar::window_calendar_memo(*usual_hours));
         const TradingCalendarScope usual_days(nullptr, nullptr, nullptr);
@@ -7070,19 +7070,21 @@ std::optional<internal::RowStretches> internal::rows_in_hours(
     // one for the pause behind the last of them, up to where the hours or the list of all trading days
     // open again. A row at a close itself can be the print there, and one in a break can reach into the
     // trading. So each of these is asked for, and outside the windows so is each one beside a date with
-    // hours of its own and where the hours have several entries. A date that trades behind its hours alone
-    // keeps that, or the chart would have no bar of it.
+    // hours of its own and where the hours name each date themselves. A date that trades behind its hours
+    // alone keeps that, or the chart would have no bar of it.
     RowStretches kept;
     const auto answer = [&](int64_t ms) -> Answer {
         const auto any_day = native_calendar::hours_on_any_day(hours, memo);
-        const auto day = hours.dated() ? native_calendar::session_day_at(hours, ms, memo)
-                                       : native_calendar::session_day_at(any_day.calendar, ms, any_day.memo);
+        const auto day = native_calendar::names_each_date(hours)
+            ? native_calendar::session_day_at(hours, ms, memo)
+            : native_calendar::session_day_at(any_day.calendar, ms, any_day.memo);
         if (day)
             for (const auto& [opens, closes] : day->spans)
                 if (opens <= ms && ms < closes) return {true, closes};
         if (Days::holds_bar(ms, seconds, tz, session) || Days::opens_in_own_day(ms, seconds, tz, session))
             return {true, Days::chart_open_until(ms, tz, session)};
-        if (hours.dated()) return {native_calendar::in_session_by_clock(hours, ms, memo), ms};
+        if (native_calendar::names_each_date(hours))
+            return {native_calendar::in_session_by_clock(hours, ms, memo), ms};
         const auto late = kept.parts.empty() ? std::nullopt
             : Days::late_alone_until(rows[kept.parts.back().second - 1].timestamp, ms, tz, session);
         if (late) return {true, *late};
@@ -8066,7 +8068,7 @@ std::optional<int64_t> window_open(int64_t ms, const std::string& tz, const std:
     const auto* calendar = native_calendar::kept_calendar(session, tz);
     if (!calendar) return std::nullopt;
     const internal::TradingCalendarScope recurring(nullptr, nullptr, nullptr);
-    const bool one_date = native_calendar::within_one_date(*calendar);
+    const bool one_date = native_calendar::each_within_one_date(*calendar);
     if (!one_date) width_ms = 0;
     const auto opening = [=](const std::optional<native_calendar::NativeSessionDay>& day) -> std::optional<int64_t> {
         if (!day) return std::nullopt;
@@ -9514,10 +9516,10 @@ bool internal::TradingCalendarScope::holds_chart_open(
 }
 
 // The usual hours with a memo of their own, for every date, also one that they leave out. With a night apart
-// from the day such a date can go on into the next one, and several entries say themselves which dates trade.
+// from the day such a date can go on into the next one, and some hours say themselves which dates trade.
 static native_calendar::AnyDayHours usual_hours(const native_calendar::SessionCalendar& hours) {
     auto& memo = native_calendar::window_calendar_memo(hours);
-    if (hours.dated() || native_calendar::splits_overnight(hours)) return {hours, memo};
+    if (native_calendar::names_each_date(hours) || native_calendar::splits_overnight(hours)) return {hours, memo};
     return native_calendar::hours_on_any_day(hours, memo);
 }
 
@@ -9796,7 +9798,7 @@ std::optional<int64_t> internal::TradingCalendarScope::late_alone_until(
         int64_t before, int64_t ms, const std::string& tz, const std::string& session) {
     const auto* const hours = native_calendar::kept_calendar(session, tz);
     const auto* const listed = days_in_force();
-    if (!hours || hours->all_day() || !native_calendar::within_one_date(*hours) || (listed && !listed->empty())
+    if (!hours || hours->all_day() || !native_calendar::each_within_one_date(*hours) || (listed && !listed->empty())
         || !quiet_around(ms, tz, session).holds(ms)) return std::nullopt;
     const auto day = usual_day(ms, tz, session);
     if (!day || ms < day->close || (day->from <= before && before <= day->close)) return std::nullopt;
@@ -9957,11 +9959,12 @@ bool internal::TradingCalendarScope::has_print(
 }
 
 // Whether a row inside the hours by the clock shows that its date trades, also one that they leave out. It
-// does but for hours of several entries, which say themselves which dates trade. With a night apart from the
+// does but for hours that say themselves which dates trade (names_each_date). With a night apart from the
 // day that date begins on the evening before, and under a scope that keeps to the named days it doesn't trade.
 bool internal::TradingCalendarScope::holds_on_any_date(const native_calendar::SessionCalendar& hours) {
-    return !hours.dated() && !(trading_calendar && trading_calendar->named_days_ && hours.declared_days()
-                               && native_calendar::splits_overnight(hours));
+    return !native_calendar::names_each_date(hours)
+        && !(trading_calendar && trading_calendar->named_days_ && hours.declared_days()
+             && native_calendar::splits_overnight(hours));
 }
 
 bool internal::TradingCalendarScope::holds_bar(

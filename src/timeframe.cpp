@@ -281,20 +281,25 @@ static bool has_trading_session(const std::string& session) {
 // A session day by its number: the civil date it opens on. Several entries
 // number their days by trading date, since two can open on one civil date. An
 // unlisted number reads the next listed day, or its own date before the first.
+// But where no day opens ahead of its date it is a day by the clock, as by one
+// entry: a row can lie on such a date.
 // The text of the hours alone says which these are, whatever the run lists.
 struct NumberedDay {
     const native_calendar::SessionCalendar* hours = nullptr;
     int64_t opens = 0;  // minutes since 1970 on the exchange clock
     std::optional<int64_t> closes = std::nullopt;  // known with several entries
-    bool is_later = false;  // the next listed day answers for a date that they leave out
+    bool left_out = false;  // the entries have no such date, and another one answers for it
 };
 static NumberedDay numbered_day(const std::string& session, const std::string& tz, int64_t day) {
     const auto* calendar = native_calendar::kept_calendar(session, tz);
     if (!calendar || !calendar->dated()) return {calendar, day * 1440 + (calendar ? calendar->origin_minutes() : 0)};
     const auto listed = native_calendar::listed_from(*calendar, day);
-    if (!listed || (listed->date > day && !native_calendar::named_date_before(*calendar, day)))
+    const bool left_out = listed && listed->date > day;
+    if (!listed || (left_out && !native_calendar::named_date_before(*calendar, day)))
         return {nullptr, day * 1440, day * 1440};
-    return {listed->hours, listed->opens, listed->closes, listed->date > day};
+    const auto own = left_out ? native_calendar::listed_on_any_date(*calendar, day) : std::nullopt;
+    const auto& its = own ? *own : *listed;
+    return {its.hours, its.opens, its.closes, left_out};
 }
 static int64_t floor_div_day(int64_t ms);
 static int trading_date_shift(const std::string& session);
@@ -320,7 +325,7 @@ static int64_t session_relative_ms(int64_t local, const native_calendar::Session
 /// The date of the day that opened last by hours of several entries. Before the first one it is the date of `ms`
 /// itself. The next opening ends `until`.
 static int64_t opened_date(int64_t ms, const std::string& tz, const std::string& session, int64_t* until = nullptr) {
-    const auto day = native_calendar::opened_day(*native_calendar::kept_calendar(session, tz), ms);
+    const auto day = native_calendar::opened_on_any_date(*native_calendar::kept_calendar(session, tz), ms);
     if (until) *until = std::min(*until, day.until_ms);
     return day.date;
 }
@@ -470,7 +475,7 @@ IntradayBucket bucket_by_hours(int64_t ms, int64_t bucket_sec, IntradayClock& an
         return {{day, ordinal}, open, close, close, midnight + kMsPerDay};
     }
     std::optional<native_calendar::OpenedDay> entry;  // one of several
-    if (schedule && schedule->dated()) entry = native_calendar::opened_day(*schedule, ms);
+    if (schedule && schedule->dated()) entry = native_calendar::opened_on_any_date(*schedule, ms);
     const auto* cal = entry ? entry->hours : schedule;
     const int stamp_minutes = cal ? cal->origin_minutes() : 0;
     const bool window_grid = cal && bucket_sec <= kSecPerDay && cal->has_grid_marks();
@@ -856,6 +861,18 @@ static int64_t session_day_stamp_real_ms(int64_t d, const std::string& tz,
     return session_day_open_real_ms(d, tz, session);
 }
 
+/// Where a week or a month opens whose first session-day is `d`: with its first date that trades. By one entry a date
+/// that the hours leave out opens as well. By several it does if rows or a file show that it trades: the list of
+/// trading days (trading_day.hpp) knows it then. Else the period opens with the next date that they name.
+static int64_t period_stamp_real_ms(int64_t d, const std::string& tz, const std::string& session) {
+    const auto day = numbered_day(session, tz, d);
+    const auto own = day.left_out ? internal::trading_day_behind(d - 1, tz, session) : std::nullopt;
+    const auto named = day.left_out
+        ? native_calendar::listed_from(*native_calendar::kept_calendar(session, tz), d) : std::nullopt;
+    if (named && own && own->date < named->date) return own->opens;
+    return session_wall_minute_ms(named ? named->opens : day.opens, tz);
+}
+
 using DaySpan = internal::DaySpan;
 static int64_t civil_session_day(int64_t ms, int64_t d, const std::string& tz,
                                  const std::string& session, DaySpan* span);
@@ -1140,10 +1157,12 @@ int64_t session_period_open_ms(int64_t ms, const std::string& tz,
     }
     // The period's bar opens where its first session-day's D bar does: the
     // day stamp (the first window's open).
-    const int64_t d = session_period_first_day(calendar_session_day(ms, tz, session), session, period);
+    const int64_t own_day = calendar_session_day(ms, tz, session);
+    const int64_t d = session_period_first_day(own_day, session, period);
     // One look at the hours gives the opening and the trading date. Several entries number their days by that date.
     const auto numbered = numbered_day(session, tz, d);
-    const auto open = session_wall_minute_ms(numbered.opens, tz);
+    const auto open = numbered.left_out && d != own_day ? period_stamp_real_ms(d, tz, session)
+                                                        : session_wall_minute_ms(numbered.opens, tz);
     const auto first = d + (numbered.closes ? 0 : trading_date_shift(numbered.hours));
     // A date with hours of its own in front of this day can have taken its first window.
     return period == CalendarPeriod::DAY
@@ -1169,7 +1188,7 @@ static int64_t session_period_next_first_day(int64_t d, const std::string& sessi
 static int64_t session_day_close_real_ms(int64_t d, const std::string& tz,
                                          const std::string& session) {
     const auto day = numbered_day(session, tz, d);
-    if (const auto own = day.is_later ? internal::trading_day_of(d, tz, session) : std::nullopt) return own->closes;
+    if (const auto own = day.left_out ? internal::trading_day_of(d, tz, session) : std::nullopt) return own->closes;
     if (day.closes) return session_wall_minute_ms(*day.closes, tz);
     const int length = day.hours ? session_grid_policy::regular_end(*day.hours) : 1440;
     return session_wall_minute_ms(day.opens + length, tz);
@@ -1190,7 +1209,7 @@ static std::optional<internal::TradingDay> left_out_day_at(int64_t ms, const std
 /// A night can count for the next day that trades: then that opening lies before a weekend.
 static int64_t usual_period_open_ms(int64_t d, int64_t first, const std::string& tz,
                                     const std::string& session, CalendarPeriod period) {
-    if (d == first) return session_day_stamp_real_ms(first, tz, session);
+    if (d == first) return period_stamp_real_ms(first, tz, session);
     const NativeDayPartitionScope nominal(nullptr);
     const internal::TradingCalendarScope usual(nullptr, nullptr, nullptr);
     return session_period_open_ms(session_day_close_real_ms(d, tz, session) - 1, tz, session, period);
@@ -2064,8 +2083,7 @@ int64_t session_period_close_ms(int64_t ms, const std::string& tz,
     // W/M close on the next period's first D bar open -- its day stamp. The list of all trading days can end inside
     // the period, and it still says which one this is: a Monday's night can lie on the Friday, in the week before.
     const int64_t in_period = group ? std::max(d, group->first_date - trading_date_shift(session)) : d;
-    return session_day_stamp_real_ms(session_period_next_first_day(in_period, session, period),
-                                     tz, session);
+    return period_stamp_real_ms(session_period_next_first_day(in_period, session, period), tz, session);
 }
 
 // Does session-day `day` trade? A dated session's closed span puts a
@@ -2126,7 +2144,7 @@ static std::optional<int64_t> listed_close(int64_t ms, int64_t first, int64_t ne
         }
     }
     if (limit == next) return std::nullopt;
-    return session_day_stamp_real_ms(next, tz, session);
+    return period_stamp_real_ms(next, tz, session);
 }
 
 std::optional<int64_t> internal::TradingPeriod::dated_close(
@@ -2182,12 +2200,12 @@ static int64_t period_last_traded_close_ms(int64_t ms, const std::string& tz, co
     const int64_t next = session_period_next_first_day(d, session, period, count, weeks);
     // ""/"24x7" markets trade every calendar day: nothing to skip.
     if (!has_trading_session(session))
-        return group && group->next_open ? *group->next_open : session_day_stamp_real_ms(next, tz, session);
+        return group && group->next_open ? *group->next_open : period_stamp_real_ms(next, tz, session);
     if (const auto close = last_traded_close_before(next, session_period_first_day(d, session, period),
                                                     tz, session))
         return *close;
     // No day of the period trades: it completes on the next period's first day.
-    return session_day_stamp_real_ms(next, tz, session);
+    return period_stamp_real_ms(next, tz, session);
 }
 
 int64_t session_period_last_traded_close_ms(int64_t ms, const std::string& tz,
@@ -2662,11 +2680,10 @@ struct PeriodGroup {
     std::optional<internal::TradingPeriod> named;
 
     int64_t open_ms(const std::string& tz, const std::string& session) const {
-        return named ? named->open : session_day_stamp_real_ms(first_day, tz, session);
+        return named ? named->open : period_stamp_real_ms(first_day, tz, session);
     }
     int64_t next_open_ms(const std::string& tz, const std::string& session) const {
-        return named && named->next_open ? *named->next_open
-                                         : session_day_stamp_real_ms(next_day, tz, session);
+        return named && named->next_open ? *named->next_open : period_stamp_real_ms(next_day, tz, session);
     }
 };
 

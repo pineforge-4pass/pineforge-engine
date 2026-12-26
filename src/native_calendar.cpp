@@ -594,6 +594,42 @@ struct ListedDates {
         return all;
     }
 
+    // The same hours with a day for each date: every entry keeps its own ones, and the first one of a time has those,
+    // too, that none of them names.
+    static std::string with_each_date(const SessionCalendar& calendar) {
+        std::string all;
+        const auto& parts = calendar.parts_;
+        for (auto part = parts.begin(); part != parts.end();) {
+            const auto until = part->until;
+            const auto end = std::find_if(part, parts.end(), [until](const auto& one) { return one.until != until; });
+            unsigned named = 0;
+            for (auto one = part; one != end; ++one)
+                if (one->schedule) named |= one->schedule->trading_days();
+            for (const char* between = ""; part != end; ++part) {
+                if (!part->schedule) continue;
+                const auto& entry = part->schedule->literal();
+                const auto days = part->schedule->trading_days() | (*between ? 0U : ~named);
+                all += between;
+                all += part->schedule->all_day() ? "24x7" : entry.substr(0, entry.find(':')) + ':';
+                for (unsigned day = 1; day <= 7 && !part->schedule->all_day(); ++day)
+                    if (days & (1U << day)) all += static_cast<char>('0' + day);
+                between = "|";
+            }
+            if (until == kInt64Max) break;
+            const auto date = native_civil_date(until);
+            all += '#' + std::to_string(date.year * 10000 + date.month * 100 + date.day) + '/';
+        }
+        return all;
+    }
+
+    // The entry that has a date there.
+    static const SessionCalendar& on_each_date(const SessionCalendar& calendar, int64_t date) {
+        const auto& own = calendar.on_day(date);
+        const auto part = std::find_if(calendar.parts_.begin(), calendar.parts_.end(),
+                                       [date](const auto& one) { return one.schedule && date < one.until; });
+        return own.valid() || part == calendar.parts_.end() ? own : *part->schedule;
+    }
+
     // Whether the calendar lists dates behind its last named one, too.
     static bool go_on(const SessionCalendar& calendar) {
         int64_t last = 0;
@@ -655,20 +691,46 @@ const std::string& text_of(const SessionCalendar& calendar, const OwnDates* own)
     return own ? own->text : ListedDates::text(calendar);
 }
 
-// The date of the trading day that has opened last by then. None before the first one.
-std::optional<int64_t> listed_date_at(const SessionCalendar& calendar, int64_t ms, const OwnDates* own) {
-    const auto told = told_by(own);
-    const auto day = internal::trading_day_at(ms, calendar.timezone(), text_of(calendar, own),
-                                              internal::AskedFor::bars);
-    return day ? std::optional(day->date) : std::nullopt;
-}
-
 // The first trading day from `date` on.
 std::optional<internal::TradingDay> trading_day_from(const SessionCalendar& calendar, int64_t date,
                                                      const OwnDates* own) {
     const auto told = told_by(own);
     return internal::trading_day_behind(date - 1, calendar.timezone(), text_of(calendar, own),
                                         internal::AskedFor::bars);
+}
+
+int64_t local_minute(const SessionCalendar& calendar, int64_t ms);
+
+// Where each window of the hours lies on its own date, a date without a day opens by the clock all the same, when the
+// last one did that they name: a Saturday, or a day off. So it is by hours of one entry. A row on it shows that it
+// trades. When the clock opens a date, in minutes since 1970.
+int64_t clock_opening(const SessionCalendar& calendar, int64_t date) {
+    return date * 1440 + ListedDates::on_each_date(calendar, date).origin_minutes();
+}
+// The date that has opened last by `ms`, behind the trading day `last` and ahead of the `next` one.
+int64_t date_by_clock(const SessionCalendar& calendar, int64_t last, int64_t next, int64_t ms) {
+    const auto minute = local_minute(calendar, ms), today = floor_div(minute, 1440);
+    return std::max(last, std::min(next - 1, today - (minute < clock_opening(calendar, today))));
+}
+// Where a date is over: with the opening of the next one, whether that has a day or not.
+int64_t over_at(const SessionCalendar& calendar, int64_t date, const std::optional<internal::TradingDay>& next) {
+    const auto opens = next ? next->opens : kInt64Max;
+    if (!each_within_one_date(calendar) || (next && next->date <= date + 1)) return opens;
+    return std::min(opens, wall_minute_ms(clock_opening(calendar, date + 1), calendar.timezone()));
+}
+
+// The date of the trading day that has opened last by then, or a later one that has none. None before the first one.
+std::optional<int64_t> listed_date_at(const SessionCalendar& calendar, int64_t ms, const OwnDates* own) {
+    std::optional<internal::TradingDay> day;
+    {
+        const auto told = told_by(own);
+        day = internal::trading_day_at(ms, calendar.timezone(), text_of(calendar, own), internal::AskedFor::bars);
+    }
+    if (!day) return std::nullopt;
+    if (!each_within_one_date(calendar) || date_by_clock(calendar, day->date, kInt64Max, ms) == day->date)
+        return day->date;
+    const auto next = trading_day_from(calendar, day->date + 1, own);
+    return date_by_clock(calendar, day->date, next ? next->date : kInt64Max, ms);
 }
 
 // Whether the hours themselves name this date. Any other one, such as a Saturday, trades only if somebody says so.
@@ -787,12 +849,35 @@ static OpenedDay find_opened_day(const SessionCalendar& calendar, int64_t ms) {
     return {{&closed, today, today * 1440, today * 1440}, kInt64Min, until};
 }
 
+// Before the first opening the date is the instant's own.
+static bool still_holds(const OpenedDay& day, int64_t ms) {
+    return day.from_ms != kInt64Min && day.from_ms <= ms && ms < day.until_ms;
+}
+
 OpenedDay opened_day(const SessionCalendar& calendar, int64_t ms) {
-    // Before the first opening the date is the instant's own.
-    const auto holds = [ms](const OpenedDay& day) {
-        return day.from_ms != kInt64Min && day.from_ms <= ms && ms < day.until_ms;
-    };
+    const auto holds = [ms](const OpenedDay& day) { return still_holds(day, ms); };
     return kept_day<OpenedDay>(calendar, holds, [&] { return find_opened_day(calendar, ms); });
+}
+
+OpenedDay opened_on_any_date(const SessionCalendar& calendar, int64_t ms) {
+    struct OnAnyDate {  // kept beside the answers of opened_day()
+        OpenedDay day;
+    };
+    const auto holds = [ms](const OnAnyDate& one) { return still_holds(one.day, ms); };
+    return kept_day<OnAnyDate>(calendar, holds, [&] {
+        if (names_each_date(calendar)) return OnAnyDate{opened_day(calendar, ms)};
+        OnAnyDate one{opened_day(hours_on_any_day(calendar, window_calendar_memo(calendar)).calendar, ms)};
+        one.day.hours = &ListedDates::on_each_date(calendar, one.day.date);  // the memo's own can go before the answer
+        return one;
+    }).day;
+}
+
+std::optional<ListedDay> listed_on_any_date(const SessionCalendar& calendar, int64_t date) {
+    if (names_each_date(calendar)) return std::nullopt;
+    auto day = listed_from(hours_on_any_day(calendar, window_calendar_memo(calendar)).calendar, date);
+    if (!day || day->date != date) return std::nullopt;
+    day->hours = &ListedDates::on_each_date(calendar, date);
+    return day;
 }
 
 std::optional<ListedDay> day_at_hand(const SessionCalendar& calendar, int64_t ms) {
@@ -842,8 +927,21 @@ bool resolve_listed_day(const SessionCalendar& calendar, int64_t date, const Own
         const auto told = told_by(own);
         found = internal::trading_day_of(date, calendar.timezone(), text_of(calendar, own), internal::AskedFor::bars);
     }
-    if (!found) return false;
     const auto next = trading_day_from(calendar, date + 1, own);
+    if (!found) {
+        // Such a date has no hours, and its bars are taken as they come. A later day can have opened ahead of it.
+        const auto opens = wall_minute_ms(clock_opening(calendar, date), calendar.timezone());
+        if (!each_within_one_date(calendar) || (next && next->opens <= opens)
+            || !ListedDates::before(calendar, date)) return false;
+        day.spans.clear();
+        day.open_date = day.nominal_date = day.trading_date = civil_from_days(date);
+        day.origin_ms = day.last_traded_ms = opens;
+        day.next_origin_ms = over_at(calendar, date, next);
+        day.own = nullptr;
+        day.moved = next && own && own->lists(next->date);
+        day.meets = nullptr;
+        return true;
+    }
     // The usual hours don't say when a date trades that they leave out, such as a Saturday. Within one date the bars of
     // such a one are taken as they come then, as by hours of one entry. With a night in front of it the list says it.
     auto trading = found->parts;
@@ -860,7 +958,7 @@ bool resolve_listed_day(const SessionCalendar& calendar, int64_t date, const Own
     day.open_date = civil_from_days(floor_div(local_minute(calendar, found->opens), 1440));
     day.nominal_date = day.trading_date = civil_from_days(date);
     day.origin_ms = found->opens;
-    day.next_origin_ms = next ? next->opens : kInt64Max;
+    day.next_origin_ms = over_at(calendar, date, next);
     day.last_traded_ms = last_span_end(day.spans, day.origin_ms);
     const auto* const row = own ? own->within(date, date) : nullptr;
     day.own = row ? &row->hours() : nullptr;
@@ -1347,8 +1445,12 @@ std::optional<CivilStamp> local_stamp(const std::string& tz, int64_t ms) {
 
 std::optional<SessionDay> session_day_containing(const SessionCalendar& cal, int64_t ms) {
     if (!cal.valid()) return std::nullopt;
-    if (cal.dated())
-        return read_session_day_from_open(cal, civil_from_days(opened_day(cal, ms).date));
+    if (cal.dated()) {
+        auto date = opened_day(cal, ms).date;
+        if (each_within_one_date(cal) && date_by_clock(cal, date, kInt64Max, ms) != date)
+            date = listed_date_at(cal, ms, nullptr).value_or(date);
+        return read_session_day_from_open(cal, civil_from_days(date));
+    }
     auto loc = local_stamp(cal.timezone(), ms);
     if (!loc) return std::nullopt;
     const int64_t local_day = days_from_civil(loc->year, static_cast<unsigned>(loc->month),
@@ -1473,9 +1575,14 @@ std::optional<PeriodCore> calendar_period(const SessionCalendar& cal, TimeframeU
     const int64_t first_date = day_number(first_trading);
     if (cal.dated() || splits_overnight(cal)) {
         // A period opens with its first trading day, and ends where the first
-        // one after it opens.
-        const auto first = trading_date_from(cal, day_number(first_trading), own);
-        const auto next = trading_date_from(cal, day_number(next_trading), own);
+        // one after it opens. One of days can begin or end with a date that
+        // the entries leave out, if that has a day by the clock.
+        const bool by_clock = unit == TimeframeUnit::Day && cal.dated() && each_within_one_date(cal);
+        const auto opening = [&](const CivilDate& date) {
+            const auto number = day_number(date);
+            return by_clock && read_day(number) ? std::optional(number) : trading_date_from(cal, number, own);
+        };
+        const auto first = opening(first_trading), next = opening(next_trading);
         if (!first || !next) return std::nullopt;
         first_trading = civil_from_days(*first);
         next_trading = civil_from_days(*next);
@@ -4743,10 +4850,7 @@ const SessionDay* any_day_at(const SessionCalendar& calendar, int64_t ms, Sessio
 
 std::optional<int64_t> close_on_any_day(const SessionCalendar& calendar, int64_t ms, int64_t open,
                                         int64_t next_open, SessionDayMemo& memo) {
-    // Hours of several entries say themselves which dates trade. Within one date the list can name one more.
-    const bool several = calendar.dated();
-    const bool listed = several && memo.state(calendar).own.trading_days && each_within_one_date(calendar);
-    const auto* const day = several && !listed ? nullptr : any_day_at(calendar, ms, memo);
+    const auto* const day = names_each_date(calendar) ? nullptr : any_day_at(calendar, ms, memo);
     if (!day) return std::nullopt;
     const auto date = day_number(day->trading_date);
     if (hours_name(calendar, date) || memo.state(calendar).own.lists(date)) return std::nullopt;
@@ -5509,7 +5613,7 @@ static bool closes_by_clock(const std::string& session, const std::string& timez
     if (!calendar) return false;
     // Each of several entries has the hours of its own dates.
     auto& memo = window_calendar_memo(*calendar);
-    const auto hours = calendar->dated() ? AnyDayHours{*calendar, memo} : hours_on_any_day(*calendar, memo);
+    const auto hours = names_each_date(*calendar) ? AnyDayHours{*calendar, memo} : hours_on_any_day(*calendar, memo);
     const auto* const day = memo_session_day_containing(hours.calendar, ms - 1, hours.memo.state(hours.calendar));
     return day && day->last_traded_ms == ms;
 }
@@ -5711,7 +5815,11 @@ ClippedDayEdges clipped_day_edges(const SessionCalendar& calendar, const Timefra
 
 AnyDayHours hours_on_any_day(const SessionCalendar& calendar, SessionDayMemo& memo) {
     auto& open = memo.state(calendar).any_day;
-    if (!open) open = MemoState::AnyDay{calendar.without_day_mask(), {}};
+    if (!open) {
+        const auto each = calendar.dated() && each_within_one_date(calendar)
+            ? parse_session(ListedDates::with_each_date(calendar), calendar.timezone(), as_written) : std::nullopt;
+        open = MemoState::AnyDay{each ? *each : calendar.without_day_mask(), {}};
+    }
     return {open->calendar, open->memo};
 }
 

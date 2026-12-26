@@ -185,6 +185,11 @@ std::optional<int64_t> named_date_before(const SessionCalendar& calendar, int64_
 // an answer is kept, so each opening costs one search.
 struct OpenedDay : ListedDay { int64_t from_ms = 0, until_ms = 0; };
 OpenedDay opened_day(const SessionCalendar& calendar, int64_t ms);
+// The same for a row on any date. One that the hours leave out, such as a
+// Saturday, is a day by the clock there, and the first entry of its time has
+// it, unless the hours name each date themselves (names_each_date).
+OpenedDay opened_on_any_date(const SessionCalendar& calendar, int64_t ms);
+std::optional<ListedDay> listed_on_any_date(const SessionCalendar& calendar, int64_t date);
 
 // A window that names no days trades on any date. Its default week only
 // leaves dates out of the list. The unlisted date whose window holds `ms`,
@@ -246,6 +251,9 @@ inline bool within_one_date(const SessionCalendar& hours) noexcept {
 inline bool each_within_one_date(const SessionCalendar& hours) {
     return hours.every_schedule([](const SessionCalendar& entry) { return !extends_past_midnight(entry); });
 }
+// Whether they say themselves which dates trade: several entries of which one opens ahead of its date. By any other
+// ones a row shows it, too, as on a Saturday that they leave out.
+inline bool names_each_date(const SessionCalendar& hours) { return hours.dated() && !each_within_one_date(hours); }
 
 // Whether a night before a break opens on the listed trading date before its own.
 inline bool splits_overnight(const SessionCalendar& hours) {

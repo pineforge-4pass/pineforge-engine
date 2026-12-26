@@ -6401,10 +6401,11 @@ void source::PineStrategyHost::note_unnamed_day(std::int64_t at) {
 }
 
 // Such a date is a day like the others, unless the list leaves it out as well, and its week and month have its
-// bars anyway. Hours of several entries can leave these out of all three.
+// bars anyway. Hours that name each date themselves can leave these out of all three.
 bool source::PineStrategyHost::hears_of_unnamed_day(CalendarPeriod period) const noexcept {
     return period == CalendarPeriod::DAY
-        || (period != CalendarPeriod::NONE && session_flag_calendar_ && session_flag_calendar_->dated());
+        || (period != CalendarPeriod::NONE && session_flag_calendar_
+            && native_calendar::names_each_date(*session_flag_calendar_));
 }
 
 void source::PineStrategyHost::warn_of_unnamed_day(bool live) const noexcept {
@@ -6426,7 +6427,7 @@ void source::PineStrategyHost::warn_of_unnamed_day(bool live) const noexcept {
         const auto trading_days = scoped_trading_days();
         const auto listed = internal::TradingCalendarScope::filed_day(
             ordinal * kMsPerDay, ordinal, syminfo_.timezone, syminfo_.session);
-        const char* hint = hours.dated()
+        const char* hint = native_calendar::names_each_date(hours)
             ? "a requested day, week or month leaves these bars out; if the market traded on that date,"
               " list it with its hours in session_corrections"
             : listed && !listed->trades && script_tf_seconds_ < kSecPerDay
