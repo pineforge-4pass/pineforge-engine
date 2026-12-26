@@ -3569,17 +3569,19 @@ Machine::Quote Machine::quote(Instruction terms, Side side, OrderSize size, Pric
         // out can lie below zero.
         const Steps older = same_member && in_book(*old) ? old->called() : 0;
         const Steps apart = spent_of_limit(on_side, older);
+        std::optional<Steps> room;
         if (limit->steps) {
-            const Steps room = difference(*limit->steps, apart);
-            next.spare = difference(room, own);
-            own = std::min(own, room);
+            room = difference(*limit->steps, apart);
         } else {
             // A fine grid can count the order but not the whole limit. That
             // limit is more than the book can hold, so left is never below 0.
+            // Its count is asked for only where the order doesn't fit.
             const double left = limit->units - book_units(apart, market_.step);
-            const auto room = whole_step_size(left, market_.step).steps;
-            if (room) next.spare = difference(*room, own);
-            if (size.units > left) own = room.value_or(own);
+            if (size.units > left) room = whole_step_size(left, market_.step).steps;
+        }
+        if (room) {
+            next.spare = difference(*room, own);
+            own = std::min(own, *room);
         }
     }
     const auto total = trade_steps(own, to_close);
