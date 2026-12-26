@@ -5,6 +5,7 @@
 #include "currency_rates.hpp"
 #include "json.hpp"
 #include "market_facts.hpp"
+#include <pineforge/native_calendar.hpp>
 #include <pineforge/session_time.hpp>
 #include <cerrno>
 #include <cstdio>
@@ -172,31 +173,28 @@ Value under(const Value& lower, const Value& upper, bool profile) {
     }
     return left;
 }
-} // namespace
 
-Value read_symbol_file(const string& path) {
-    const string from = "--syminfo: " + path;
-    string text;
-    try { text = read_file(path); }
-    catch (const std::runtime_error&) {
-        const auto number = errno;
-        throw Failure(from + ": " + std::strerror(number), "syminfo_unreadable", object({{"reason","io"}}));
-    }
-    return record_in(parsed(text,from),from);
-}
-
-MarketProfile market_profile(const string& name, const Value& said) {
+// The file of a profile, as it lies in the folder today.
+struct ProfileFile {
+    string name, sum;
+    Value head, facts;
+};
+ProfileFile profile_file(const string& name) {
     const string option = "--market-profile", from = option + ": " + name;
     const auto text = profile_text(name,option);
     const auto doc = parsed(text,from);
-    const auto& facts = record_in(doc,from);
-    const auto& head = doc.get("profile");
+    return {name,sha(text),doc.get("profile"),record_in(doc,from)};
+}
+
+// What of a profile counts beside what the user has said.
+MarketProfile beside(const ProfileFile& file, const Value& said) {
+    const auto &facts = file.facts, &head = file.head;
     // The profile's hours go with its time zone. Without others the run would count round the clock.
     const auto &zone = facts.get("timezone"), &own_zone = said.get("timezone");
     if (given(own_zone) && given(zone) && own_zone.value != zone.value && has_hours(facts.get("session").value)
         && !given(said.get("session")))
-        throw Failure(from + ": your timezone " + own_zone.value + " isn't the profile's " + zone.value
-                          + "; say the session, too, or leave the timezone out",
+        throw Failure("--market-profile: " + file.name + ": your timezone " + own_zone.value + " isn't the profile's "
+                          + zone.value + "; say the session, too, or leave the timezone out",
                       "run_request_invalid", object({{"option","arguments"}}), 2);
     MarketProfile profile;
     profile.facts = under(facts,said,true);
@@ -213,15 +211,28 @@ MarketProfile market_profile(const string& name, const Value& said) {
     const char* const days = own(said,"session_holidays") || own(said,"symbol_calendar_days")
             || own(said.get("syminfo_metadata"),"symbol_calendar_days") ? "own"
         : !profile.facts.get("session_holidays").items.empty() ? "profile" : by_word ? "own" : "none";
-    profile.told = object({{"name",name},{"words",head.get("name")},{"checked",head.get("checked")},
-        {"days_off_until",head.get("days_off_until")},{"source",head.get("source")},{"sha256",sha(text)},
+    profile.told = object({{"name",file.name},{"words",head.get("name")},{"checked",head.get("checked")},
+        {"days_off_until",head.get("days_off_until")},{"source",head.get("source")},{"sha256",file.sum},
         {"set_over_it",over},{"days_off",days}});
-    profile.noted = object({{"name",name},{"sha256",sha(text)},{"profile",head},{"facts",facts},{"syminfo",facts}});
     const bool own_hours = own(said,"session") || own(said,"session_kind") || own(said,"regular_hours");
-    profile.sister = {name,own_hours ? string() : head.get("sister").value,
+    profile.sister = {file.name,own_hours ? string() : head.get("sister").value,
                       facts.get("session_kind").value == "extended"};
     return profile;
 }
+} // namespace
+
+Value read_symbol_file(const string& path) {
+    const string from = "--syminfo: " + path;
+    string text;
+    try { text = read_file(path); }
+    catch (const std::runtime_error&) {
+        const auto number = errno;
+        throw Failure(from + ": " + std::strerror(number), "syminfo_unreadable", object({{"reason","io"}}));
+    }
+    return record_in(parsed(text,from),from);
+}
+
+MarketProfile market_profile(const string& name, const Value& said) { return beside(profile_file(name),said); }
 } // namespace pineforge::batch
 
 namespace pineforge::runner {
@@ -324,34 +335,128 @@ void tell(const MarketProfile& profile, MarketFacts& result) {
     const auto& until = word("days_off_until");
     result.days_off = days;
     result.days_off_until = until;
-    result.noted = profile.noted.dump();
     result.sister = profile.sister;
-    result.told = "market profile " + word("name") + ", checked on " + word("checked")
+    auto told = "market profile " + word("name") + ", checked on " + word("checked")
         + (days == "own" ? ", days off of your own" : days == "none" ? ", no days off"
            : until.empty() ? ", with days off" : ", days off up to " + until);
     vector<string> over;
     for (const auto& name : profile.told.at("set_over_it").items) over.push_back(name.value);
-    if (!over.empty()) result.told += "; your own values go before its " + joined(over);
+    if (!over.empty()) told += "; your own values go before its " + joined(over);
+    result.told.push_back(told);
+}
+
+// A fact as one text, a row in a list of days as its date and its hours.
+string words_of(const Value& v) {
+    if (v.kind == Value::Kind::Number) return spelled(v.numeric());
+    if (v.kind == Value::Kind::Object) return v.dump();
+    if (v.kind != Value::Kind::Array) return v.value;
+    string text;
+    for (const auto& item : v.items) text += (text.empty() ? "" : " ") + words_of(item);
+    return text;
+}
+
+constexpr auto behind_all_days = "99999999";
+
+// What `now` has otherwise than `old`, name by name. Of the lists of days it compares the days ahead of `end`.
+string differences(const Value& old, const Value& now, const string& end = behind_all_days) {
+    string text;
+    const auto add = [&](const string& one) { text += (text.empty() ? "" : "; ") + one; };
+    const auto shown = [](const string& words) {
+        return words.empty() ? string("none") : words.size() > 80 ? words.substr(0,80) + "..." : words;
+    };
+    std::set<string> names(old.keys.begin(),old.keys.end());
+    names.insert(now.keys.begin(),now.keys.end());
+    for (const auto& name : names) {
+        const auto &was = old.get(name), &is = now.get(name);
+        if (!is_day_list(name)) {
+            if (words_of(was) != words_of(is)) add(name + " " + shown(words_of(was)) + " -> " + shown(words_of(is)));
+            continue;
+        }
+        const auto only_in = [&](const Value& these, const Value& those) {
+            std::set<string> known;
+            for (const auto& row : those.items) known.insert(words_of(row));
+            vector<string> days;
+            for (const auto& row : these.items)
+                if (date_of(row) < end && !known.count(words_of(row))) days.push_back(words_of(row));
+            return joined(days);
+        };
+        if (const auto days = only_in(is,was); !days.empty()) add(name + " new " + days);
+        if (const auto days = only_in(was,is); !days.empty()) add(name + " gone " + days);
+    }
+    return text;
+}
+
+// The trading day of a time, as the lists of days write one. Behind all days where nothing tells it.
+string trading_day(const string& session, const string& timezone, const std::optional<int64_t>& ms) {
+    const auto hours = native_calendar::parse_session(session.empty() ? "24x7" : session,
+                                                      timezone.empty() ? "UTC" : timezone, native_calendar::as_written);
+    const auto day = hours && ms ? native_calendar::session_day_ordinal(*hours,*ms) : std::nullopt;
+    if (!day) return behind_all_days;
+    const auto date = native_calendar::native_civil_date(*day);
+    return std::to_string(date.year * 10000 + date.month * 100 + date.day);
+}
+
+// The facts of a profile for a run that goes on with its ledger: the noted ones, and from those of today the days from
+// `ahead` on. So a run keeps what it has gone by, and still hears of a day off that lies ahead.
+Value going_on(const Value& noted, const Value& today, const string& ahead) {
+    auto facts = noted;
+    for (const string list : day_lists) {
+        auto rows = array();
+        for (const auto& row : noted.get(list).items) if (date_of(row) < ahead) rows.items.push_back(row);
+        for (const auto& row : today.get(list).items) if (date_of(row) >= ahead) rows.items.push_back(row);
+        if (facts.has(list) || !rows.items.empty()) facts[list] = std::move(rows);
+    }
+    return facts;
+}
+
+// A text that nobody can read is no note.
+Value read_note(const LedgerNote& ledger) {
+    try { if (!ledger.text.empty()) return parse(ledger.text); }
+    catch (const std::runtime_error&) {}
+    return object();
 }
 } // namespace
 
-MarketFacts market_facts(const string& file, const string& profile, const vector<std::pair<string,string>>& line) {
+MarketFacts market_facts(const string& file, const string& profile, const FactPairs& line, const LedgerNote& ledger) {
     MarketFacts result;
     auto said = record_of(line);
     const auto own = file.empty() ? object() : under(read_symbol_file(file),said,false);
-    auto record = own;
+    add_to(said,own);
+    auto record = own, note = object();
     if (!profile.empty()) {
-        add_to(said,own);
-        auto chosen = market_profile(profile,said);
-        add_to(record,chosen.facts);
-        // The note has the record that the run goes by, so that it can stand in for both files. A value of the ledger
-        // can have 1 MiB: beside a longer file the note has the profile's facts alone.
-        auto whole = chosen.noted;
-        whole["syminfo"] = record;
-        if (whole.dump().size() <= 1024 * 1024) chosen.noted = std::move(whole);
-        tell(chosen,result);
+        auto chosen = profile_file(profile);
+        const auto old = read_note(ledger);
+        const auto& noted = old.get("facts");
+        string ahead, kept;
+        if (noted.kind == Value::Kind::Object && old.get("name").value == profile) {
+            const auto hours = [&](const char* name) { return (given(said.get(name)) ? said : noted).get(name).value; };
+            const auto today = std::exchange(chosen.facts,
+                going_on(noted,chosen.facts,trading_day(hours("session"),hours("timezone"),ledger.last)));
+            const auto counts = [&](const Value& facts) { return under(facts,said,true); };
+            ahead = differences(counts(noted),counts(chosen.facts));
+            kept = differences(counts(chosen.facts),counts(today));
+        }
+        const auto found = beside(chosen,said);
+        add_to(record,found.facts);
+        tell(found,result);
+        if (!ahead.empty()) result.told.push_back("the market profile has other days ahead now: " + ahead);
+        if (!kept.empty())
+            result.told.push_back("the market profile has other facts now, and the ledger goes on with its own: " + kept
+                                  + ". A new ledger takes the profile's");
+        note = object({{"name",profile},{"sha256",chosen.sum},{"profile",chosen.head},{"facts",chosen.facts},
+                       {"syminfo",chosen.facts}});
     }
     read_facts(record,result.facts);
+    // The note has the record that the run goes by, so that it can stand in for both files, and all facts of the run
+    // with those of the line. A value of the ledger can have 1 MiB: beside a longer file the note has the profile's
+    // facts alone.
+    auto all = line;
+    for (const auto& fact : result.facts) all.emplace_back(fact.name,fact.value);
+    auto whole = note;
+    whole["syminfo"] = record;
+    whole["run"] = record_of(all);
+    result.noted = whole.dump();
+    if (result.noted.size() > 1024 * 1024) result.noted = profile.empty() ? "" : note.dump();
     std::set<string> set;
     for (const auto& fact : result.facts) set.insert(fact.name);
     for (std::size_t i = 0; i < own.keys.size(); ++i) {
@@ -360,6 +465,14 @@ MarketFacts market_facts(const string& file, const string& profile, const vector
             result.unused.push_back(name);
     }
     return result;
+}
+
+string other_facts(const FactPairs& facts, const LedgerNote& ledger) {
+    const auto old = read_note(ledger);
+    if (!old.has("run")) return {}; // the first version of the note doesn't have the facts of the line
+    const auto& run = old.at("run");
+    return differences(run,record_of(facts),
+                       trading_day(run.get("session").value,run.get("timezone").value,ledger.last));
 }
 
 string sister_fits(const SisterProfile& profiles, bool days, bool shown) {

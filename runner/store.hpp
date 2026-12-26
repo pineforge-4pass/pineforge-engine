@@ -186,7 +186,7 @@ public:
     void acknowledge(const std::string& event_id);
 #endif
     void bind_routing(const std::string& document);
-    // Keeps the market profile that the run goes on with, as a column of its own beside the identity.
+    // Keeps the facts of the market that the run goes on with, as a column of its own beside the identity.
     void note_market_profile(const std::string& document);
     std::vector<StoredEvent> unsent_events(std::uint64_t after, std::size_t limit = 256) const;
     std::optional<DeliveryScan> next_delivery_event(std::uint64_t after,
@@ -214,6 +214,10 @@ public:
     LedgerView(const LedgerView&) = delete;
     LedgerView& operator=(const LedgerView&) = delete;
     std::string identity() const;
+    // What note_market_profile() has kept, or nothing.
+    std::string market_profile() const;
+    // The newest input that tells a time, or nothing. The end of a stream tells none.
+    std::string last_timed_input() const;
     std::string routing_document() const;
     std::vector<StoredEvent> actions_after(std::uint64_t after, std::size_t limit = 256) const;
     std::vector<StoredEvent> redelivery_events(const std::string& target,

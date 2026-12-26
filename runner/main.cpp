@@ -154,7 +154,7 @@ struct Config {
     std::string symbol_file, market_profile;  // --syminfo FILE and --market-profile NAME; their facts go into `syminfo`
     std::map<std::string, bool> as_in_file;   // those that the strategy gets as a number (true) or as a text alone
     std::vector<std::string> told;            // what the start says of them
-    std::string profile_note;                 // for the ledger
+    std::string facts_note;                   // of all these facts, for the ledger; empty without a file or a profile
     std::string days_off, days_off_until;     // whose days off count, and the last day that the profile's cover
     pineforge::runner::SisterProfile sister;  // the market's other profile
     std::set<std::string> explicit_flags;
@@ -291,15 +291,49 @@ bool symbol_words(std::string_view name) {
         if (name == list) return true;
     return pineforge::detail::symbol_text(name).first != nullptr;
 }
+// The facts of the symbol that the run has been told so far.
+pineforge::runner::FactPairs facts_of(const Config& c) {
+    auto facts = c.syminfo;
+    if (c.explicit_flags.count("--session")) facts.emplace_back("session", c.session);
+    if (c.explicit_flags.count("--timezone")) facts.emplace_back("timezone", c.timezone);
+    if (!c.symbol.empty()) facts.emplace_back("tickerid", c.symbol);
+    return facts;
+}
+// The newest time in an input: a bar's opening, and the stamp of any other one.
+std::int64_t input_time(const Json& record) {
+    const auto type = record.at("type").text();
+    if (type == "bar") return record.at("bar").at("ts_open").integer<std::int64_t>();
+    if (type != "batch") return record.at("ts").integer<std::int64_t>();
+    std::int64_t newest = 0;
+    for (const auto& event : record.at("events").items) newest = std::max(newest, input_time(event));
+    return newest;
+}
+// What the ledger has noted of the facts of its run, and how far that run has come. What is wrong with the file itself
+// is said where it is opened to go on with.
+pineforge::runner::LedgerNote ledger_note(const Config& c) {
+    std::error_code none;
+    if (!fs::exists(c.ledger, none)) return {};
+    try {
+        const LedgerView ledger(c.ledger);
+        pineforge::runner::LedgerNote note{ledger.market_profile(), {}};
+        if (note.text.empty()) return note;
+        if (const auto input = ledger.last_timed_input(); !input.empty()) {
+            note.last = input_time(parse_json(input));
+        } else if (fs::is_regular_file(c.warmup, none)) {
+            const auto history = read_warmup(c.warmup, ANY_SIZE);
+            if (!history.bars.empty()) note.last = history.bars.back().timestamp;
+        }
+        return note;
+    } catch (const std::exception&) {
+        return {};
+    }
+}
 // Takes what a file of facts and a market profile say of all that the line leaves open. A run without both ends in the
 // first line.
 void take_market_facts(Config& c) {
     if (c.symbol_file.empty() && c.market_profile.empty()) return;
-    auto line = c.syminfo;
-    if (c.explicit_flags.count("--session")) line.emplace_back("session", c.session);
-    if (c.explicit_flags.count("--timezone")) line.emplace_back("timezone", c.timezone);
-    if (!c.symbol.empty()) line.emplace_back("tickerid", c.symbol);
-    auto found = pineforge::runner::market_facts(c.symbol_file, c.market_profile, line);
+    auto found = pineforge::runner::market_facts(c.symbol_file, c.market_profile, facts_of(c),
+        c.market_profile.empty() ? pineforge::runner::LedgerNote{} : ledger_note(c));
     for (const auto& [name, value, number] : found.facts) {
         if (name == "session" || name == "timezone") {
             (name == "session" ? c.session : c.timezone) = value;
@@ -314,11 +348,11 @@ void take_market_facts(Config& c) {
             c.syminfo.emplace_back(name, value);
         }
     }
-    if (!found.told.empty()) c.told.push_back(found.told);
+    c.told.insert(c.told.end(), found.told.begin(), found.told.end());
     std::string unused;
     for (const auto& name : found.unused) unused += (unused.empty() ? "" : ", ") + name;
     if (!unused.empty()) c.told.push_back("in the --syminfo file these names set nothing: " + unused);
-    c.profile_note = found.noted;
+    c.facts_note = found.noted;
     c.days_off = found.days_off;
     c.days_off_until = found.days_off_until;
     c.sister = found.sister;
@@ -2302,7 +2336,21 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
         pineforge::live::report_spool_file_limit().store(std::stoull(text));
     }
 #endif
-    Ledger ledger(c.ledger, deployment, c.max_ledger_bytes, ledger_options);
+    // Where the ledger has noted the facts of its run, a refusal names those that this start has otherwise.
+    const auto with_other_facts = [&c](const std::string& text) {
+        const auto other = pineforge::runner::other_facts(facts_of(c), ledger_note(c));
+        return other.empty() ? text : text + "; this start has other facts than the ledger's run: " + other;
+    };
+    const auto open_ledger = [&]() -> Ledger {
+        try {
+            return Ledger(c.ledger, deployment, c.max_ledger_bytes, ledger_options);
+        } catch (const std::runtime_error& error) {
+            const std::string text = error.what();
+            if (text.find("deployment identity") == std::string::npos) throw;
+            throw std::runtime_error(with_other_facts(text));
+        }
+    };
+    Ledger ledger = open_ledger();
     ServiceFile service(c.status_file, c.status_interval * 1000);
     ledger.bind_routing(c.routing.stored_document());
     // All modes fold the same carried patches. Only cumulative output, legacy
@@ -2466,9 +2514,10 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
             events.size() != row->events.size()) {
             const auto& listed = c.input_symbol;
             const bool lists_days = !listed.session_holidays.empty() || !listed.session_corrections.empty();
-            throw std::runtime_error(std::string("native replay state/action count mismatch") + (lists_days
+            throw std::runtime_error(with_other_facts(
+                std::string("native replay state/action count mismatch") + (lists_days
                 ? ". If session_holidays or session_corrections has a new day since the last start, it came too late "
-                  "for this ledger: begin a new one" : ""));
+                  "for this ledger: begin a new one" : "")));
         }
         for (std::size_t k = 0; k < events.size(); ++k)
             if (events[k].id != row->events[k].id || events[k].payload != row->events[k].payload ||
@@ -2492,12 +2541,17 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
     EngineWarnings engine_warnings;
     engine_warnings.say(strategy);
     saved.go_on(live, recorded);
-    if (!c.market_profile.empty()) {
-        ledger.note_market_profile(c.profile_note);
+    if (!c.facts_note.empty()) ledger.note_market_profile(c.facts_note);
+    // Says once that a profile's days off are missing: here, or when the run comes to the end of them.
+    bool days_off_said = c.market_profile.empty();
+    const auto say_days_off = [&](const Json* input) {
+        if (days_off_said) return;
         const auto missing = pineforge::runner::days_off_missing(c.market_profile, c.days_off, c.days_off_until,
-            c.session, std::max(warmup_end, cursor.bar_timestamp));
-        if (!missing.empty()) std::cerr << "pineforge-live: warning: " << missing << '\n';
-    }
+            c.session, input ? std::max(warmup_end, input_time(*input)) : warmup_end);
+        days_off_said = !missing.empty();
+        if (days_off_said) std::cerr << "pineforge-live: warning: " << missing << '\n';
+    };
+    say_days_off(feed_inputs ? &last_feed_input : nullptr);
     if (memory) memory->forget_history(); // from here on no start begins again
     // A run that has ended can't go on, so its state is of no use.
     if (!ledger_final) saved.save_now(live, recorded, whole_report);
@@ -2648,6 +2702,7 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
                 if (!std::cout) throw std::runtime_error("report-jsonl stdout write failed; committed input remains durable");
             }
             engine_warnings.say(strategy);
+            say_days_off(&frame);
             if (c.closing_prints) announced_prints.follow(frame);
             saved.behind_input(live, index + 1, whole_report, calculation);
         }

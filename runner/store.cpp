@@ -2158,6 +2158,18 @@ std::string LedgerView::identity() const {
     return query.text(0);
 }
 
+std::string LedgerView::market_profile() const {
+    if (!has_column(impl_->db, "metadata", "market_profile")) return "";
+    Statement query(impl_->db, "SELECT market_profile FROM metadata WHERE singleton=1");
+    return query.row() ? query.text(0) : "";
+}
+
+std::string LedgerView::last_timed_input() const {
+    Statement query(impl_->db, "SELECT canonical_json FROM inputs WHERE canonical_json<>'{\"type\":\"stream_end\"}' "
+                               "ORDER BY input_index DESC LIMIT 1");
+    return query.row() ? query.text(0) : "";
+}
+
 std::string LedgerView::routing_document() const {
     if (!impl_->routed) return "";
     Statement query(impl_->db, "SELECT document FROM routing_configuration WHERE singleton=1");

@@ -1481,19 +1481,26 @@ bars ends there. If a day comes too late, begin a new ledger. A script
 that orders by the end of a week or a month, such as `time_close("W")`, needs a day off in
 the list before that week or month begins.
 
-A market profile can change with the version of PineForge. A new day off that lies ahead joins
-the list, and the same ledger goes on. If the profile has other hours now, another price step
-or another day behind the last recorded bar, the start is refused. Then begin a new ledger, or
-go on with the facts as they were: the ledger keeps those that it ran with last, the profile's
-and those of your own file.
+A market profile can change, and your ledger goes on all the same, with the library that began it.
+The run keeps the facts that it began with. From the profile of today it takes the days off and
+the short days from the day of its last recorded bar on, and the start names those that are new.
+If the profile has other hours now, another price step or another day in the past, each start
+names that, too. A new ledger takes the profile as it is today.
+
+What you change yourself stops the start: a value on the line or in your file, another profile,
+or none any more. The refusal names each fact with both values, as in `mintick 0.01 -> 0.25`.
+Put it back, or begin a new ledger.
+
+The ledger keeps all these facts, the profile's and those of your own file:
 
 ```sh
 sqlite3 orders.sqlite3 'SELECT market_profile FROM metadata' > facts.json
 ```
 
-Give `--syminfo facts.json` in the place of `--market-profile` and of your file, and leave the
-rest of the line as it is. (Beside a file of your own that is longer than 1 MiB the ledger keeps
-the profile's facts alone.)
+With `--syminfo facts.json` in the place of `--market-profile` and of your file the run goes on
+by them alone, without the profile's later days. Do that also when a new day in the profile has
+come too late for this ledger. (Beside a file of your own that is longer than 1 MiB the ledger
+keeps the profile's facts alone, and a refusal names none.)
 
 Some markets state hours that close a little behind the end of their last bar, such as
 `0845-1346` with bars of 15 minutes that end at 13:45. The minute that is left counts as

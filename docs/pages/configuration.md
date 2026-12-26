@@ -276,12 +276,15 @@ your market into a file and give that beside the profile. Name all of them, thos
 too: with one date named every other weekday counts as a trading day. An empty list says that
 there are none. The list of names says which profiles have no days off, and a run with one of
 them says it, too: in the report and on the screen, and `pineforge-live` with a warning at its
-start. When a profile's days off end ahead of the last bar, you read that in the same places.
+start. When a profile's days off end ahead of the last bar, you read that in the same places,
+and a live run that comes to their end says it then.
 
 The report names the profile, its day and the sum of its file, the names that you have
 set over it, and whose days off counted (`applied_runtime.market_profile`).
 `pineforge-live` says the same in one line at its start and keeps all these facts in its
-ledger, those of your file among them.
+ledger, those of your file among them. When a later version of PineForge has a changed
+profile, the ledger goes on by its own facts and takes the profile's days from that of its
+last bar on ([the runner's guide](../../runner/README.md) has the rules).
 
 For US shares there are two profiles:
 

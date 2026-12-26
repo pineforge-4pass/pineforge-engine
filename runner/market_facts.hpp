@@ -35,15 +35,25 @@ struct MarketFacts {
     };
     std::vector<Fact> facts;
     std::vector<std::string> unused; // names in the user's file whose value sets nothing
-    std::string told;                // the profile in one line, for the screen
-    std::string noted;               // the profile with its name, as a ledger keeps it
+    std::vector<std::string> told;   // of the profile, for the screen
+    std::string noted;               // all that the run goes by, as a ledger keeps it
     std::string days_off;            // whose count: "profile", "own" or "none"
     std::string days_off_until;      // the last day that the profile's cover
     SisterProfile sister;
 };
-// `line` has what the user has said without a file. That goes before the file, and both go before the profile.
-MarketFacts market_facts(const std::string& file, const std::string& profile,
-                         const std::vector<std::pair<std::string, std::string>>& line);
+// What a ledger keeps of the facts of its run (MarketFacts::noted), and the time that its inputs have come to.
+struct LedgerNote {
+    std::string text;
+    std::optional<std::int64_t> last;
+};
+using FactPairs = std::vector<std::pair<std::string, std::string>>;
+// `line` has what the user has said without a file. That goes before the file, and both go before the profile. A run
+// that goes on with its ledger keeps the profile's facts as they are noted there. From the profile of today it takes
+// the days from that of the last input on.
+MarketFacts market_facts(const std::string& file, const std::string& profile, const FactPairs& line,
+                         const LedgerNote& ledger);
+// What these facts have otherwise than the noted ones, name by name, or nothing. A day that lies ahead can differ.
+std::string other_facts(const FactPairs& facts, const LedgerNote& ledger);
 
 // What to say where a run lacks days off: its profile has none, or they end ahead of the last bar. Nothing beside a
 // list of the user's own, and nothing for hours round the clock.
