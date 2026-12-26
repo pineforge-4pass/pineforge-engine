@@ -501,7 +501,7 @@ class WarmupRows {
         try {
             row(text);
         } catch (...) {
-            const auto mark = pineforge::open_quote(text);
+            const auto mark = pineforge::open_quote(text).at;
             if (mark == text.npos)
                 throw;
             throw std::runtime_error("warmup" + pineforge::open_quote_text(

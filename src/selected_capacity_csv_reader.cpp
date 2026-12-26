@@ -296,6 +296,11 @@ bool CsvReader::read_field(int& value, std::uint64_t column, CsvRead& result) {
     // The place of that mark, and whether rows or cells of the file stand behind it.
     const auto line = line_, character = result.csv_bytes - ahead_;
     bool rows = false, cells = false;
+    const auto refuse = [&](std::uint64_t end) {
+        refusal_ = "CSV" + open_quote_text(line, character, end);
+        format_error(result, CsvReason::Syntax, refusal_.c_str());
+        return false;
+    };
     if (quoted) value = read_byte(result);
     for (;;) {
         if (value == kIo || value == kInvalid) return false;
@@ -303,10 +308,7 @@ bool CsvReader::read_field(int& value, std::uint64_t column, CsvRead& result) {
             // DictReader's default dialect is non-strict: EOF also ends an unclosed
             // quoted field. It is taken where nothing is lost in it, and numeric
             // validation still applies afterwards.
-            if (!quoted || !(rows || (cells && column + 1 < names_))) return true;
-            refusal_ = "CSV" + open_quote_text(line, character);
-            format_error(result, CsvReason::Syntax, refusal_.c_str());
-            return false;
+            return !quoted || !(rows || (cells && column + 1 < names_)) || refuse(0);
         }
         if (quoted) {
             if (value == '"') {
@@ -314,6 +316,11 @@ bool CsvReader::read_field(int& value, std::uint64_t column, CsvRead& result) {
                 if (value == kIo || value == kInvalid) return false;
                 if (value != '"') {
                     quoted = false;
+                    if (line_ == line) continue;
+                    // With more text right behind a cell of several lines, a later cell's mark has closed it.
+                    for (; value == ' ' || value == '\t'; value = read_byte(result))
+                        field_.push_back(static_cast<char>(value));
+                    if (value >= 0 && value != ',' && value != '\n' && value != '\r') return refuse(line_);
                     continue;
                 }
             }

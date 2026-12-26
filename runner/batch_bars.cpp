@@ -121,8 +121,8 @@ public:
 
 // The rows of one CSV file, read in pieces of 64 KiB. Of the text only the part
 // not yet used is kept. Field views point at it except when quotes must be
-// unescaped. `refuse` gets the words for a file with a quotation mark that
-// nothing closes, to stand behind its name.
+// unescaped. `refuse` gets the words for a file in which a quotation mark hides
+// rows, to stand behind its name.
 class Csv {
     const string& path_;
     std::function<void(const string&)> refuse_;
@@ -152,18 +152,22 @@ class Csv {
         if (raw_) raw_->update({text_.data() + kept, got});
         input_ = {text_.data(), kept + got};
     }
-    // The last row of the file, which can leave a quotation mark open. Then its last cell holds all that stood
-    // behind the mark. If that is a further row or a cell that has a name, it would be lost without a word.
-    void check_last(string_view text, int64_t before) const {
+    // A row in which a quotation mark can hide others: one with a line end in a cell, and the last one of the file,
+    // which can leave a mark open. Then a cell holds all that stood behind the mark. If that is a further row or a
+    // cell that has a name, it would be lost without a word.
+    void check_marks(string_view text, int64_t before) const {
         const auto mark = open_quote(text);
-        if (mark == text.npos) return;
-        const auto ahead = text.substr(0, mark), behind = text.substr(mark + 1);
-        if (!holds_rows(behind) && (row_.size() >= names_ || behind.find(',') == behind.npos)) return;
-        // Closed cells ahead of the mark can have line ends of their own.
-        auto at = before + 1;
-        for (std::size_t i = 0; i < mark; ++i) at += text[i] == '\n' || (text[i] == '\r' && text[i + 1] != '\n');
-        refuse_(open_quote_text(static_cast<std::uint64_t>(at),
-                                column_behind(ahead.substr(ahead.find_last_of("\r\n") + 1))));
+        if (mark.at == text.npos) return;
+        const auto ahead = text.substr(0, mark.at), behind = text.substr(mark.at + 1);
+        const bool closed = mark.end != text.npos;
+        if (!closed && !holds_rows(behind) && (row_.size() >= names_ || behind.find(',') == behind.npos)) return;
+        const auto line_of = [&](std::size_t place) {
+            auto at = before + 1;
+            for (std::size_t i = 0; i < place; ++i) at += text[i] == '\n' || (text[i] == '\r' && text[i + 1] != '\n');
+            return static_cast<std::uint64_t>(at);
+        };
+        refuse_(open_quote_text(line_of(mark.at), column_behind(ahead.substr(ahead.find_last_of("\r\n") + 1)),
+                                closed ? line_of(mark.end) : 0));
     }
 public:
     Csv(const string& path, std::function<void(const string&)> refuse)
@@ -192,7 +196,8 @@ public:
             const auto before = line;
             take();
             if (!input_.empty() || end_) {
-                if (input_.empty()) check_last(from, before);
+                if (input_.empty() || line > before + 1)
+                    check_marks(from.substr(0, from.size() - input_.size()), before);
                 if (!names_) names_ = row_.size();
                 return row_;
             }

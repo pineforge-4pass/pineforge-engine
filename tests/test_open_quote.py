@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Every reader of a price file refuses a quotation mark that is opened and never closed, in the same words
-and with the place of the mark. A file that loses nothing by its marks is read as before.
+"""Every reader of a price file refuses a quotation mark that is opened and never closed, or that only the mark
+of a later cell closes, in the same words and with the place of the mark. A file that loses nothing by its marks
+is read as before.
 
 usage: test_open_quote.py batch <pineforge-run-test> <strategy library>
        test_open_quote.py live <pineforge-live> <strategy library>
@@ -21,8 +22,10 @@ import run_json
 import run_strategy
 from test_batch_csv_read import KEY, load, packed
 
-WORDS = ("a quotation mark is opened here and never closed, so the rest of the file can't be read; "
+NEVER = ("a quotation mark is opened here and never closed, so the rest of the file can't be read; "
          "take it out or close it")
+LATER = ("a quotation mark is opened here and closed only by the one on line {}, so the rows between them "
+         "can't be read; take it out or close it")
 NAMES = "timestamp,open,high,low,close,volume,note"
 START, MINUTE = 1704067200000, 60_000
 
@@ -54,7 +57,8 @@ def file(changed, count=8, end="\n"):
 
 
 THIN = opened(row(3, "thin trade"), 6)
-# Where a mark is left open: the file, and the line and the column of the mark.
+# Where a mark is left open: the file, the line and the column of the mark, and the line of a later cell's mark if
+# that one closes it.
 BROKEN = {
     "in a column that nobody reads": (file({5: THIN}), 5, 38),
     "at a price": (file({5: opened(row(3), 4)}), 5, 30),
@@ -70,11 +74,18 @@ BROKEN = {
     "in front of more characters than csv takes": (
         file({3002: opened(row(3000, "thin trade"), 6)}, 8000), 3002, 38),
     "in the last row, in front of a cell with a name": (file({9: opened(row(7), 4)}), 9, 30),
+    "up to a cell in marks one line on": (file({5: THIN, 6: row(4, '"gap"')}), 5, 38, 6),
+    "at a price, up to a cell in marks three lines on": (
+        file({5: opened(row(3), 4), 8: row(6, '"gap"')}, end="\r\n"), 5, 30, 8),
+    "up to a cell in marks behind more characters than csv takes": (
+        file({3002: opened(row(3000, "thin trade"), 6), 7002: row(7000, '"gap"')}, 8000), 3002, 38, 7002),
 }
 # Files that lose nothing. All of them have the same eight bars.
 WHOLE = {
     "closed marks, one mark doubled and a line feed between them": file({5: row(3, '"a ""b"",\nc"')}),
     "a closed cell of 100,000 characters": file({5: row(3, '"' + "word\n" * 20_000 + '"')}),
+    "a closed cell of two lines, and spaces behind it": file({5: row(3, '"thin\ntrade"  ')}),
+    "a closed cell of one line, and text behind it": file({5: row(3, '"thin" trade')}),
     "a mark inside a cell": file({5: row(3, '5" wide')}),
     "a mark in the last cell": file({9: opened(row(7, "thin"), 6)}),
     "a mark in the last cell, and no line end": file({9: opened(row(7, "thin"), 6)})[:-1],
@@ -188,12 +199,13 @@ def batch(runner, module, work):
             got = f"{len(got) // 48} bars and not a word" if isinstance(got, bytes) else got
             wrong.append(f"{name}: {reader}: {got}")
 
-    for name, (text, line, column) in BROKEN.items():
+    for name, (text, line, column, *end) in BROKEN.items():
         path.write_bytes(text.encode())
+        words = LATER.format(*end) if end else NEVER
         for reader, (front, code, reason, read) in {**readers, **refusing}.items():
             # run_strategy.py looks for its names first, and takes no byte order mark.
             if not (reader.startswith("run_strategy.py") and text[0] == "\ufeff"):
-                ask(f"open {name}", reader, read, (f"{front} line {line}, column {column}: {WORDS}", code, reason))
+                ask(f"open {name}", reader, read, (f"{front} line {line}, column {column}: {words}", code, reason))
     for name, text in WHOLE.items():
         path.write_bytes(text.encode())
         for reader, (_, _, _, read) in readers.items():
@@ -202,7 +214,7 @@ def batch(runner, module, work):
         f"{START + k * MINUTE},{k}," + ('"thin\n' if k == 1 else "\n") for k in range(4)), encoding="utf-8")
     ask("open in a column that nobody reads", "pineforge-run, a recorded series",
         lambda: loaded("feed", plain, plain, recorded=[{"key": "score", "file": str(path)}]),
-        (f"--symbol-feeds: recorded score ({path}) line 3, column 17: {WORDS}", *feed))
+        (f"--symbol-feeds: recorded score ({path}) line 3, column 17: {NEVER}", *feed))
     assert not wrong, "\n".join(["", *wrong])
 
 
@@ -212,7 +224,7 @@ def live(runner, strategy, work):
     feed.write_text("", encoding="utf-8")
     names = NAMES.removesuffix(",note")
     lines = [names, *(row(k).removesuffix(",") for k in range(8))]
-    place = "warmup line {}, column {}: " + WORDS
+    place = "warmup line {}, column {}: " + NEVER
     for name, number, line, words in (
             ("open at a volume", 5, opened(lines[4], 5), place.format(5, 35)),
             ("open at a price", 5, opened(lines[4], 4), place.format(5, 30)),

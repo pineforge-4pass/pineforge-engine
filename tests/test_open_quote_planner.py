@@ -30,7 +30,7 @@ def planner_says(planner, path):
 
 if __name__ == "__main__":
     runner, planner = (Path(name).resolve() for name in sys.argv[1:])
-    files = {f"open {name}": text for name, (text, _, _) in BROKEN.items()} | WHOLE
+    files = {f"open {name}": text for name, (text, *_) in BROKEN.items()} | WHOLE
     wrong = []
     with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
         path = Path(directory) / "prices.csv"

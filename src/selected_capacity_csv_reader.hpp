@@ -29,7 +29,8 @@ struct CsvRead {
 // column, like DictReader. Quotes, doubled quotes and embedded newlines follow
 // its default, non-strict dialect. A quotation mark that is opened and never
 // closed is a Syntax refusal with its line and column if a further row or a
-// cell of a named column stands behind it, as in pf_bars.py's price_rows.
+// cell of a named column stands behind it, as in pf_bars.py's price_rows. So is
+// one whose cell goes over a line end and has more text right behind its end.
 // A chart BOM is not stripped from a name.
 // Timestamp: ASCII int() spelling (outer whitespace, sign, decimal digits and
 // single underscores between digits), representable as int64 milliseconds.
