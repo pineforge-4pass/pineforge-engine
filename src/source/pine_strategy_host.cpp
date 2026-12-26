@@ -5338,7 +5338,8 @@ bool source::PineStrategyHost::note_live_date(std::int64_t ms) const {
 
 void source::PineStrategyHost::scheduler_feed_security_input(
         const Bar& input, std::int64_t chart_open_ms, bool begins_chart_bar,
-        std::optional<std::int64_t> next_input_ms, bool calling_bar_complete) {
+        std::optional<std::int64_t> next_input_ms, std::optional<std::int64_t> next_opening_ms,
+        bool calling_bar_complete) {
     // The requests read a live bar before the script does: note first which day it opens.
     // Do so even if only the chart's time() will read the date.
     if (scheduler_.retains_stream()) {
@@ -5402,6 +5403,7 @@ void source::PineStrategyHost::scheduler_feed_security_input(
             begin_request_slice(state, stamped, asks ? chart_open_ms : opening);
             looked = false;
         }
+        const auto next_ms = next_row_for(state, next_input_ms, next_opening_ms);
         auto& request = request_inputs(state);
         if (request.stepped && bar.timestamp < request.settled_until()) {
             if (!std::exchange(looked, true)) {
@@ -5412,9 +5414,9 @@ void source::PineStrategyHost::scheduler_feed_security_input(
                 rests_on(internal::TradingCalendarScope::mark(symbol_calendar_));
             }
             if (request.stepped
-                && feed_settled_input(state, request, bar, calling_bar_complete, next_input_ms)) continue;
+                && feed_settled_input(state, request, bar, calling_bar_complete, next_ms)) continue;
         }
-        feed_request_row(state, bar, calling_bar_complete, next_input_ms);
+        feed_request_row(state, bar, calling_bar_complete, next_ms);
         looked = false;
         if (!request.stepped) continue;
         rests_on(request.periods.mark);

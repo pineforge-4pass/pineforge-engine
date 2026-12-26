@@ -1998,8 +1998,11 @@ private:
     void clear_historical_security_lookahead_projections();
     // An input that the engine cuts chart bars from: `chart_open_ms` is the opening of
     // its own chart bar, and `begins_chart_bar` says that it is the first one there.
+    // `next_input_ms` is when the next one comes, if that is known, and `next_opening_ms`
+    // when the hours alone open it (next_row_for).
     void scheduler_feed_security_input(const Bar&, std::int64_t chart_open_ms, bool begins_chart_bar,
                                        std::optional<std::int64_t> next_input_ms,
+                                       std::optional<std::int64_t> next_opening_ms,
                                        bool calling_bar_complete);
     // `last_row_missing`: the last row of the chart bar never came. `no_row`: none came.
     void scheduler_feed_chart_security(int chart_index, bool last_row_missing, bool no_row);
@@ -3760,6 +3763,14 @@ private:
     // closing print or of an input behind the early end of such a day, and sets `beside`.
     std::optional<std::int64_t> due_after(std::int64_t open_ms, std::int64_t chart_open_ms,
                                           bool* beside = nullptr, bool runs = false) const;
+    // The next row with which a request takes one of a live run. Where none is known to be `due`, a bar within the day
+    // goes by the next `opening` of the hours: with it they tell that nothing more trades on that day. A day, a week
+    // or a month ends by its own close. That opening doesn't tell it, for in front of a Monday the hours can leave two
+    // evenings open.
+    static std::optional<std::int64_t> next_row_for(const SecurityEvalState& state, std::optional<std::int64_t> due,
+                                                    std::optional<std::int64_t> opening) {
+        return due || state.aggregator.calendar_period() != CalendarPeriod::NONE ? due : opening;
+    }
     // The one count of an N-day timeframe's periods, for tf_change, pine_time
     // and pine_time_close: the run's partition, or with `scheduled_from` the
     // scheduled periods around that instant, which need no bar. With one day
