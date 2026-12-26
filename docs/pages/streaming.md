@@ -317,6 +317,8 @@ run starts wherever a run over history starts. On `0930-1130,1300-1500`, for exa
 [Warmup and feeds](../../runner/README.md#warmup-and-feeds). A day off that the run
 lists has no daily bar, a short day has one. This runner policy does not
 change the direct engine API's independently configured input clock.
+Range bars have no length in time: a chart of them is for backtests without requests
+within the day, and a live run doesn't support it.
 See [Upgrading from 1-minute input](../../runner/README.md#upgrading-from-1-minute-input)
 for old-ledger delivery and external-position reconciliation. One minute
 follows the same rule as every other chart: bars of the closed market are refused.
@@ -378,10 +380,13 @@ follows the same rule as every other chart: bars of the closed market are refuse
   With the stamp of their opening it stops there and names the bar.
 - A Pine strategy's chart of days, weeks or months that the run joins from shorter
   bars holds the trading in the hours alone (@ref mtf). A trade outside them only
-  tells the time. One stamped at the close itself still counts, and so does one in the
+  tells the time, but a date that the hours don't name, such as a Sunday, keeps its trades
+  inside the usual hours, or those behind them if it has no others, and orders fill there.
+  One stamped at the close itself still counts, and so does one in the
   minute by which hours such as `0845-1345E0845-1346` go on behind it. Where the feed
   has announced its closing prints, each trade of the bar that opens there counts, too.
-  With `session_kind` `extended` all of them do.
+  With `session_kind` `extended` all of them do, and so they do on hours with a night
+  apart from the day, such as `1500-0500,0845-1345`, until the day has closed.
 - In a run on confirmed bars the same call says that nothing traded up to its
   time. No bar before that time is missing then, for example in a daily pause
   that the session doesn't name. The call makes no bar, and a bar that opens
