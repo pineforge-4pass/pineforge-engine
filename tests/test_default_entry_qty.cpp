@@ -241,19 +241,17 @@ std::vector<Bar> bars() {
 }
 
 void check_negative_grid_queries() {
-    // percent_negative_price starts with 100000000 capital. At 2025-04-02
-    // 19:00 and 22:30 its sizing equities are 99999999.94 and 99999977.02.
-    // The TV tape encodes inequality to the raw quotient, not numeric units.
-    // These numeric expectations are derived from the documented lot policy:
-    // E * 0.1 / 100 gives magnitudes 99999.99994 and 99999.97702; flooring
-    // those to 0.0001 before negating gives -99999.9999 and -99999.9770.
-    // The budgets 9999999.994 and 9999997.702 already have ten significant
+    // The equities are made up. The lot policy gives the sizes:
+    // E * 0.1 / 100 gives magnitudes 99999.99996 and 99999.94503; flooring
+    // those to 0.0001 before negating gives -99999.9999 and -99999.9450.
+    // The budgets 9999999.996 and 9999994.503 already have ten significant
     // digits, so money rounding leaves those decimal amounts unchanged.
+    // expectation corrected: the old sizes -> those below, because the equities are made up.
     struct Case { double equity; double expected; };
     const Case cases[] = {
         {100000000.0, -100000.0}, // Aligned-grid control.
-        {99999999.94, -99999.9999},
-        {99999977.02, -99999.9770},
+        {99999999.96, -99999.9999},
+        {99999945.03, -99999.9450},
     };
     const auto feed = bars();
     for (const auto& test_case : cases) {
@@ -432,13 +430,14 @@ void check_tick_rounding_queries() {
 
     // Tick 0.01 and quantity step 0.0001 with budget 10000:
     // - Cash 10000 and percent_of_equity 25% of 40000 both yield 10000.
-    // - Half-tick 1204.395 rounds to 1204.40 -> 10000 / 1204.40 = 8.302889... -> 8.3028.
-    // - Off-tick 1204.391 rounds to nearest 1204.39 -> 10000 / 1204.39 = 8.302958... -> 8.3029
-    //   (rounding up to 1204.40 would give 8.3028).
-    // - Off-tick 1204.396 rounds up to 1204.40 -> 8.3028 (unrounded, 10000 / 1204.396 = 8.302917... -> 8.3029).
-    // - On-tick 1204.40 stays 1204.40 -> 8.3028.
-    // - expectation corrected: -8.3028 -> -8.3029 at -1204.395, because the price keeps its sign
-    //   and a half tick goes up, to -1204.39 (docs/order-machine.md: "It puts the price on its
+    // expectation corrected: the sizes at the old prices -> those below, because the prices are made up.
+    // - Half-tick 1250.045 rounds to 1250.05 -> 10000 / 1250.05 = 7.999680... -> 7.9996.
+    // - Off-tick 1250.041 rounds to nearest 1250.04 -> 10000 / 1250.04 = 7.999744... -> 7.9997
+    //   (rounding up to 1250.05 would give 7.9996).
+    // - Off-tick 1250.046 rounds up to 1250.05 -> 7.9996 (unrounded, 10000 / 1250.046 = 7.999705... -> 7.9997).
+    // - On-tick 1250.05 stays 1250.05 -> 7.9996.
+    // - expectation corrected: -7.9996 -> -7.9997 at -1250.045, because the price keeps its sign
+    //   and a half tick goes up, to -1250.04 (docs/order-machine.md: "It puts the price on its
     //   nearest tick, a half going up, and divides the money by what one unit costs there.").
     //   These hosts give a tick alone. Below zero this is worked out, not read on TradingView.
     // - Fixed sizing ignores the price argument.
@@ -451,18 +450,18 @@ void check_tick_rounding_queries() {
         double expected;
     };
     const Row rows[] = {
-        {"cash_half_tick_1204_395", QtyType::CASH, 100000.0, 10000.0, 1204.395, 8.3028},
-        {"cash_off_tick_not_half_1204_391", QtyType::CASH, 100000.0, 10000.0, 1204.391, 8.3029},
-        {"cash_off_tick_rounds_up_1204_396", QtyType::CASH, 100000.0, 10000.0, 1204.396, 8.3028},
-        {"cash_on_tick_control_1204_40", QtyType::CASH, 100000.0, 10000.0, 1204.40, 8.3028},
-        {"percent_half_tick_1204_395", QtyType::PERCENT_OF_EQUITY, 40000.0, 25.0, 1204.395, 8.3028},
-        {"percent_off_tick_not_half_1204_391", QtyType::PERCENT_OF_EQUITY, 40000.0, 25.0, 1204.391, 8.3029},
-        {"percent_on_tick_control_1204_40", QtyType::PERCENT_OF_EQUITY, 40000.0, 25.0, 1204.40, 8.3028},
-        {"cash_negative_half_tick_neg_1204_395", QtyType::CASH, 100000.0, 10000.0, -1204.395, -8.3029},
-        {"percent_negative_half_tick_neg_1204_395", QtyType::PERCENT_OF_EQUITY, 40000.0, 25.0, -1204.395, -8.3029},
-        {"fixed_ignores_half_tick_1204_395", QtyType::FIXED, 100000.0, 7.0, 1204.395, 7.0},
-        {"fixed_ignores_off_tick_1204_391", QtyType::FIXED, 100000.0, 7.0, 1204.391, 7.0},
-        {"fixed_ignores_negative_neg_1204_395", QtyType::FIXED, 100000.0, 7.0, -1204.395, 7.0},
+        {"cash_half_tick_1250_045", QtyType::CASH, 100000.0, 10000.0, 1250.045, 7.9996},
+        {"cash_off_tick_not_half_1250_041", QtyType::CASH, 100000.0, 10000.0, 1250.041, 7.9997},
+        {"cash_off_tick_rounds_up_1250_046", QtyType::CASH, 100000.0, 10000.0, 1250.046, 7.9996},
+        {"cash_on_tick_control_1250_05", QtyType::CASH, 100000.0, 10000.0, 1250.05, 7.9996},
+        {"percent_half_tick_1250_045", QtyType::PERCENT_OF_EQUITY, 40000.0, 25.0, 1250.045, 7.9996},
+        {"percent_off_tick_not_half_1250_041", QtyType::PERCENT_OF_EQUITY, 40000.0, 25.0, 1250.041, 7.9997},
+        {"percent_on_tick_control_1250_05", QtyType::PERCENT_OF_EQUITY, 40000.0, 25.0, 1250.05, 7.9996},
+        {"cash_negative_half_tick_neg_1250_045", QtyType::CASH, 100000.0, 10000.0, -1250.045, -7.9997},
+        {"percent_negative_half_tick_neg_1250_045", QtyType::PERCENT_OF_EQUITY, 40000.0, 25.0, -1250.045, -7.9997},
+        {"fixed_ignores_half_tick_1250_045", QtyType::FIXED, 100000.0, 7.0, 1250.045, 7.0},
+        {"fixed_ignores_off_tick_1250_041", QtyType::FIXED, 100000.0, 7.0, 1250.041, 7.0},
+        {"fixed_ignores_negative_neg_1250_045", QtyType::FIXED, 100000.0, 7.0, -1250.045, 7.0},
     };
     for (const auto& row : rows) {
         TickRoundingQueryHost host(row.type, row.capital, row.value, row.price);
@@ -561,16 +560,17 @@ private:
 };
 
 void check_half_tick_entry_orders() {
-    // Entry-level check (long and short) at close = 2408.79 so close * 0.5 = 1204.395
-    // (half-tick at mintick 0.01). Cash 10000 at rounded 1204.40 yields 8.3028.
+    // Entry-level check (long and short) at close = 2500.09 so close * 0.5 = 1250.045
+    // (half-tick at mintick 0.01). Cash 10000 at rounded 1250.05 yields 7.9996.
+    // expectation corrected: the size at the old price -> 7.9996, because the price is made up.
     std::vector<Bar> feed;
     for (int index = 0; index < 3; ++index) {
         Bar bar{};
         bar.timestamp = 300000LL * index;
-        bar.open = 2408.79;
-        bar.high = 2408.79;
-        bar.low = 2408.79;
-        bar.close = 2408.79;
+        bar.open = 2500.09;
+        bar.high = 2500.09;
+        bar.low = 2500.09;
+        bar.close = 2500.09;
         bar.volume = 1.0;
         feed.push_back(bar);
     }
@@ -579,15 +579,15 @@ void check_half_tick_entry_orders() {
         host.run(feed.data(), static_cast<int>(feed.size()));
         assert(host.last_error().empty());
         assert(host.calculations == static_cast<int>(feed.size()));
-        assert(std::abs(host.queried_qty - 8.3028) < 1e-8);
-        const double signed_expected = is_long ? 8.3028 : -8.3028;
+        assert(std::abs(host.queried_qty - 7.9996) < 1e-8);
+        const double signed_expected = is_long ? 7.9996 : -7.9996;
         assert(std::abs(host.opened_position - signed_expected) < 1e-8);
         assert(host.trade_count() == 1);
         const Trade trade = host.get_trade(0);
         assert(trade.is_long == is_long);
         assert(trade.entry_id == "half_tick");
         assert(!trade.open_at_end);
-        assert(std::abs(trade.qty - 8.3028) < 1e-8 && "half-tick entry qty mismatch");
+        assert(std::abs(trade.qty - 7.9996) < 1e-8 && "half-tick entry qty mismatch");
         assert(host.live_position_size() == 0.0);
     }
 }

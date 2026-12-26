@@ -108,11 +108,11 @@ NativeRunSpec gridded(const char* key, double tick = 0.01,
 // 1. SizePrice: which price the basis converts at.
 // ===========================================================================
 
-// 2517.70 is not 251770 * 0.01 in binary64: the decimal literal a feed carries
+// 2500.70 is not 250070 * 0.01 in binary64: the decimal literal a feed carries
 // is one ulp away from the tick ladder. Resolved divides by the raw price,
 // Signal divides by the price the expected market fill lands on.
 void the_signal_rule_sizes_against_the_expected_fill_price() {
-    const double c = 2517.70;
+    const double c = 2500.70;
     const double tick = 0.01;
     scenario = "off-grid signal close";
     const double price = nearest_tick(c, tick);
@@ -120,13 +120,13 @@ void the_signal_rule_sizes_against_the_expected_fill_price() {
 
     struct Row { double cash, close, resolved, signal; };
     // At c itself the last bit moves no whole step of a size. Four tenths of a
-    // tick above it do: 5000 / 2517.704 is 1.98593639, 5000 / 2517.70 is 1.98593954.
+    // tick above it do: 5000 / 2500.704 is 1.99943695, 5000 / 2500.70 is 1.99944015.
     // The close's own amount buys one unit either way.
     // expectation corrected: 0.99999999 -> 1 for that amount, because a quotient that misses a
     // whole count by its last bits alone is that count (docs/pages/native-engine.md, "Sizing
     // without a host override").
     for (const Row& row : {Row{5000.0, c, whole_units(5000.0 / c), whole_units(5000.0 / price)},
-                           Row{5000.0, 2517.704, whole_units(5000.0 / 2517.704), whole_units(5000.0 / price)},
+                           Row{5000.0, 2500.704, whole_units(5000.0 / 2500.704), whole_units(5000.0 / price)},
                            Row{c, c, 1.0, 1.0}}) {
         TermsHost resolved;
         const auto resolved_applied = open_once(
@@ -202,9 +202,9 @@ void the_signal_price_carries_the_run_slippage_on_the_requests_side() {
     const double slip = static_cast<double>(ticks) * tick;
     // A fractional tick tells the raw close plus slip from the nearest tick plus slip.
     struct Quote { no::SizePrice rule; double close, price; };
-    for (const Quote& quote : {Quote{no::SizePrice::Signal, 2517.70, 2517.70 + slip},
-                               Quote{no::SizePrice::Signal, 2517.704, 2517.704 + slip},
-                               Quote{no::SizePrice::SignalOnTick, 2517.704, 251773 * tick}}) {
+    for (const Quote& quote : {Quote{no::SizePrice::Signal, 2500.70, 2500.70 + slip},
+                               Quote{no::SizePrice::Signal, 2500.704, 2500.704 + slip},
+                               Quote{no::SizePrice::SignalOnTick, 2500.704, 250073 * tick}}) {
         TermsHost host;
         const auto applied = open_once(
             host, ungridded,
@@ -212,7 +212,7 @@ void the_signal_price_carries_the_run_slippage_on_the_requests_side() {
                        quote.rule, "signal"),
             {quote.close});
         scenario = "no price grid leaves the signal price unrounded";
-        // expectation corrected: 5000 / 2517.73 -> 5000 / 2517.734 for Signal at a close of 2517.704,
+        // expectation corrected: 5000 / 2500.73 -> 5000 / 2500.734 for Signal at a close of 2500.704,
         // because it starts on the price of the moment as it stands (docs/pages/native-engine.md,
         // "The sizing price", and 1.16.0).
         CHECK(bits(applied.opened_units) == bits(whole_units(5000.0 / quote.price)));
@@ -383,13 +383,14 @@ void the_acceptance_quantity_reaches_the_host_in_one_pass() {
         host, setup,
         sized_open(no::CashValue{5000.0}, no::Side::Long, no::SizeTime::AtAcceptance,
                    no::SizePrice::Signal, "frozen"),
-        {2517.70});
+        {2500.70});
     scenario = "the frozen quantity is published to the host";
     // Exactly one terms pass, and it already carried the kernel's number.
     CHECK(passes == 1);
     REQUIRE(published.has_value());
-    // expectation corrected: 1.9859395480001587 -> 1.98593954, because rule 18c freezes 198593954 whole units of 1e-8 at acceptance.
-    const double frozen = whole_units(5000.0 / nearest_tick(2517.70, 0.01));
+    // expectation corrected: the uncut quotient -> 1.99944015, because 199944015 whole units
+    // of 1e-8 are frozen at acceptance.
+    const double frozen = whole_units(5000.0 / nearest_tick(2500.70, 0.01));
     CHECK(bits(*published) == bits(frozen));
     CHECK(bits(applied.opened_units) == bits(*published));
     // The precommit view saw the same quantity, on the same single pass.
@@ -413,7 +414,7 @@ void the_acceptance_quantity_reaches_the_host_in_one_pass() {
         override_host, setup,
         sized_open(no::CashValue{5000.0}, no::Side::Long, no::SizeTime::AtAcceptance,
                    no::SizePrice::Signal, "frozen"),
-        {2517.70});
+        {2500.70});
     scenario = "a host override still has the last word";
     REQUIRE(seen.has_value());
     // The host sees the accepted whole-step quantity.

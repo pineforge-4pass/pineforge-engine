@@ -41,17 +41,17 @@ def trade_fixture():
     """Non-associative PnL, signed zeros, lot precision and unsorted fills."""
     trades = []
     for index, (pnl, qty, minute) in enumerate((
-        (.1234567, 923941.16, 1),
+        (.1234567, 650000.17, 1),
         (1.e16, .30000000000000004, 3),
         (-1.e16, .00000001, 2),
-        (-.00000051, 897902.68, 3),
+        (-.00000051, 540000.29, 3),
         (-0., 1., 5),
     )):
         trades.append({
             "entry_time": bars.T0 + minute * 60000,
             "exit_time": bars.T0 + (minute + 1) * 60000,
-            "entry_price": 1.082320123456789,
-            "exit_price": 1.07836987654321,
+            "entry_price": 1.250020123456789,
+            "exit_price": 1.24996987654321,
             "pnl": pnl,
             "pnl_pct": -.000051 if index % 2 else 1.23456789,
             "is_long": index % 2 == 0,
@@ -330,7 +330,8 @@ def test_sink_csv_is_forward_only_and_keeps_the_legacy_cells(tmp_path, monkeypat
     assert rows[0]["Engine entry incarnation"] == ""
     assert rows[1]["Engine entry incarnation"] == "45"
     assert rows[1]["Engine range-end"] == ""
-    assert rows[-1]["Qty"] == "923941.16"
+    # expectation corrected: the old size -> 650000.17, because the sizes are made up.
+    assert rows[-1]["Qty"] == "650000.17"
     assert rows[0]["Adverse excursion USD"] == "0.000000"
     # expectation corrected: -0.000000 -> 0.000000, because a value that rounds to zero has no sign.
     assert rows[0]["Net PnL"] == "0.000000"

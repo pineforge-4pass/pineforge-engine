@@ -1048,10 +1048,10 @@ void play_prints_and_levels(double side) {
     }
 }
 
-// 240949 ticks of 0.01 lie one last bit above 2409.49. A sale at a limit written so is shown
+// 250049 ticks of 0.01 lie one last bit above 2500.49. A sale at a limit written so is shown
 // that price, and a host may answer with it.
 struct Answering final : Host {
-    static constexpr double limit = 2409.49;
+    static constexpr double limit = 2500.49;
     mutable Price shown;
     no::ExecutionTerms resolve_execution_terms(const NativeExecutionTermsFacts& facts) const override {
         shown = facts.trigger_level;
@@ -1060,7 +1060,7 @@ struct Answering final : Host {
 };
 
 void a_limit_on_the_tick_is_its_own_bound() {
-    CHECK(240949 * 0.01 > Answering::limit);
+    CHECK(250049 * 0.01 > Answering::limit);
     Answering host;
     host.calculation = [](Host& h) {
         if (h.calculations != 1) return;
@@ -1071,7 +1071,7 @@ void a_limit_on_the_tick_is_its_own_bound() {
     auto setup = spec("limit-on-the-tick");
     setup.price_grid = Grid::QuantizeFillsAndTriggers;
     REQUIRE(host.configure_native(setup).status == NativeSetupStatus::Applied);
-    const Bar bars[] = {{2409, 2409, 2409, 2409, 1, T}, {2409, 2410, 2409, 2410, 1, T + 60000}};
+    const Bar bars[] = {{2500, 2500, 2500, 2500, 1, T}, {2500, 2501, 2500, 2501, 1, T + 60000}};
     host.run(bars, 2);
     completed(host);
     REQUIRE(host.shown);

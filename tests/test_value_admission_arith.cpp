@@ -400,8 +400,8 @@ void price_rows() {
     CHECK(!fine.projected);
     CHECK(!order_machine::whole_step_size(100.0, fine_step).steps);
     // The decimal division spelling differs from multiplication by 0.01.
-    price_bits("entry_limit_decimal_spelling_bits", Door::EntryLimit, 2409.49, 0.01);
-    price_bits("order_stop_decimal_spelling_bits", Door::OrderStop, 2409.49, 0.01);
+    price_bits("entry_limit_decimal_spelling_bits", Door::EntryLimit, 2500.49, 0.01);
+    price_bits("order_stop_decimal_spelling_bits", Door::OrderStop, 2500.49, 0.01);
     price_bits("entry_limit_half_tick_11_805_bits", Door::EntryLimit, 11.805, 0.01);
     price_bits("order_stop_half_tick_13_775_bits", Door::OrderStop, 13.775, 0.01);
     // expectation corrected: -0 -> +0, because rule 1 converts a rising count of zero to a price.

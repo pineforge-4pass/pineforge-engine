@@ -343,7 +343,12 @@ int main() {
             // A's and all of B's is charged to the open-position net profit.
             const double a_fee = static_cast<double>(std::get<2>(pyramid.trades[0])) * kTick * 10 * 0.01;
             const double b_fee = static_cast<double>(std::get<2>(pyramid.trades[2])) * kTick * 6 * 0.01;
-            const double closed_row = -187.9225;  // tape row 1's Net PnL
+            // That row's net profit: what the price gave its units, less one percent of the two fills.
+            const Row& part = pyramid.trades[0];
+            const double units = static_cast<double>(std::get<3>(part)) * kLot;
+            const double entered = static_cast<double>(std::get<2>(part)) * kTick * units;
+            const double left = static_cast<double>(std::get<5>(part)) * kTick * units;
+            const double closed_row = (std::get<1>(part) ? left - entered : entered - left) - (entered + left) * 0.01;
             CHECK(std::abs(decoded(pyramid, 5, 10) - (closed_row - a_fee / 2 - b_fee)) < 2 * kLot * 10);
         }
         CHECK(tapes["s3-netprofit-cash-order"].trades.size() == 4

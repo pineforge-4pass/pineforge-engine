@@ -6,11 +6,10 @@
  * native lowering implementation.
  */
 
-// R18 covered TV controls (OANDA:XAUUSD, 2025-04-01..2026-05-01):
-// same-id default-percent short replacement is a plain sell transaction.
-// Seed 4.54, First 4.53 => 0.01 LONG; seed 10 => 5.47 LONG;
-// seed 3 => 1.53 SHORT under First; equal quantities => FLAT. A later
-// same-direction MARKET does not fill. The old long bracket stays dormant
+// As on TradingView, a same-id default-percent short replacement is a plain
+// sell transaction. A sell of 2 leaves 1 LONG of a seed of 3 and 8 LONG of
+// a seed of 10; a seed of 1 goes 1 SHORT under First; equal quantities =>
+// FLAT. A later same-direction MARKET does not fill. The old long bracket stays dormant
 // until reissued. The buy-side mirror is deliberately outside this fix.
 // Lane R1-CONSOLIDATE widened the rule on TradingView's tapes
 // (tests/fixtures/same_bar_reissue): the same-bar reissue of a reversing

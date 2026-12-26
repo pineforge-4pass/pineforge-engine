@@ -237,7 +237,7 @@ void kernel_index_is_exact_on_the_ladder() {
     CHECK(nm::grid_index_up(100.003, 0.01) == 10001.0);
     CHECK(nm::grid_index_down(100.003, 0.01) == 10000.0);
     CHECK(nm::grid_index_up(100.00 + 1e-11, 0.01) == 10000.0);
-    CHECK(same_bits(nm::grid_round_directional(2409.493, 0.01, false), 240949 * 0.01));
+    CHECK(same_bits(nm::grid_round_directional(2500.493, 0.01, false), 250049 * 0.01));
     // "the decimal one only when 1 / tick is an integer to within a band of 1e-6"
     CHECK(std::isnan(nm::grid_exact_index(11.44, 0.01000002)));
 }
@@ -360,22 +360,22 @@ Run execute(const NativeRunSpec& s, const no::Request& request, const Bar& bar) 
 
 void kernel_books_the_ladder_level_it_reached() {
     scenario = "G3 ladder level fills";
-    // 2409.49 is a two-decimal literal whose k * 0.01 spelling sits one ULP
+    // 2500.49 is a two-decimal literal whose k * 0.01 spelling sits one ULP
     // above it; every price on this bar is on the ladder.
-    const double level = 2409.49;
-    CHECK(240949 * 0.01 > level);
-    const Bar bar{2409.60, 2409.70, 2409.40, 2409.50, 1.0, kNativeT};
+    const double level = 2500.49;
+    CHECK(250049 * 0.01 > level);
+    const Bar bar{2500.60, 2500.70, 2500.40, 2500.50, 1.0, kNativeT};
     no::Request buy{no::Transact{1.0}, "buy", ""};
     buy.trigger = no::Limit{level, false};
     no::Request sell{no::Transact{-1.0}, "sell", ""};
-    sell.trigger = no::Limit{2409.61, false};
+    sell.trigger = no::Limit{2500.61, false};
     for (auto grid : {NativePriceGrid::QuantizeFills, NativePriceGrid::QuantizeFillsAndTriggers}) {
         for (auto rounding : {NativeGridRounding::HalfUp, NativeGridRounding::Directional}) {
             const auto got = execute(grid_spec("ladder-buy", grid, rounding), buy, bar);
             CHECK(got.error.empty());
             CHECK(got.fills.size() == 1);
             if (got.fills.size() == 1) {
-                // expectation corrected: 240949 * 0.01 -> the level as written, because "A
+                // expectation corrected: 250049 * 0.01 -> the level as written, because "A
                 // crossing starts from the order's level as it was written" and that price is
                 // its own bound (docs/pages/native-engine.md, "Price grid"), as in 1.16.0.
                 CHECK(same_bits(got.fills[0].raw, level));
@@ -387,31 +387,31 @@ void kernel_books_the_ladder_level_it_reached() {
             CHECK(sold.error.empty());
             CHECK(sold.fills.size() == 1);
             if (sold.fills.size() == 1) {
-                CHECK(sold.fills[0].resolved >= 2409.61);
-                CHECK(std::round(sold.fills[0].resolved / 0.01) == 240961.0);
+                CHECK(sold.fills[0].resolved >= 2500.61);
+                CHECK(std::round(sold.fills[0].resolved / 0.01) == 250061.0);
             }
         }
     }
     // The grid still rounds an off-ladder level onto the tick: a buy limit at
-    // 2409.493 is reached (the quantized low 2409.40 is under it) and books
+    // 2500.493 is reached (the quantized low 2500.40 is under it) and books
     // the tick on its own side, and the directional fill basis agrees.
     no::Request off{no::Transact{1.0}, "off", ""};
-    off.trigger = no::Limit{2409.493, false};
+    off.trigger = no::Limit{2500.493, false};
     const auto rounded = execute(grid_spec("ladder-off", NativePriceGrid::QuantizeFills), off, bar);
     CHECK(rounded.error.empty());
     CHECK(rounded.fills.size() == 1);
     if (rounded.fills.size() == 1) {
-        // expectation corrected: 240949 * 0.01 -> 2409.493, because `QuantizeFills` "compares
+        // expectation corrected: 250049 * 0.01 -> 2500.493, because `QuantizeFills` "compares
         // raw prices like `None`" (docs/pages/native-engine.md, "Price grid"), as in 1.16.0.
-        CHECK(same_bits(rounded.fills[0].raw, 2409.493));
-        CHECK(same_bits(rounded.fills[0].resolved, 240949 * 0.01));
+        CHECK(same_bits(rounded.fills[0].raw, 2500.493));
+        CHECK(same_bits(rounded.fills[0].resolved, 250049 * 0.01));
     }
-    // expectation corrected: 240949 * 0.01 -> 2409.493, because `None` "rounds nothing": the
+    // expectation corrected: 250049 * 0.01 -> 2500.493, because `None` "rounds nothing": the
     // raw level is booked as presented (the same page), as in 1.16.0.
     const auto raw = execute(grid_spec("ladder-none", NativePriceGrid::None), off, bar);
     CHECK(raw.error.empty());
     CHECK(raw.fills.size() == 1);
-    if (raw.fills.size() == 1) CHECK(same_bits(raw.fills[0].resolved, 2409.493));
+    if (raw.fills.size() == 1) CHECK(same_bits(raw.fills[0].resolved, 2500.493));
 }
 
 // --- 4. the adapter's TradingView rule, order kind by order kind ------------

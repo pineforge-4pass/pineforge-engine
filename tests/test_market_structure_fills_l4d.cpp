@@ -89,8 +89,8 @@ static void test_directional_snap_multi_mintick() {
 
     // gold 0.1.
     p.set_mintick(0.1);
-    CHECK(near(p.dsnap(1635.04, true), 1635.10));
-    CHECK(near(p.dsnap(1635.04, false), 1635.00));
+    CHECK(near(p.dsnap(1500.04, true), 1500.10));
+    CHECK(near(p.dsnap(1500.04, false), 1500.00));
 
     // FX 0.00001 (5-dp).
     p.set_mintick(0.00001);

@@ -300,15 +300,10 @@ int main() {
     const std::vector<Bar> bars = feed();
     // Both tapes are the engine's trade for trade. At margins of 100 a book's
     // shortfall is its cost plus its fees less the equity, whatever the mark,
-    // and TradingView calls four times its lot floor over the print the adds'
-    // fill slipped from: cell 37, 2025-04-11 07:00 UTC, "L" 4.4515 alone with
-    // SL created first, adds of 0.3473 at 1551.95 slipped from 1551.93, where
-    // 830.4416 over 1551.93 is 0.535102 lots and TradingView calls 2.1404 of
-    // "L" (over the 1551.95 fill it would be 0.535096, a call of 2.1400), and
-    // SL, which holds what the call leaves, exits 2.3111 (lane TAIL-I; INT30
-    // recorded the fill-sized call here). Every exit PK re-reserves after a
-    // call, in this cell and in the other called cells of the two tapes,
-    // is TradingView's for that call.
+    // and a call sells four times its lot floor over the print that the adds'
+    // fill slipped from, not over the fill itself. An exit that was created
+    // before the call holds what it leaves. Every exit that a script sends
+    // again behind a call reserves anew.
     const Case cases[] = {
         {"int30-c4-grid-pk-mkt", config(false, 0.1, 2), 351, 111, {}},
         {"int30-c4-grid-pk-pooc", config(true, 0.06, 3), 351, 111, {}},

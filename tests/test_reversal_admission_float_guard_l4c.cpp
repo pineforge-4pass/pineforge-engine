@@ -41,10 +41,9 @@
  * falsified it too: on NYSE:US_EQ_B's whole shares, reference tapes w5b-pa-us_eq_b-market-p50
  * and -pooc-p50 (tests/fixtures/margin_residual, R5 lane
  * W5B-ENG-MARGIN-RESIDUAL) drop every add whose held-plus-own margin exceeds
- * the equity by less than one share's notional ($1.90 .. $9.95 against a
- * $9.9 .. $10.8 share). On a reversal the quantity is floored against the
- * PREVIOUS bar's close while the order fills at THIS bar's open: the overshoot
- * is an observable gap, not floor luck.
+ * the equity by less than one share's notional. On a reversal the quantity is
+ * floored against the PREVIOUS bar's close while the order fills at THIS bar's
+ * open: the overshoot is an observable gap, not floor luck.
  *
  * Pins below (A-D are the reversal arm; E is the add arm, since lane
  * W5B-ENG-MARGIN-RESIDUAL without slack too; G is the scope control that must
