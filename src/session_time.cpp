@@ -5665,6 +5665,19 @@ std::shared_ptr<const SessionDates> internal::periods_on_file(
             && (made(bars.back(), from(last), end, volumes(), true) || last_fits(end)))
             last_until = closes;
     }
+    // A day can be longer than from one cut to the next, as that of a Monday which opens on its Saturday. The last one
+    // on file lasts up to its close as well, if the file hasn't cut the one like it that came before.
+    const auto long_day = [&](int64_t stamp) -> std::optional<int64_t> {
+        const auto closes = session_period_close_ms(stamp, tz, session, day);
+        return closes - stamp > longest_day_ms && session_period_open_ms(stamp, tz, session, day) == stamp
+            ? std::optional<int64_t>(closes) : std::nullopt;
+    };
+    if (const auto closes = unit == day ? long_day(last) : std::nullopt) {
+        auto next = bars.size() - 1;
+        while (next > 0 && !long_day(bars[next - 1].timestamp)) --next;
+        if (!next || *long_day(bars[next - 1].timestamp) <= bars[next].timestamp)
+            last_until = std::max(last_until, *closes);
+    }
     add(opens, last_until);
     if (const auto* const rest = open_behind_file(behind, periods.back().second, rows.bars, rows.count))
         add(rest->timestamp, behind.size() > 1 ? behind[1]
