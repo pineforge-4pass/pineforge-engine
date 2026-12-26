@@ -9715,6 +9715,8 @@ std::optional<std::int64_t> source::PineStrategyHost::listed_day_ahead(
         [](std::int64_t ms, const auto& day) { return ms < day.first; });
     const auto length = std::int64_t{1000} * internal::tf_to_clock_seconds(input_tf_);
     if (next == days.begin() || next == days.end() || row_ms + length < next[-1].second) return std::nullopt;
+    // Live trades make their row by the hours' grid. It can open ahead of its own day, and that one opens inside it.
+    if (next[-1].second <= row_ms && next->first < row_ms + length) return std::nullopt;
     const auto trading_days = scoped_trading_days();
     return request.period_changes(row_ms, next->first) ? std::nullopt : std::optional(next->first);
 }
