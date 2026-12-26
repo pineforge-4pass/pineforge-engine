@@ -5871,6 +5871,49 @@ void source::PineStrategyHost::warn_of_regular_bars_alone() const noexcept {
     }
 }
 
+void source::PineStrategyHost::warn_of_stamps_on_another_date() const noexcept {
+    try {
+        const auto unit = calendar_period_for(input_tf_);
+        const auto rows = scheduler_.retained_input();
+        const auto &tz = syminfo_.timezone, &session = syminfo_.session;
+        if (unit == CalendarPeriod::NONE || native_aggregates_input_bars() || rows.empty() || tz.empty()
+            || session.empty()) return;
+        const auto* const hours = native_calendar::kept_calendar(session, tz);
+        if (!hours || hours->all_day()) return;
+        const bool dated = hours->dated();
+        const int ahead = internal::session_trading_date_shift_days(session);
+        const internal::TradingCalendarScope lists(nullptr, &symbol_calendar_, &syminfo_);
+        const NativeDayPartitionScope by_hours(nullptr);
+        const auto stamps = row_stamps();
+        const auto by_clock = [&](std::int64_t ms) { return session_close_date(ms + 1, tz); };
+        const auto opening = [&](std::int64_t stamp) {
+            return internal::dated_opening(stamp, unit, tz, session, trading_dates(), stamps, true);
+        };
+        std::size_t alike = 0, apart = 0;
+        std::int64_t first = 0;
+        for (const auto& row : rows) {
+            const auto stamp = row.timestamp, shown = by_clock(stamp);
+            const auto date = internal::TradingPeriod::row_date(stamp, unit, tz, session, stamps);
+            // A night opens the date behind it. By the hours alone that of a Monday can lie on Friday's evening, and
+            // the file has it on Sunday's: both are openings.
+            if ((!dated && shown == date - ahead) || shown == by_clock(opening(stamp))) {
+                if (2 * ++alike >= rows.size()) return;
+            } else {
+                if (!apart) first = date;
+                if (2 * ++apart > rows.size()) break;
+            }
+        }
+        NativeExecutionConsumer::bound(*this).record_live_run_warning(-1, "bars_stamped_on_another_date",
+            "{\"first_day\":\"" + date_text(first)
+            + "\",\"hint\":\"by the exchange's clock the chart's bars are stamped on another date than the one on which"
+              " they open, so the weekday, the date, the hour and time in the script are not those of the opening."
+              " Stamp each bar at its opening. On a chart of days time_tradingday names the right day all the same:"
+              " dayofweek(time_tradingday, 'UTC')\"}");
+    } catch (...) {
+        NativeExecutionConsumer::mark_run_warnings_unavailable(const_cast<PineStrategyHost&>(*this));
+    }
+}
+
 void source::PineStrategyHost::scheduler_update_session_state() {
     const NativeCurrentPointView* point = detail::callback_point(*this);
     if (!point) return;

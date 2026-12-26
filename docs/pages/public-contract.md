@@ -320,6 +320,13 @@ without another symbol, and on any hours, where the prices of an auxiliary feed
 each of them ends. The run takes a stamp for the opening, so its times are a bar late and its
 requests show prices from behind its close. Its arguments are `hint` and `session` then.
 
+`bars_stamped_on_another_date` appears once per historical or live run, at site -1, when the script
+asks for the weekday, the date or the clock of a chart bar, the chart's bars were handed in as days,
+weeks or months, and by the exchange's clock more than half of them are stamped on another date than
+the one on which they open, as a New York share's are at midnight in UTC. The answers are those of the
+stamp then. Its arguments are `first_day` (`yyyy-mm-dd`), the trading day of the first such bar, and
+`hint`, what to do.
+
 `days_cut_elsewhere` appears once per historical or live run, at site -1, when a request for days,
 weeks or months reads the exchange's own bars (#strategy_set_native_security_feed), the midnight of
 another place cuts them inside a trading date, or only their dates are written by that place's

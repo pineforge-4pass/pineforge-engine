@@ -2778,6 +2778,9 @@ private:
     // Warns once where the run was told that the chart has early and late trading and its file shows none: on twenty
     // days or more no bar opens outside the regular hours. Where nobody knows these hours it says nothing.
     void warn_of_regular_bars_alone() const noexcept;
+    // Warns once where the script has asked for the date or the clock of a chart bar of days, weeks or months, and by
+    // the exchange's clock most of these bars are stamped on another date than the one on which they open.
+    void warn_of_stamps_on_another_date() const noexcept;
     // Warns once of dates on which the chart can have shown another symbol from after its own market had closed, since
     // nobody told the run of an early close or a day off that the rows show.
     void warn_beside_untold_days(const ForeignSecuritySite& site) const noexcept;
@@ -3254,6 +3257,8 @@ protected:
         // The bars of this run have shown early and late trading.
         bool extended = false;
         bool warned_outside_hours = false;
+        // The script has asked for the date or the clock of a chart bar of a day or longer.
+        bool asked_for_date = false;
         // Until then: where the last bars ahead of the hours of a date, or behind them, begin.
         std::optional<std::int64_t> beside_from;
         // The script picked a timeframe while it ran that hears of the date below

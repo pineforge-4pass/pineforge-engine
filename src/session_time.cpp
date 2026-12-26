@@ -367,41 +367,56 @@ ClockFields clock_fields(int64_t bar_ms, const std::string& tz) {
     decompose_ms_local(bar_ms, tz, t);
     return {t.tm_hour, t.tm_min, t.tm_sec, t.tm_wday};
 }
+
+// The zone in which a script asks for a date or a clock. A question about the bar's own stamp is noted for the host
+// (ClockQuestion). One in UTC about a midnight of UTC is not: such a stamp names a trading day, and that date is right.
+const std::string& asked_zone(int64_t stamp, const std::string& tz, const char* function) {
+    const auto& zone = tz_util::resolve_script_timezone(tz, function);
+    auto& question = internal::tl_clock_question;
+    if (stamp == question.stamp && (stamp % kMsPerDay != 0 || !utc_zone(zone))) question.asked = true;
+    return zone;
+}
 }  // namespace
+
+namespace internal {
+
+thread_local ClockQuestion tl_clock_question;
+
+}  // namespace internal
 
 // Pine time/date extraction — value-identical to the codegen's former inline
 // setenv+tzset lambda (pineforge-codegen tables.py TIME_FIELD_EXPRS) but
 // churn-free. hour()/minute()/... route through these instead of open-coding it.
 int local_hour(int64_t bar_ms, const std::string& tz) {
-    return clock_fields(bar_ms, tz_util::resolve_script_timezone(tz, "hour")).hour;
+    return clock_fields(bar_ms, asked_zone(bar_ms, tz, "hour")).hour;
 }
 int local_minute(int64_t bar_ms, const std::string& tz) {
-    return clock_fields(bar_ms, tz_util::resolve_script_timezone(tz, "minute")).minute;
+    return clock_fields(bar_ms, asked_zone(bar_ms, tz, "minute")).minute;
 }
 int local_second(int64_t bar_ms, const std::string& tz) {
-    return clock_fields(bar_ms, tz_util::resolve_script_timezone(tz, "second")).second;
+    return clock_fields(bar_ms, asked_zone(bar_ms, tz, "second")).second;
 }
 int local_dayofmonth(int64_t bar_ms, const std::string& tz) {
     struct tm t;
-    decompose_ms_local(bar_ms, tz_util::resolve_script_timezone(tz, "dayofmonth"), t);
+    decompose_ms_local(bar_ms, asked_zone(bar_ms, tz, "dayofmonth"), t);
     return t.tm_mday;
 }
 int local_dayofweek(int64_t bar_ms, const std::string& tz) {
-    return clock_fields(bar_ms, tz_util::resolve_script_timezone(tz, "dayofweek")).weekday + 1;
+    return clock_fields(bar_ms, asked_zone(bar_ms, tz, "dayofweek")).weekday + 1;
 }
 int local_month(int64_t bar_ms, const std::string& tz) {
     struct tm t;
-    decompose_ms_local(bar_ms, tz_util::resolve_script_timezone(tz, "month"), t);
+    decompose_ms_local(bar_ms, asked_zone(bar_ms, tz, "month"), t);
     return t.tm_mon + 1;
 }
 int local_year(int64_t bar_ms, const std::string& tz) {
     struct tm t;
-    decompose_ms_local(bar_ms, tz_util::resolve_script_timezone(tz, "year"), t);
+    decompose_ms_local(bar_ms, asked_zone(bar_ms, tz, "year"), t);
     return t.tm_year + 1900;
 }
 int local_weekofyear(int64_t bar_ms, const std::string& tz) {
     struct tm t;
-    decompose_ms_local(bar_ms, tz_util::resolve_script_timezone(tz, "weekofyear"), t);
+    decompose_ms_local(bar_ms, asked_zone(bar_ms, tz, "weekofyear"), t);
     return iso_week_of_year(t);
 }
 

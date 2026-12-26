@@ -726,6 +726,20 @@ the finer bar that ends at its stamp, and not with a later one. The run takes a 
 opening, so its times are a bar late, and its requests show prices from behind its close. `args`
 then holds `hint` and `session` alone. A run that sees it both ways gives the first form.
 
+`bars_stamped_on_another_date` appears once in a historical or live run when the script asks for the
+weekday, the date or the clock of a chart bar (`dayofweek`, `dayofmonth`, `weekofyear`, `month`,
+`year`, `hour`, `minute` or `second`), the bars were handed in as days, weeks or months, and by the
+exchange's clock more than half of them are stamped on another date than the one on which they open.
+A file with dates at midnight in UTC is such a file for a share in New York: that midnight is 19:00
+or 20:00 of the evening before there. `dayofweek` is the day before then, and a rule for Mondays
+works on the bars of Tuesdays. Stamp each bar at its opening. On a chart of days
+`dayofweek(time_tradingday, 'UTC')` is right whatever the stamp is: `time_tradingday` is the midnight
+in UTC of the trading day, so the question has to name that zone, and asked so it doesn't give the
+warning. `time` is the stamp, too, but by itself it gives no warning. `args` holds `first_day`
+(string, `yyyy-mm-dd`), the trading day of the first such bar, and `hint` (string), what to do. A
+chart that the run joins from shorter bars doesn't give it, because the run stamps those bars itself,
+nor do the hours `24x7`.
+
 `days_cut_elsewhere` appears once when a request for days, weeks or months reads the exchange's own
 bars (#strategy_set_native_security_feed), the midnight of another place cuts them, inside a
 trading date of the market, or only their dates are written by that place's clock, and the run
@@ -779,8 +793,8 @@ A bar that has ended by that opening doesn't give it, nor does a stamp that carr
 
 When a run has ended well, `pineforge-run` and `docker/run_json.py` also write those warnings to
 the screen (stderr) that tell of a wrong or untold day: `weekday_without_bars_counted`,
-`bars_outside_named_hours`, `bars_stamped_at_their_end`, `chart_bars_stamped_ahead`,
-`closing_print_before_day_off`, `dates_named_by_day_session`,
+`bars_outside_named_hours`, `bars_stamped_at_their_end`, `bars_stamped_on_another_date`,
+`chart_bars_stamped_ahead`, `closing_print_before_day_off`, `dates_named_by_day_session`,
 `days_cut_elsewhere`, `days_stamped_at_a_close`, `exchange_bars_stamped_at_a_close`,
 `listed_days_begin_late`, `bars_on_unlisted_day`, `bars_on_unnamed_day`,
 `no_bars_outside_regular_hours`, `other_symbol_beside_daily_bars`,

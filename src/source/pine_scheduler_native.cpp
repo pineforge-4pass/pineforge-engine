@@ -1019,7 +1019,17 @@ void PineScheduler::publish_calculation(const Bar& bar, PineStrategyHost& host) 
         if (host.runtime_contexts().history_enabled()
             && (calculates_inside_rows() || reads.chart_only_after(std::numeric_limits<std::int64_t>::min())))
             asks.emplace(host.runtime_contexts(), chart_caller, false);
+        // On bars of a day or longer the run wants to know whether the script asks for their date or clock.
+        auto& chart = host.chart_clock_;
+        const bool listens = !chart.asked_for_date
+            && chart.period.value_or(CalendarPeriod::NONE) != CalendarPeriod::NONE;
+        const auto outer = listens ? std::exchange(internal::tl_clock_question, {bar.timestamp, false})
+                                   : internal::ClockQuestion{};
         host.on_source_bar(bar);
+        if (listens && std::exchange(internal::tl_clock_question, outer).asked) {
+            chart.asked_for_date = true;
+            host.warn_of_stamps_on_another_date();
+        }
     }
     host.adapter_.follow_configuration(host.config_);
     // A calculation can bring work to the openings from the next bar on.

@@ -5846,8 +5846,9 @@ def _add_cache_diagnostics(lib, state, diagnostics):
 _DAY_WARNINGS = frozenset((
     "account_currency_rate_missing",
     "bars_on_unlisted_day", "bars_on_unnamed_day", "bars_outside_named_hours", "bars_stamped_at_their_end",
-    "chart_bars_stamped_ahead", "closes_count_as_one", "closing_print_before_day_off",
-    "dates_named_by_day_session", "days_cut_elsewhere", "days_stamped_at_a_close",
+    "bars_stamped_on_another_date", "chart_bars_stamped_ahead", "closes_count_as_one",
+    "closing_print_before_day_off", "dates_named_by_day_session", "days_cut_elsewhere",
+    "days_stamped_at_a_close",
     "entry_served_by_earlier_close", "exchange_bars_stamped_at_a_close",
     "listed_days_begin_late", "no_bars_outside_regular_hours", "other_symbol_beside_daily_bars",
     "other_symbol_beside_unlisted_day", "other_symbol_stamped_early", "other_symbol_stamped_late",
