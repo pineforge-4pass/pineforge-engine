@@ -465,6 +465,12 @@ void reads_the_file_of_days() {
          {{23, 1900}, {24, 1900}, {25, 1900}, {28, 1900}, {29, 1900}}, {},
          {{26, 20, By::file, {{25, 1900, 3145}, {26, 830, 1320}}},
           {29, 21, By::file, {{28, 1900, 3145}, {29, 830, 1320}}}}},
+        // Monday is off, and nobody has said so. The last bar opens on Friday's evening, and the rows tell its date.
+        {"a Monday off behind the last opening on file", "1500-0500,0845-1345:23456", {}, false,
+         {{24, 1500}, {25, 1500}, {26, 1500}},
+         {{24, 1500, 2900}, {25, 845, 1345}, {25, 1500, 2900}, {26, 845, 1345}, {26, 1500, 2900}, {30, 845, 1345}},
+         {{26, 20, By::file, {{25, 1500, 2900}, {26, 845, 1345}}},
+          {30, 21, By::hours, {{26, 1500, 2900}, {29, 1500, 2900}, {30, 845, 1345}}}}},
     };
     for (const auto& scene : filed) {
         SymInfo symbol;

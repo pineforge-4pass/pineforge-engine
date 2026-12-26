@@ -361,9 +361,12 @@ private:
         // Where nothing tells a day off, a weekday on which nobody trades is a day like the others.
         const bool counts = symbol_ && (told_ || !shows_days_off(date));
         if (counts && rows.traded.empty()) return;
+        // Only the night in front of it has traded. So the date is off, and its night counts for the next day.
+        const bool night_alone = rows.all_known && !rows.traded.empty() && !rows.by_day.value_or(true);
         if (const auto bar = bar_of(date)) {
             word.by = By::file;
-            if (!goes_on(date, bar->bar).value_or(false)) return;
+            // Which date the last bar on file has only the rows can tell.
+            if (!goes_on(date, bar->bar).value_or(night_alone)) return;
             // It is one day with a later date, and that one has its trading.
             word.trades = false;
             if (bar->opens_here) word.parts.push_back(day_of(date, windows_by_text(date)).parts.front());
@@ -371,8 +374,7 @@ private:
                 if (word.parts.empty() || word.parts.back().from < part.from) word.parts.push_back(part);
             return;
         }
-        // Only the night in front of it has traded. So the date is off, and its night counts for the next day.
-        if (!told_ && rows.all_known && !rows.traded.empty() && !rows.by_day.value_or(true)) {
+        if (night_alone && !told_) {
             word.trades = false;
             word.parts = rows.traded;
             return;
@@ -467,6 +469,7 @@ private:
             if (const auto* const part = day.part_at(*moment_)) by_moment_.traded.push_back(*part);
             return by_moment_;
         }
+        if (!Scope::rows_in_force()->width_ms) return nothing;  // there are none that are shorter than a day
         auto& place = kept_.place_of(date);
         if (place.shown_date == date) return place.shown;
         const bool named = is_named(date);
