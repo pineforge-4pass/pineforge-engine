@@ -2645,12 +2645,22 @@ std::int64_t source::PineStrategyHost::reads_file_until(
         // A bar behind an early close belongs to the next chart bar (waits_for_chart_bar).
         if (is_na(*chart_end) || !passed_early_close(*chart_end)) chart_end = chart_inputs_end(*chart_end);
         // The hours can count two rows of days for one, as a Saturday that nobody told and the Monday behind it. Each
-        // is a chart bar all the same, and the first one ends where the second one opens.
-        if (calendar_period_for(script_tf_) == CalendarPeriod::DAY && !native_aggregates_input_bars()) {
-            const auto days = request_chart().rows;
-            const auto* its = std::lower_bound(days.begin(), days.end(), chart_open, opens_before);
-            if (its != days.end() && its->timestamp == chart_open && ++its != days.end())
-                chart_end = std::min(*chart_end, its->timestamp);
+        // is a chart bar all the same, and the first one ends where the second one opens. So does a week or a month if
+        // nobody has told of the days off behind it. A stamp that only names a date stands for the opening there. By
+        // the hours the next one opens within these days off, in the same period, and would end with it, too. It goes
+        // on up to the one behind it.
+        if (const auto unit = calendar_period_for(script_tf_);
+            unit >= CalendarPeriod::DAY && !native_aggregates_input_bars()) {
+            const auto bars = request_chart().rows;
+            const auto* const its = std::lower_bound(bars.begin(), bars.end(), chart_open, opens_before);
+            if (its != bars.end() && its->timestamp == chart_open && its + 1 != bars.end()) {
+                const auto stamp = its[1].timestamp;
+                const auto next = unit == CalendarPeriod::DAY ? stamp : std::max(stamp, opening_of_row(stamp));
+                const auto end = unit == CalendarPeriod::DAY || its == bars.begin() ? std::nullopt
+                                                                                    : chart_bar_end(chart_open);
+                const bool second = end && chart_bar_end(its[-1].timestamp) == end;
+                chart_end = second ? next : std::min(*chart_end, next);
+            }
         }
     }
     until = *chart_end;
