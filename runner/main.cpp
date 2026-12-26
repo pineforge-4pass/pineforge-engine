@@ -1440,17 +1440,17 @@ std::string prints_question(const Config& config, std::int64_t at) {
     return {};
 }
 // What a run has to know of its feed's closing prints before it starts, unless they come at each end of trading. With a
-// wrong answer it makes other trades than its backtest.
+// wrong answer it makes other trades than its backtest. A feed of whole days' bars has none, one of trades can.
 void require_told_prints(const Config& config, const std::vector<pf_bar_t>& history) {
     namespace calendar = pineforge::native_calendar;
-    if (!config.closing_prints || config.prints_at_breaks) return;
+    const bool within_days = config.input_clock->is_fixed();
+    if (!config.closing_prints || config.prints_at_breaks || (config.mode == "bars" && !within_days)) return;
     const auto& hours = *config.input_calendar;
     auto& memo = config.input_calendar_memo;
-    if (config.input_clock->is_fixed())
-        for (const auto& bar : history)
-            if (!calendar::in_session(hours, bar.timestamp, memo) && !calendar::in_extension(hours, bar.timestamp, memo)
-                && ends_at_a_break(config, bar.timestamp))
-                throw std::runtime_error(print_at_a_break_text(config, bar.timestamp));
+    for (const auto& bar : history)
+        if (within_days && !calendar::in_session(hours, bar.timestamp, memo)
+            && !calendar::in_extension(hours, bar.timestamp, memo) && ends_at_a_break(config, bar.timestamp))
+            throw std::runtime_error(print_at_a_break_text(config, bar.timestamp));
     if (config.last_print) return;
     if (const auto question = prints_question(config, history.back().timestamp); !question.empty())
         throw std::runtime_error(question);

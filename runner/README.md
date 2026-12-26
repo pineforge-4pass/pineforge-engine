@@ -1128,7 +1128,8 @@ at the close itself, such as 16:00. Say what the feed sends, not more and not le
 
 `1` and `true` mean `last`, and `2` means `all`. On hours with a break `1` and `true` leave open
 what the feed sends there, so the run doesn't start with them: it names the times at which
-trading ends and asks for one of the two words.
+trading ends and asks for one of the two words. Only a feed of bars of a day or longer isn't
+asked, because no print can come in it.
 
 The runner then takes these prints in the warmup and in the feed, each as a bar of its own on
 the chart. With `last` nothing waits for a print in front of a break: leave it out of the feed. If
