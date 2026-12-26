@@ -888,6 +888,11 @@ OVERLAY_SOURCE_GUARD = 'source-guard-native-versions'
 TWO_WORLD_REGISTRATION_ROW = 'test_two_world_registration'
 LAB_ONLY_FIXTURE_ROWS = frozenset({'test_requested_bar_grid_private_tapes'})
 OVERLAY_EXTRA_ROWS = LAB_ONLY_FIXTURE_ROWS | {TWO_WORLD_REGISTRATION_ROW}
+# The overlay also registers rows of its own, through files under tests/lanes.d
+# that the public tree doesn't have. The public list can't name them, and no
+# run without the overlay has them, so the private leg asks CTest which rows
+# came through such a file (overlay_registered_rows) and runs these as well.
+# A row that the private files register and that the leg didn't run fails it.
 
 
 def narrowed_private_release(profile: str, exclude_label: 'str | None') -> bool:
@@ -932,6 +937,35 @@ def private_fixture_rows(source: Path, *, expand_equivalence: bool = True) -> 'f
             names.add(name)
     return (expand_equivalence_test_names(names, source) if expand_equivalence
             else frozenset(names))
+
+
+def overlay_registered_rows(inventory: bytes, source: Path,
+                            tracked: 'frozenset[str]') -> 'frozenset[str]':
+    """The CTest rows that a file of the overlay registers.
+
+    CTest's JSON inventory gives for each row the CMake files that its
+    registration came through. A row is the overlay's when one of them lies
+    under tests/ of this tree and git doesn't track it. A row without an
+    origin can't be told from a public one, so such an inventory is refused.
+    """
+    document = json.loads(inventory)
+    graph = document['backtraceGraph']
+    root = source.resolve()
+    private = set()
+    for index, name in enumerate(graph['files']):
+        path = root / name
+        path = path.parent.resolve() / path.name
+        if path.is_relative_to(root / 'tests') and path.relative_to(root).as_posix() not in tracked:
+            private.add(index)
+    rows = set()
+    for test in document['tests']:
+        node = test['backtrace']
+        while node is not None:
+            if graph['nodes'][node]['file'] in private:
+                rows.add(test['name'])
+                break
+            node = graph['nodes'][node].get('parent')
+    return frozenset(rows)
 
 
 # tests/test_scratch_arena_jailed_seals.cpp returns 77 in its non-Linux
@@ -2647,9 +2681,10 @@ def validate_config(args: argparse.Namespace, *, source: Path = ROOT,
         runner=default_runner,
         exclude_label=exclude_label,
         explicit_exclusion=args.exclude_label is not None,
-        # The narrowed leg runs the release profile's pinned rows and the two-world
-        # row: its floor is the table's `pinned` count (full minus absent), never
-        # the full one, held against the pinned rows only (enforce_test_floor).
+        # The narrowed leg runs the release profile's pinned rows, the two-world row
+        # and the rows that the overlay registers itself: its floor is the table's
+        # `pinned` count (full minus absent), never the full one, held against the
+        # pinned rows only (enforce_test_floor).
         min_tests=(args.min_tests if args.min_tests is not None else
                    PRIVATE_FIXTURE_PROFILE_FLOORS['release'][1]
                    if narrowed_private_release(args.profile, exclude_label) else
@@ -2966,6 +3001,7 @@ class Driver:
     def __init__(self, cfg: VerifyConfig):
         self.cfg = cfg
         self.narrowed = cfg.narrowed
+        self.own_overlay_rows: 'frozenset[str] | None' = None
         self.lab_only_tests = False
         self.corpus_inputs: set[str] = set()
         self.logs = cfg.build_dir / 'ci-logs'
@@ -3209,8 +3245,8 @@ class Driver:
                     raise ValueError('CTest excluded-label discovery command failed')
                 excluded = ctest_registry(labelled.stdout + labelled.stderr)
             if self.narrowed:
-                # The private leg: its pinned rows only, every other row
-                # left to the release run without the overlay.
+                # The private leg: its pinned rows and those that the overlay
+                # registers, every other row left to the release run without it.
                 private = self.private_selection(registry, 'ctest-shard-discovery')
                 if private is None:
                     return None
@@ -4392,6 +4428,12 @@ class Driver:
                 counted -= 1
                 clause += (f'; {name} is not a pinned row and is '
                            f'not counted: the floor of {effective} counts the pinned rows only')
+            pins = self.pinned_private_fixture_rows('ctest-floor') or frozenset()
+            own = ((self.own_overlay_rows or frozenset()) & executed) - pins - OVERLAY_EXTRA_ROWS
+            if own:
+                counted -= len(own)
+                clause += (f'; {len(own)} more rows that the private files register are not '
+                           f'counted: the floor of {effective} counts the pinned rows only')
         if unreadable:
             self.fail_stage(
                 'ctest-floor',
@@ -4415,20 +4457,51 @@ class Driver:
 
     def private_selection(self, registry: 'tuple[str, ...]',
                           stage: str) -> 'tuple[str, ...] | None':
-        """The private leg's rows: registered pins and supplemental overlay checks.
+        """The private leg's rows: registered pins, supplemental overlay checks and
+        every row that the overlay registers itself.
 
-        None after failing `stage` closed: an unreadable or truncated pin, or a
-        registry holding no pinned row, cannot select the private population.
+        None after failing `stage` closed: an unreadable or truncated pin, a
+        registry holding no pinned row, or an inventory that doesn't say who
+        registered a row cannot select the private population.
         """
         pinned = self.pinned_private_fixture_rows(stage)
         if pinned is None:
             return None
-        selection = tuple(name for name in registry if name in pinned or name in OVERLAY_EXTRA_ROWS)
+        own = self.overlay_rows(stage)
+        if own is None:
+            return None
+        selection = tuple(name for name in registry
+                          if name in pinned or name in OVERLAY_EXTRA_ROWS or name in own)
         if not set(selection) & pinned:
             self.fail_stage(stage, 'NOT COMPARED: the private leg found no pinned private '
                             'row in the CTest registry')
             return None
         return selection
+
+    def overlay_rows(self, stage: str) -> 'frozenset[str] | None':
+        """The rows that the overlay registers itself, or None after failing `stage` closed."""
+        if self.own_overlay_rows is None:
+            inventory = self.invoke(
+                'ctest-row-origins',
+                ['ctest', '--test-dir', str(self.cfg.build_dir), '--show-only=json-v1'],
+                stream_output=False)
+            listing = self.invoke(
+                'overlay-tracked-files',
+                ['git', '-C', str(self.cfg.source), 'ls-files', '-z', '--', 'tests'],
+                stream_output=False)
+            try:
+                if inventory.returncode or listing.returncode:
+                    raise ValueError('CTest\'s inventory or git\'s list of files failed')
+                tracked = frozenset(name for name in listing.stdout.decode().split('\0') if name)
+                if not tracked:
+                    raise ValueError('git tracks no file under tests/')
+                self.own_overlay_rows = overlay_registered_rows(
+                    inventory.stdout, self.cfg.source, tracked)
+            except (OSError, KeyError, IndexError, TypeError, ValueError) as error:
+                self.fail_stage(stage, 'NOT COMPARED: the rows that the private files register '
+                                f'cannot be told from the public ones: {error!r}')
+                return None
+        return self.own_overlay_rows
 
     def pinned_private_fixture_rows(self, stage: str) -> 'frozenset[str] | None':
         """The pinned row names, or None after failing `stage` closed.
@@ -4476,7 +4549,12 @@ class Driver:
                             'reported 0 rows')
             return set()
         findings = []
-        required = pinned | OVERLAY_EXTRA_ROWS
+        own = frozenset()
+        if self.narrowed and registered_names is not None:
+            own = self.overlay_rows(stage)
+            if own is None:
+                return set()
+        required = pinned | OVERLAY_EXTRA_ROWS | own
         if self.cfg.explicit_exclusion:
             if excluded_names is None:
                 findings.append(f'--exclude-label {self.cfg.exclude_label}: expected excluded row '
@@ -4498,6 +4576,21 @@ class Driver:
             if not match['result'].startswith(('***Skipped', '***Not Run'))} - listed
         findings.extend(f'{name}: no CTest result' for name in sorted(
             (selected_names & required) - executed - listed))
+        # Two numbers that have to be the same: the rows that the private files
+        # register, pinned ones included, and those of them that this leg ran.
+        # What the selection lost would otherwise look like a green run.
+        private = (pinned | own) & registry
+        accounted = ''
+        if self.narrowed and registered_names is not None:
+            chosen = set(self.summary.get('ctestUnshardedSelectedNames') or selected_names)
+            findings.extend(f'{name}: the private files register it, and this run left it out'
+                            for name in sorted(private - chosen))
+            played = private & executed
+            self.summary['ctestPrivateRegistered'] = len(private)
+            self.summary['ctestPrivatePlayed'] = len(played)
+            here = '' if chosen <= selected_names else ' (on all shards together)'
+            accounted = (f'; the private files register {len(private)} rows{here}, '
+                         f'{len(played)} of them were played')
         lab = {}
         for name in LAB_ONLY_FIXTURE_ROWS:
             if name not in registry:
@@ -4538,10 +4631,10 @@ class Driver:
             if not self.cfg.exclude_label or name in required)
         if findings:
             self.fail_stage(stage, f'NOT COMPARED: required rows did not run with private-fixtures '
-                            f'at {fixture_revision()}:\n' + '\n'.join(findings))
+                            f'at {fixture_revision()}{accounted}:\n' + '\n'.join(findings))
         else:
             self.pass_stage(stage, f'checked CTest results against {len(pinned)} private row pins; '
-                            f'{rows.ran} executed; {len(rows.skipped)} selected skips')
+                            f'{rows.ran} executed; {len(rows.skipped)} selected skips{accounted}')
         return executed
 
     def finish(self, status: str, code: int) -> int:
