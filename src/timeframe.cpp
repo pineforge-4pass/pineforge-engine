@@ -9,6 +9,7 @@
 #include "native_calendar_memo.hpp"
 #include "session_grid_policy.hpp"
 #include "runtime_ambient.hpp"
+#include "trading_day.hpp"
 #include <cctype>
 #include <ctime>
 #include <algorithm>
@@ -277,6 +278,12 @@ static bool has_trading_session(const std::string& session) {
     return calendar && has_trading_session(*calendar);
 }
 
+// While it lives, the text of the hours alone says which days there are: no list of the run, and no day on file.
+struct HoursAlone {
+    const NativeDayPartitionScope no_days{nullptr};
+    const internal::TradingCalendarScope no_lists{nullptr, nullptr, nullptr};
+};
+
 // A session day by its number: the civil date it opens on. Several entries
 // number their days by trading date, since two can open on one civil date. An
 // unlisted number reads the next listed day, or its own date before the first.
@@ -285,13 +292,18 @@ struct NumberedDay {
     int64_t opens = 0;  // minutes since 1970 on the exchange clock
     std::optional<int64_t> closes = std::nullopt;  // known with several entries
 };
+static int64_t calendar_clock_ms(int64_t ts, const std::string& tz, bool at_instant);
 static NumberedDay numbered_day(const std::string& session, const std::string& tz, int64_t day) {
     const auto* calendar = native_calendar::kept_calendar(session, tz);
     if (!calendar || !calendar->dated()) return {calendar, day * 1440 + (calendar ? calendar->origin_minutes() : 0)};
-    const auto listed = native_calendar::listed_from(*calendar, day);
-    if (!listed || (listed->date > day && !native_calendar::listed_before(*calendar, day)))
+    const HoursAlone alone{};
+    const auto listed = internal::trading_day_behind(day - 1, tz, session);
+    if (!listed || (listed->date > day && !internal::trading_day_before(day, tz, session)))
         return {nullptr, day * 1440, day * 1440};
-    return {listed->hours, listed->opens, listed->closes};
+    const auto minute = [&tz](int64_t ms) { return calendar_clock_ms(ms, tz, true) / 60000; };
+    // Any other text that is read can end the loan of the calendar: ask for it again.
+    calendar = native_calendar::kept_calendar(session, tz);
+    return {&calendar->on_day(listed->date), minute(listed->opens), minute(listed->closes)};
 }
 static int64_t floor_div_day(int64_t ms);
 static int trading_date_shift(const std::string& session);
@@ -314,12 +326,23 @@ static int64_t session_relative_ms(int64_t local, const native_calendar::Session
     return calendar_sum(local, -int64_t{60000} * (active ? active->origin_minutes() : 0));
 }
 
+/// The date of the day that opened last by hours of several entries. Before the first one it is the date of `ms`
+/// itself. The next opening ends `until`.
+static int64_t opened_date(int64_t ms, const std::string& tz, const std::string& session, int64_t* until = nullptr) {
+    const HoursAlone alone{};
+    const auto day = internal::trading_day_at(ms, tz, session);
+    const auto date = day ? day->date : floor_div_day(calendar_clock_ms(ms, tz, true));
+    if (!until) return date;
+    if (const auto next = internal::trading_day_behind(day ? date : date - 1, tz, session))
+        *until = std::min(*until, next->opens);
+    return date;
+}
+
 /// Read the UTC date's noon offset for the session-day ordinal and D/W/M keys.
 /// Several entries list their days: the clock then reads midnight of the listed date.
 static int64_t intraday_clock_ms(int64_t ts, const std::string& tz, const std::string& session) {
     const auto* calendar = native_calendar::kept_calendar(session, tz);
-    if (calendar && calendar->dated())
-        return session_wall_minute_ms(native_calendar::opened_day(*calendar, ts).date * 1440, {});
+    if (calendar && calendar->dated()) return session_wall_minute_ms(opened_date(ts, tz, session) * 1440, {});
     return session_relative_ms(calendar_clock_ms(ts, tz), calendar);
 }
 
@@ -1016,15 +1039,11 @@ int64_t session_trading_day_index(int64_t ms, const std::string& tz,
     };
     const auto duration = std::min({left(ms), left(local), left(shifted)});
     until = ms <= std::numeric_limits<int64_t>::max() - duration ? ms + duration : ms;
-    if (!several) {
-        DaySpan span{ms, until};
-        const auto opened = civil_session_day(ms, floor_div_day(shifted), tz, session, &span);
-        until = span.end;
-        return opened;
-    }
-    const auto day = native_calendar::opened_day(*calendar, ms);
-    until = std::min(until, day.until_ms);
-    return day.date;
+    if (several) return opened_date(ms, tz, session, &until);
+    DaySpan span{ms, until};
+    const auto opened = civil_session_day(ms, floor_div_day(shifted), tz, session, &span);
+    until = span.end;
+    return opened;
 }
 } // namespace internal
 
@@ -4495,11 +4514,12 @@ static int64_t civil_session_day(int64_t ms, int64_t d, const std::string& tz,
         }
         return ms < edge;
     };
-    // Several entries: the calendar resolved this day at the instant itself.
-    const auto day = numbered_day(session, tz, d);
-    if (day.closes) return d;
-    if (before(session_wall_minute_ms(day.opens, tz))) return d - 1;
-    return before(session_wall_minute_ms(day.opens + 1440, tz)) ? d : d + 1;
+    // Several entries: this day was found at the instant itself.
+    const auto* calendar = native_calendar::kept_calendar(session, tz);
+    if (calendar && calendar->dated()) return d;
+    const int64_t opens = d * 1440 + (calendar ? calendar->origin_minutes() : 0);
+    if (before(session_wall_minute_ms(opens, tz))) return d - 1;
+    return before(session_wall_minute_ms(opens + 1440, tz)) ? d : d + 1;
 }
 
 /// The session-day of `ms` by the hours, for an instant that no day with bars dates. A night counts
