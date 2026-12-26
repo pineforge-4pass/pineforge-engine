@@ -592,6 +592,13 @@ say with `strategy_set_trade_start_time` where trading begins. The earlier bars 
 and place no orders. [The guide of the image](../../docker/README.md#matching-a-tradingview-backtest-range)
 shows the same with files.
 
+In Pine a request with `calc_bars_count` has bars from before the chart, too. On a chart of
+twenty days `request.security(syminfo.tickerid, "D", close, calc_bars_count = 100)` has a
+value from the chart's first bar on. Here it has one from there on as well when you hand in
+the days and name the first one, as above. It takes its hundred days and no more, however many
+you hand in. The day that you name holds for every request of the run, so one without a count
+begins there, too.
+
 Give a run no more history than TradingView had. A function such as `ta.highest` that a bar
 can skip, behind `and` or in an `if`, remembers the bars that reached it, so more history can
 change later trades, too.
