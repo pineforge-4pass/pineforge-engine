@@ -12,7 +12,7 @@
 // entry_fee_reserve, order_calculations, order_link_default_size,
 // order_link_margin, order_link_programs), and the us_equity_captures
 // directory with the four files that four more *_private rows read.
-// dirs: 2716
+// dirs: 2717
 // The series-origin tape reader also requires its feed and bounds, which
 // adds two files and two paths. So do the feeds of the two rows that read the
 // tapes under qty_step_mincontract/btc60 and requested_bar_grid/btc60. The list
@@ -20,9 +20,10 @@
 // sma_window_sum and the day of pivot_point_levels add a directory and a file
 // each. The cases that ten more rows read beside their tapes add ten files, two
 // of them in directories of their own (coof_open_recalc_context and
-// ltf_lookahead_first_bucket).
-// files: 10264
-// paths: 12980
+// ltf_lookahead_first_bucket). The cells of limit_fill_penetration add a
+// directory and a file.
+// files: 10265
+// paths: 12982
 D tests/fixtures/add_sibling_margin
 D tests/fixtures/add_sibling_margin/tailb-adds-mkt-c0s0
 D tests/fixtures/add_sibling_margin/tailb-adds-mkt-c10s2
@@ -864,6 +865,7 @@ D tests/fixtures/ki62_same_id_cover/t4-fifo-other-id-drain
 D tests/fixtures/leg_activation
 D tests/fixtures/limit_entry_affordability
 D tests/fixtures/limit_entry_affordability/w8a-btc15-limafford
+D tests/fixtures/limit_fill_penetration
 D tests/fixtures/ltf_lookahead_calling_open
 D tests/fixtures/ltf_lookahead_calling_open/w8c-ltfon-3m-xau1d
 D tests/fixtures/ltf_lookahead_calling_open/w8c-ltfon-us_eq_a1d
@@ -6571,6 +6573,7 @@ F tests/fixtures/limit_entry_affordability/w8a-btc15-limafford/meta.json
 F tests/fixtures/limit_entry_affordability/w8a-btc15-limafford/metrics.json
 F tests/fixtures/limit_entry_affordability/w8a-btc15-limafford/strategy.pine
 F tests/fixtures/limit_entry_affordability/w8a-btc15-limafford/tv_trades.csv
+F tests/fixtures/limit_fill_penetration/cells.hpp
 F tests/fixtures/ltf_lookahead_calling_open/README.md
 F tests/fixtures/ltf_lookahead_calling_open/bars.inc
 F tests/fixtures/ltf_lookahead_calling_open/w8c-ltfon-3m-xau1d/meta.json
