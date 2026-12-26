@@ -136,7 +136,9 @@ bool BacktestEngine::counts_for_request(const TimeframeAggregator& aggregator, i
 // next, and only one more between them is a day that the chart lacks. But those two can have other dates than their
 // rows. The evening in front of a day off that nobody has told opens the day behind it, and by the hours the day off.
 // So does the evening of a Saturday that trades. And a file can give each day the date in front. So where no bar has
-// the first row's date, its own is the first one behind that, and the next row's is the last one up to its date.
+// the first row's date, its own is the first one behind that, and the next row's is the last one up to its date. More
+// than one can count for the next row's day by the hours, as a Sunday's evening that is cut off at midnight does, or
+// two bars with a Monday's date. None of these is a day that the chart lacks.
 static std::optional<std::size_t> day_without_row(const std::vector<Bar>& days, RowStamps day_stamps, int64_t held,
                                                   int64_t at, int64_t next, RowStamps row_stamps,
                                                   const std::string& timezone, const std::string& session) {
@@ -161,7 +163,8 @@ static std::optional<std::size_t> day_without_row(const std::vector<Bar>& days, 
             own = true;
         } else if (day->volume > 0) {
             if (found) return found;
-            if (own) found = static_cast<std::size_t>(day - days.begin());
+            const auto its = own ? trading_day_of_row(day->timestamp, day_stamps, timezone, session) : std::nullopt;
+            if (its && its->date < behind) found = static_cast<std::size_t>(day - days.begin());
             own = true;
         }
     }
