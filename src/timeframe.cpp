@@ -4232,17 +4232,25 @@ bool TimeframeAggregator::night_begins_period(int64_t ms, int64_t opens, std::op
     // that has hours of its own, a place on the list of all trading days or a bar on file: a month that carries the
     // date of its opening lies on the last day before it. But where the days on file make the week or the month
     // themselves, they have told already for which of them the night counts, and by finer rows than the list of days
-    // knows.
+    // knows. Several entries end each period by themselves, and so a day off that trades tells it there on its own
+    // date, too, also if it opens later than its usual hours do. That is for a file of weeks or months: beside days
+    // each morning can seem to begin one, where the hours and the days on file don't agree about a week.
+    const auto* const hours = native_calendar::kept_calendar(anchor_session_, anchor_tz_);
     const auto moved = [&](int64_t night, std::optional<int64_t> by_hours) {
         const int at = native_index(night);
-        const bool apart = at > 0 && in_opening_night(night, anchor_tz_, anchor_session_);
-        const bool ahead = apart || (at > 0 && by_hours != night && floor_div_day(calendar_clock_ms(night, anchor_tz_))
-            < session_day_index_nominal(night, anchor_tz_, anchor_session_) + trading_date_shift(anchor_session_));
-        if (!ahead) return false;
+        if (at <= 0) return false;
         // In a file of weeks or months each stamp begins one of them.
         const auto place = static_cast<std::size_t>(at);
         const auto begins = [&](std::size_t stamp) { return native_group_open_[stamp] == native_stamps_[stamp]; };
         const bool of_days = !begins(place - 1) || (place + 1 < native_stamps_.size() && !begins(place + 1));
+        const bool several = !of_days && hours && hours->dated();
+        // The row of a day can be stamped ahead of its opening, as at midnight.
+        if (several) night = session_covered_instant_ms(night, anchor_tz_, anchor_session_);
+        const bool apart = in_opening_night(night, anchor_tz_, anchor_session_);
+        const bool ahead = apart || (by_hours != night
+            && (several || floor_div_day(calendar_clock_ms(night, anchor_tz_))
+                < session_day_index_nominal(night, anchor_tz_, anchor_session_) + trading_date_shift(anchor_session_)));
+        if (!ahead) return false;
         // Bars of whole days can't tell it: one that opens on the evening before a day off can stand for a later date.
         const bool within_days = input_seconds_ > 0 && input_seconds_ < kSecPerDay;
         const auto trades = within_days && !of_days
@@ -4252,7 +4260,14 @@ bool TimeframeAggregator::night_begins_period(int64_t ms, int64_t opens, std::op
         const NativeDayPartitionScope no_days(nullptr);
         const internal::TradingCalendarScope no_lists(nullptr, nullptr, nullptr);
         const auto whole = apart ? std::nullopt : internal::trading_day_at(night, anchor_tz_, anchor_session_);
-        if (whole && whole->parts.size() > 1) return false;
+        // Where a day opens on the date of the one in front, as with an evening, a file can stamp a month with that
+        // date alone. The stamp stands for this day then, which is still of the month before. A Monday that opens on
+        // its Saturday has no such date.
+        const auto on_date_before = [&] {
+            const auto front = internal::trading_day_before(whole->date, anchor_tz_, anchor_session_);
+            return front && floor_div_day(calendar_clock_ms(whole->opens, anchor_tz_)) <= front->date;
+        };
+        if (whole && whole->parts.size() > 1 && (!several || on_date_before())) return false;
         const auto first_of = [&](int64_t date) {
             return internal::joined_period(date, cal_period_, ratio_, week_count_).first;
         };
@@ -4260,7 +4275,7 @@ bool TimeframeAggregator::night_begins_period(int64_t ms, int64_t opens, std::op
             return first_of(internal::session_period_key(instant, anchor_tz_, anchor_session_, cal_period_));
         };
         const auto before = first_date(native_stamps_[place - 1]);
-        return session_period_open_ms(night, anchor_tz_, anchor_session_, CalendarPeriod::DAY) == night
+        return (several || session_period_open_ms(night, anchor_tz_, anchor_session_, CalendarPeriod::DAY) == night)
             && first_date(night) == before && !(told && first_of(trades->date) == before);
     };
     return moved(open, opens) || (!last && moved(*behind, next));
