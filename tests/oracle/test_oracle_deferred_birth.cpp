@@ -13,44 +13,35 @@
  * A strategy.exit re-issue MODIFIES every live leg carrying that exit id (each
  * keeping its own binding) and ADDITIONALLY arms one new leg bound to the
  * pending entry order whose id == from_entry, if one exists at that moment.
- * The engine armed exactly ONE order per exit id, so a re-issue that coincided
- * with a pending same-id entry under-reserved: two qty=1 brackets covered only
- * 2 units of a position that became 4.
+ * An engine that arms exactly ONE order per exit id under-reserves where a
+ * re-issue coincides with a pending same-id entry: two qty=1 brackets then
+ * cover only 2 units of a position that becomes 4.
  *
- * Ground truth — thulashimohanr-prev-day-week-levels-or-vwap-strategy,
- * pyramiding=2, ETH-USDT-USDT 15m (all times UTC). The three shapes below must
- * hold SIMULTANEOUSLY; each one falsifies a different naive rule.
+ * The three shapes below, with pyramiding=2 and two brackets T1/T2 of one unit
+ * each, must hold SIMULTANEOUSLY; each one falsifies a different naive rule.
+ * The prices are made up.
  *
- * (i)  2025-06-29 — LEG MULTIPLICITY. A 2u long carried from 06-28 with both
- *      LongT1/LongT2 live; the 09:30 OR bar re-issues both brackets (stop
- *      re-priced to orLow(06-29)=2441.78) while a same-id 2u entry is pending.
- *      TV closes FOUR units at 2441.78 on the 14:30 stop, tagged T1/T2/T1/T2 —
- *      a full bracket pair PER ENTRY INSTANCE, carried pair first (FIFO):
- *          #153 T1 2441.78 q1  entry 2025-06-28 09:45 @2424.68
- *          #154 T2 2441.78 q1  entry 2025-06-28 09:45 @2424.68
- *          #155 T1 2441.78 q1  entry 2025-06-29 09:45 @2452.56
- *          #156 T2 2441.78 q1  entry 2025-06-29 09:45 @2452.56
- *      Engine pre-fix: only the carried pair closed; the added 2u collapsed
- *      into one unprotected trade that survived to the 06-30 reversal.
+ * (i)  LEG MULTIPLICITY. A 2u long is held with both T1/T2 live; a later bar
+ *      re-issues both brackets at a new stop while a same-id 2u entry is
+ *      pending. TV closes FOUR units at the stop, tagged T1/T2/T1/T2 — a full
+ *      bracket pair PER ENTRY INSTANCE, carried pair first (FIFO). With one
+ *      order per exit id only the carried pair closes, and the added 2u are
+ *      left without a stop.
  *
- * (ii) 2026-03-27 — THE COUNTER-CASE that refutes a blanket multiply. Same
- *      shape (live carried Short bracket + pending same-id entry, both
- *      brackets re-issued in the same block) but ShortT1 had already been
- *      CONSUMED on 03-26 17:45, so it has no live leg and arms only the ONE
- *      pending-entry leg. TV fires a single T1 at 10:30 closing exactly 1 unit
- *      (the 03-26 remnant, FIFO). `reserved = qty * (open legs + pending
- *      entries)` would close 2 units at 2003.30 and desync the rest of March —
- *      a regression on a locus the engine already matches. Green both pre- and
- *      post-fix by construction: it is the guard, not the repro.
+ * (ii) THE COUNTER-CASE that refutes a blanket multiply. Same shape (live
+ *      carried bracket + pending same-id entry, both brackets re-issued in the
+ *      same block) but T1 has already been CONSUMED, so it has no live leg and
+ *      arms only the ONE pending-entry leg. TV fires a single T1 closing
+ *      exactly 1 unit (the carried remnant, FIFO). `reserved = qty * (open
+ *      legs + pending entries)` would close 2 units.
  *
- * (iii) 2026-03-29 — NO ADMISSIBLE PENDING ENTRY. The third short is over
- *      pyramiding=2 and TV rejects it, so the re-issue binds to nothing new:
- *      ShortT1 (no live leg, no admissible pending entry) arms NOTHING because
- *      the two live ShortT2 legs already reserve the whole position, and
- *      ShortT2 re-arms BOTH its legs. The 11:00 stop @2003.61 closes 2 units
- *      tagged "T2 Exit" / "T2 Exit" — the double-T2 label that only this model
- *      reproduces. Needs the pyramiding-count fix (an entry the cap will
- *      refuse at fill contributes no bracket leg).
+ * (iii) NO ADMISSIBLE PENDING ENTRY. The third entry is over pyramiding=2 and
+ *      TV rejects it, so the re-issue binds to nothing new: T1 (no live leg, no
+ *      admissible pending entry) arms NOTHING because the two live T2 legs
+ *      already reserve the whole position, and T2 re-arms BOTH its legs. The
+ *      stop closes 2 units tagged T2 / T2 — the double T2 that only this model
+ *      reproduces: an entry the cap will refuse at fill contributes no bracket
+ *      leg.
  */
 
 #include <cmath>
@@ -121,8 +112,8 @@ public:
     }
 
 protected:
-    // The strategy's bracket pair: qty=1 T1/T2 legs sharing one stop, both
-    // attached to entry id "L" — the thulashimohanr shape.
+    // The bracket pair: qty=1 T1/T2 legs sharing one stop, both attached to
+    // entry id "L".
     void arm_brackets(double t1_limit, double t2_limit, double stop) {
         strategy_exit("T1", "L", t1_limit, stop, kNaN, kNaN, kNaN,
                       100.0, "", 1.0);
@@ -131,7 +122,7 @@ protected:
     }
 };
 
-// ── (i) 2025-06-29: a re-issue over a pending same-id entry arms both legs ──
+// ── (i) a re-issue over a pending same-id entry arms both legs ─────────────
 //
 //  bar 0  entry L(2u) + T1/T2 (stop 90)          [flat: one deferred leg each]
 //  bar 1  L fills @100                            pos 2u  [L:2]
@@ -231,9 +222,9 @@ static void test_reissue_over_pending_entry_arms_a_pair_per_instance() {
     auto bars = carried_pair_bars();
     eng.run(bars.data(), (int)bars.size());
 
-    // TV's #153-#156: T1/T2 against the carried lot (FIFO first), then T1/T2
-    // against the added lot. Pre-fix only the first two rows existed and 2
-    // units survived unprotected.
+    // T1/T2 against the carried lot (FIFO first), then T1/T2 against the added
+    // lot. One order per exit id gives only the first two rows and leaves 2
+    // units without a stop.
     CHECK(eng.trade_count() == 4);
     CHECK(eng.rows_with_exit_id("T1") == 2);
     CHECK(eng.rows_with_exit_id("T2") == 2);
@@ -267,9 +258,8 @@ static void test_consumed_leg_and_capped_entry() {
     CHECK(eng.trade_count() == 4);
     if (eng.trade_count() < 4) return;
 
-    // (ii) the 2026-03-27 locus. ShortT1 had no live leg, so the re-issue arms
-    // exactly ONE leg and the limit touch closes exactly ONE unit — FIFO
-    // against the carried remnant. A blanket qty*(legs+pending) multiply would
+    // (ii) T1 had no live leg, so the re-issue arms exactly ONE leg and the
+    // limit touch closes exactly ONE unit — FIFO against the carried remnant. A blanket qty*(legs+pending) multiply would
     // close 2 here.
     CHECK(eng.exit_id(0) == std::string("T1"));
     CHECK(near(eng.size(0), 1.0));
@@ -279,7 +269,7 @@ static void test_consumed_leg_and_capped_entry() {
     CHECK(near(eng.exit_price(1), 105.0));
     CHECK(near(eng.entry_price(1), 100.0));       // the carried remnant, FIFO
 
-    // (iii) the 2026-03-29 locus. The over-cap entry never fills, so no third
+    // (iii) The over-cap entry never fills, so no third
     // lot appears; T1 arms nothing and BOTH surviving T2 legs fire at the stop.
     CHECK(eng.exit_id(2) == std::string("T2"));
     CHECK(near(eng.size(2), 1.0));

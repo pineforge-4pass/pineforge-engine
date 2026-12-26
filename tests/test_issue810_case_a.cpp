@@ -39,9 +39,11 @@ namespace no = pineforge::native_order;
 namespace {
 
 constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
-constexpr double kEntryPrice = 43915.71;
-constexpr double kHalfPrice = 44415.71;
-constexpr double kRestPrice = 42915.71;
+// expectation corrected: the three prices of the old bars -> those below,
+// because the prices are made up.
+constexpr double kEntryPrice = 40000.0;
+constexpr double kHalfPrice = 40500.0;
+constexpr double kRestPrice = 39000.0;
 // The probe's price tick, and the B pending control's profit distance in ticks.
 constexpr double kMinTick = 0.01;
 constexpr double kBProfitTicks = 100.0;
@@ -1030,7 +1032,7 @@ std::vector<Bar> bars_for(Mode mode) {
         return {
             bar(0, kEntryPrice, kEntryPrice, kEntryPrice, kEntryPrice),
             bar(1, kEntryPrice, kHalfPrice, kEntryPrice, kHalfPrice),
-            bar(2, kHalfPrice, kHalfPrice, kRestPrice, 43000.0),
+            bar(2, kHalfPrice, kHalfPrice, kRestPrice, 39100.0),
         };
     }
     if (mode == Mode::BPendingEntryControl) {

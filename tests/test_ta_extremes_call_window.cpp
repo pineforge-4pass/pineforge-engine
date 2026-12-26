@@ -406,27 +406,29 @@ static void test_sparse_low_reads_last_ten_calls() {
 }
 
 // The restart joins nine present calls from the first run after a 50-bar gap.
-static void run_eth88_geometry(double run_start_low, double expected) {
+// expectation corrected: the lows of the old run -> those below, because the
+// prices are made up.
+static void run_restart_after_gap(double run_start_low, double expected) {
     ta::Lowest lo(10);
     for (int b = 0; b <= 87; ++b) {
         ta::BarContextScope scope(b, 0);
         const bool in_run = b >= 20 && b <= 36;
         if (!in_run && b != 87) continue;
         double src;
-        if (b == 26) src = 2641.73;                       // The seventh call supplies the early low.
-        else if (in_run) src = 2650.47 + (b % 3) * 0.5;   // minimum 2650.47 at bars 21, 24, ...
+        if (b == 26) src = 100.0;                         // The seventh call supplies the early low.
+        else if (in_run) src = 110.0 + (b % 3) * 0.5;     // minimum 110 at bars 21, 24, ...
         else src = run_start_low;                         // Bar 87 joins the nine calls on bars 28..36.
         const double v = lo.compute(src);
-        if (b == 35) CHECK(near(v, 2641.73));             // Bars 26..35 still include the early low.
-        if (b == 36) CHECK(near(v, 2650.47));             // Bars 27..36: the minimum is on bars divisible by three.
+        if (b == 35) CHECK(near(v, 100.0));               // Bars 26..35 still include the early low.
+        if (b == 36) CHECK(near(v, 110.0));               // Bars 27..36: the minimum is on bars divisible by three.
         if (b == 87) CHECK(near(v, expected));
     }
 }
 
 static void test_run_start_low_keeps_previous_calls() {
     std::printf("test_run_start_low_keeps_previous_calls\n");
-    run_eth88_geometry(2648.62, 2648.62);   // Bar 87 is below the low of bars 28..36.
-    run_eth88_geometry(2652.00, 2650.47);   // Bars 30, 33 and 36 are below bar 87.
+    run_restart_after_gap(108.0, 108.0);   // Bar 87 is below the low of bars 28..36.
+    run_restart_after_gap(112.0, 110.0);   // Bars 30, 33 and 36 are below bar 87.
     CHECK(!ta::bar_context().installed);
 }
 

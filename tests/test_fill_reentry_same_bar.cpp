@@ -12,8 +12,9 @@ using namespace pineforge;
 constexpr double capital = 100'000.0;
 constexpr double percent = 10.0;
 constexpr double fee_percent = 0.01;
-constexpr double target = 11.27083682195484;
-constexpr double stop = 10.725101986278226;
+// The limit lies below every price of the bars, so the bracket sells at the next price that it sees.
+constexpr double target = 19.90;
+constexpr double stop = 19.00;
 
 struct Fill {
     std::string id;
@@ -130,11 +131,14 @@ bool check(const char* bar, const std::vector<Fill>& fills, double open_tick, do
 } // namespace
 
 int main() {
+    // Made-up prices. The last two bars open nearer to the low than to the high, so the way goes open,
+    // low, high. Their opens and lows lie between two ticks, one bar's nearer to the tick below, the
+    // other's nearer to the one above; the highs lie on a tick.
     const Bar bars[] = {
-        {11.37,  11.38, 11.36,  11.37,  1000,   900'000}, // Signal.
-        {11.30,  11.31, 11.29,  11.30,  1000, 1'800'000}, // Market entry at open; bracket at close.
-        {11.305, 11.34, 11.285, 11.335, 1000, 2'700'000},
-        {11.335, 11.37, 11.315, 11.365, 1000, 3'600'000},
+        {20.00,  20.02, 19.98,  20.00, 1000,   900'000}, // Signal.
+        {20.01,  20.03, 19.99,  20.02, 1000, 1'800'000}, // Market entry at open; bracket at close.
+        {20.013, 20.06, 19.994, 20.05, 1000, 2'700'000},
+        {20.047, 20.09, 20.026, 20.08, 1000, 3'600'000},
     };
     Host host;
     host.run(bars, 4, "15", "15", false);
@@ -143,7 +147,8 @@ int main() {
                      host.last_run_status(), host.last_error().c_str());
         return 1;
     }
-    const bool a = check("A", host.rows[0], 11.31, bars[2].low, 11.29, 11.34);
-    const bool b = check("B", host.rows[1], 11.34, bars[3].low, 11.32, 11.37);
+    // expectation corrected: the ticks of the old bars -> those below, because the prices are made up.
+    const bool a = check("A", host.rows[0], 20.01, bars[2].low, 19.99, 20.06);
+    const bool b = check("B", host.rows[1], 20.05, bars[3].low, 20.03, 20.09);
     return a && b ? 0 : 1;
 }

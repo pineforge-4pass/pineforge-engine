@@ -28,7 +28,7 @@ std::int64_t utc(const char* stamp) {
     return order_print_tape::timestamp(stamp) + 8LL * 3600 * 1000;
 }
 
-// The symbol facts the tapes ran under (NYSE:US_EQ_B), applied in
+// The symbol facts the tapes ran under, those of a share, applied in
 // scripts/run_strategy.py's order.
 void apply_nyse_f(pineforge::source::PineStrategyHost& host) {
     host.set_syminfo_timezone("America/New_York");
@@ -62,7 +62,7 @@ struct Readout {
     double position = missing;
 };
 
-// equity-mark-*: NYSE:US_EQ_B 15m, one explicit position, then a read bar whose order is
+// equity-mark-*: a 15m chart, one explicit position, then a read bar whose order is
 // sized from strategy.equity (qty = e * 0.01 / risk) and prints
 // E=<equity>|O=<openprofit>|N=<netprofit>|P=<position_size> as its comment.
 struct EquityMarkPlan {
@@ -125,7 +125,7 @@ private:
     Readout read_;
 };
 
-// computed-risk-* and literal-*: NYSE:US_EQ_B 1D, process_orders_on_close, one short
+// computed-risk-* and literal-*: a daily chart, process_orders_on_close, one short
 // on a daily bar, sized by a risk formula or a literal, optionally split into TP1 (50%) and
 // MAIN (a fixed stop) legs.
 struct RiskFloorPlan {
@@ -134,6 +134,29 @@ struct RiskFloorPlan {
     bool split;
     const char* close_time;
 };
+
+struct EquityCase {
+    const char* fixture;
+    EquityMarkPlan plan;
+};
+
+struct RiskCase {
+    const char* fixture;
+    RiskFloorPlan plan;
+};
+
+// The daily bar of the short: its time, its high and close, and the two exit
+// levels.
+struct RiskShort {
+    const char* open_time;
+    double high;
+    double close;
+    double limit;
+    double stop;
+};
+
+// The cases: risk_short, equity_cases and risk_cases.
+#include "fixtures/explicit_qty_floor/cases.hpp"
 
 class RiskFloorHost final : public pineforge::source::PineStrategyHost {
 public:
@@ -151,17 +174,17 @@ public:
     }
 
     void on_source_bar(const pineforge::Bar&) override {
-        if (current_bar_.timestamp == utc("2025-09-05 13:30")) {
-            r_ = (11.91 + (syminfo_.mintick * 15)) - 11.74;
+        if (current_bar_.timestamp == utc(risk_short.open_time)) {
+            r_ = (risk_short.high + (syminfo_.mintick * 15)) - risk_short.close;
             const double qty = plan_.computed
                 ? ((current_equity() + open_profit(current_bar_.close)) * 1.0 / 100.0) / r_
                 : plan_.literal_qty;
             strategy_entry("S", false, missing, missing, qty, "", "", 0, -1);
             if (plan_.split) {
-                strategy_exit("TP1", "S", 10.0, missing, missing, missing, missing, 50, "",
-                              missing, "", missing, missing);
-                strategy_exit("MAIN", "S", missing, 12.06, missing, missing, missing, 100.0, "",
-                              missing, "", missing, missing);
+                strategy_exit("TP1", "S", risk_short.limit, missing, missing, missing, missing,
+                              50, "", missing, "", missing, missing);
+                strategy_exit("MAIN", "S", missing, risk_short.stop, missing, missing, missing,
+                              100.0, "", missing, "", missing, missing);
             }
         }
         if (current_bar_.timestamp == utc(plan_.close_time))
@@ -297,47 +320,11 @@ int compare_readout(const Readout& readout, const std::string& fixture,
     return 1;
 }
 
-struct EquityCase {
-    const char* fixture;
-    EquityMarkPlan plan;
-};
-
-struct RiskCase {
-    const char* fixture;
-    RiskFloorPlan plan;
-};
-
-const std::vector<EquityCase>& equity_cases() {
-    static const std::vector<EquityCase> cases = {
-        {"equity-mark-long-fee", {"2025-04-01 19:45", "L", true, 9619, "2025-04-02 17:30", "S",
-                                  0.11287437863754, "2025-04-04 15:00", 0.05}},
-        {"equity-mark-long-nofee", {"2025-04-01 19:45", "L", true, 9619, "2025-04-02 17:30", "S",
-                                    0.11287437863754, "2025-04-04 15:00", 0.0}},
-        {"equity-mark-short-fee", {"2025-04-02 17:30", "S", false, 9110, "2025-04-04 15:00", "L",
-                                   0.29858127052438, "2025-04-07 13:30", 0.05}},
-        {"equity-mark-long-fee-round-up", {"2025-04-01 19:45", "L", true, 9619,
-                                           "2025-04-02 17:00", "S", 0.12, "2025-04-04 15:00",
-                                           0.05}},
-    };
-    return cases;
-}
-
-const std::vector<RiskCase>& risk_cases() {
-    static const std::vector<RiskCase> cases = {
-        {"computed-risk-1d", {true, 0.0, false, "2025-09-26 13:30"}},
-        {"literal-below-5e-7-1d", {false, 3124.9999995, false, "2025-09-26 13:30"}},
-        {"literal-below-1e-5-1d", {false, 3124.99999, false, "2025-09-26 13:30"}},
-        {"literal-above-1d", {false, 3125.0000000000005, false, "2025-09-26 13:30"}},
-        {"computed-risk-split-1d", {true, 0.0, true, "2025-10-15 13:30"}},
-    };
-    return cases;
-}
-
-// Failures per fixture (rows + readout), in equity_cases() then risk_cases()
+// Failures per fixture (rows + readout), in equity_cases then risk_cases
 // order.
 std::vector<int> run_all(bool verbose) {
     std::vector<int> failures;
-    for (const auto& item : equity_cases()) {
+    for (const auto& item : equity_cases) {
         EquityMarkHost host(item.plan);
         apply_nyse_f(host);
         const auto feed = fixture_bars(item.fixture);
@@ -353,7 +340,7 @@ std::vector<int> run_all(bool verbose) {
         }
         failures.push_back(rows + read);
     }
-    for (const auto& item : risk_cases()) {
+    for (const auto& item : risk_cases) {
         RiskFloorHost host(item.plan);
         apply_nyse_f(host);
         const auto feed = fixture_bars(item.fixture);

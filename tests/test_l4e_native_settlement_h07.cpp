@@ -50,39 +50,45 @@ public:
 
 int main() {
     PercentRoundTrip probe;
-    // The 24 Monday 00:00/00:15/00:45 price trios from the H07 analyzer
-    // tape.  The first 23 close successfully in the legacy route; the 24th
-    // opening exposed the one-ULP source-snapshot residue before this repair.
-    const std::array<std::array<double, 5>, 24> tape{{
-        {{135.35, 135.33, 135.09, 135.44, 135.63}},
-        {{146.24, 146.24, 145.17, 145.35, 145.03}},
-        {{167.10, 167.06, 166.19, 166.10, 165.95}},
-        {{168.55, 168.52, 169.58, 168.28, 168.57}},
-        {{189.38, 189.48, 190.40, 191.23, 191.85}},
-        {{229.38, 229.38, 228.18, 228.75, 229.29}},
-        {{259.91, 259.86, 260.32, 257.21, 256.19}},
-        {{275.03, 274.97, 276.79, 276.25, 275.99}},
-        {{217.33, 217.35, 217.90, 219.32, 219.13}},
-        {{203.95, 203.92, 201.64, 200.87, 203.15}},
-        {{121.12, 121.10, 122.21, 122.24, 121.69}},
-        {{124.18, 124.18, 124.94, 123.85, 124.16}},
-        {{124.92, 124.92, 125.28, 125.63, 125.51}},
-        {{143.00, 142.99, 143.92, 144.08, 144.49}},
-        {{156.70, 156.70, 154.42, 152.53, 153.41}},
-        {{180.61, 180.60, 180.98, 181.54, 182.17}},
-        {{197.23, 197.24, 197.80, 196.96, 197.91}},
-        {{210.50, 210.51, 209.90, 208.71, 207.91}},
-        {{188.06, 188.05, 189.69, 189.88, 189.90}},
-        {{208.35, 208.35, 208.47, 208.04, 208.55}},
-        {{202.17, 202.16, 201.78, 202.45, 202.77}},
-        {{233.08, 233.07, 233.27, 232.32, 233.28}},
-        {{244.27, 244.26, 244.22, 243.92, 244.36}},
-        {{230.91, 230.91, 232.19, 231.63, 231.23}},
+    // 24 round trips of five prices each: the entry is called at the first one
+    // and fills at the second, the full close is called at the third and fills
+    // at the fourth. Every entry takes 99 percent of the equity then held.
+    // The remainder: as doubles, everything bought so far less everything sold
+    // so far is no longer the size of the lot that is held, because the two
+    // running sums lose its last bits. A close of that difference would leave a
+    // lot of the remainder in the way of the next entry. The prices are made up.
+    // expectation corrected: the prices of the old round trips -> those below,
+    // because the prices are made up.
+    const std::array<std::array<double, 5>, 24> trips{{
+        {{120.10, 120.20, 121.30, 121.05, 120.60}},
+        {{133.40, 133.30, 132.10, 132.70, 133.90}},
+        {{147.30, 147.30, 148.90, 148.20, 147.70}},
+        {{151.70, 151.90, 150.30, 149.80, 150.60}},
+        {{168.90, 168.70, 170.10, 171.40, 170.30}},
+        {{182.60, 182.60, 181.20, 180.70, 181.90}},
+        {{196.30, 196.10, 197.80, 198.60, 197.20}},
+        {{213.90, 214.30, 212.60, 211.70, 213.10}},
+        {{227.70, 227.40, 229.30, 230.20, 228.60}},
+        {{241.10, 241.10, 239.80, 238.30, 240.70}},
+        {{256.30, 256.70, 258.10, 257.60, 259.40}},
+        {{238.90, 238.60, 237.10, 236.30, 237.90}},
+        {{219.70, 219.90, 221.30, 222.10, 220.70}},
+        {{203.30, 203.30, 201.70, 202.30, 204.10}},
+        {{187.90, 187.60, 189.10, 190.30, 188.70}},
+        {{174.10, 174.30, 172.90, 171.70, 173.30}},
+        {{163.70, 163.40, 164.90, 165.30, 164.30}},
+        {{152.90, 152.90, 151.30, 150.70, 151.90}},
+        {{141.30, 141.70, 142.90, 143.30, 142.10}},
+        {{129.70, 129.40, 128.30, 127.90, 128.90}},
+        {{118.30, 118.30, 119.70, 120.30, 119.10}},
+        {{109.90, 110.30, 108.70, 107.90, 109.30}},
+        {{123.70, 123.40, 124.90, 125.30, 124.10}},
+        {{137.30, 137.90, 136.70, 136.10, 137.10}},
     }};
     std::vector<Bar> bars;
-    bars.reserve(tape.size() * tape.front().size());
-    std::int64_t timestamp = 1578268800000LL;
-    for (const auto& cycle : tape) {
+    bars.reserve(trips.size() * trips.front().size());
+    std::int64_t timestamp = 900000LL;
+    for (const auto& cycle : trips) {
         for (const double price : cycle) {
             bars.push_back({price, price, price, price, 1.0, timestamp});
             timestamp += 900000LL;
@@ -94,11 +100,17 @@ int main() {
     CHECK(probe.native_state().kind == NativeLifecycleKind::Completed);
     CHECK(probe.trade_count() == 24);
     CHECK(probe.physical_position().signed_units == 0.0);
+    int remainders = 0;
+    double bought = 0.0, sold = 0.0;
     for (int index = 0; index < probe.trade_count(); ++index) {
         const Trade& row = probe.get_trade(index);
         CHECK(std::isfinite(row.qty) && row.qty > 0.0);
         CHECK(row.entry_incarnation != 0);
+        bought += row.qty;
+        if (bought - sold != row.qty) ++remainders;
+        sold += row.qty;
     }
+    CHECK(remainders > 0);  // the prices bring what the test is about
     std::printf("L4e H07 source-full-close twin: %d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

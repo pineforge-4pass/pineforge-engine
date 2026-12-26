@@ -272,13 +272,11 @@ bool run_row(const Row& row) {
     return true;
 }
 
-// TradingView refire decider (decoded.json 938b430f, checks.json 4e5b07f0,
-// qualified cells 0/1/2) and cause-C r2 qualified cells c00
-// (k11104), c02, c17, c19 and short c36: after a partial Limit fill, a
-// re-issued same-id Stop on that opening does not fill; c25 is the positive
-// control where the Stop fills without an earlier fill. This engine gives
-// the no-fill outcome as no staged or native Stop. Cross its level below
-// and check the remaining two units and complete trade list independently.
+// As on TradingView: after a partial Limit fill, a re-issued same-id Stop on
+// that opening does not fill, while without an earlier fill it does. This
+// engine gives the no-fill outcome as no staged or native Stop. Cross its
+// level below and check the remaining two units and complete trade list
+// independently.
 constexpr const char* kQueuedRow = "R-queued-predecessor";
 constexpr const char* kQueuedEntry = "queued-entry";
 constexpr const char* kHolderExit = "holder";
@@ -1285,12 +1283,15 @@ constexpr const char* kCoverSeed = "seed";
 constexpr const char* kCoverExit = "seed-exit";
 constexpr const char* kTimedAdd = "add";
 constexpr std::array<const char*, 2> kTimedExits{{"left", "right"}};
-constexpr double kCoverLimit = 3660.0;
-constexpr double kTimedStop = 3647.85;
+// expectation corrected: the prices and times of the old bars -> these, because the prices are made up.
+constexpr double kCoverLimit = 510.0;
+constexpr double kTimedEntry = 500.125; // between two cents, on this tick
+constexpr double kTimedStop = 497.25;
+constexpr double kTimedLimit = 520.0;   // the first exit's; the second one's lies 10 higher
 constexpr double kTimedTick = 0.001;
-constexpr std::int64_t kTimedEntryMs = 1'757'685'600'000LL; // 2025-09-12 14:00 UTC
-constexpr std::int64_t kTimedExitMs = 1'757'688'300'000LL;  // 2025-09-12 14:45 UTC
 constexpr int kTimedEntryBar = 5, kTimedExitBar = 8;
+constexpr std::int64_t kTimedEntryMs = kStart + kTimedEntryBar * kInterval;
+constexpr std::int64_t kTimedExitMs = kStart + kTimedExitBar * kInterval;
 
 // Synthetic prefix: a full reissue arms a same-bar add's leg; its FIFO fill
 // drains the older opening. That leg is the add's own order of the exit, so
@@ -1298,19 +1299,18 @@ constexpr int kTimedEntryBar = 5, kTimedExitBar = 8;
 // it with the timed entry call.
 // The timed suffix declares a new entry and BOTH one-unit exits together,
 // before the entry fills. Its stop is first crossed three bars after entry.
-// The prefix is a constructed causal witness, not a recovered script trace.
+// All prices and times are made up.
 //
 // expectation corrected: native cover units 1 -> 0 and position after the
 // reissued fill 0 -> 1, because TradingView does not make the cover's fill.
-// Its capture of this prefix (BINANCE:BTCUSDT 15, pyramiding 2, first in
-// first out; answers digest 9f5205f7, cell 2): a 2-unit entry whose qty-1
+// Its rule for this prefix, first in first out: a 2-unit entry whose qty-1
 // limit exit has filled once, then a 1-unit market add of the same id with
 // the exit called again in the same calculation. On the add's bar the exit
 // fills once more, 1 unit from the older lot, and the add's lot stays open
 // until the script closes it. The cover had closed the add's own lot as a
-// further fill of the exit. The suffix keeps its inputs and oracles; the
-// unit the prefix now leaves is closed by an explicit close placed with the
-// timed entry, which fills first, at the same open.
+// further fill of the exit. The unit the prefix now leaves is closed by an
+// explicit close placed with the timed entry, which fills first, at the same
+// open.
 class CoverTimedAddProbe final : public ExitBook {
 public:
     CoverTimedAddProbe() {
@@ -1442,7 +1442,7 @@ public:
             strategy_close(kCoverSeed);
             strategy_entry(kTimedAdd, true, kNaN, kNaN, 2.0);
             for (std::size_t i = 0; i < kTimedExits.size(); ++i) {
-                strategy_exit(kTimedExits[i], kTimedAdd, 3670.0 + 10.0 * i,
+                strategy_exit(kTimedExits[i], kTimedAdd, kTimedLimit + 10.0 * i,
                               kTimedStop, kNaN, kNaN, kNaN, 100.0, {}, 1.0);
                 ++timed_exit_calls;
             }
@@ -1460,7 +1460,7 @@ public:
                 setup_expect("timed native opening quantity", fill->opened_units, 2.0);
                 setup_expect("timed native entry bar", fill->interval_index(), kTimedEntryBar);
                 setup_expect("timed native entry time", fill->interval_open_ms(), kTimedEntryMs);
-                price("timed native entry price", fill->resolved_price, 3650.585, true);
+                price("timed native entry price", fill->resolved_price, kTimedEntry, true);
             }
             setup_expect("one timed native opening", openings, 1);
             setup_expect("two exits declared with entry", timed_exit_calls, 2);
@@ -1470,7 +1470,7 @@ public:
                 ++lots;
                 setup_expect("timed physical lot units", lot.signed_units, 2.0);
                 setup_expect("timed physical lot entry time", lot.entry_time_ms, kTimedEntryMs);
-                price("timed physical lot entry price", lot.entry_price, 3650.585, true);
+                price("timed physical lot entry price", lot.entry_price, kTimedEntry, true);
             }
             setup_expect("one timed physical lot", lots, 1);
             for (std::size_t i = 0; i < kTimedExits.size(); ++i) {
@@ -1483,7 +1483,7 @@ public:
                     setup_expect("timed priced close", leg.steps == 1 && leg.place != 0, true);
                     if (leg.kind == order_machine::Price::Limit) {
                         ++limits[i];
-                        price("timed working limit", leg.level.value_or(kNaN), 3670.0 + 10.0 * i);
+                        price("timed working limit", leg.level.value_or(kNaN), kTimedLimit + 10.0 * i);
                     }
                     if (leg.kind == order_machine::Price::Stop) {
                         ++stops[i];
@@ -1555,18 +1555,18 @@ private:
 bool run_cover_timed_add() {
     CoverTimedAddProbe probe;
     const std::array<std::array<double, 4>, 12> prices{{
-        {3650, 3651, 3649, 3650},          // 0: synthetic seed call, 12:45
-        {3650, 3651, 3649, 3650},          // 1: seed opens, limit call
-        {3655, 3661, 3654, 3660},          // 2: seed's first one-unit limit
-        {3655, 3656, 3654, 3655},          // 3: add and full reissue together
-        {3650, 3661, 3649, 3652.2},        // 4: FIFO fill, no cover; close and timed calls
-        {3650.585, 3653.47, 3649.475, 3652.205}, // 5: 14:00 the add's unit closes, timed entry
-        {3652.2, 3654.495, 3651.64, 3652.835},  // 6: 14:15, no stop touch
-        {3652.89, 3653.62, 3648.67, 3649.88},   // 7: 14:30, no stop touch
-        {3649.86, 3650.1, 3647.425, 3648.06},   // 8: 14:45, stop first crossed
-        {3648.05, 3648.32, 3641.79, 3643.98},   // 9: 15:00, cleanup call
-        {3644, 3645, 3643, 3644},          // 10: synthetic cleanup fill
-        {3644, 3645, 3643, 3644},          // 11: synthetic trailing bar
+        {500, 501, 499, 500},              // 0: seed call
+        {500, 501, 499, 500},              // 1: seed opens, limit call
+        {505, 511, 504, 510},              // 2: seed's first one-unit limit
+        {505, 506, 504, 505},              // 3: add and full reissue together
+        {500, 511, 499, 502.2},            // 4: FIFO fill, no cover; close and timed calls
+        {kTimedEntry, 503.5, 499.5, 502.25}, // 5: the add's unit closes, timed entry
+        {502.25, 504.5, 501.5, 503},       // 6: no stop touch
+        {503, 503.5, 498.75, 499.75},      // 7: no stop touch
+        {499.75, 500.25, 497.125, 498},    // 8: stop first crossed
+        {498, 498.5, 491.5, 493.75},       // 9: cleanup call
+        {494, 495, 493, 494},              // 10: cleanup fill
+        {494, 495, 493, 494},              // 11: trailing bar
     }};
     std::array<Bar, prices.size()> bars{};
     for (std::size_t i = 0; i < bars.size(); ++i) {
@@ -1655,7 +1655,7 @@ bool run_cover_timed_add() {
             probe.expect("add unit entry bar", trade.entry_bar_index, 4);
             probe.expect("add unit exit bar", trade.exit_bar_index, kTimedEntryBar);
             probe.expect("add unit exit time", trade.exit_time, kTimedEntryMs);
-            probe.price("add unit exit price", trade.exit_price, 3650.585);
+            probe.price("add unit exit price", trade.exit_price, kTimedEntry);
             probe.expect("add unit closed", trade.open_at_end, false);
         }
         if (trade.entry_incarnation != probe.timed_origin.incarnation) continue;
@@ -1667,10 +1667,10 @@ bool run_cover_timed_add() {
         probe.expect("timed trade exit id", named_exit, true);
         probe.expect("timed trade entry bar", trade.entry_bar_index, kTimedEntryBar);
         probe.expect("timed trade entry time", trade.entry_time, kTimedEntryMs);
-        probe.price("timed trade entry price", trade.entry_price, 3650.585);
+        probe.price("timed trade entry price", trade.entry_price, kTimedEntry);
         probe.expect("timed trade exit bar", trade.exit_bar_index, kTimedExitBar);
         probe.expect("timed trade exit time", trade.exit_time, kTimedExitMs);
-        probe.price("timed trade exit price", trade.exit_price, 3647.85);
+        probe.price("timed trade exit price", trade.exit_price, kTimedStop);
         probe.expect("timed trade quantity", trade.qty, 1.0);
         probe.expect("timed trade long", trade.is_long, true);
         probe.expect("timed trade closed", trade.open_at_end, false);
@@ -1719,12 +1719,11 @@ constexpr CoverGridRow kCoverGridRows[] = {
 //
 // expectation corrected, the four FIFO cells: native cover requests and fills
 // 1 -> 0 and position after the priced fill 0 -> the add's 0.01, because
-// TradingView does not make the cover's fill (the capture cited at the timed
-// row, answers digest 9f5205f7, cell 2: the exit fills once more on the add's
-// bar, from the older lot, and the add's lot stays open). The third trade of
-// those cells is now the explicit close of the add's unit. The capture is of
-// a long position under the first-in-first-out rule; the short cells mirror
-// it as they mirrored the cover.
+// TradingView does not make the cover's fill (as at the timed row: the exit
+// fills once more on the add's bar, from the older lot, and the add's lot
+// stays open). The third trade of those cells is now the explicit close of the
+// add's unit. That is the rule of a long position, first in first out; the
+// short cells mirror it as they mirrored the cover.
 class CoverGridProbe final : public ExitBook {
 public:
     explicit CoverGridProbe(const CoverGridRow& row) : cell(row) {

@@ -4,29 +4,21 @@
 #include "oracle_fixture_config_shim.hpp"
 /*
  * test_coof_open_recalc_context.cpp — what a calc_on_order_fills FILL RECALC
- * sees, and how a default-sized market order it places is sized (round 7
- * family M, the fill-recalculation probe on BTC@1D; campaign note
- * log-20260905t121513z-50167cb8, which CORRECTS the m1d-coof-ctx pin).
+ * sees, and how a default-sized market order it places is sized.
  *
- * Rule 1 — script context (unchanged engine behaviour, pinned here as a
- * regression guard): TradingView executes the on-fill recalculation on the
- * CURRENT bar's FINAL values — high/low/close/volume of bar k, bar_index k,
+ * Rule 1 — script context: TradingView executes the on-fill recalculation on
+ * the CURRENT bar's FINAL values — high/low/close/volume of bar k, bar_index k,
  * dayofmonth of bar k, close[1] = bar k-1, barstate.isconfirmed TRUE — for a
  * fill at bar k's OPEN and for an intrabar fill alike. Never bar k-1's series,
- * never the open tick. Evidence: lab tv sensor tapes scratchpad/pins/
- * m1d-coof-ctx2-btc (BINANCE:BTCUSDT 1D 2025-10-01..12-31, tv_trades sha256
- * f2e8418e…) and m1d-coof-ctx2-f (NYSE:US_EQ_B 1D, gaps): four encoded orders fire
- * in the first calc with position_size == 1 — inside the recalc after a market
- * fill at O, or after an intrabar limit fill at close*0.995 — and every
- * firing decodes as finals/k/k/prev/confirmed. The earlier m1d-coof-ctx sensor
- * placed its order at an ordinary close calc (its L close fills in the recalc at
- * the same open, so no fill ever happens at the ≡2 bar's open) and therefore
- * never tested the context at all.
+ * never the open tick. A sensor script shows it with four encoded orders in the
+ * first calc with position_size == 1 — inside the recalc after a market fill at
+ * O, or after an intrabar limit fill at close*0.995: every firing decodes as
+ * finals/k/k/prev/confirmed.
  *
- * Rule 2 — sizing (the engine change): a DEFAULT-sized percent_of_equity / cash
- * MARKET order born in a fill recalc is sized by TradingView at ITS OWN FILL,
- * not at the signal bar's close (the ordinary freeze) and not at the recalc's
- * cursor. Synthetic example: a 10%-of-equity order with equity 1000,
+ * Rule 2 — sizing: a DEFAULT-sized percent_of_equity / cash MARKET order born
+ * in a fill recalc is sized by TradingView at ITS OWN FILL, not at the signal
+ * bar's close (the ordinary freeze) and not at the recalc's cursor.
+ * Synthetic example: a 10%-of-equity order with equity 1000,
  * born in an open-fill recalc and filled at the low
  * W1 = 25.00, has qty 4 = 10% x 1000 / 25.00 (cursor O
  * 20.00 would give 5; a close of 40.00 would give 2.5). Entries
@@ -35,26 +27,24 @@
  * 4 x 25.00 x 1.0001 = 100.01; freezing at 20.00 would give 5 instead.
  * If the order fills at 40.00, its own fill instead sizes 2.5.
  *
- * Both tapes are replayed on the registry bars (BINANCE:BTCUSDT 1D, feed
- * 14b8e066225c; test_coof_open_recalc_context_data.hpp). Context: (a) the tape
- * itself decodes to the registry bar's finals at all 45 firings, (b) the engine
- * re-creates each firing's triggering fill (a carried 1-lot market order at O,
- * or the 1-lot limit at close*0.995 — carried, or born in the open recalc when
- * TradingView's fill price says so) and its recalc context encodes to the
- * same four numbers, in a fill recalc, confirmed, with the trigger filled at
- * TradingView's price. Sizing: (a) the tape's recalc-born rows fit the fill
- * and its ordinary rows fit the signal close (both discriminated by BTC's
- * one-cent open/close offsets), (b) the engine reproduces the first cycle
- * (A at O, B sized at W1) and the fill-recalculation probe's cascade rows (entry and
- * exit bar/price, quantity, net PnL). Controls: COOF off is byte-identical
- * (the ordinary signal-close freeze), a close-calc placement inside a COOF
- * run still freezes, and an intrabar fill recalc sees the finals and sizes
- * its cascade entry at the W1 fill. On the pre-change engine the sizing
- * assertions fail because they freeze at the wrong price, while every
- * context assertion passes.
+ * Two sensor tapes, one for each rule, are replayed on daily bars
+ * (test_coof_open_recalc_context_data.hpp). Context: (a) the tape itself
+ * decodes to the bar's finals at every firing, (b) the engine re-creates each
+ * firing's triggering fill (a carried 1-lot market order at O, or the 1-lot
+ * limit at close*0.995 — carried, or born in the open recalc when TradingView's
+ * fill price says so) and its recalc context encodes to the same four numbers,
+ * in a fill recalc, confirmed, with the trigger filled at TradingView's price.
+ * Sizing: (a) the tape's recalc-born rows fit the fill and its ordinary rows
+ * fit the signal close (both told apart where the next open lies a cent beside
+ * that close), (b) the engine reproduces the first cycle (A at O, B sized at
+ * W1) and two scenes of a script that re-enters in the recalc (entry and exit
+ * bar/price, quantity, net PnL). Controls: COOF off is the ordinary
+ * signal-close freeze, a close-calc placement inside a COOF run still freezes,
+ * and an intrabar fill recalc sees the finals and sizes its cascade entry at
+ * the W1 fill. An engine that freezes at the wrong price fails the sizing
+ * assertions, while every context assertion passes.
  *
- * Known, deliberately NOT asserted (cascade machinery, out of this change's
- * scope, recorded in the campaign notes): TradingView fills EVERY market order
+ * Known, deliberately NOT asserted: TradingView fills EVERY market order
  * born in the first-O recalc at O (S1..S4 and the close_all), fills
  * every sibling born in one mid-bar recalc at the same waypoint (S1..S4 at W1
  * on a later bar), and rolls the close_alls born in the recalcs after those W1
@@ -147,8 +137,21 @@ int index_of_day(const std::vector<Bar>& bars, int64_t ts) {
     return -1;
 }
 
-// BINANCE:BTCUSDT: 0.01 tick, 1e-5 lot step (the tapes carry 5-decimal
-// quantities).
+// A trade as TradingView booked it.
+struct ExpectedTrade {
+    int64_t entry_ts;
+    double entry_price;
+    double qty;
+    int64_t exit_ts;
+    double exit_price;
+    double pnl;
+};
+
+// How many firings and rows the two tapes have, the days on which the probes
+// call, and the trades and prices expected of them.
+#include "fixtures/coof_open_recalc_context/rows.hpp"
+
+// 0.01 tick, 1e-5 lot step (the tapes carry 5-decimal quantities).
 class BtcProbe : public pineforge::source::PineStrategyHost {
 public:
     explicit BtcProbe(bool coof) {
@@ -191,10 +194,19 @@ void dump_trades(const BacktestEngine& e, const char* title) {
     }
 }
 
+void check_trade(const Trade& t, const ExpectedTrade& want) {
+    CHECK(t.entry_time == want.entry_ts);
+    CHECK_NEAR(t.entry_price, want.entry_price, 1e-6);
+    CHECK_NEAR(t.qty, want.qty, 1e-9);
+    CHECK(t.exit_time == want.exit_ts);
+    CHECK_NEAR(t.exit_price, want.exit_price, 1e-6);
+    CHECK_NEAR(t.pnl, want.pnl, 1e-3);
+}
+
 // ---------------------------------------------------------------------------
-// Rule 1, the tape itself: every TV firing of m1d-coof-ctx2 decodes to the
-// registry bar's FINALS (h-l, c-o, volume), bar_index k (10-01 is ≡0 mod 4 on
-// TradingView's chart, one bar per day), dayofmonth k, close[1] = bar k-1 and
+// Rule 1, the tape itself: every TV firing decodes to the bar's FINALS (h-l,
+// c-o, volume), bar_index k (kCycleStart is ≡0 mod 4 on TradingView's chart,
+// one bar per day), dayofmonth k, close[1] = bar k-1 and
 // barstate.isconfirmed = 1. The encodings, from the sensor's Pine source:
 //     S1 = isconfirmed*1e7 + round((h-l)/10)*1e3 + 500 + round((c-o)/10)
 //     S2 = (bar_index%4)*1e6 + dayofmonth*1e3 + min(999, round(v/1000))
@@ -217,7 +229,7 @@ Encoded encode_context(const Bar& b, const Bar& prev, bool confirmed, int cyc) {
 }
 
 int tv_cycle(int64_t ts) {   // TradingView's bar_index % 4 on the tape
-    return static_cast<int>(((ts - day_ts(2025, 10, 1)) / kDayMs) % 4);
+    return static_cast<int>(((ts - kCycleStart) / kDayMs) % 4);
 }
 
 struct TvFiring {
@@ -251,7 +263,7 @@ void test_context_tape_decodes_to_bar_finals() {
     std::printf("test_context_tape_decodes_to_bar_finals\n");
     const auto bars = btc_1d_autumn_bars();
     const auto firings = tv_firings();
-    CHECK(firings.size() == 45);
+    CHECK(firings.size() == kFirings);
     int open_fills = 0;
     int intrabar_fills = 0;
     for (const TvFiring& f : firings) {
@@ -276,12 +288,12 @@ void test_context_tape_decodes_to_bar_finals() {
         else ++intrabar_fills;
     }
     // Both kinds of triggering fill are represented.
-    CHECK(open_fills >= 25);
-    CHECK(intrabar_fills >= 15);
+    CHECK(open_fills >= kOpenFirings);
+    CHECK(intrabar_fills >= kIntrabarFirings);
 }
 
 // ---------------------------------------------------------------------------
-// Rule 1, the engine: the same 45 firings replayed on the registry bars. Each
+// Rule 1, the engine: the same firings replayed on the same bars. Each
 // TV firing on bar D is re-created by its trigger — a 1-lot market order
 // carried into D's open, or a 1-lot limit at close*0.995 (placed at D-1's
 // close when TradingView's fill price says so, else born in a recalc at D's
@@ -447,20 +459,19 @@ void test_engine_recalc_context_matches_tape() {
         CHECK_NEAR(e.trigger_fill, f.trigger_price, 1e-6);
         if (ok) ++matched;
     }
-    CHECK(matched == 45);
+    CHECK(matched == static_cast<int>(kFirings));
 }
 
 // ---------------------------------------------------------------------------
-// Rule 2, the tape itself: m1d-coof-size discriminates the two placement
-// kinds on one chart. Every recalc-born default-sized row — B (born in the
-// second recalc at the 10-02 open, filled at W1) and every A after the first
-// (born in the first-O recalc after the safety close_all's fill, filled at O)
-// — is sized at ITS FILL: qty = floor5(10% x E / fill), E = 1e9 + the
-// cumulative PnL before the row (flat at every sizing moment). Every D (an
-// ordinary placement at the ≡3 close calc, filled at the next open) and the
-// first A (placed at the 10-01 close) are sized at the SIGNAL CLOSE, the
-// pinned ordinary rule — on BTC the next open differs from that close by a
-// cent often enough to tell the two apart (six A rows, twelve D rows).
+// Rule 2, the tape itself: the sizing sensor tells the two placement kinds
+// apart on one chart. Every recalc-born default-sized row — B (born in the
+// second recalc at an open, filled at W1) and every A after the first (born in
+// the first-O recalc after the safety close_all's fill, filled at O) — is sized
+// at ITS FILL: qty = floor5(10% x E / fill), E = 1e9 + the cumulative PnL
+// before the row (flat at every sizing moment). Every D (an ordinary placement
+// at the ≡3 close calc, filled at the next open) and the first A (placed at an
+// ordinary close) are sized at the SIGNAL CLOSE, the ordinary rule — the next
+// open lies a cent beside that close often enough to tell the two apart.
 // ---------------------------------------------------------------------------
 double floor5(double q) { return std::floor(q * 1e5 + 1e-6) / 1e5; }
 double tick2(double p) { return std::floor(p / 0.01 + 0.5) * 0.01; }
@@ -469,11 +480,11 @@ void test_sizing_tape_sizes_recalc_born_at_fill() {
     std::printf("test_sizing_tape_sizes_recalc_born_at_fill\n");
     const auto bars = btc_1d_autumn_bars();
     const auto tape = size_tape();
-    if (tape.size() != 32) {
-        std::printf("NOT COMPARED m1d-coof-size: tape rows=%zu expected=32\n", tape.size());
+    if (tape.size() != kSizeRows) {
+        std::printf("NOT COMPARED sizing sensor: tape rows=%zu expected=%zu\n", tape.size(), kSizeRows);
     }
-    CHECK(tape.size() == 32);
-    if (tape.size() != 32) return;
+    CHECK(tape.size() == kSizeRows);
+    if (tape.size() != kSizeRows) return;
     double cum = 0.0;
     csv_sizing_equity::PnlError pnl_error;
     int recalc_born = 0, ordinary = 0;
@@ -486,16 +497,16 @@ void test_sizing_tape_sizes_recalc_born_at_fill() {
         if (std::strcmp(r.id, "C") == 0) continue;
         const int k = index_of_day(bars, r.entry_ts);
         if (k <= 0) {
-            std::printf("NOT COMPARED m1d-coof-size trade=%d: entry bar index=%d expected>0\n",
+            std::printf("NOT COMPARED sizing sensor trade=%d: entry bar index=%d expected>0\n",
                         r.trade, k);
         }
         CHECK(k > 0);
         if (k <= 0) return;
         const double signal_close = tick2(bars[k - 1].close);
         const bool fill_decidable = csv_sizing_equity::lot_floor_decidable(
-            "m1d-coof-size", r.trade, "fill", equity, prior_error, 0.1, r.entry_price, 1e-5L, 1e-6L);
+            "sizing sensor", r.trade, "fill", equity, prior_error, 0.1, r.entry_price, 1e-5L, 1e-6L);
         const bool signal_decidable = csv_sizing_equity::lot_floor_decidable(
-            "m1d-coof-size", r.trade, "signal-close", equity, prior_error, 0.1, signal_close, 1e-5L, 1e-6L);
+            "sizing sensor", r.trade, "signal-close", equity, prior_error, 0.1, signal_close, 1e-5L, 1e-6L);
         CHECK(fill_decidable && signal_decidable);
         if (!fill_decidable || !signal_decidable) return;
         const double at_fill = floor5(0.1 * equity / r.entry_price);
@@ -513,18 +524,17 @@ void test_sizing_tape_sizes_recalc_born_at_fill() {
             if (std::fabs(at_signal_close - at_fill) > 1e-9) ++ordinary_discriminating;
         }
     }
-    CHECK(recalc_born == 16);
-    CHECK(ordinary == 15);
-    CHECK(recalc_born_discriminating == 7);   // B + six A rows
-    CHECK(ordinary_discriminating == 12);
+    CHECK(recalc_born == kRecalcBorn);
+    CHECK(ordinary == kOrdinary);
+    CHECK(recalc_born_discriminating == kRecalcBornTold);   // B and some A rows
+    CHECK(ordinary_discriminating == kOrdinaryTold);
 }
 
 // ---------------------------------------------------------------------------
-// Rule 2, the engine: the sizing sensor's first cycle. A at the 10-01 close
-// fills at the 10-02 open (843.20593); the recalc's close("A") fills at that
-// open; the next recalc's B fills at W1 = 118279.31 and is sized THERE
-// (845.4564), not at the cursor O (843.2) nor the bar's close (829.7); the
-// 10-03 close_all takes B out at the 10-04 open.
+// Rule 2, the engine: the sizing sensor's first cycle. A, called at a close,
+// fills at the next open; the recalc's close("A") fills at that open; the next
+// recalc's B fills at W1 and is sized THERE, not at the cursor O nor the bar's
+// close; the close_all of the next close takes B out at the open behind it.
 // ---------------------------------------------------------------------------
 class SizingFirstCycleProbe final : public BtcProbe {
 public:
@@ -537,14 +547,14 @@ public:
         margin_short_ = 0.0;
     }
     void on_source_bar(const Bar& b) override {
-        if (b.timestamp == day_ts(2025, 10, 1) && flat() && confirmed()) {
+        if (b.timestamp == kCycleCall && flat() && confirmed()) {
             strategy_entry("A", true);
         }
-        if (b.timestamp == day_ts(2025, 10, 2)) {
+        if (b.timestamp == kCycleFill) {
             if (opentrades() == 1 && entry_id(0) == "A") strategy_close("A");
             if (flat()) strategy_entry("B", true);
         }
-        if (b.timestamp == day_ts(2025, 10, 3) && !flat() && confirmed()) {
+        if (b.timestamp == kCycleClose && !flat() && confirmed()) {
             strategy_close_all();
         }
     }
@@ -573,11 +583,12 @@ void test_engine_recalc_born_entry_sized_at_w1_fill() {
 }
 
 // ---------------------------------------------------------------------------
-// The probe's own decisions (BTC@1D close and on-fill re-entry rows).
+// A script that closes a short on a calculation of its own and re-enters in the
+// recalculation of that fill.
 // ---------------------------------------------------------------------------
-class JoatProbe : public BtcProbe {
+class ReentryScript : public BtcProbe {
 public:
-    JoatProbe(bool coof, double capital) : BtcProbe(coof) {
+    ReentryScript(bool coof, double capital) : BtcProbe(coof) {
         initial_capital_ = capital;
         default_qty_type_ = QtyType::PERCENT_OF_EQUITY;
         default_qty_value_ = 10.0;
@@ -592,117 +603,82 @@ public:
 // A short closes at a later open and its on-fill recalc places another short:
 // synthetic equity 1000.10, 10% sizing and a 0.01% fee give 4 at a 25.00 fill,
 // from 100.01/(1.0001*25), versus 5 at a 20.00 close; assertions keep original inputs.
-class Joat1111Probe final : public JoatProbe {
+class ReentryAtTheOpen final : public ReentryScript {
 public:
-    using JoatProbe::JoatProbe;
+    using ReentryScript::ReentryScript;
     void on_source_bar(const Bar& b) override {
-        if (b.timestamp == day_ts(2025, 11, 4) && flat() && trades() == 0) {
+        if (b.timestamp == kReentryCall && flat() && trades() == 0) {
             strategy_entry("Short", false);
         }
-        if (b.timestamp == day_ts(2025, 11, 10) && is_short_pos()) {
+        if (b.timestamp == kReentryCloseCall && is_short_pos()) {
             strategy_close("Short", "Dynamic Exit");
         }
-        if (b.timestamp == day_ts(2025, 11, 11) && flat() && trades() == 1) {
+        if (b.timestamp == kReentryBar && flat() && trades() == 1) {
             strategy_entry("Short", false);
         }
-        if (b.timestamp == day_ts(2025, 11, 26) && is_short_pos()
+        if (b.timestamp == kReentryLastCall && is_short_pos()
             && trades() == 1) {
             strategy_close("Short", "Dynamic Exit");
         }
     }
 };
 
-void test_joat_1111_recalc_entry_sized_at_open_fill() {
-    std::printf("test_joat_1111_recalc_entry_sized_at_open_fill\n");
+void test_reentry_at_the_open_sized_at_its_fill() {
+    std::printf("test_reentry_at_the_open_sized_at_its_fill\n");
     const auto bars = btc_1d_autumn_bars();
-    // Equity before TV 3 = 100000 - 1534.5328 (TV cumulative PnL after TV 2).
-    Joat1111Probe p(true, 100000.0 - 1534.5328);
+    ReentryAtTheOpen p(true, kReentryCapital);
     p.run(bars.data(), static_cast<int>(bars.size()));
     CHECK(p.last_error().empty());
-    dump_trades(p, "JOAT 11-11");
+    dump_trades(p, "re-entry at the open");
     CHECK(p.trade_count() == 2);
     if (p.trade_count() == 2) {
-        const Trade& t3 = p.get_trade(0);
-        CHECK(!t3.is_long);
-        CHECK(t3.entry_time == day_ts(2025, 11, 5));
-        CHECK_NEAR(t3.entry_price, 101497.23, 1e-6);
-        CHECK_NEAR(t3.qty, 0.097, 1e-9);
-        CHECK(t3.exit_time == day_ts(2025, 11, 11));
-        CHECK_NEAR(t3.exit_price, 106011.13, 1e-6);
-        CHECK_NEAR(t3.pnl, -439.86115, 1e-3);
-        const Trade& t4 = p.get_trade(1);
-        CHECK(!t4.is_long);
-        CHECK(t4.entry_time == day_ts(2025, 11, 11));
-        CHECK_NEAR(t4.entry_price, 106011.13, 1e-6);
-        CHECK_NEAR(t4.qty, 0.09245, 1e-9);   // engine before: 0.0951
-        CHECK(t4.exit_time == day_ts(2025, 11, 27));
-        CHECK_NEAR(t4.exit_price, 90484.01, 1e-6);
-        CHECK_NEAR(t4.pnl, 1433.6656, 1e-3);
+        for (int i = 0; i < 2; ++i) {
+            CHECK(!p.get_trade(i).is_long);
+            check_trade(p.get_trade(i), kReentryRows[i]);
+        }
     }
 }
 
-// TV 9 / TV 10 on 2026-02-25 (O 64058.15, L 63913.27, H 69988.83, C 67988.04):
-// the carried Dynamic Exit of TV 8 fills at O; the recalc's Short (TV 9) fills
-// at O (0.16029); its recalc's Dynamic Exit is mid-bar and fills at W1; that
-// fill's recalc places the next Short (TV 10) which fills at W2 = 69988.83 and
-// is sized THERE: 0.14674 (cursor W1 -> 0.16069, close -> 0.15106); its
-// Dynamic Exit rolls to the 02-26 open 67988.04.
-class Joat0225Probe final : public JoatProbe {
+// Three fills on one bar: the carried Dynamic Exit fills at O; the recalc's
+// Short fills at O; its recalc's Dynamic Exit is mid-bar and fills at W1; that
+// fill's recalc places the next Short, which fills at W2 and is sized THERE,
+// not at the cursor W1 nor at the close; its Dynamic Exit rolls to the next
+// open.
+class ReentryCascade final : public ReentryScript {
 public:
-    using JoatProbe::JoatProbe;
+    using ReentryScript::ReentryScript;
     void on_source_bar(const Bar& b) override {
-        if (b.timestamp == day_ts(2026, 2, 22) && flat() && trades() == 0) {
-            strategy_entry("Short", false);                 // TV 8
+        if (b.timestamp == kCascadeCall && flat() && trades() == 0) {
+            strategy_entry("Short", false);
         }
-        if (b.timestamp == day_ts(2026, 2, 24) && is_short_pos()
+        if (b.timestamp == kCascadeCloseCall && is_short_pos()
             && trades() == 0) {
-            strategy_close("Short", "Dynamic Exit");        // fills 02-25 O
+            strategy_close("Short", "Dynamic Exit");        // fills at the bar's O
         }
-        if (b.timestamp == day_ts(2026, 2, 25)) {
+        if (b.timestamp == kCascadeBar) {
             if (flat() && trades() == 1) {
-                strategy_entry("Short", false);             // TV 9, at O
+                strategy_entry("Short", false);             // at O
             } else if (is_short_pos() && trades() == 1) {
                 strategy_close("Short", "Dynamic Exit");    // -> W1
             } else if (flat() && trades() == 2) {
-                strategy_entry("Short", false);             // TV 10, at W2
+                strategy_entry("Short", false);             // at W2
             } else if (is_short_pos() && trades() == 2) {
-                strategy_close("Short", "Dynamic Exit");    // -> 02-26 O
+                strategy_close("Short", "Dynamic Exit");    // -> the next O
             }
         }
     }
 };
 
-void test_joat_0225_cascade_entry_sized_at_w2_fill() {
-    std::printf("test_joat_0225_cascade_entry_sized_at_w2_fill\n");
+void test_cascade_entry_sized_at_its_w2_fill() {
+    std::printf("test_cascade_entry_sized_at_its_w2_fill\n");
     const auto bars = btc_1d_feb_bars();
-    // Equity after TV 7 = 100000 + 2155.1975.
-    Joat0225Probe p(true, 100000.0 + 2155.1975);
+    ReentryCascade p(true, kCascadeCapital);
     p.run(bars.data(), static_cast<int>(bars.size()));
     CHECK(p.last_error().empty());
-    dump_trades(p, "JOAT 02-25");
+    dump_trades(p, "cascade");
     CHECK(p.trade_count() == 3);
     if (p.trade_count() == 3) {
-        const Trade& t8 = p.get_trade(0);
-        CHECK(t8.entry_time == day_ts(2026, 2, 23));
-        CHECK_NEAR(t8.entry_price, 67643.39, 1e-6);
-        CHECK_NEAR(t8.qty, 0.151, 1e-9);
-        CHECK(t8.exit_time == day_ts(2026, 2, 25));
-        CHECK_NEAR(t8.exit_price, 64058.15, 1e-6);
-        CHECK_NEAR(t8.pnl, 539.38257, 1e-3);
-        const Trade& t9 = p.get_trade(1);
-        CHECK(t9.entry_time == day_ts(2026, 2, 25));
-        CHECK_NEAR(t9.entry_price, 64058.15, 1e-6);
-        CHECK_NEAR(t9.qty, 0.16029, 1e-9);
-        CHECK(t9.exit_time == day_ts(2026, 2, 25));
-        CHECK_NEAR(t9.exit_price, 63913.27, 1e-6);
-        CHECK_NEAR(t9.pnl, 21.171562, 1e-3);
-        const Trade& t10 = p.get_trade(2);
-        CHECK(t10.entry_time == day_ts(2026, 2, 25));
-        CHECK_NEAR(t10.entry_price, 69988.83, 1e-6);
-        CHECK_NEAR(t10.qty, 0.14674, 1e-9);   // engine before: 0.15106
-        CHECK(t10.exit_time == day_ts(2026, 2, 26));
-        CHECK_NEAR(t10.exit_price, 67988.04, 1e-6);
-        CHECK_NEAR(t10.pnl, 291.57126, 1e-3);
+        for (int i = 0; i < 3; ++i) check_trade(p.get_trade(i), kCascadeRows[i]);
     }
 }
 
@@ -711,21 +687,21 @@ void test_joat_0225_cascade_entry_sized_at_w2_fill() {
 // ---------------------------------------------------------------------------
 
 // COOF off: the same decisions are ordinary close-calc placements — frozen at
-// the signal close, filled at the next open. Byte-identical to before.
-class OrdinaryProbe final : public JoatProbe {
+// the signal close, filled at the next open.
+class OrdinaryProbe final : public ReentryScript {
 public:
-    using JoatProbe::JoatProbe;
+    using ReentryScript::ReentryScript;
     void on_source_bar(const Bar& b) override {
-        if (b.timestamp == day_ts(2025, 11, 4) && flat() && trades() == 0) {
+        if (b.timestamp == kReentryCall && flat() && trades() == 0) {
             strategy_entry("Short", false);
         }
-        if (b.timestamp == day_ts(2025, 11, 10) && is_short_pos()) {
+        if (b.timestamp == kReentryCloseCall && is_short_pos()) {
             strategy_close("Short", "Dynamic Exit");
         }
-        if (b.timestamp == day_ts(2025, 11, 11) && flat() && trades() == 1) {
-            strategy_entry("Short", false);   // signal close 103058.99
+        if (b.timestamp == kReentryBar && flat() && trades() == 1) {
+            strategy_entry("Short", false);
         }
-        if (b.timestamp == day_ts(2025, 11, 26) && is_short_pos()
+        if (b.timestamp == kReentryLastCall && is_short_pos()
             && trades() == 1) {
             strategy_close("Short", "Dynamic Exit");
         }
@@ -735,34 +711,33 @@ public:
 void test_coof_off_keeps_signal_close_freeze() {
     std::printf("test_coof_off_keeps_signal_close_freeze\n");
     const auto bars = btc_1d_autumn_bars();
-    OrdinaryProbe p(false, 100000.0 - 1534.5328);
+    OrdinaryProbe p(false, kReentryCapital);
     p.run(bars.data(), static_cast<int>(bars.size()));
     CHECK(p.last_error().empty());
     dump_trades(p, "COOF off");
     CHECK(p.trade_count() == 2);
     if (p.trade_count() == 2) {
         const Trade& t = p.get_trade(1);
-        // Placed at the 11-11 close, fills at the 11-12 open, frozen at
-        // tick(close 11-11) = 103058.99 on equity 98025.606:
-        // floor5(9802.5606 / 1.0001 / 103058.99) = 0.0951.
-        CHECK(t.entry_time == day_ts(2025, 11, 12));
-        CHECK_NEAR(t.entry_price, 103059.0, 1e-6);
-        CHECK_NEAR(t.qty, 0.0951, 1e-9);
+        // Placed at the close of the re-entry's bar, fills at the next open,
+        // frozen at the tick of that close: floor5(10% x equity / 1.0001 /
+        // close).
+        CHECK(t.entry_time == kOrdinaryEntry);
+        CHECK_NEAR(t.entry_price, kOrdinaryPrice, 1e-6);
+        CHECK_NEAR(t.qty, kOrdinaryUnits, 1e-9);
     }
 }
 
 // Inside a COOF run, a placement made by the ORDINARY close execution (not a
-// fill recalc) still freezes at the signal close: the 11-04 Short above is
-// exactly that (0.097 at tick(close 11-04) = 101497.22 on 98465.4672), and so
-// is a fresh entry placed on a bar with no fill at all.
-class CloseCalcInsideCoofProbe final : public JoatProbe {
+// fill recalc) still freezes at the signal close: the first Short above is
+// exactly that, and so is a fresh entry placed on a bar with no fill at all.
+class CloseCalcInsideCoofProbe final : public ReentryScript {
 public:
-    using JoatProbe::JoatProbe;
+    using ReentryScript::ReentryScript;
     void on_source_bar(const Bar& b) override {
-        if (b.timestamp == day_ts(2025, 12, 3) && flat() && trades() == 0) {
-            strategy_entry("Long", true);   // close 93429.95 -> fills 12-04 open
+        if (b.timestamp == kCloseCalcCall && flat() && trades() == 0) {
+            strategy_entry("Long", true);   // fills at the next open
         }
-        if (b.timestamp == day_ts(2025, 12, 9) && is_long_pos()) {
+        if (b.timestamp == kCloseCalcCloseCall && is_long_pos()) {
             strategy_close("Long", "Dynamic Exit");
         }
     }
@@ -778,19 +753,19 @@ void test_close_calc_placement_inside_coof_still_freezes() {
     CHECK(p.trade_count() == 1);
     if (p.trade_count() == 1) {
         const Trade& t = p.get_trade(0);
-        CHECK(t.entry_time == day_ts(2025, 12, 4));
-        CHECK_NEAR(t.entry_price, 93429.95, 1e-6);
-        // floor5(10000 / 1.0001 / 93429.95) = 0.10702 (frozen at the 12-03
-        // close 93429.95; the 12-04 open is the same print on BTC).
-        CHECK_NEAR(t.qty, 0.10702, 1e-9);
-        CHECK(t.exit_time == day_ts(2025, 12, 10));
+        CHECK(t.entry_time == kCloseCalcEntry);
+        CHECK_NEAR(t.entry_price, kCloseCalcPrice, 1e-6);
+        // floor5(10000 / 1.0001 / close), frozen at the close of the call; the
+        // next open is the same print.
+        CHECK_NEAR(t.qty, kCloseCalcUnits, 1e-9);
+        CHECK(t.exit_time == kCloseCalcExit);
     }
 }
 
 // An intrabar (limit) fill's recalc sees the finals as well, and a default-
-// sized entry it places is sized at its own (cascade) fill: the 10-04 LL fill
-// at 121620.84 on the O->L leg, then a percent_of_equity Long born in that
-// recalc fills at W1 = 121510 with qty = floor5(10% x 1e9 / 121510).
+// sized entry it places is sized at its own (cascade) fill: the LL fill on the
+// O->L leg, then a percent_of_equity Long born in that recalc fills at W1, the
+// bar's low, with qty = floor5(10% x equity / low).
 class IntrabarRecalcSizingProbe final : public BtcProbe {
 public:
     IntrabarRecalcSizingProbe() : BtcProbe(true) {
@@ -804,16 +779,16 @@ public:
     Bar recalc_bar{};
     bool recalc_seen = false;
     void on_source_bar(const Bar& b) override {
-        if (b.timestamp == day_ts(2025, 10, 3) && flat() && confirmed()) {
-            strategy_order("LL", true, 1.0, b.close * 0.995);   // 121620.84
+        if (b.timestamp == kIntrabarCall && flat() && confirmed()) {
+            strategy_order("LL", true, 1.0, b.close * 0.995);
         }
-        if (b.timestamp == day_ts(2025, 10, 4) && opentrades() == 1
+        if (b.timestamp == kIntrabarBar && opentrades() == 1
             && entry_id(0) == "LL" && !recalc_seen) {
             recalc_seen = true;
             recalc_bar = b;
             strategy_entry("R", true);
         }
-        if (b.timestamp == day_ts(2025, 10, 6) && !flat() && confirmed()) {
+        if (b.timestamp == kIntrabarClose && !flat() && confirmed()) {
             strategy_close_all();
         }
     }
@@ -827,23 +802,21 @@ void test_intrabar_fill_recalc_context_and_sizing() {
     CHECK(p.last_error().empty());
     dump_trades(p, "intrabar recalc");
     CHECK(p.recalc_seen);
-    // The recalc's bar is the 10-04 bar's finals, not the path so far.
-    CHECK_NEAR(p.recalc_bar.high, 122800.0, 1e-6);
-    CHECK_NEAR(p.recalc_bar.low, 121510.0, 1e-6);
-    CHECK_NEAR(p.recalc_bar.close, 122391.0, 1e-6);
-    CHECK_NEAR(p.recalc_bar.volume, 8208.16678, 1e-6);
+    // The recalc's bar is the bar's finals, not the path so far.
+    CHECK_NEAR(p.recalc_bar.high, kIntrabarHigh, 1e-6);
+    CHECK_NEAR(p.recalc_bar.low, kIntrabarLow, 1e-6);
+    CHECK_NEAR(p.recalc_bar.close, kIntrabarLast, 1e-6);
+    CHECK_NEAR(p.recalc_bar.volume, kIntrabarVolume, 1e-6);
     bool found = false;
     for (int i = 0; i < p.trade_count(); ++i) {
         const Trade& t = p.get_trade(i);
         if (t.entry_id == "R") {
             found = true;
-            CHECK(t.entry_time == day_ts(2025, 10, 4));
-            CHECK_NEAR(t.entry_price, 121510.0, 1e-6);
-            // Fill-time equity: 1e9 plus the open LL lot marked at the fill
-            // (121510 - 121620.84 = -110.84) -> floor5(10% x 999999889.16 /
-            // 121510) = 822.97744.
-            const double equity = 1e9 + (121510.0 - 121620.84);
-            CHECK_NEAR(t.qty, std::floor(0.1 * equity / 121510.0 * 1e5) / 1e5, 1e-6);
+            CHECK(t.entry_time == kIntrabarBar);
+            CHECK_NEAR(t.entry_price, kIntrabarLow, 1e-6);
+            // Fill-time equity: 1e9 plus the open LL lot marked at the fill.
+            const double equity = 1e9 + (kIntrabarLow - kIntrabarLimitFill);
+            CHECK_NEAR(t.qty, std::floor(0.1 * equity / kIntrabarLow * 1e5) / 1e5, 1e-6);
         }
     }
     CHECK(found);
@@ -857,8 +830,8 @@ int main(int argc, char** argv) {
     test_engine_recalc_context_matches_tape();
     test_sizing_tape_sizes_recalc_born_at_fill();
     test_engine_recalc_born_entry_sized_at_w1_fill();
-    test_joat_1111_recalc_entry_sized_at_open_fill();
-    test_joat_0225_cascade_entry_sized_at_w2_fill();
+    test_reentry_at_the_open_sized_at_its_fill();
+    test_cascade_entry_sized_at_its_w2_fill();
     test_coof_off_keeps_signal_close_freeze();
     test_close_calc_placement_inside_coof_still_freezes();
     test_intrabar_fill_recalc_context_and_sizing();

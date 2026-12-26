@@ -1,6 +1,8 @@
-// R24 covered BTC/XAU controls isolate signal-cost admission when a fractional
-// minimum lot is worth more than one account unit. Synthetic timestamps keep
-// these compact command fixtures independent of a historical backtest.
+// What an entry costs at its signal, where a fractional minimum lot is worth
+// more than one account unit. The size comes from the equity to ten digits, and
+// the cost, to ten digits too, has to lie within the equity with all of its
+// digits: an entry can be declined for less than a thousandth. The prices and
+// the capital are made up.
 //
 // Ported from the retired tests/test_high_value_signal_cost.cpp. The legacy
 // bodies set protected engine members and read the owner's pending orders; this
@@ -32,7 +34,7 @@ public:
     Reversal(double extra, bool separate = true, bool literal = false)
         : separate_close(separate), explicit_quantity(literal) {
         source::PineStrategyConfig config;
-        config.initial_capital = 1060181.9245162997 + extra;
+        config.initial_capital = 1004203.28361 + extra;
         config.default_qty_type = static_cast<int>(QtyType::PERCENT_OF_EQUITY);
         config.default_qty_value = 100.0;
         config.commission_value = 0.0;
@@ -45,11 +47,11 @@ public:
     }
     void on_source_bar(const Bar&) override {
         if (pine_bar_index() == 0) {
-            strategy_entry("Short", false, qnan, qnan, 9.10793);
+            strategy_entry("Short", false, qnan, qnan, 8.0);
             if (resting_bracket) strategy_exit("Resting", "Short", 100.0, 200000.0);
         }
         if (pine_bar_index() == 1) {
-            strategy_entry("Long", true, qnan, qnan, explicit_quantity ? 9.36259 : qnan);
+            strategy_entry("Long", true, qnan, qnan, explicit_quantity ? 8.33501 : qnan);
             if (separate_close) strategy_close("Short", "Separate close");
         }
         if (pine_bar_index() == 2) { observed = signed_position_size(); strategy_close_all(); }
@@ -65,18 +67,23 @@ public:
 // Ported from tests/test_high_value_signal_cost.cpp:52.
 void test_reversal_signal_cost_boundary() {
     const std::vector<Bar> bars = {
-        {111500.77, 111500.77, 111500.77, 111500.77, 1, 1000},
-        {111500.77, 112400.0, 111500.77, 112380.33, 1, 2000},
-        {112380.32, 112485.28, 112300.0, 112448.7, 1, 3000},
-        {112297.92, 112575.27, 112259.05, 112312.64, 1, 4000},
+        {119500.25, 119500.25, 119500.25, 119500.25, 1, 1000},
+        {119500.25, 120100.00, 119500.25, 120000.25, 1, 2000},
+        {120000.24, 120200.00, 119900.00, 120100.00, 1, 3000},
+        {119950.00, 120150.00, 119850.00, 119900.00, 1, 4000},
     };
+    // At the signal the short of 8 has lost 4000, so 1000203.28361 is left.
+    // 8.33501 * 120000.25 = 1000203.2837525 rounds to 1000203.284. From 0.0004 more
+    // on the equity covers that, and with 0.0004 less it buys one step less.
+    // expectation corrected: the sizes and prices of the old bars -> those below,
+    // because the prices are made up.
     for (double extra : {-0.001, -0.0004, -0.0001, 0.0, 0.0001, 0.0003, 0.0004, 0.0005, 0.001}) {
         Reversal engine(extra);
         engine.run(bars.data(), static_cast<int>(bars.size()));
         engine.read_frozen();
         const bool admitted = extra <= -0.0004 || extra >= 0.0004;
-        const double quantity = extra <= -0.0004 ? 9.36258 : 9.36259;
-        // expectation corrected: 9.36259 -> NaN when not admitted, because that entry has no
+        const double quantity = extra <= -0.0004 ? 8.335 : 8.33501;
+        // expectation corrected: the size -> NaN when not admitted, because that entry has no
         // frozen quantity (the form of test_high_value_price_admission_l4d.cpp:99-103).
         if (admitted) CHECK(near(engine.frozen, quantity));
         else CHECK(std::isnan(engine.frozen));
@@ -84,8 +91,8 @@ void test_reversal_signal_cost_boundary() {
         CHECK(engine.trade_count() == (admitted ? 2 : 1));
         if (engine.trade_count() == 0) continue;
         CHECK(engine.get_trade(0).exit_time == 3000);
-        CHECK(near(engine.get_trade(0).qty, 9.10793));
-        CHECK(near(engine.get_trade(0).exit_price, 112380.32));
+        CHECK(near(engine.get_trade(0).qty, 8.0));
+        CHECK(near(engine.get_trade(0).exit_price, 120000.24));
         if (admitted && engine.trade_count() == 2) {
             CHECK(engine.get_trade(1).entry_time == 3000);
             CHECK(near(engine.get_trade(1).qty, quantity));
@@ -108,8 +115,8 @@ void test_reversal_signal_cost_boundary() {
     Reversal bracket(0.0);
     bracket.resting_bracket = true;
     bracket.run(bars.data(), static_cast<int>(bars.size()));
-    // expectation corrected: 9.36259 / 2 -> 0 / 1, because rules :209 and
-    // :210 test the entry at the same mark with or without the bracket.
+    // expectation corrected: a long and two trades -> none and one trade, because rules
+    // :209 and :210 test the entry at the same mark with or without the bracket.
     CHECK(near(bracket.observed, 0.0));
     CHECK(bracket.trade_count() == 1);
     CHECK(bracket.trade_count() == 1 && bracket.get_trade(0).entry_id == "Short");
@@ -150,37 +157,41 @@ public:
 
 // Ported from tests/test_high_value_signal_cost.cpp:129.
 void test_flat_signal_cost_across_price_scales() {
-    const std::vector<Bar> btc = {
-        {112380.33, 112380.33, 112380.33, 112380.33, 1, 1000},
-        {112380.32, 112485.28, 112300.0, 112448.7, 1, 2000},
-        {112297.92, 112575.27, 112259.05, 112312.64, 1, 3000},
+    // expectation corrected: the sizes and prices of the old bars -> those below,
+    // because the prices are made up.
+    const std::vector<Bar> high = {
+        {120000.25, 120000.25, 120000.25, 120000.25, 1, 1000},
+        {120000.24, 120200.00, 119900.00, 120100.00, 1, 2000},
+        {119950.00, 120150.00, 119850.00, 119900.00, 1, 3000},
     };
     for (double extra : {0.0, 0.0004}) {
-        Flat engine(1052170.9536054998 + extra, 0.00001, 0.01);
-        engine.run(btc.data(), static_cast<int>(btc.size()));
-        CHECK(near(engine.observed, extra == 0.0 ? 0.0 : 9.36259));
+        Flat engine(1000203.28361 + extra, 0.00001, 0.01);
+        engine.run(high.data(), static_cast<int>(high.size()));
+        CHECK(near(engine.observed, extra == 0.0 ? 0.0 : 8.33501));
         CHECK(engine.trade_count() == (extra == 0.0 ? 0 : 1));
     }
-    const std::vector<Bar> xau = {
-        {3445.31, 3446.015, 3443.295, 3443.625, 1, 1000},
-        {3443.565, 3446.015, 3443.295, 3444.0, 1, 2000},
-        {3439.505, 3441.0, 3438.0, 3440.0, 1, 3000},
+    // 340 * 3000.375 = 1020127.5 has no digit to round away. A tenth of a thousandth
+    // less rounds up to it, so the size stays and the cost isn't covered.
+    const std::vector<Bar> low = {
+        {3000.500, 3001.250, 2999.500, 3000.375, 1, 1000},
+        {3000.100, 3001.000, 2999.000, 3000.500, 1, 2000},
+        {2997.005, 2998.000, 2996.000, 2997.500, 1, 3000},
     };
     for (double extra : {-0.001, -0.0001, 0.0, 0.0001}) {
-        Flat engine(1033087.5 + extra, 0.01, 0.001);
-        engine.run(xau.data(), static_cast<int>(xau.size()));
+        Flat engine(1020127.5 + extra, 0.01, 0.001);
+        engine.run(low.data(), static_cast<int>(low.size()));
         const bool admitted = extra != -0.0001;
-        CHECK(near(engine.observed, !admitted ? 0.0 : extra == -0.001 ? 299.99 : 300.0));
+        CHECK(near(engine.observed, !admitted ? 0.0 : extra == -0.001 ? 339.99 : 340.0));
         CHECK(engine.trade_count() == (admitted ? 1 : 0));
         if (admitted && engine.trade_count() == 1) {
-            CHECK(near(engine.get_trade(0).entry_price, 3443.565));
-            CHECK(near(engine.get_trade(0).exit_price, 3439.505));
+            CHECK(near(engine.get_trade(0).entry_price, 3000.100));
+            CHECK(near(engine.get_trade(0).exit_price, 2997.005));
         }
     }
     // Reserving the percentage fee lowers the requested size (rules :206).
     {
-        Flat engine(1033087.4999, 0.01, 0.001, Context::FEE);
-        engine.run(xau.data(), static_cast<int>(xau.size()));
+        Flat engine(1020127.4999, 0.01, 0.001, Context::FEE);
+        engine.run(low.data(), static_cast<int>(low.size()));
         CHECK(engine.observed > 0.0);
         CHECK(engine.trade_count() > 0);
     }
@@ -190,30 +201,30 @@ void test_flat_signal_cost_across_price_scales() {
     // the entry. FX and point value scale the cost too (rules :200).
     for (Context mode : {Context::FX, Context::MULTIPLIER, Context::CLOSE_FILL,
                          Context::RESTING_ENTRY}) {
-        double capital = 1033087.4999;
-        if (mode == Context::FX || mode == Context::MULTIPLIER) capital = 2066174.9999;
-        // 300.03 * 3443.625 = 1033190.80875 rounds to 1033190.809.
-        if (mode == Context::CLOSE_FILL) capital = 1033190.8088;
+        double capital = 1020127.4999;
+        if (mode == Context::FX || mode == Context::MULTIPLIER) capital = 2040254.9999;
+        // 340.01 * 3000.375 = 1020157.50375 rounds to 1020157.504.
+        if (mode == Context::CLOSE_FILL) capital = 1020157.5038;
         Flat engine(capital, 0.01, 0.001, mode);
-        engine.run(xau.data(), static_cast<int>(xau.size()));
+        engine.run(low.data(), static_cast<int>(low.size()));
         CHECK(near(engine.observed, 0.0));
         CHECK(engine.trade_count() == 0);
     }
-    // expectation corrected: 0 units -> 300.02, because the product of the
-    // two doubles is 1033156.3724999999. It rounds to 1033156.372, which the
-    // capital covers. On paper the cost is half a step higher.
+    // The product of the doubles 340.58 and 3000.375 is 1021867.7174999999. It
+    // rounds to 1021867.717, which the capital covers. On paper the cost is
+    // 1021867.7175, which rounds to 1021867.718. These lots bind all the money, and
+    // at no price of the next bar does their need round up: there is no margin call.
     {
-        Flat engine(1033156.3729, 0.01, 0.001, Context::CLOSE_FILL);
-        engine.run(xau.data(), static_cast<int>(xau.size()));
-        CHECK(near(engine.observed, 300.02));
+        Flat engine(1021867.7179, 0.01, 0.001, Context::CLOSE_FILL);
+        engine.run(low.data(), static_cast<int>(low.size()));
+        CHECK(near(engine.observed, 340.58));
         CHECK(engine.trade_count() == 1);
     }
-    // Whole lots: 300 lots at the 3443.625 signal close cost 1033087.5, a
-    // rounding tie over the 1033087.4999 equity, which TradingView drops
-    // whatever the next open does (lab tv tests/fixtures/whole_lot_tie
-    // jd-flat-tie-gapdown; R5 lane TAIL-D).
-    Flat whole(1033087.4999, 0.01, 0.001, Context::INTEGER_LOTS);
-    whole.run(xau.data(), static_cast<int>(xau.size()));
+    // Whole lots: 340 lots at the 3000.375 signal close cost 1020127.5, a
+    // rounding tie over the 1020127.4999 equity, which TradingView drops
+    // whatever the next open does.
+    Flat whole(1020127.4999, 0.01, 0.001, Context::INTEGER_LOTS);
+    whole.run(low.data(), static_cast<int>(low.size()));
     CHECK(near(whole.observed, 0.0));
     CHECK(whole.trade_count() == 0);
 }

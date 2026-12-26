@@ -1,20 +1,16 @@
 // Split-feed request.security, finer than the chart, under lookahead_on: the
 // calling chart bar reads the value evaluated on its FIRST intrabar bucket and
-// holds it for the bar (round 7, family r7-ltf-lookahead; lab tv
-// notrade-ltf-sample-btc1d, 2026-09-05, and cross-na-edge-btc1d, 2026-09-05).
+// holds it for the bar.
 //
-// On the BINANCE:BTCUSDT 1D chart, ``request.security(syminfo.tickerid, "15",
-// ta.rsi(close, 14)[1], lookahead = barmerge.lookahead_on)`` is served from the
-// lane's 1m finer feed (the split-feed path every @1D lane runs). The pin
-// reverses a position on every daily bar with qty = round(v * 100) / 100000,
-// so TradingView's own per-bar read comes back as the tape's Size (qty),
-// 18/18 over 2025-04-01..20:
+// On a daily chart, ``request.security(syminfo.tickerid, "15",
+// ta.rsi(close, 14)[1], lookahead = barmerge.lookahead_on)`` is served from a
+// 1m finer feed. TradingView reads
 //
-//   * na on the range's first bar (04-01): rsi[1] on the day's first 15m
-//     bucket has no bucket before it;
-//   * 53.24 on 04-02, 27.53 on 04-03, 67.52 on 04-04, 50.15 on 04-05: each
-//     the 15m RSI of the PREVIOUS day's last bucket -- rsi[1] evaluated on the
-//     day's first bucket -- with the 15m series seeded at the range start.
+//   * na on the range's first bar: rsi[1] on the day's first 15m bucket has no
+//     bucket before it;
+//   * on each later bar the 15m RSI of the PREVIOUS day's last bucket -- rsi[1]
+//     evaluated on the day's first bucket -- with the 15m series seeded at the
+//     range start.
 //
 // So a plain ``expr`` reads the calling bar's first bucket and ``expr[k]``
 // the k-th bucket before it, at the requested cadence. One publication per
@@ -26,19 +22,17 @@
 // still sees every sub-bar in order before the next chart bar. The
 // lookahead_off twin keeps reading the calling bar's LAST bucket at its close.
 //
-// The same tape window pins ta.crossover / ta.crossunder on the first valid
-// bar after na: lab tv cross-na-edge-btc1d (same chart and range, qty =
-// 100000 + flags) carries the real 27.53 -> 67.52 crossover on the 04-04 bar
-// and NOTHING else -- neither crossover(v, 0) nor crossunder(v, 100) fires on
-// 04-02 (na -> 53.24), nor their chart-level twins on bar 2. The engine's
-// former "first-valid edge" (a > b with a na previous value) was wrong.
+// The same reads pin ta.crossover / ta.crossunder on the first valid bar after
+// na: the value's real crossover of 30 fires, and NOTHING else -- neither
+// crossover(v, 0) nor crossunder(v, 100) fires where v turns from na to a
+// number, nor do their chart-level twins. With a na previous value there is no
+// edge.
 //
-// Data: tests/test_ltf_lookahead_first_bucket_data.hpp -- the lane's 1D chart
-// feed 14b8e066 and 1m finer feed 787fd2e1, 2025-04-01..05, so the requested
-// series seeds exactly as TradingView's did. The expected first-bucket and
-// second-last-bucket values are a 15m RSI(14) reconstruction from the same 1m
-// bars (scratchpad r7ltf gen, Wilder RMA seeded by the first 14 changes); the
-// previous-day-last values are the tape's.
+// Data: tests/test_ltf_lookahead_first_bucket_data.hpp, the daily chart and its
+// 1m feed from the range start on, so the requested series seeds as
+// TradingView's does, and fixtures/ltf_lookahead_first_bucket/readings.hpp, the
+// expected values: each previous day's last one as TradingView reads it, the
+// others a 15m RSI(14) worked out from the same 1m bars.
 
 #include <pineforge/pineforge.h>
 #include <pineforge/engine.hpp>
@@ -71,17 +65,6 @@ using namespace pineforge;
     } while (0)
 
 namespace {
-
-// Unix ms of a UTC civil time (Howard Hinnant's days_from_civil).
-int64_t utc(int y, int m, int d, int h, int mi) {
-    y -= m <= 2;
-    const int era = (y >= 0 ? y : y - 399) / 400;
-    const int yoe = y - era * 400;
-    const int doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
-    const int doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    const int64_t days = static_cast<int64_t>(era) * 146097 + doe - 719468;
-    return (days * 86400 + h * 3600 + mi * 60) * 1000;
-}
 
 bool within(double v, double expected, double tol) {
     return !std::isnan(v) && std::abs(v - expected) <= tol;
@@ -164,8 +147,8 @@ public:
 template <std::size_t N>
 constexpr int count(const Bar (&)[N]) { return static_cast<int>(N); }
 
-// The BINANCE:BTCUSDT 1D lane as the campaign declares it: crypto, 24x7 UTC,
-// native daily bars as the chart, the 1m feed as the auxiliary slice.
+// A 24x7 UTC symbol: native daily bars as the chart, the 1m feed as the
+// auxiliary slice.
 void run_btc_daily(FirstBucketProbe& probe) {
     using namespace ltf_lookahead_first_bucket_data;
     probe.set_syminfo_timezone("UTC");
@@ -178,13 +161,13 @@ void run_btc_daily(FirstBucketProbe& probe) {
     CHECK(probe.last_error().empty(), probe.last_error().c_str());
 }
 
-// TradingView's qty step on the pin is 0.01; the tape rounds the read.
-constexpr double kTape = 0.005;
-// The reconstruction's precision for values the tape does not cover.
-constexpr double kRecon = 1e-3;
+// The expected values, one a day: previous_last (to kTape), first_bucket,
+// second_last and last_bucket (to kRecon).
+#include "fixtures/ltf_lookahead_first_bucket/readings.hpp"
 
 constexpr int kBucketsPerDay = 96;   // 15m buckets in a 24x7 day
 constexpr int kMinutesPerDay = 1440;
+constexpr int64_t kDayMs = kMinutesPerDay * 60000LL;
 
 // ---- the pin: rsi[1] reads the previous day's last bucket ------------------
 
@@ -193,16 +176,15 @@ void test_offset_one_reads_the_previous_days_last_bucket() {
     run_btc_daily(probe);
     CHECK(probe.reads.size() == 5, "five daily bars dispatched");
 
-    // The tape (lab tv notrade-ltf-sample-btc1d): na, 53.24, 27.53, 67.52,
-    // 50.15 -- each the previous day's last 15m bucket, na on the first bar.
-    const double tape[5] = {na<double>(), 53.24, 27.53, 67.52, 50.15};
+    // Each the previous day's last 15m bucket, na on the first bar.
+    using namespace ltf_lookahead_first_bucket_data;
     for (int d = 0; d < 5; ++d) {
         const auto& r = probe.reads[static_cast<std::size_t>(d)];
-        CHECK(r.chart_ts == utc(2025, 4, 1 + d, 0, 0), "daily bars are stamped 00:00Z");
+        CHECK(r.chart_ts == kBtc1dApr[0].timestamp + d * kDayMs && r.chart_ts % kDayMs == 0, "daily bars are stamped 00:00Z");
         if (d == 0) {
             CHECK(std::isnan(r.v[0]), "rsi[1] is na on the range's first bar (TV: na)");
         } else {
-            CHECK(within(r.v[0], tape[d], kTape), "rsi[1] = the tape's value (the previous day's last bucket)");
+            CHECK(within(r.v[0], previous_last[d], kTape), "rsi[1] = TradingView's value (the previous day's last bucket)");
         }
     }
     // And that value IS the previous day's last bucket, read through the
@@ -230,10 +212,8 @@ void test_offset_one_reads_the_previous_days_last_bucket() {
 void test_plain_reads_the_first_bucket_and_offset_two_the_bucket_before() {
     FirstBucketProbe probe;
     run_btc_daily(probe);
-    // 15m RSI(14) reconstruction from the same 1m bars: the day's FIRST
-    // bucket (00:00-00:14) and the previous day's second-to-last (23:30).
-    const double first[5] = {na<double>(), 51.4546, 31.3303, 63.4821, 46.9334};
-    const double second_last[5] = {na<double>(), 56.2018, 28.3775, 61.7660, 48.3445};
+    // The day's FIRST bucket (00:00-00:14) and the previous day's
+    // second-to-last (23:30).
     for (int d = 0; d < 5; ++d) {
         const auto& r = probe.reads[static_cast<std::size_t>(d)];
         if (d == 0) {
@@ -241,7 +221,7 @@ void test_plain_reads_the_first_bucket_and_offset_two_the_bucket_before() {
             CHECK(std::isnan(r.v[2]), "rsi[2]: na on the first bar");
             continue;
         }
-        CHECK(within(r.v[1], first[d], kRecon), "plain rsi = the day's FIRST 15m bucket's RSI (TV's first intrabar), not the last");
+        CHECK(within(r.v[1], first_bucket[d], kRecon), "plain rsi = the day's FIRST 15m bucket's RSI (TV's first intrabar), not the last");
         CHECK(within(r.v[1], r.last[1].rsi, 1e-12), "plain rsi IS the latest publication, the 00:00 bucket");
         CHECK(within(r.v[2], second_last[d], kRecon), "rsi[2] = the previous day's second-to-last bucket (23:30)");
     }
@@ -265,12 +245,10 @@ void test_plain_reads_the_first_bucket_and_offset_two_the_bucket_before() {
 void test_lookahead_off_twin_still_reads_the_last_bucket() {
     FirstBucketProbe probe;
     run_btc_daily(probe);
-    // The reconstruction's last bucket of each day (23:45): 53.2405,
-    // 27.5298, 67.5177, 50.1489, 68.2631 -- the tape's next-day rsi[1].
-    const double last[5] = {53.2405, 27.5298, 67.5177, 50.1489, 68.2631};
+    // Each day's last bucket (23:45): the next day's rsi[1].
     for (int d = 0; d < 5; ++d) {
         const auto& r = probe.reads[static_cast<std::size_t>(d)];
-        CHECK(within(r.v[3], last[d], kRecon), "lookahead_off plain rsi = the day's LAST 15m bucket at the close");
+        CHECK(within(r.v[3], last_bucket[d], kRecon), "lookahead_off plain rsi = the day's LAST 15m bucket at the close");
         CHECK(r.published_count[3] == static_cast<std::size_t>(d + 1) * kBucketsPerDay,
               "lookahead_off: the whole slice is published before the body");
         CHECK(r.last[3].label == r.chart_ts + 23 * 3600000 + 45 * 60000, "its latest publication is the 23:45 bucket");
@@ -288,18 +266,21 @@ void test_lookahead_off_twin_still_reads_the_last_bucket() {
 void test_crossover_has_no_first_valid_edge() {
     FirstBucketProbe probe;
     run_btc_daily(probe);
-    // lab tv cross-na-edge-btc1d: c1 = crossover(v, 30) fires on the 04-04
-    // bar only (27.53 -> 67.52); c2 = crossover(v, 0) and c4 =
-    // crossunder(v, 100) never fire -- na -> 53.24 on 04-02 is no edge.
+    // crossover(v, 30) fires only where TradingView's value rises from below 30
+    // to above it; crossover(v, 0) and crossunder(v, 100) never fire -- the step
+    // from na to the first value is no edge.
     ta::Crossover over30, over0;
     ta::Crossunder under100;
-    const bool expect_c1[5] = {false, false, false, true, false};
+    int crosses = 0;
     for (int d = 0; d < 5; ++d) {
         const double v = probe.reads[static_cast<std::size_t>(d)].v[0];
-        CHECK(over30.compute(v, 30.0) == expect_c1[d], "crossover(rsi[1], 30): the real 27.53 -> 67.52 cross on 04-04 only");
+        const bool cross = d > 1 && previous_last[d - 1] < 30.0 && previous_last[d] > 30.0;
+        crosses += cross;
+        CHECK(over30.compute(v, 30.0) == cross, "crossover(rsi[1], 30): the real cross only");
         CHECK(!over0.compute(v, 0.0), "crossover(rsi[1], 0) never fires: the first valid bar after na is no edge (TV)");
         CHECK(!under100.compute(v, 100.0), "crossunder(rsi[1], 100) never fires either");
     }
+    CHECK(crosses == 1, "one real cross of 30");
     // The chart-level twins: x = bar_index < 2 ? na : close, y = -x.
     ta::Crossover over_x;
     ta::Crossunder under_y;

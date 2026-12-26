@@ -12,13 +12,18 @@
 // entry_fee_reserve, order_calculations, order_link_default_size,
 // order_link_margin, order_link_programs), and the us_equity_captures
 // directory with the four files that four more *_private rows read.
-// dirs: 2712
+// dirs: 2717
 // The series-origin tape reader also requires its feed and bounds, which
 // adds two files and two paths. So do the feeds of the two rows that read the
 // tapes under qty_step_mincontract/btc60 and requested_bar_grid/btc60. The list
-// of samebar_pyramiding_entries, tapes.hpp, adds one of each.
-// files: 10252
-// paths: 12964
+// of samebar_pyramiding_entries, tapes.hpp, adds one of each. The closes of
+// sma_window_sum and the day of pivot_point_levels add a directory and a file
+// each. The cases that ten more rows read beside their tapes add ten files, two
+// of them in directories of their own (coof_open_recalc_context and
+// ltf_lookahead_first_bucket). The cells of limit_fill_penetration add a
+// directory and a file.
+// files: 10265
+// paths: 12982
 D tests/fixtures/add_sibling_margin
 D tests/fixtures/add_sibling_margin/tailb-adds-mkt-c0s0
 D tests/fixtures/add_sibling_margin/tailb-adds-mkt-c10s2
@@ -424,6 +429,7 @@ D tests/fixtures/coof_open_limit
 D tests/fixtures/coof_open_limit/td-fp17-coof-open
 D tests/fixtures/coof_open_newborn_exit
 D tests/fixtures/coof_open_newborn_exit/tailc-1856-open-newborn
+D tests/fixtures/coof_open_recalc_context
 D tests/fixtures/coof_recalc_security
 D tests/fixtures/coof_recalc_security/int28fix-rc
 D tests/fixtures/coof_recalc_security/int28fix-rc2
@@ -859,6 +865,7 @@ D tests/fixtures/ki62_same_id_cover/t4-fifo-other-id-drain
 D tests/fixtures/leg_activation
 D tests/fixtures/limit_entry_affordability
 D tests/fixtures/limit_entry_affordability/w8a-btc15-limafford
+D tests/fixtures/limit_fill_penetration
 D tests/fixtures/ltf_lookahead_calling_open
 D tests/fixtures/ltf_lookahead_calling_open/w8c-ltfon-3m-xau1d
 D tests/fixtures/ltf_lookahead_calling_open/w8c-ltfon-us_eq_a1d
@@ -866,6 +873,7 @@ D tests/fixtures/ltf_lookahead_calling_open/w8c-ltfon-eth1d
 D tests/fixtures/ltf_lookahead_calling_open/w8c-ltfon-eur1d
 D tests/fixtures/ltf_lookahead_calling_open/w8c-ltfon-tfs-xau1d
 D tests/fixtures/ltf_lookahead_calling_open/w8c-ltfon-xau1d
+D tests/fixtures/ltf_lookahead_first_bucket
 D tests/fixtures/lv_d8_stop_activation
 D tests/fixtures/magnified_aggregated
 D tests/fixtures/magnified_aggregated/hm-chart-diff-v0
@@ -2177,6 +2185,7 @@ D tests/fixtures/percentile_window
 D tests/fixtures/percentile_window/tailh-pct-edges-btc15
 D tests/fixtures/percentile_window/tailh-pct-fullwin-btc15
 D tests/fixtures/percentile_window/tailh-pct-warmup-btc15
+D tests/fixtures/pivot_point_levels
 D tests/fixtures/pooc_add_close
 D tests/fixtures/pooc_add_close/w5r-pooc-add-close
 D tests/fixtures/pooc_close_bar_fills
@@ -2597,6 +2606,7 @@ D tests/fixtures/slipped_short/int28fix-ou-s2
 D tests/fixtures/slipped_short/int28fix-ou-s2b
 D tests/fixtures/slipped_short/int28fix-ou-s3
 D tests/fixtures/slipped_short/int28fix-ou-s4
+D tests/fixtures/sma_window_sum
 D tests/fixtures/source_buying_power
 D tests/fixtures/source_buying_power/band-flat-above
 D tests/fixtures/source_buying_power/band-flat-equal
@@ -4859,6 +4869,7 @@ F tests/fixtures/coof_open_newborn_exit/tailc-1856-open-newborn/meta.json
 F tests/fixtures/coof_open_newborn_exit/tailc-1856-open-newborn/metrics.json
 F tests/fixtures/coof_open_newborn_exit/tailc-1856-open-newborn/strategy.pine
 F tests/fixtures/coof_open_newborn_exit/tailc-1856-open-newborn/tv_trades.csv
+F tests/fixtures/coof_open_recalc_context/rows.hpp
 F tests/fixtures/coof_recalc_security/README.md
 F tests/fixtures/coof_recalc_security/bars.inc
 F tests/fixtures/coof_recalc_security/int28fix-rc/meta.json
@@ -5205,6 +5216,7 @@ F tests/fixtures/e19_excursion_tape/hm-e19-coof-scratch/strategy.pine
 F tests/fixtures/e19_excursion_tape/hm-e19-coof-scratch/tv_trades.csv
 F tests/fixtures/e19_excursion_tape/hm-e19-stop-reversal-grouping/meta.json
 F tests/fixtures/e19_excursion_tape/hm-e19-stop-reversal-grouping/metrics.json
+F tests/fixtures/e19_excursion_tape/measured.inc
 F tests/fixtures/e19_excursion_tape/tv_rows.inc
 F tests/fixtures/entry_fee_reserve/rows.tsv
 F tests/fixtures/exit_binding/README.md
@@ -5221,6 +5233,7 @@ F tests/fixtures/exit_binding/cancel-replace/metrics.json
 F tests/fixtures/exit_binding/cancel-replace/provenance.json
 F tests/fixtures/exit_binding/cancel-replace/strategy.pine
 F tests/fixtures/exit_binding/cancel-replace/tv_trades.csv
+F tests/fixtures/exit_binding/cap_add_once.inc
 F tests/fixtures/exit_binding/close-pending-id/metrics.json
 F tests/fixtures/exit_binding/close-pending-id/provenance.json
 F tests/fixtures/exit_binding/close-pending-id/strategy.pine
@@ -5516,6 +5529,7 @@ F tests/fixtures/explicit_market_admission/tailc-b-admission-c-control/metrics.j
 F tests/fixtures/explicit_market_admission/tailc-b-admission-c-control/strategy.pine
 F tests/fixtures/explicit_market_admission/tailc-b-admission-c-control/tv_trades.csv
 F tests/fixtures/explicit_qty_floor/README.md
+F tests/fixtures/explicit_qty_floor/cases.hpp
 F tests/fixtures/explicit_qty_floor/computed-risk-1d/bars.csv
 F tests/fixtures/explicit_qty_floor/computed-risk-1d/configuration.json
 F tests/fixtures/explicit_qty_floor/computed-risk-1d/generated.cpp
@@ -6532,6 +6546,7 @@ F tests/fixtures/intraday_cap_tv/w10-cap-rev/metrics.json
 F tests/fixtures/intraday_cap_tv/w10-cap-rev/strategy.pine
 F tests/fixtures/intraday_cap_tv/w10-cap-rev/tv_trades.csv
 F tests/fixtures/intraday_loss_open_fill/bars.inc
+F tests/fixtures/intraday_loss_open_fill/orders.inc
 F tests/fixtures/intraday_loss_open_fill/w8a-ild-open/meta.json
 F tests/fixtures/intraday_loss_open_fill/w8a-ild-open/metrics.json
 F tests/fixtures/intraday_loss_open_fill/w8a-ild-open/strategy.pine
@@ -6558,6 +6573,7 @@ F tests/fixtures/limit_entry_affordability/w8a-btc15-limafford/meta.json
 F tests/fixtures/limit_entry_affordability/w8a-btc15-limafford/metrics.json
 F tests/fixtures/limit_entry_affordability/w8a-btc15-limafford/strategy.pine
 F tests/fixtures/limit_entry_affordability/w8a-btc15-limafford/tv_trades.csv
+F tests/fixtures/limit_fill_penetration/cells.hpp
 F tests/fixtures/ltf_lookahead_calling_open/README.md
 F tests/fixtures/ltf_lookahead_calling_open/bars.inc
 F tests/fixtures/ltf_lookahead_calling_open/w8c-ltfon-3m-xau1d/meta.json
@@ -6584,6 +6600,7 @@ F tests/fixtures/ltf_lookahead_calling_open/w8c-ltfon-xau1d/meta.json
 F tests/fixtures/ltf_lookahead_calling_open/w8c-ltfon-xau1d/metrics.json
 F tests/fixtures/ltf_lookahead_calling_open/w8c-ltfon-xau1d/strategy.pine
 F tests/fixtures/ltf_lookahead_calling_open/w8c-ltfon-xau1d/tv_trades.csv
+F tests/fixtures/ltf_lookahead_first_bucket/readings.hpp
 F tests/fixtures/lv_d8_stop_activation/README.md
 F tests/fixtures/lv_d8_stop_activation/generated.cpp
 F tests/fixtures/lv_d8_stop_activation/strategy.pine
@@ -7333,6 +7350,7 @@ F tests/fixtures/margin_call_rules/order-controls/warmup-eur-range/metrics.json
 F tests/fixtures/margin_call_rules/order-controls/warmup-eur-range/parameters.json
 F tests/fixtures/margin_call_rules/order-controls/warmup-eur-range/strategy.pine
 F tests/fixtures/margin_call_rules/order-controls/warmup-eur-range/tv_trades.csv
+F tests/fixtures/margin_call_rules/order_controls.inc
 F tests/fixtures/margin_call_rules/origin/origin-1315-d0p05/meta.json
 F tests/fixtures/margin_call_rules/origin/origin-1315-d0p05/metrics.json
 F tests/fixtures/margin_call_rules/origin/origin-1315-d0p05/parameters.json
@@ -10548,6 +10566,7 @@ F tests/fixtures/per_entry_exit/rule_off_departures.json
 F tests/fixtures/per_entry_exit/tapes.txt
 F tests/fixtures/percent_entry_reservation/README.md
 F tests/fixtures/percent_entry_reservation/bars.inc
+F tests/fixtures/percent_entry_reservation/levels.inc
 F tests/fixtures/percent_entry_reservation/nan-standing/meta.json
 F tests/fixtures/percent_entry_reservation/nan-standing/metrics.json
 F tests/fixtures/percent_entry_reservation/nan-standing/strategy.pine
@@ -10582,6 +10601,7 @@ F tests/fixtures/percentile_window/tailh-pct-warmup-btc15/meta.json
 F tests/fixtures/percentile_window/tailh-pct-warmup-btc15/metrics.json
 F tests/fixtures/percentile_window/tailh-pct-warmup-btc15/strategy.pine
 F tests/fixtures/percentile_window/tailh-pct-warmup-btc15/tv_trades.csv
+F tests/fixtures/pivot_point_levels/day.hpp
 F tests/fixtures/pooc_add_close/README.md
 F tests/fixtures/pooc_add_close/bars.inc
 F tests/fixtures/pooc_add_close/w5r-pooc-add-close/meta.json
@@ -10810,6 +10830,7 @@ F tests/fixtures/pooc_limit_close/pa3-f3-pooc-limit-short/strategy.pine
 F tests/fixtures/pooc_limit_close/pa3-f3-pooc-limit-short/tv_trades.csv
 F tests/fixtures/pooc_margin_call_sizing/README.md
 F tests/fixtures/pooc_margin_call_sizing/bars.inc
+F tests/fixtures/pooc_margin_call_sizing/call.inc
 F tests/fixtures/pooc_margin_call_sizing/w4-mcs-plain-coof/meta.json
 F tests/fixtures/pooc_margin_call_sizing/w4-mcs-plain-coof/metrics.json
 F tests/fixtures/pooc_margin_call_sizing/w4-mcs-plain-coof/strategy.pine
@@ -12292,6 +12313,7 @@ F tests/fixtures/slipped_short/int28fix-ou-s4/meta.json
 F tests/fixtures/slipped_short/int28fix-ou-s4/metrics.json
 F tests/fixtures/slipped_short/int28fix-ou-s4/strategy.pine
 F tests/fixtures/slipped_short/int28fix-ou-s4/tv_trades.csv
+F tests/fixtures/sma_window_sum/closes.hpp
 F tests/fixtures/source_buying_power/README.md
 F tests/fixtures/source_buying_power/band-flat-above/bars.csv
 F tests/fixtures/source_buying_power/band-flat-above/provenance.json
@@ -12373,6 +12395,7 @@ F tests/fixtures/source_buying_power/pooc-under/bars.csv
 F tests/fixtures/source_buying_power/pooc-under/provenance.json
 F tests/fixtures/source_buying_power/pooc-under/strategy.pine
 F tests/fixtures/source_buying_power/pooc-under/tv_trades.csv
+F tests/fixtures/source_buying_power/variants.hpp
 F tests/fixtures/source_buying_power/whole-equal/bars.csv
 F tests/fixtures/source_buying_power/whole-equal/provenance.json
 F tests/fixtures/source_buying_power/whole-equal/strategy.pine

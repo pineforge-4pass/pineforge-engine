@@ -1,25 +1,20 @@
 /*
- * test_pooc_margin_call_sizing_tapes.cpp -- lane W4-ENG-POOC-SAMEPASS: a
- * default-quantity entry sizes on the equity a margin call of its bar leaves.
+ * test_pooc_margin_call_sizing_tapes.cpp -- a default-quantity entry sizes on
+ * the equity a margin call of its bar leaves.
  *
  * A short held at 100 % of equity is margin-called on a bar whose high is
  * above its close; on that bar's calculation the script reverses it with
  * strategy.entry of a long (cell C). Under process_orders_on_close TradingView
- * books the margin call first and sizes the long on the equity after it
- * (53.8573 at 1787.58). The engine froze the core's quotient of the entry at
- * the command, on the equity before the call, and the margin call's sizing
- * revision never reached it: the stale units no longer fit the equity, and the
- * affordability gate dropped the long, leaving only the short's close.
+ * books the margin call first and sizes the long on the equity after it. Units
+ * counted on the equity before the call would no longer fit the equity: the
+ * affordability gate would drop the long and leave only the short's close.
  *
- * Each row replays TradingView's own tape of the lane's synthetic probe
- * (tests/fixtures/pooc_margin_call_sizing, lab tv exports on BINANCE:ETHUSDT.P
- * 15; README.md names each one) through the Pine adapter under the
- * configuration its generated constructor declares, and requires every trade
- * the tape closes inside the replayed bars -- entry and exit time, side, price
- * in ticks, quantity in lots, margin-call slices included -- to be the
- * engine's.
- *
- * Fail-before: see the lane report (w4-mcs-pooc: cell C's long is missing).
+ * Each row replays TradingView's own tape of a synthetic probe
+ * (tests/fixtures/pooc_margin_call_sizing, README.md names each one) through
+ * the Pine adapter under the configuration its generated constructor declares,
+ * and requires every trade the tape closes inside the replayed bars -- entry
+ * and exit time, side, price in ticks, quantity in lots, margin-call slices
+ * included -- to be the engine's.
  */
 
 #include <pineforge/bar.hpp>
@@ -65,8 +60,10 @@ struct FeedBar {
     double open, high, low, close, volume;
 };
 
-// kEthMcs: BINANCE:ETHUSDT.P 15m, 2025-04-03 00:00 .. 23:45 UTC.
+// kEthMcs: the 15-minute bars of one UTC day.
 #include "fixtures/pooc_margin_call_sizing/bars.inc"
+// That day, and cell C's two prices: kCallPrice and kFlipClose.
+#include "fixtures/pooc_margin_call_sizing/call.inc"
 
 constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
 constexpr double kTick = 0.01;
@@ -89,7 +86,7 @@ std::int64_t days_from_civil(int y, unsigned m, unsigned d) {
 }
 
 std::int64_t at(int hour, int minute) {
-    return ((days_from_civil(2025, 4, 3) * 24 + hour) * 60 + minute) * kMinute;
+    return ((days_from_civil(kYear, kMonth, kDay) * 24 + hour) * 60 + minute) * kMinute;
 }
 
 std::int64_t tape_ms(const std::string& stamp) {
@@ -275,9 +272,9 @@ int main() {
     std::printf("-- the rule, on the tapes\n");
     {
         // Cell C under process_orders_on_close: the margin call at the bar's
-        // high (1798.57) fills before the reversal, and the long takes the
-        // equity it leaves -- the initial capital and every net profit booked
-        // through that close -- over the close 1787.58, floored to the lot.
+        // high fills before the reversal, and the long takes the equity it
+        // leaves -- the initial capital and every net profit booked through
+        // that close -- over the close, floored to the lot.
         const auto& t = tapes["w4-mcs-pooc"];
         const std::int64_t flip = at(18, 45);
         double equity = 100000.0;
@@ -301,19 +298,19 @@ int main() {
                 call_ticks = std::get<4>(r.row);
             }
         }
-        const double close = 1787.58;
+        const double close = kFlipClose;
         const bool aligned = long_count == 1 && call_count == 1 && long_lots > 0
-            && call_lots > 0 && call_ticks == ticks(1798.57);
+            && call_lots > 0 && call_ticks == ticks(kCallPrice);
         if (!aligned) {
             std::printf("NOT COMPARED w4-mcs-pooc: long rows=%d expected=1, call rows=%d expected=1, "
                         "long/call lots=%lld/%lld expected positive, call ticks=%lld expected=%lld\n",
-                        long_count, call_count, long_lots, call_lots, call_ticks, ticks(1798.57));
+                        long_count, call_count, long_lots, call_lots, call_ticks, ticks(kCallPrice));
         }
         CHECK(aligned);
         if (aligned) {
             // Marked at the close instead, the called slice's equity is larger
             // by its lots times the gap between the call and the close.
-            const double before_call = equity + call_lots * kLot * (1798.57 - close);
+            const double before_call = equity + call_lots * kLot * (kCallPrice - close);
             const bool after_decidable = csv_sizing_equity::lot_floor_decidable(
                 "w4-mcs-pooc", long_trade, "after-call", equity, pnl_error, 1.0, close, kLot, 1e-9L);
             const bool before_decidable = csv_sizing_equity::lot_floor_decidable(

@@ -430,18 +430,20 @@ void a_cash_entry_is_the_core_quotient_under_the_source_floor() {
         double previous;      // the restated conversion, including the minimum unit
         double adapter = previous;
     };
-    // 125.00 is exactly 12500 * 0.01 in binary64; 2517.70 is not — the decimal
-    // literal the corpus feeds carry is one ULP below 251770 * 0.01, which is
-    // why the sizing price must be rounded onto the tick ladder at all.
+    // 125.00 is exactly 12500 * 0.01 in binary64; 2400.22 is not: its decimal
+    // literal is one ULP below 240022 * 0.01, which is why the sizing price
+    // must be rounded onto the tick ladder at all.
+    // expectation corrected: the sizes at the old close -> those below, because
+    // the price is made up.
     const Row rows[] = {
         {"on-grid close, no slip", 125.0, 0, 0.0, 40.0},
-        // expectation corrected: 1.98593954 -> 1.98593, because 5000 / 2517.70
+        // expectation corrected: 2.08314237 -> 2.08314, because 5000 / 2400.22
         // cuts at 0.00001 for the adapter but at 1e-8 for the native host.
-        {"off-grid close, no slip", 2517.70, 0, 0.0, 198'593'954 * 1e-8, 198'593'000 * 1e-8},
-        // Three ticks add 0.03: 5000 / 2517.73 = 1.98591588... -> 1.98591.
-        {"off-grid close, 3 ticks", 2517.70, 3, 0.0, 198'591'588 * 1e-8, 198'591'000 * 1e-8},
+        {"off-grid close, no slip", 2400.22, 0, 0.0, 208'314'237 * 1e-8, 208'314'000 * 1e-8},
+        // Three ticks add 0.03: 5000 / 2400.25 = 2.08311634... -> 2.08311.
+        {"off-grid close, 3 ticks", 2400.22, 3, 0.0, 208'311'634 * 1e-8, 208'311'000 * 1e-8},
         {"on-grid close, lot grid", 125.0, 0, 1.0, 40.0},
-        {"off-grid close, lot grid", 2517.70, 0, 1.0, 1.0},
+        {"off-grid close, lot grid", 2400.22, 0, 1.0, 2.0},
     };
     for (const Row& row : rows) {
         Account account;
@@ -604,8 +606,9 @@ void a_fifty_percent_exit_with_siblings_is_not_representable() {
     // The core's arithmetic, on the same 10-unit scope, agrees here.
     CHECK(bits(10.0 * 0.5) == bits(10.0 * 50.0 / 100.0));
     // And parts on a fractional one, which no Sized/ScopeFraction field can
-    // reconcile: the association is the source's own.
-    const double basis = 698554.2358392038;
+    // reconcile: the association is the source's own. 1.302 * 50 is rounded by
+    // 0.44 of a last place, and over 100 that is more than half of one.
+    const double basis = 1.302;
     CHECK(bits(basis * 0.5) != bits(basis * 50.0 / 100.0));
     std::printf("  [association] scope*(p/100)=%.17g scope*p/100=%.17g equal=%d\n",
                 basis * 0.5, basis * 50.0 / 100.0,
@@ -619,12 +622,14 @@ void the_sizing_price_rule_is_the_tick_ladder_not_the_fill_grid() {
     Account account;
     account.capital = 100000.0;
     account.slippage = 3;
-    const double close = 2517.70;
+    // expectation corrected: the sizes at the old close -> those below, because
+    // the price is made up.
+    const double close = 2400.22;
     const double value = 5000.0;
     const auto bars = flat_bars(close, 4);
 
     const double expected_price = market_sizing_price(account, close, true);
-    CHECK(bits(expected_price) == bits(2517.73));
+    CHECK(bits(expected_price) == bits(2400.25));
     const double slipped_units = floor_quantity_grid(
         value / (expected_price * account.point_value * 1.0), account.qty_step);
 
@@ -632,15 +637,15 @@ void the_sizing_price_rule_is_the_tick_ladder_not_the_fill_grid() {
         account, "r2-price-ontick",
         core_sized_open(no::CashValue{value}, no::Side::Long, false, no::SizePrice::SignalOnTick, "on-tick"),
         nullptr, bars, 2);
-    // expectation corrected: 1.9859158845467941 -> 1.98591588, because rule 18c cuts the SignalOnTick quotient to whole 1e-8 units.
+    // expectation corrected: the whole quotient -> 2.08311634, because rule 18c cuts the SignalOnTick quotient to whole 1e-8 units.
     CHECK(bits(on_tick.quotient) == bits(slipped_units));
 
-    // With three ticks of slippage, both spellings divide by 2517.73.
+    // With three ticks of slippage, both spellings divide by 2400.25.
     const auto signal = core_opened_units(
         account, "r2-price-signal",
         core_sized_open(no::CashValue{value}, no::Side::Long, false, no::SizePrice::Signal, "signal"),
         nullptr, bars, 2);
-    // expectation corrected: 1.9859158845467941 -> 1.98591588, because rules 18a and 18c cut Signal at the same slipped tick.
+    // expectation corrected: the whole quotient -> 2.08311634, because rules 18a and 18c cut Signal at the same slipped tick.
     CHECK(bits(signal.quotient) == bits(slipped_units));
 
     // Resolved divides by the price of the call as it is.
@@ -648,7 +653,7 @@ void the_sizing_price_rule_is_the_tick_ladder_not_the_fill_grid() {
         account, "r2-price-resolved",
         core_sized_open(no::CashValue{value}, no::Side::Long, false, no::SizePrice::Resolved, "resolved"),
         nullptr, bars, 2);
-    // expectation corrected: 1.98591588 -> 1.98593954 = 5000 / 2517.70, because the slippage
+    // expectation corrected: 2.08311634 -> 2.08314237 = 5000 / 2400.22, because the slippage
     // plays no part in it (docs/pages/native-engine.md, "The sizing price", and 1.16.0).
     CHECK(bits(resolved.quotient) == bits(floor_quantity_grid(value / close, account.qty_step)));
 
@@ -800,11 +805,11 @@ void the_conversion_exists_once() {
     };
     const Row rows[] = {
         {"cash on-grid close, no slip", QtyType::CASH, 5000.0, 125.0, 0, 0.0, 0.0, 40.0},
-        // expectation corrected: 1.98591588 -> 1.98591, because the adapter
-        // cuts 5000 / (2517.70 + 0.03) at 0.00001 when freezing the order.
-        {"cash off-grid close, 3 ticks", QtyType::CASH, 5000.0, 2517.70, 3, 0.0, 0.0,
-         198'591'588 * 1e-8, 198'591'000 * 1e-8},
-        {"cash off-grid close, lot grid", QtyType::CASH, 5000.0, 2517.70, 0, 1.0, 0.0, 1.0},
+        // expectation corrected: 2.08311634 -> 2.08311, because the adapter
+        // cuts 5000 / (2400.22 + 0.03) at 0.00001 when freezing the order.
+        {"cash off-grid close, 3 ticks", QtyType::CASH, 5000.0, 2400.22, 3, 0.0, 0.0,
+         208'311'634 * 1e-8, 208'311'000 * 1e-8},
+        {"cash off-grid close, lot grid", QtyType::CASH, 5000.0, 2400.22, 0, 1.0, 0.0, 2.0},
         {"percent fee+grid", QtyType::PERCENT_OF_EQUITY, 50.0, 100.0, 0, 1.0, 0.1, 49.0},
     };
     for (const Row& row : rows) {
@@ -1275,19 +1280,22 @@ void cash_and_percent_declared_step_long_and_short() {
         double qty_step;
         double expected_floored;
     };
+    // The first size loses less than half a step, 4.0642|146, the second more, 2.0444|881.
+    // expectation corrected: the sizes at the old closes -> those below, because
+    // the prices are made up.
     const Row rows[] = {
-        {"cash full step 0.0001", QtyType::CASH, 10000.0, 10000.0, 2416.56, 0.0001, 4.1381},
-        {"percent full step 0.0001", QtyType::PERCENT_OF_EQUITY, 10.0, 10000.0, 2416.56, 0.0001,
-         4.1381},
-        {"cash full no-step control", QtyType::CASH, 10000.0, 10000.0, 2416.56, 0.0, 4.1381},
-        {"percent full no-step control", QtyType::PERCENT_OF_EQUITY, 10.0, 10000.0, 2416.56, 0.0,
-         4.1381},
-        {"cash halved step 0.0001", QtyType::CASH, 5000.0, 5000.0, 2419.92, 0.0001, 2.0661},
-        {"percent halved step 0.0001", QtyType::PERCENT_OF_EQUITY, 5.0, 5000.0, 2419.92, 0.0001,
-         2.0661},
-        {"cash halved no-step control", QtyType::CASH, 5000.0, 5000.0, 2419.92, 0.0, 2.0661},
-        {"percent halved no-step control", QtyType::PERCENT_OF_EQUITY, 5.0, 5000.0, 2419.92, 0.0,
-         2.0661},
+        {"cash full step 0.0001", QtyType::CASH, 10000.0, 10000.0, 2460.50, 0.0001, 4.0642},
+        {"percent full step 0.0001", QtyType::PERCENT_OF_EQUITY, 10.0, 10000.0, 2460.50, 0.0001,
+         4.0642},
+        {"cash full no-step control", QtyType::CASH, 10000.0, 10000.0, 2460.50, 0.0, 4.0642},
+        {"percent full no-step control", QtyType::PERCENT_OF_EQUITY, 10.0, 10000.0, 2460.50, 0.0,
+         4.0642},
+        {"cash halved step 0.0001", QtyType::CASH, 5000.0, 5000.0, 2445.60, 0.0001, 2.0444},
+        {"percent halved step 0.0001", QtyType::PERCENT_OF_EQUITY, 5.0, 5000.0, 2445.60, 0.0001,
+         2.0444},
+        {"cash halved no-step control", QtyType::CASH, 5000.0, 5000.0, 2445.60, 0.0, 2.0444},
+        {"percent halved no-step control", QtyType::PERCENT_OF_EQUITY, 5.0, 5000.0, 2445.60, 0.0,
+         2.0444},
     };
     for (const Row& row : rows) {
         for (bool is_long : {true, false}) {
@@ -1314,9 +1322,9 @@ void cash_and_percent_declared_step_long_and_short() {
                 CHECK(std::fabs(core.units - adapter_units) <= 1e-12);
                 CHECK(std::fabs(adapter_units - row.expected_floored) <= 1e-12);
             } else {
-                // expectation corrected: 4.13811368 -> 4.13811, because 10000 / 2416.56
-                // cuts at 0.00001; 5000 / 2419.92 cuts 2.06618400 -> 2.06618.
-                const auto units = row.cash_budget == 10000 ? 413'811'000 : 206'618'000;
+                // expectation corrected: 4.06421459 -> 4.06421, because 10000 / 2460.50
+                // cuts at 0.00001; 5000 / 2445.60 cuts 2.04448806 -> 2.04448.
+                const auto units = row.cash_budget == 10000 ? 406'421'000 : 204'448'000;
                 CHECK(adapter_units > row.expected_floored);
                 CHECK(adapter_units == units * 1e-8);
                 const double steps = std::floor(row.cash_budget / row.close / order_action::quantity_unit);

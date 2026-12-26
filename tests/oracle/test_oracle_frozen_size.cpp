@@ -381,20 +381,14 @@ void test_reversal_bracket_binding_survives_freeze() {
 // to enter_market_from_flat as an ordinary FIXED quantity and it was floored
 // again.
 //
-// round 8/9 family R (docs/pine-adapter-kernel-notes.md, section 1): this
-// lot is worth 0.1 units of account (0.0001 x 1000), so the broker sizes it
-// on ten-digit money — sig10(6279.0000001) = 6279.0, and the RAW double
-// floor of 6.279 / 0.0001 = 62789.99999999999 is 6.2789, one lot below the
-// nudged 6.2790 (TradingView's own floor on famr-rev-everybar 2025-04-02
-// 20:00Z: 918062.29999999992 -> 918062.29, not .30). That 6.2789 was the
-// frozen quantity here until TradingView's tape of the same quotient moved
-// it to 6.279; the dispatch invariant this test pins — the frozen value
-// reaches the position, lot and ledger UNCHANGED — is unaffected. The
-// explicit-qty controls (I/K) are not default-sized and keep 6.2790. Tape:
-// tests/fixtures/margin_call_rules/sizing/sizing-decimal-floor-oracle-control
-// (E 15854.4750001, sig10 15854.475 / 2525.0 = 6.279 at step 0.0001, two
-// byte-identical exports) buys 6.279, the floor of the quotient's shortest
-// decimal, not the binary 6.2789; 918062.29999999992 above still floors to .29.
+// docs/pine-adapter-kernel-notes.md, section 1: this lot is worth 0.1 units of
+// account (0.0001 x 1000), so the broker sizes it on ten-digit money —
+// sig10(6279.0000001) = 6279.0 — and floors the shortest decimal of the
+// quotient, 6.279, as TradingView does. The RAW double floor of 6.279 / 0.0001
+// = 62789.99999999999 would be 6.2789, one lot less. The dispatch invariant
+// this test pins — the frozen value reaches the position, lot and ledger
+// UNCHANGED — holds for either. The explicit-qty controls (I/K) are not
+// default-sized and keep 6.2790.
 class FrozenDispatchBoundaryProbe : public pineforge::source::PineStrategyHost {
 public:
     explicit FrozenDispatchBoundaryProbe(bool explicit_qty)

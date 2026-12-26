@@ -133,11 +133,11 @@ class OpeningRetryPublic final : public LiteralProbeBase {
 public:
     OpeningRetryPublic() {
         source::PineStrategyConfig config;
-        config.initial_capital = 99764.603236;
+        config.initial_capital = 100000.0;
         config.default_qty_type = static_cast<int>(QtyType::PERCENT_OF_EQUITY);
         config.default_qty_value = 100.0;
         config.commission_type = static_cast<int>(CommissionType::PERCENT);
-        config.commission_value = 0.03;
+        config.commission_value = 0.05;
         config.margin_long = 100.0;
         config.margin_short = 100.0;
         config.pyramiding = 1;
@@ -146,7 +146,7 @@ public:
         qty_step_ = 0.0001;
     }
     void on_source_bar(const Bar&) override {
-        if (pine_bar_index() == 0) strategy_entry("L", true, kNaN, kNaN, 31.4892);
+        if (pine_bar_index() == 0) strategy_entry("L", true, kNaN, kNaN, 49.96);
         if (pine_bar_index() == 1 && live_position_size() > 0.0)
             strategy_entry("S", false);
     }
@@ -156,7 +156,7 @@ class FloorZeroPublic final : public LiteralProbeBase {
 public:
     FloorZeroPublic() {
         source::PineStrategyConfig config;
-        config.initial_capital = 12841.8043809999995;
+        config.initial_capital = 10194.1;
         config.default_qty_type = static_cast<int>(QtyType::PERCENT_OF_EQUITY);
         config.default_qty_value = 100.0;
         config.commission_type = static_cast<int>(CommissionType::PERCENT);
@@ -169,7 +169,7 @@ public:
         qty_step_ = 0.0001;
     }
     void on_source_bar(const Bar&) override {
-        if (pine_bar_index() == 0) strategy_entry("L", true, kNaN, kNaN, 2.7738);
+        if (pine_bar_index() == 0) strategy_entry("L", true, kNaN, kNaN, 3.9);
         if (pine_bar_index() == 1 && live_position_size() > 0.0) {
             strategy_entry("S", false);
             strategy_close("L");
@@ -181,9 +181,9 @@ class TrueFlatPublic final : public LiteralProbeBase {
 public:
     TrueFlatPublic() {
         source::PineStrategyConfig config;
-        config.initial_capital = 6660.16146621;
+        config.initial_capital = 6317.06;
         config.default_qty_type = static_cast<int>(QtyType::FIXED);
-        config.default_qty_value = 3.6930;
+        config.default_qty_value = 3.5;
         config.commission_type = static_cast<int>(CommissionType::PERCENT);
         config.commission_value = 0.05;
         config.margin_short = 100.0;
@@ -194,7 +194,7 @@ public:
     }
     void on_source_bar(const Bar&) override {
         if (pine_bar_index() == 0)
-            strategy_entry("S", false, kNaN, kNaN, 3.6930);
+            strategy_entry("S", false, kNaN, kNaN, 3.5);
     }
 };
 
@@ -253,13 +253,19 @@ void direction_and_add_controls_remain_command_driven() {
     CHECK(std::isfinite(add.position()));
 }
 
+// expectation corrected: the sizes and prices of the old bars -> those below,
+// because the prices are made up.
 void exact_legacy_margin_literals_use_three_public_probes() {
+    // 98950.84 are left at the signal's close of 1980. With the fee of the opening
+    // they carry 49.9501. The fee of the closing isn't kept back, so 49.273 are
+    // missing right at the open of 1980.10: 248.84 steps, and 4 * 248 go. At the
+    // high 640.59 are missing, 3222.28 steps.
     OpeningRetryPublic retry;
     const std::vector<Bar> retry_bars = {
-        bar(3167.25, 3167.25, 3167.25, 3167.25, 1000),
-        bar(3167.25, 3167.25, 3144.00, 3145.00, 2000),
-        bar(3145.01, 3154.20, 3144.00, 3150.00, 3000),
-        bar(3150.00, 3150.00, 3150.00, 3150.00, 4000),
+        bar(2000.00, 2000.00, 2000.00, 2000.00, 1000),
+        bar(2000.00, 2000.00, 1978.00, 1980.00, 2000),
+        bar(1980.10, 1988.00, 1978.00, 1985.00, 3000),
+        bar(1985.00, 1985.00, 1985.00, 1985.00, 4000),
     };
     retry.run(retry_bars.data(), static_cast<int>(retry_bars.size()));
     const auto retry_qty = retry.margin_quantities();
@@ -267,21 +273,24 @@ void exact_legacy_margin_literals_use_three_public_probes() {
     CHECK(retry.last_error().empty());
     CHECK(retry_qty.size() == 2U);
     CHECK(retry_price.size() == 2U);
-    CHECK(retry_qty.size() == 2U && near(retry_qty[0], 0.0376, 1e-9));
-    CHECK(retry_price.size() == 2U && near(retry_price[0], 3145.01, 1e-9));
+    CHECK(retry_qty.size() == 2U && near(retry_qty[0], 0.0992, 1e-9));
+    CHECK(retry_price.size() == 2U && near(retry_price[0], 1980.10, 1e-9));
     if (retry_qty.size() == 2U && retry_price.size() == 2U) {
-        CHECK_NEAR(retry_qty[1], 0.6204, 1e-9);
-        CHECK_NEAR(retry_price[1], 3154.20, 1e-9);
+        CHECK_NEAR(retry_qty[1], 1.2888, 1e-9);
+        CHECK_NEAR(retry_price[1], 1988.00, 1e-9);
     }
-    CHECK(near(retry.position(), -30.8219, 1e-9));
+    CHECK(near(retry.position(), -48.5621, 1e-9));
     CHECK(retry.has_short() && retry.owner_cleared());
 
+    // 3.9996 go short at 2500 with 9999.10. At 2505 39.896 are missing, 159.27
+    // steps, and 4 * 159 go. At 2520.18 it is 0.07496, less than one step: one
+    // whole unit goes.
     const std::vector<Bar> floor_bars = {
-        bar(4629.63, 4629.63, 4629.63, 4629.63, 1000),
-        bar(4629.63, 4629.63, 4506.71, 4506.71, 2000),
-        bar(4506.70, 4514.70, 4500.00, 4506.70, 3000),
-        bar(4514.70, 4539.00, 4500.00, 4530.00, 4000),
-        bar(4530.00, 4530.00, 4530.00, 4530.00, 5000),
+        bar(2550.00, 2550.00, 2550.00, 2550.00, 1000),
+        bar(2550.00, 2550.00, 2500.01, 2500.01, 2000),
+        bar(2500.00, 2505.00, 2496.00, 2500.00, 3000),
+        bar(2505.00, 2520.18, 2497.00, 2512.00, 4000),
+        bar(2512.00, 2512.00, 2512.00, 2512.00, 5000),
     };
     FloorZeroPublic one_contract;
     one_contract.run(floor_bars.data(), static_cast<int>(floor_bars.size()));
@@ -289,26 +298,28 @@ void exact_legacy_margin_literals_use_three_public_probes() {
     const auto floor_price = one_contract.margin_prices();
     CHECK(one_contract.last_error().empty());
     CHECK(floor_qty.size() == 2U && floor_price.size() == 2U);
-    CHECK(floor_qty.size() == 2U && near(floor_qty[0], 0.0392, 1e-9));
-    CHECK(floor_price.size() == 2U && near(floor_price[0], 4514.70, 1e-9));
+    CHECK(floor_qty.size() == 2U && near(floor_qty[0], 0.0636, 1e-9));
+    CHECK(floor_price.size() == 2U && near(floor_price[0], 2505.00, 1e-9));
     CHECK(floor_qty.size() == 2U && near(floor_qty[1], 1.0, 1e-9));
-    if (floor_price.size() == 2U) CHECK_NEAR(floor_price[1], 4539.00, 1e-9);
-    CHECK(near(one_contract.position(), -1.7346, 1e-9));
+    if (floor_price.size() == 2U) CHECK_NEAR(floor_price[1], 2520.18, 1e-9);
+    CHECK(near(one_contract.position(), -2.9360, 1e-9));
     CHECK(one_contract.has_short() && one_contract.owner_cleared());
 
+    // From flat: 3.5 at 1800 with 6313.91 behind the fee of 3.15. At 1802 0.09 is
+    // missing, less than one step.
     TrueFlatPublic flat;
     const std::vector<Bar> flat_bars = {
-        bar(1799.94, 1799.94, 1799.94, 1799.94, 1000),
-        bar(1799.94, 1799.94, 1799.94, 1799.94, 2000),
-        bar(1800.00, 1801.26, 1799.50, 1800.50, 3000),
-        bar(1800.50, 1800.50, 1800.50, 1800.50, 4000),
+        bar(1800.00, 1800.00, 1800.00, 1800.00, 1000),
+        bar(1800.00, 1800.00, 1800.00, 1800.00, 2000),
+        bar(1800.50, 1802.00, 1799.50, 1801.00, 3000),
+        bar(1801.00, 1801.00, 1801.00, 1801.00, 4000),
     };
     flat.run(flat_bars.data(), static_cast<int>(flat_bars.size()));
     const auto flat_qty = flat.margin_quantities();
     CHECK(flat.last_error().empty());
     CHECK(flat_qty.size() == 1U);
     CHECK(flat_qty.size() == 1U && near(flat_qty[0], 1.0, 1e-9));
-    CHECK(near(flat.position(), -2.6930, 1e-9));
+    CHECK(near(flat.position(), -2.5, 1e-9));
     CHECK(flat.has_short() && flat.owner_cleared());
     CHECK(retry_qty.size() + floor_qty.size() + flat_qty.size() == 5U);
 }

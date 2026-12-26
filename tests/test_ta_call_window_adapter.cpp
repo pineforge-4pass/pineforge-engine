@@ -330,16 +330,18 @@ void every_bar_rows(Results& results) {
     });
 }
 
+// expectation corrected: the lows of the old run -> those below, because the
+// prices are made up.
 void restart(Row& r, double start_low, double expected) {
     PineFixedLowest low(10);
     for (int b = 0; b <= 87; ++b) {
         BarContextScope scope(b, 0);
         const bool in_run = b >= 20 && b <= 36;
         if (!in_run && b != 87) continue;
-        const double x = b == 26 ? 2641.73 : in_run ? 2650.47 + (b % 3) * 0.5 : start_low;
+        const double x = b == 26 ? 100.0 : in_run ? 110.0 + (b % 3) * 0.5 : start_low;
         const double v = low.compute(x);
-        if (b == 35) r.expect(b, v, 2641.73);
-        if (b == 36) r.expect(b, v, 2650.47);
+        if (b == 35) r.expect(b, v, 100.0);
+        if (b == 36) r.expect(b, v, 110.0);
         if (b == 87) r.expect(b, v, expected);
     }
 }
@@ -365,9 +367,9 @@ void sparse_rows(Results& results) {
         }
     });
     // E4 tests/test_ta_extremes_ring.cpp:470
-    results.run("restart below minimum", [](Row& r) { restart(r, 2648.62, 2648.62); });
+    results.run("restart below minimum", [](Row& r) { restart(r, 108.0, 108.0); });
     // E4 tests/test_ta_extremes_ring.cpp:472
-    results.run("restart above minimum", [](Row& r) { restart(r, 2652.00, 2650.47); });
+    results.run("restart above minimum", [](Row& r) { restart(r, 112.0, 110.0); });
     // E4 tests/test_ta_extremes_ring.cpp:496
     results.run("sparse extrema from actual calls", [](Row& r) {
         PineFixedLowest low(10);

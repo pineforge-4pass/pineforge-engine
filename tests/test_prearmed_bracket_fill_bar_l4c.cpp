@@ -5,8 +5,7 @@
 /*
  * Prearmed strategy.exit brackets resolve on their parent's FILL bar.
  *
- * Three order-lifecycle shapes pinned against TradingView behaviour
- * (recorded tapes are kept outside this repository):
+ * Three order-lifecycle shapes, as on TradingView. The prices are made up:
  *
  *  (1a) DUAL-MARKETABLE bracket. An explicit-qty entry and exit are armed
  *       on the signal bar with both legs marketable at the fill open,
@@ -310,7 +309,7 @@ public:
 
     void on_source_bar(const Bar&) override {
         if (bar_index_ == 0) {
-            strategy_entry("long", true, /*limit=*/1.17323, kNaN, 1.0,
+            strategy_entry("long", true, /*limit=*/1.20000, kNaN, 1.0,
                            "resting limit");
         }
         // The ticks bracket is (re-)issued at global
@@ -330,28 +329,31 @@ private:
 };
 
 // Both relative legs have a sub-tick offset. The loss level is
-// 1.17323 - 0.00984241*0.00001, which snaps down to the next tick, 1.17322.
-// The profit leg above the fill is never reached on the remaining path.
-static constexpr double kFixtureTicks = 0.00984241;
+// 1.20000 - 0.008*0.00001, which snaps down to the next tick, 1.19999: any
+// part of a tick is enough. The profit leg above the fill is never reached on
+// the remaining path.
+static constexpr double kFixtureTicks = 0.008;
 
+// expectation corrected: the prices of the old bars -> those below, because the
+// prices are made up.
 static std::vector<Bar> intrabar_parent_bars(double fill_bar_open,
                                              double fill_bar_low) {
     return {
-        bar(1'000, 1.17367, 1.17395, 1.17348, 1.17356),   // signal bar
-        bar(2'000, 1.17356, 1.17380, 1.17340, 1.17370),   // parent rests
-        bar(3'000, 1.17370, 1.17390, 1.17345, 1.17360),   // parent rests
-        bar(4'000, 1.17360, 1.17372, 1.17348, 1.17356),   // parent rests
-        // Fill bar: open above the 1.17323 limit,
+        bar(1'000, 1.20050, 1.20080, 1.20030, 1.20040),   // signal bar
+        bar(2'000, 1.20040, 1.20070, 1.20020, 1.20050),   // parent rests
+        bar(3'000, 1.20050, 1.20080, 1.20030, 1.20040),   // parent rests
+        bar(4'000, 1.20040, 1.20060, 1.20030, 1.20040),   // parent rests
+        // Fill bar: open above the 1.20000 limit,
         // the path reaches the low so the limit fills mid-path and the
         // loss leg is crossed on the remaining path of the SAME bar.
-        bar(5'000, fill_bar_open, 1.17364, fill_bar_low, 1.17305),
-        bar(6'000, 1.17307, 1.17326, 1.17249, 1.17260),
+        bar(5'000, fill_bar_open, 1.20050, fill_bar_low, 1.19980),
+        bar(6'000, 1.19985, 1.20010, 1.19930, 1.19940),
     };
 }
 
 static void check_intrabar_limit_parent_ticks(bool reissue_every_bar) {
     IntrabarLimitParentTicks probe(kFixtureTicks, kFixtureTicks, reissue_every_bar);
-    std::vector<Bar> bars = intrabar_parent_bars(1.17356, 1.17288);
+    std::vector<Bar> bars = intrabar_parent_bars(1.20040, 1.19960);
     probe.run(bars.data(), static_cast<int>(bars.size()));
 
     CHECK(probe.last_error().empty());
@@ -361,8 +363,8 @@ static void check_intrabar_limit_parent_ticks(bool reissue_every_bar) {
     CHECK(t.is_long);
     CHECK(t.entry_bar_index == 4);
     CHECK(t.exit_bar_index == 4);
-    CHECK(near(t.entry_price, 1.17323, 1e-9));
-    CHECK(near(t.exit_price, 1.17322, 1e-9));
+    CHECK(near(t.entry_price, 1.20000, 1e-9));
+    CHECK(near(t.exit_price, 1.19999, 1e-9));
     CHECK(near(t.qty, 1.0));
     CHECK(near(t.pnl, -0.00001, 1e-9));
     CHECK(t.exit_id == "long");
@@ -373,7 +375,7 @@ static void check_intrabar_limit_parent_ticks(bool reissue_every_bar) {
 // the whole bar.
 static void check_open_fill_limit_parent_ticks_control() {
     IntrabarLimitParentTicks probe(kFixtureTicks, kFixtureTicks, true);
-    std::vector<Bar> bars = intrabar_parent_bars(1.17320, 1.17288);
+    std::vector<Bar> bars = intrabar_parent_bars(1.19998, 1.19960);
     probe.run(bars.data(), static_cast<int>(bars.size()));
 
     CHECK(probe.last_error().empty());
@@ -382,8 +384,8 @@ static void check_open_fill_limit_parent_ticks_control() {
     const Trade& t = probe.get_trade(0);
     CHECK(t.entry_bar_index == 4);
     CHECK(t.exit_bar_index == 4);
-    CHECK(near(t.entry_price, 1.17320, 1e-9));
-    CHECK(near(t.exit_price, 1.17319, 1e-9));
+    CHECK(near(t.entry_price, 1.19998, 1e-9));
+    CHECK(near(t.exit_price, 1.19997, 1e-9));
 }
 
 // Control: neither leg is reached on the remaining path (the limit fills
@@ -391,8 +393,8 @@ static void check_open_fill_limit_parent_ticks_control() {
 // next bar and gap-fills at its open.
 static void check_intrabar_limit_parent_ticks_unreached_control() {
     IntrabarLimitParentTicks probe(kFixtureTicks, kFixtureTicks, true);
-    std::vector<Bar> bars = intrabar_parent_bars(1.17356, 1.17323);
-    bars[4].close = 1.17323;
+    std::vector<Bar> bars = intrabar_parent_bars(1.20040, 1.20000);
+    bars[4].close = 1.20000;
     probe.run(bars.data(), static_cast<int>(bars.size()));
 
     CHECK(probe.last_error().empty());
@@ -401,9 +403,9 @@ static void check_intrabar_limit_parent_ticks_unreached_control() {
     const Trade& t = probe.get_trade(0);
     CHECK(t.entry_bar_index == 4);
     CHECK(t.exit_bar_index == 5);
-    CHECK(near(t.entry_price, 1.17323, 1e-9));
-    // Next bar opens at 1.17307, below the 1.17322 stop: gap fill.
-    CHECK(near(t.exit_price, 1.17307, 1e-9));
+    CHECK(near(t.entry_price, 1.20000, 1e-9));
+    // Next bar opens at 1.19985, below the 1.19999 stop: gap fill.
+    CHECK(near(t.exit_price, 1.19985, 1e-9));
 }
 
 int main() {

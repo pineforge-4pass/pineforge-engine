@@ -54,6 +54,9 @@ struct Variant {
     std::size_t trades;
 };
 
+// The cases: the money, what is held before, the times of the calls and the bracket's levels.
+#include "fixtures/source_buying_power/variants.hpp"
+
 std::vector<std::string> fields(const std::string& line) {
     std::vector<std::string> result;
     std::string field;
@@ -159,7 +162,7 @@ public:
         if (bar.timestamp == variant_.entry_signal) {
             strategy_entry("reverse", variant_.held_quantity == 0.0 || !variant_.held_long);
             if (variant_.bracket)
-                strategy_exit("bracket", "reverse", 12.2, 11.5);
+                strategy_exit("bracket", "reverse", bracket_limit, bracket_stop);
             if (variant_.paired_close) strategy_close("held");
         }
         if (bar.timestamp == variant_.next_signal)
@@ -215,58 +218,6 @@ bool private_variant(const std::string& name) {
 int main(int argc, char** argv) {
     const bool private_only = argc == 2 && std::string(argv[1]) == "--private-only";
     if (argc > 1 && !private_only) return 2;
-    const Variant variants[] = {
-        {"flat-under", 94381.87999999999, .01, 1, false, 0, true, 0, 0,
-         1752079500000LL, 0, 1752084000000LL, true, false, 0},
-        {"flat-equal", 94381.88, .01, 1, false, 0, true, 0, 0,
-         1752079500000LL, 0, 1752084000000LL, true, false, 1},
-        {"pooc-under", 100491.23999999989, .01, 1, true, 2, true, 0, 0,
-         1775147400000LL, 0, 1775152800000LL, false, false, 0},
-        {"pooc-equal", 100491.24, .01, 1, true, 2, true, 0, 0,
-         1775147400000LL, 0, 1775152800000LL, false, false, 1},
-        {"whole-under", 104012.79999999971, .01, 1, false, 0, true, 9429,
-         1754400600000LL, 1754404200000LL, 1754406000000LL, 1754422200000LL,
-         false, false, 2},
-        {"whole-equal", 104012.8, .01, 1, false, 0, true, 9429,
-         1754400600000LL, 1754404200000LL, 1754406000000LL, 1754422200000LL,
-         false, false, 5},
-        {"fractional-fill-band", 89994.96501299953, .01, .0001, false, 0, true,
-         26.5312, 1762419600000LL, 1762421400000LL, 0, 1762426800000LL,
-         false, true, 1},
-        {"fractional-affordable", 16356.13181699999, .01, .0001, false, 0, true,
-         4.2153, 1762027200000LL, 1762034400000LL, 0, 1762048800000LL,
-         false, false, 3},
-        {"band-reversal-equal", 16355.954142, .01, .0001, false, 0, true,
-         4.2153, 1762027200000LL, 1762034400000LL, 0, 1762048800000LL,
-         false, true, 3},
-        {"band-flat-equal", 16294.24215, .01, .0001, false, 0, true,
-         0, 0, 1762034400000LL, 0, 1762048800000LL, false, false, 2},
-        {"band-reversal-above", 16355.954184, .01, .0001, false, 0, true,
-         4.2153, 1762027200000LL, 1762034400000LL, 0, 1762048800000LL,
-         false, true, 3},
-        {"band-flat-above", 16294.242192, .01, .0001, false, 0, true,
-         0, 0, 1762034400000LL, 0, 1762048800000LL, false, false, 1},
-        {"band-reversal-increase", 16355.952678, .01, .0001, false, 0, true,
-         4.2152, 1762027200000LL, 1762034400000LL, 0, 1762048800000LL,
-         false, true, 3},
-        {"band-flat-residue", 89853.02309299953, .01, .0001, false, 0, true,
-         0, 0, 1762421400000LL, 0, 1762426800000LL, false, false, 0},
-        {"forex-under", 101651.65627359997, .00001, .01, false, 0, false,
-         86816.14, 1752560100000LL, 1752563700000LL, 0, 1752573600000LL,
-         false, false, 1},
-        {"forex-equal", 101651.656274, .00001, .01, false, 0, false,
-         86816.14, 1752560100000LL, 1752563700000LL, 0, 1752573600000LL,
-         false, false, 2},
-        {"fx-1-under", 101651.65627359999, .00001, .01, false, 1, false,
-         86816.14, 1752560100000LL, 1752563700000LL, 0, 1752573600000LL,
-         false, false, 1},
-        {"fx-1-equal", 101651.65627360001, .00001, .01, false, 1, false,
-         86816.14, 1752560100000LL, 1752563700000LL, 0, 1752573600000LL,
-         false, false, 2},
-        {"fx-1-above", 101651.65627360002, .00001, .01, false, 1, false,
-         86816.14, 1752560100000LL, 1752563700000LL, 0, 1752573600000LL,
-         false, false, 2},
-    };
     for (const auto& variant : variants)
         if (private_variant(variant.name) == private_only) replay(variant);
     std::printf("%d passed, %d failed\n", passed, failed);

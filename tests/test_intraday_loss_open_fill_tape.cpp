@@ -1,25 +1,22 @@
 /*
- * test_intraday_loss_open_fill_tape.cpp — lane W8A-SIGSTATE-1, rule R4.
+ * test_intraday_loss_open_fill_tape.cpp — an order of the day before that
+ * closes a winner at the day's open is no loss of that day.
  *
  * strategy.risk.max_intraday_loss measures the day from the equity at the
  * day's first tick. An order carried from the previous day that closes a
  * position at that open realizes P&L that equity already holds, so
  * TradingView does not count it as the day's loss -- whether the carried
- * order is a MARKET strategy.close or a priced strategy.exit. The adapter's
- * own-fill exclusion (test_risk_max_intraday_loss_tv t1: an INTRABAR exit's
- * own realized P&L is not yet in the equity TradingView checks) also ran at
- * the open: it read the winner's whole open profit as a loss at least the
- * 1.5 % threshold, blocked the day and dropped every later order. The
- * reference daily intraday-loss probe
- * (BINANCE:ETHUSDT.P 1D) lost TradingView's two re-entries after an
- * opening profit was misread as a day's loss.
+ * order is a MARKET strategy.close or a priced strategy.exit. An INTRABAR
+ * exit is another case: its own realized P&L is not yet in the equity
+ * TradingView checks (test_risk_max_intraday_loss_tv t1). Judged that way at
+ * the open, the winner's whole open profit would be a loss of at least the
+ * 1.5 % threshold, block the day and drop every later order.
  *
- * One recorded reference run (tests/fixtures/intraday_loss_open_fill/w8a-ild-open,
- * BINANCE:ETHUSDT.P 1D, 2025-04-01 .. 2026-05-01) replayed through the Pine
- * adapter under the configuration its generated constructor declares, over
- * the lane's own daily bars (bars.inc): every trade must be the engine's --
- * entry and exit time, side, price and quantity -- and the rule is read off
- * TradingView's rows:
+ * One script (tests/fixtures/intraday_loss_open_fill/w8a-ild-open) is
+ * replayed through the Pine adapter under the configuration its generated
+ * constructor declares, over its daily bars (bars.inc): every trade must be
+ * the engine's -- entry and exit time, side, price and quantity -- and the
+ * rule is read off TradingView's rows:
  *
  *   K  the control: a long carried overnight closes at the next day's low by
  *      "Close Position (Max intraday Loss)";
@@ -74,7 +71,7 @@ struct FeedBar {
 #include "fixtures/intraday_loss_open_fill/bars.inc"
 
 constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
-// TradingView's BINANCE:ETHUSDT.P quantity step and price tick.
+// The symbol's quantity step and price tick.
 constexpr double kLot = 0.0001;
 constexpr double kTick = 0.01;
 
@@ -97,6 +94,9 @@ std::int64_t days_from_civil(int y, unsigned m, unsigned d) {
 
 // The probe's cell(y, m, d): the daily bar of that UTC date.
 std::int64_t day(int y, unsigned m, unsigned d) { return days_from_civil(y, m, d) * 86'400'000; }
+
+// The orders of K, P and W: their days, sizes and levels, and three prices of the rows.
+#include "fixtures/intraday_loss_open_fill/orders.inc"
 
 // A tape stamp "YYYY-MM-DD HH:MM" rendered at UTC+8 -> UTC milliseconds.
 std::int64_t tape_ms(const std::string& stamp) {
@@ -171,28 +171,28 @@ public:
     void on_source_bar(const Bar&) override {
         set_pine_risk_max_intraday_loss(1.5, true);
         const std::int64_t t = current_bar_.timestamp;
-        if (t == day(2025, 10, 6))
-            strategy_entry("K", true, kNaN, kNaN, 15, "K long", "", 0, -1);
-        if (t == day(2025, 10, 7))
+        if (t == kHoldDay)
+            strategy_entry("K", true, kNaN, kNaN, kHoldUnits, "K long", "", 0, -1);
+        if (t == kHoldEnd)
             strategy_close_all("K cleanup");
-        if (t == day(2025, 11, 2))
-            strategy_entry("P", false, kNaN, kNaN, 4.8, "P short", "", 0, -1);
-        if (t == day(2025, 11, 12)) {
-            strategy_exit("PX", "P", 3500.0, kNaN, kNaN, kNaN, kNaN, 100.0, "P limit exit",
+        if (t == kPricedDay)
+            strategy_entry("P", false, kNaN, kNaN, kPricedUnits, "P short", "", 0, -1);
+        if (t == kPricedCalls) {
+            strategy_exit("PX", "P", kPricedExit, kNaN, kNaN, kNaN, kNaN, 100.0, "P limit exit",
                           kNaN, "", kNaN, kNaN);
-            strategy_order("PL", true, 8.3, 3400.0, kNaN, "", 0);
+            strategy_order("PL", true, kPricedBuyUnits, kPricedBuy, kNaN, "", 0);
         }
-        if (t == day(2025, 11, 13)) {
+        if (t == kPricedFill) {
             strategy_cancel_all();
             strategy_close_all("P cleanup");
         }
-        if (t == day(2026, 1, 30))
-            strategy_entry("W", false, kNaN, kNaN, 3.7064, "W short", "", 0, -1);
-        if (t == day(2026, 2, 6)) {
+        if (t == kMarketDay)
+            strategy_entry("W", false, kNaN, kNaN, kMarketUnits, "W short", "", 0, -1);
+        if (t == kMarketCalls) {
             strategy_close("W", "W close", kNaN, kNaN, false, 146028888083ULL);
-            strategy_order("WL", true, 29.8, 2062.0, kNaN, "", 0);
+            strategy_order("WL", true, kMarketBuyUnits, kMarketBuy, kNaN, "", 0);
         }
-        if (t == day(2026, 2, 7)) {
+        if (t == kMarketFill) {
             strategy_cancel_all();
             strategy_close_all("W cleanup");
         }
@@ -201,8 +201,8 @@ public:
 
 std::vector<Row> run(std::string& error) {
     ProbeHost host;
-    // The bar before the first order's bar (K, placed at the 10-06 close).
-    host.set_trade_start_time(day(2025, 10, 5));
+    // The bar before the first order's bar (K).
+    host.set_trade_start_time(kStart);
     std::vector<Bar> bars;
     for (const FeedBar& row : kEth1d) {
         Bar b{};
@@ -255,18 +255,18 @@ int main() {
     if (tape.trades.size() == 5) {
         // K: the control fires at the day's low.
         CHECK(tape.entry[0] == "K long" && tape.exit[0] == fire);
-        CHECK(std::get<5>(tape.trades[0]) == ticks(4422.44));
+        CHECK(std::get<5>(tape.trades[0]) == ticks(kHoldLow));
         // P and W: the winners close at the open by their own carried orders
         // (priced and market), and the rule does not fire there...
         CHECK(tape.entry[1] == "P short" && tape.exit[1] == "P limit exit");
-        CHECK(std::get<4>(tape.trades[1]) == day(2025, 11, 13));
+        CHECK(std::get<4>(tape.trades[1]) == kPricedFill);
         CHECK(tape.entry[3] == "W short" && tape.exit[3] == "W close");
-        CHECK(std::get<4>(tape.trades[3]) == day(2026, 2, 7));
-        CHECK(std::get<5>(tape.trades[3]) == ticks(2062.55));
+        CHECK(std::get<4>(tape.trades[3]) == kMarketFill);
+        CHECK(std::get<5>(tape.trades[3]) == ticks(kMarketOpen));
         // ...so the day's buy limits fill, and the rule fires on their loss.
         CHECK(tape.entry[2] == "PL long" && tape.exit[2] == fire);
         CHECK(tape.entry[4] == "WL long" && tape.exit[4] == fire);
-        CHECK(std::get<5>(tape.trades[4]) == ticks(1993.34));
+        CHECK(std::get<5>(tape.trades[4]) == ticks(kMarketLow));
     }
 
     std::printf("\n%d passed, %d failed\n", tests_passed, tests_failed);

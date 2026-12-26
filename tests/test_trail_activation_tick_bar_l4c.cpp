@@ -3,41 +3,29 @@
 #define signed_position_size live_position_size
 #include "oracle_fixture_config_shim.hpp"
 /*
- * test_trail_activation_tick_bar.cpp — round 7 family K,
- * design-trail-activation-tick-bar: TradingView tests a trailing stop's
- * ACTIVATION (trail_points / trail_price) against the bar's OHLC QUANTIZED
- * to the tick — the round-6 stop / limit trigger rule (test_stop_tick_
- * rounding.cpp) extended to the trail's arming — while the trail's running
- * best (peak / trough) stays the raw print (round 5; stopround-xt-L-trail).
+ * test_trail_activation_tick_bar.cpp — a trailing stop's ACTIVATION
+ * (trail_points / trail_price) is tested against the bar's prices ROUNDED TO
+ * THE NEAREST TICK, as on TradingView. It is the trigger rule of a stop and of
+ * a limit (test_stop_tick_rounding.cpp), and it holds for the trail's arming,
+ * too, while the trail's running best (peak / trough) stays the raw print.
  *
- * Pinned with three `lab tv` tapes on NYSE:US_EQ_B 15m; synthetic prices below
- * illustrate the same fixed-quantity rule without quoting their records.
- * Consider a short entered at a 15-minute bar's
- * open (8.065 -> 8.06) with
- *   strategy.exit("XS", "S", trail_points = close * 0.008 / syminfo.mintick,
+ * The prices below are made up. A short goes in at the open of a 15-minute
+ * bar (8.235 -> 8.23), and
+ *   strategy.exit("X", "E", trail_points = close * 0.008 / syminfo.mintick,
  *                 trail_offset = 0)            re-issued every bar, or
- *   trail_points = 6.60 / 6.54 fixed           (all ceil to 7 ticks),
- * exits at the activation on the same bar. Activation = 8.06 - 0.07 =
- * 7.99; a bar (O 8.01 H 8.02 L 7.994 C 8.005) has a raw low of
- * 7.994 — above the level, so a raw-only test delays the exit until
- * a later bar's low reaches 7.99 — and a tick-quantized low of 7.99:
- * floor(799.4 + 0.5) = 799, which reaches the activation; with
- * offset 0 the trail exits one-shot at the level. Re-issuing trail_points
- * from the current close is irrelevant (the fixed tapes are identical).
+ *   trail_points = 6.60 / 6.20 fixed           (all of them up to 7 ticks)
+ * takes it out at the activation: 8.23 - 0.07 = 8.16. The bar that decides
+ * (O 8.18 H 8.21 L 8.165 C 8.20) has a raw low above that level, so a test on
+ * raw prices would wait for the later bar whose low is 8.16. On its nearest
+ * tick the low is 8.16 and reaches the activation; with offset 0 the trail
+ * exits one-shot at the level. A low of 8.167 is nearer to 8.17 and reaches
+ * nothing. Re-issuing trail_points from the current close changes nothing: the
+ * fixed ones leave on the same bar at the same price.
  *
- * The fixture inputs below retain their original bar ordering;
- * the numerical illustration above is synthetic and independent of them.
- *
- * R5 lane P9: the one-bar rows below used to call the TradingView exit-path
- * resolver (`resolve_exit_path_fill`, a tests-only copy since lane N10).
- * They now run tests/trail_exit_product_probe.hpp — the adapter's own
- * lowering and the kernel consumer's walk, the one fill simulation the
- * repository ships — and read the fill back from the kernel's public event
- * record. The product spells the quantized activation as the adapter's
- * half-tick threshold — on a one-shot limit (source_trigger_threshold) and,
- * since lane E5's tapes, on a trailing leg's arm (source_trail_arm_level) —
- * so the tick twin below is only the arithmetic that names the quantized
- * print the rule reads.
+ * HALF A TICK. A half cent has no exact double, so the quotient decides, not
+ * the decimal text. 8.165 / 0.01 is 816.4999999999999, just short of the half,
+ * and goes down to 8.16, as the open goes down to 8.23. 8.195 / 0.01 is 819.5
+ * and goes up to 8.20: such a low leaves a level of 8.19 alone.
  */
 
 #include <pineforge/source/pine_strategy_host.hpp>
@@ -78,8 +66,8 @@ namespace {
 
 constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
 constexpr int64_t kQuarter = 15 * 60 * 1000;
-// The fixture's first bar timestamp.
-constexpr int64_t k0415_1430Z = 1744727400000LL;
+// The first bar's time, made up like the prices.
+constexpr int64_t kFirstBar = 2'000'000 * kQuarter;
 
 Bar mk(double o, double h, double l, double c, int64_t ts = 0) {
     Bar b{};
@@ -88,31 +76,43 @@ Bar mk(double o, double h, double l, double c, int64_t ts = 0) {
     return b;
 }
 
-// NYSE:US_EQ_B 15-minute fixture input; the illustration above uses synthetic prices.
-std::vector<Bar> f15_0415() {
-    std::vector<Bar> bars = {
-        mk(9.51, 9.525, 9.46, 9.5),        // 14:30  signal bar
-        mk(9.495, 9.5, 9.44, 9.465),       // 14:45  entry @ open 9.495 -> 9.49
-        mk(9.465, 9.485, 9.42, 9.425),     // 15:00
-        mk(9.425, 9.455, 9.425, 9.435),    // 15:15
-        mk(9.435, 9.46, 9.42, 9.425),      // 15:30
-        mk(9.43, 9.45, 9.415, 9.445),      // 15:45  low 9.415 -> tick 9.41: TV exits @9.41
-        mk(9.445, 9.46, 9.43, 9.445),      // 16:00
-        mk(9.445, 9.46, 9.43, 9.435),      // 16:15
-        mk(9.44, 9.45, 9.42, 9.435),       // 16:30
-        mk(9.435, 9.44, 9.41, 9.415),      // 16:45  low 9.41: the engine's old exit
-    };
+std::vector<Bar> timed(std::vector<Bar> bars) {
     for (std::size_t i = 0; i < bars.size(); ++i) {
-        bars[i].timestamp = k0415_1430Z + static_cast<int64_t>(i) * kQuarter;
+        bars[i].timestamp = kFirstBar + static_cast<int64_t>(i) * kQuarter;
     }
     return bars;
 }
 
-// NYSE:US_EQ_B strategy() of the pins: 100 shares fixed, no commission / slippage,
-// one position, orders processed at the next bar's open. Bar 0 enters short;
-// while short, strategy.exit("X", "E", trail_points = <mode>, trail_offset =
-// 0) is re-issued every bar — trail_points either fixed (fixed_points_) or
-// close * 0.008 / mintick (the probe's form).
+// Entry 8.23, level 8.16. Both half cents go down.
+std::vector<Bar> bars_half_down() {
+    return timed({
+        mk(8.26, 8.29, 8.24, 8.25),        // 0  signal bar
+        mk(8.235, 8.25, 8.20, 8.21),       // 1  entry @ open 8.235 -> 8.23
+        mk(8.21, 8.23, 8.17, 8.18),        // 2  low one tick above the level
+        mk(8.18, 8.21, 8.18, 8.20),        // 3
+        mk(8.20, 8.22, 8.167, 8.18),       // 4  low 8.167 -> tick 8.17: no exit
+        mk(8.18, 8.21, 8.165, 8.20),       // 5  low 8.165 -> tick 8.16: exit @8.16
+        mk(8.20, 8.22, 8.18, 8.21),        // 6
+        mk(8.21, 8.22, 8.19, 8.19),        // 7
+        mk(8.19, 8.21, 8.17, 8.18),        // 8
+        mk(8.18, 8.20, 8.16, 8.17),        // 9  the first raw low at the level
+    });
+}
+
+// Entry 8.26, level 8.19. Both half cents go up.
+std::vector<Bar> bars_half_up() {
+    return timed({
+        mk(8.28, 8.30, 8.26, 8.27),        // 0  signal bar
+        mk(8.255, 8.27, 8.23, 8.24),       // 1  entry @ open 8.255 -> 8.26
+        mk(8.24, 8.26, 8.195, 8.22),       // 2  low 8.195 -> tick 8.20: no exit
+        mk(8.22, 8.24, 8.194, 8.21),       // 3  low 8.194 -> tick 8.19: exit @8.19
+    });
+}
+
+// 100 shares fixed, no commission / slippage, one position, orders processed
+// at the next bar's open. Bar 0 enters short; while short, strategy.exit("X",
+// "E", trail_points = <mode>, trail_offset = 0) is re-issued every bar —
+// trail_points either fixed (fixed_points_) or close * 0.008 / mintick.
 class Probe : public pineforge::source::PineStrategyHost {
 public:
     Probe() {
@@ -145,63 +145,75 @@ public:
     using BacktestEngine::position_side_;
 };
 
-void expect_short_exit(const Probe& eng, int exit_bar, double exit_px) {
+void expect_short_exit(const Probe& eng, double entry_px, int exit_bar, double exit_px) {
     CHECK(eng.position_side_ == PositionSide::FLAT);
     CHECK(eng.trade_count() == 1);
     if (eng.trade_count() != 1) return;
     const Trade& t = eng.get_trade(0);
     CHECK(t.is_long == false);
-    CHECK(t.entry_time == k0415_1430Z + 1 * kQuarter);
-    CHECK_NEAR(t.entry_price, 9.49, 1e-9);
-    CHECK(t.exit_time == k0415_1430Z + exit_bar * kQuarter);
+    CHECK(t.entry_time == kFirstBar + 1 * kQuarter);
+    CHECK_NEAR(t.entry_price, entry_px, 1e-9);
+    CHECK(t.exit_time == kFirstBar + exit_bar * kQuarter);
     CHECK_NEAR(t.exit_price, exit_px, 1e-9);
     CHECK_NEAR(t.qty, 100.0, 1e-9);
-    if (t.exit_time != k0415_1430Z + exit_bar * kQuarter) {
+    if (t.exit_time != kFirstBar + exit_bar * kQuarter) {
         std::printf("        got exit bar %lld @%.5f (expected bar %d @%.5f)\n",
-                    (long long)((t.exit_time - k0415_1430Z) / kQuarter),
+                    (long long)((t.exit_time - kFirstBar) / kQuarter),
                     t.exit_price, exit_bar, exit_px);
     }
 }
 
-// ── engine: the three tapes ───────────────────────────────────────────
+// expectation corrected: the prices of the old bars -> those below, because the prices are made up.
 
 void test_reissued_trail_points_exits_on_the_quantized_low() {
-    std::printf("-- f15-trail-0415-reissue: trail_points = close*0.008/mintick, offset 0 -> 15:45Z @9.41 --\n");
+    std::printf("-- trail_points = close*0.008/mintick, offset 0 -> bar 5 @8.16 --\n");
     Probe eng;
-    auto bars = f15_0415();
+    auto bars = bars_half_down();
     eng.run(bars.data(), (int)bars.size());
-    // 9.465 * 0.8 = 7.572 -> 8 ticks -> 9.41; 9.425 * 0.8 = 7.54 -> 8 -> 9.41.
-    // Bar 5 (15:45Z): raw low 9.415 > 9.41, tick low 9.41 <= 9.41 -> exit.
-    expect_short_exit(eng, 5, 9.41);
+    // 8.21 * 0.8 = 6.568 -> 7 ticks -> 8.16; 8.18 * 0.8 = 6.544 -> 7 -> 8.16.
+    // Bar 5: raw low 8.165 > 8.16, tick low 8.16 <= 8.16 -> exit.
+    expect_short_exit(eng, 8.23, 5, 8.16);
 }
 
-void test_fixed_760_exits_on_the_quantized_low() {
-    std::printf("-- f15-trail-0415-fixed760: trail_points 7.60 -> 8 ticks -> 15:45Z @9.41 --\n");
+void test_fixed_660_exits_on_the_quantized_low() {
+    std::printf("-- trail_points 6.60 -> 7 ticks -> bar 5 @8.16 --\n");
     Probe eng;
-    eng.fixed_points_ = 7.60;
-    auto bars = f15_0415();
+    eng.fixed_points_ = 6.60;
+    auto bars = bars_half_down();
     eng.run(bars.data(), (int)bars.size());
-    expect_short_exit(eng, 5, 9.41);
+    expect_short_exit(eng, 8.23, 5, 8.16);
 }
 
-void test_fixed_754_exits_on_the_quantized_low() {
-    std::printf("-- f15-trail-0415-fixed754: trail_points 7.54 -> 8 ticks -> 15:45Z @9.41 --\n");
+// A part of a tick counts as a whole one, also below its half: with 6 ticks the
+// level would be 8.17, and bar 2 would reach it.
+void test_fixed_620_exits_on_the_quantized_low() {
+    std::printf("-- trail_points 6.20 -> 7 ticks -> bar 5 @8.16 --\n");
     Probe eng;
-    eng.fixed_points_ = 7.54;
-    auto bars = f15_0415();
+    eng.fixed_points_ = 6.20;
+    auto bars = bars_half_down();
     eng.run(bars.data(), (int)bars.size());
-    expect_short_exit(eng, 5, 9.41);
+    expect_short_exit(eng, 8.23, 5, 8.16);
 }
 
-// Control: an activation one tick FURTHER (9 ticks -> 9.40) is reached by
-// neither the quantized 15:45Z low (9.41) nor the 16:45Z low (9.41): the
-// quantized compare does not over-fire, the position is still open at the
-// end of the window.
+// A half that goes up is a tick away from the level. The entry's own half goes
+// up as well: from 8.25 the level would be 8.18, and no bar would reach it.
+void test_a_half_that_goes_up_waits_for_the_next_low() {
+    std::printf("-- low 8.195 counts as 8.20 -> no exit on bar 2, bar 3 @8.19 --\n");
+    Probe eng;
+    auto bars = bars_half_up();
+    eng.run(bars.data(), (int)bars.size());
+    expect_short_exit(eng, 8.26, 3, 8.19);
+}
+
+// Control: an activation one tick FURTHER (8 ticks -> 8.15) is reached by
+// neither bar 5's quantized low (8.16) nor bar 9's low (8.16): the quantized
+// compare does not over-fire, the position is still open at the end of the
+// window.
 void test_activation_below_the_quantized_low_does_not_fire() {
-    std::printf("-- control: trail_points 9 -> 9.40 is below every quantized low -> no exit --\n");
+    std::printf("-- control: trail_points 8 -> 8.15 is below every quantized low -> no exit --\n");
     Probe eng;
-    eng.fixed_points_ = 9.0;
-    auto bars = f15_0415();
+    eng.fixed_points_ = 8.0;
+    auto bars = bars_half_down();
     eng.run(bars.data(), (int)bars.size());
     CHECK(eng.position_side_ == PositionSide::SHORT);
     CHECK(eng.trade_count() == 0);
@@ -211,8 +223,9 @@ void test_activation_below_the_quantized_low_does_not_fire() {
 
 int main() {
     test_reissued_trail_points_exits_on_the_quantized_low();
-    test_fixed_760_exits_on_the_quantized_low();
-    test_fixed_754_exits_on_the_quantized_low();
+    test_fixed_660_exits_on_the_quantized_low();
+    test_fixed_620_exits_on_the_quantized_low();
+    test_a_half_that_goes_up_waits_for_the_next_low();
     test_activation_below_the_quantized_low_does_not_fire();
     std::printf("trail_activation_tick_bar: %d passed, %d failed\n",
                 tests_passed, tests_failed);

@@ -54,6 +54,13 @@
 #include <string>
 #include <vector>
 
+#if __has_include("fixtures/pivot_point_levels/day.hpp")
+#include "fixtures/pivot_point_levels/day.hpp"
+#define PF_MORE_LEVELS 1
+#else
+#define PF_MORE_LEVELS 0
+#endif
+
 using namespace pineforge;
 
 static int tests_passed = 0;
@@ -539,52 +546,61 @@ static void test_free_function_equivalence() {
     }
 }
 
-// Lane C7's TradingView export (codegen tests/fixtures/c7_tv_evidence, the
-// BINANCE:ETHUSDT.P 15-minute probe): the first period O=1821.59 H=1842.57
-// L=1816.64 C=1837.47, the next period opening at 1837.48, and every finite
-// level TradingView printed, cut to four decimals by the quantity field. The
-// six-argument free function reproduces each within that cut, and so does the
-// four-argument one for Traditional, Fibonacci, Classic and Camarilla.
-static void test_c7_tradingview_period() {
-    std::printf("test_c7_tradingview_period\n");
-    const double N = na<double>();
-    struct Tape {
-        const char* type;
-        double tv[11];
+// A period's open, high, low and close, the next period's open, and the eleven
+// levels of each type of kTypes written out as numbers, none of them farther than
+// `reach` from its level. The six-argument free function gives each of them, and
+// the one without opens gives those of Traditional, Fibonacci, Classic and
+// Camarilla.
+static void levels_as_numbers(const char* name, const double (&day)[5],
+                              const double (&levels)[6][11], double reach) {
+    std::printf("levels_as_numbers: %s\n", name);
+    const auto within = [reach](double level, double number) {
+        if (is_na(number)) return is_na(level);
+        return !is_na(level) && std::fabs(level - number) < reach;
     };
-    const Tape tapes[] = {
-        {"Traditional", {1832.2266, 1847.8133, 1821.8833, 1858.1566, 1806.2966, 1873.7433,
-                         1795.9533, 1889.3300, 1785.6100, 1904.9166, 1775.2666}},
-        {"Fibonacci", {1832.2266, 1842.1319, 1822.3214, 1848.2514, 1816.2019, 1858.1566,
-                       1806.2966, N, N, N, N}},
-        {"Woodie", {1833.5425, 1850.4450, 1824.5150, 1859.4725, 1807.6125, 1876.3750,
-                    1798.5850, 1902.3050, 1772.6550, N, N}},
-        {"Classic", {1832.2266, 1847.8133, 1821.8833, 1858.1566, 1806.2966, 1884.0866,
-                     1780.3666, 1910.0166, 1754.4366, N, N}},
-        {"DM", {1834.8125, 1852.9850, 1827.0550, N, N, N, N, N, N, N, N}},
-        {"Camarilla", {1832.2266, 1839.8469, 1835.0930, 1842.2238, 1832.7161, 1844.6007,
-                       1830.3392, 1851.7315, 1823.2085, 1863.6973, 1811.2426}},
-    };
-    const auto within_cut = [](double level, double tv) {
-        if (is_na(tv)) return is_na(level);
-        return !is_na(level) && std::fabs(level - tv) < 1.0e-4 + 1.0e-9;
-    };
-    for (const auto& tape : tapes) {
-        const std::string type = tape.type;
+    for (int ty = 0; ty < 6; ++ty) {
+        const std::string type = kTypes[ty];
         const std::vector<double> full =
-            ta::pivot_point_levels(type, 1821.59, 1842.57, 1816.64, 1837.47, 1837.48);
-        const bool hlc_is_tv = type != "Woodie" && type != "DM";
+            ta::pivot_point_levels(type, day[0], day[1], day[2], day[3], day[4]);
+        const bool needs_opens = type == "Woodie" || type == "DM";
         const std::vector<double> hlc =
-            hlc_is_tv ? ta::pivot_point_levels(type, 1842.57, 1816.64, 1837.47) : full;
+            needs_opens ? full : ta::pivot_point_levels(type, day[1], day[2], day[3]);
         for (int i = 0; i < 11; ++i) {
-            CHECK(within_cut(full[i], tape.tv[i]), "%s slot %d: %.6f against TradingView %.4f",
-                  tape.type, i, full[i], tape.tv[i]);
-            if (hlc_is_tv)
-                CHECK(within_cut(hlc[i], tape.tv[i]),
-                      "%s slot %d (four-argument): %.6f against TradingView %.4f", tape.type, i,
-                      hlc[i], tape.tv[i]);
+            const double number = levels[ty][i];
+            CHECK(within(full[i], number), "%s slot %d: %.8f against %.8f", kTypes[ty], i,
+                  full[i], number);
+            if (!needs_opens)
+                CHECK(within(hlc[i], number), "%s slot %d (four-argument): %.8f against %.8f",
+                      kTypes[ty], i, hlc[i], number);
         }
     }
+}
+
+// A made-up day: open 101.40, high 107.30, low 98.60, close 104.80, and the next
+// one opens at 104.90. High, low and close add up to 310.70, so P is no short
+// decimal. The levels come from the page's formulas, by hand and to seven decimals.
+// expectation corrected: the day and the levels of the old period -> those below,
+// because the prices are made up.
+static void test_levels_as_numbers() {
+    const double N = na<double>();
+    const double day[5] = {101.40, 107.30, 98.60, 104.80, 104.90};
+    const double levels[6][11] = {
+        {103.5666667, 108.5333333, 99.8333333, 112.2666667, 94.8666667, 117.2333333,
+         91.1333333, 122.2, 87.4, 127.1666667, 83.6666667},
+        {103.5666667, 106.8900667, 100.2432667, 108.9432667, 98.1900667, 112.2666667,
+         94.8666667, N, N, N, N},
+        {103.925, 109.25, 100.55, 112.625, 95.225, 117.95, 91.85, 126.65, 83.15, N, N},
+        {103.5666667, 108.5333333, 99.8333333, 112.2666667, 94.8666667, 120.9666667,
+         86.1666667, 129.6666667, 77.4666667, N, N},
+        {104.5, 110.4, 101.7, N, N, N, N, N, N, N, N},
+        {103.5666667, 105.5975, 104.0025, 106.395, 103.205, 107.1925, 102.4075, 109.585,
+         100.015, 114.0470588, 95.5529412},
+    };
+    levels_as_numbers("a made-up day", day, levels, 1.0e-7);
+#if PF_MORE_LEVELS
+    levels_as_numbers("day.hpp", pivot_point_levels::day, pivot_point_levels::levels,
+                      pivot_point_levels::reach);
+#endif
 }
 
 int main() {
@@ -593,7 +609,7 @@ int main() {
     test_recompute_sequences();
     test_woodie_developing_and_names();
     test_free_function_equivalence();
-    test_c7_tradingview_period();
+    test_levels_as_numbers();
     std::printf("test_ta_pivot_point_levels: %d passed, %d failed\n", tests_passed, tests_failed);
     return tests_failed == 0 ? 0 : 1;
 }

@@ -3,28 +3,21 @@
 // while it is held. Each fill marks the lots left open; the closing row
 // includes its own fill. The Pine host trades in whole ticks.
 //
-// The tape: TradingView export hm-e19-stop-reversal-grouping
-// (the full range covered) of corpus probe order-stop-entry-reversal-grouping-01
-// ("PF probe 57", BINANCE:ETHUSDT.P 15m); its excursion cells equal the
-// corpus tape's on every trade that the two share.
-// Three of its days are replayed here on the corpus 15m feed
-// (fixtures/e19_excursion_tape/bars.inc), each through
-//   - the Pine adapter: a PineStrategyHost running the probe's script, and
+// A script of market lots and stop reversals runs over days of 15-minute bars
+// (fixtures/e19_excursion_tape/bars.inc), each day through
+//   - the Pine adapter: a PineStrategyHost running the script, and
 //   - the kernel: a bare NativeStrategyHost submitting the same requests
 //     (market lots, a stop reversal at the prior bar's high, a stop reversal
 //     at the prior bar's low, a flatten), so every fill is the same fill;
-// and every closed row is compared with the tape's (fixtures/.../tv_rows.inc).
+// and every closed row is compared with TradingView's (fixtures/.../tv_rows.inc).
 //
-// Recorded on TradingView:
+// The rules:
 //   A. A stop entry at the open sees both later turns of the entry bar.
 //   B. A lot closed at the open sees neither later turn of the exit bar.
-//   C. Before the stop fills, the exit bar's open (3925.80) counts for both
-//      lots. Both hosts take the recorded run-ups of 13.65 and 7.79.
-// The other six rows are controls.
-//   D. a calc_on_order_fills scratch (second tape, hm-e19-coof-scratch: a
-//      long market entry fills at the 00:30 open and its own fill
-//      recalculation closes it at the same print): TradingView reports 0 / 0
-//      on all four days.
+//   C. Before the stop fills, the exit bar's open counts for both lots.
+// The other rows are controls.
+//   D. A long market entry fills at the open, and under calc_on_order_fills its
+//      own recalculation closes it at the same print: best and worst are 0.
 #include <pineforge/bar.hpp>
 #include <pineforge/engine.hpp>
 #include <pineforge/native_host.hpp>
@@ -154,22 +147,7 @@ struct Measured {
     double a_fav, a_adv, k_fav, k_adv;
     const char* cls;
 };
-const Measured kMeasured[] = {
-    {29, 4.98, 10.37, 4.98, 10.37, "control"},
-    {30, 0.32, 12.67, 0.32, 12.67, "control"},
-    {31, 3.58, 25.21, 3.58, 25.21, "control"},
-    {32, 27.07, 3.22, 27.07, 3.22, "A entry-bar over-mask (adverse)"},
-    {169, 0.14, 13.75, 0.14, 13.75, "B exit-bar over-fold (adverse)"},
-    {170, 11.55, 0.43, 11.55, 0.43, "B exit-bar over-fold (adverse)"},
-    {171, 6.97, 13.62, 6.97, 13.62, "A entry-bar over-mask (favorable)"},
-    {172, 4.50, 21.77, 4.50, 21.77, "control"},
-    // expectation corrected: 13.645/13.64 -> 13.65 and 7.785/7.78 -> 7.79,
-    // because both hosts now count the recorded open before the stop.
-    {797, 13.65, 5.77, 13.65, 5.77, "C open print before a same-bar stop fill"},
-    {798, 7.79, 6.01, 7.79, 6.01, "C open print before a same-bar stop fill"},
-    {799, 5.69, 22.27, 5.69, 22.27, "control"},
-    {800, 3.08, 24.92, 3.08, 24.92, "control"},
-};
+#include "fixtures/e19_excursion_tape/measured.inc"
 
 // ── D. the calc_on_order_fills scratch ────────────────────────────────────
 
@@ -216,9 +194,8 @@ private:
 void test_coof_scratch() {
     const std::vector<Bar> days[] = {day_bars(kCoofDay0), day_bars(kCoofDay1),
                                      day_bars(kCoofDay2), day_bars(kCoofDay3)};
-    // The adapter's magnitudes, pinned: the kernel's, 0 / 0 (were the entry
-    // bar's extremes folded in: {4.08, 4.21}, {11.75, 0.0}, {0.0, 11.19},
-    // {6.44, 0.22}).
+    // The adapter's magnitudes, pinned: the kernel's, 0 / 0. The entry bar's
+    // extremes don't count.
     const double adapter[4][2] = {{0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}};
     int adapter_tv = 0, kernel_tv = 0;
     for (const TapeRow& tv : kCoofTape) {

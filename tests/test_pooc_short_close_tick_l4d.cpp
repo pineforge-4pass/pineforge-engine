@@ -11,13 +11,20 @@
 #define coof_fill_recalc_active_ l4d_coof_fill_recalc_active()
 #define coof_cursor_is_bar_close_ l4d_coof_cursor_is_bar_close()
 
-// Round16 Hariss F: original TV rows 114/118/363, source and feed pinned in
-// r16-20260906/readback-receipt.json. Cloud Run diagnostic captures the new
-// stop/limit prices. The broker tests its tick close against the raw level:
-// Sep3 C11.575 ->11.58 skips L11.576782; Sep8 C11.695 ->11.70 reaches
-// S11.698693; Apr23 C12.495 ->12.50 reaches S12.496973. Existing resting
-// levels miss those bars; the newly reissued close-time exit owns the fill.
-// Four synthetic bars isolate each event, without loading strategy/feed data.
+// With process_orders_on_close a short's exit is tested against the close on
+// its NEAREST TICK, as on TradingView, not against the raw close. The prices
+// are made up. Each panel has four bars; the levels that already rest miss the
+// third one, and the exit that is issued anew at its close owns the fill.
+//   0  Close 9.675 counts as 9.68 and skips the limit of 9.678, which stands on
+//      9.67. The raw close would reach it. The next bar's limit of 9.684 stands
+//      on 9.68 and trades there.
+//   1  Close 9.685 counts as 9.69 and reaches the stop of 9.687, which stands on
+//      9.69. The raw close would not.
+//   2  Close 9.655 counts as 9.65 and reaches the limit of 9.652, which stands
+//      on 9.65. The raw close would not.
+// A half cent has no exact double, so the quotient decides, not the decimal
+// text: 9.675 / 0.01 is 967.5 and 9.685 / 0.01 is 968.5, both go up, but
+// 9.655 / 0.01 is 965.4999999999999 and goes down.
 #include <cmath>
 #include <cstdio>
 #include <limits>
@@ -45,25 +52,26 @@ struct Panel {
     std::vector<Bar> bars;
 };
 
+// expectation corrected: the prices of the old bars -> those below, because the prices are made up.
 Panel panel(int n) {
-    if (n == 0) return {11.69,11.747887,11.574226,11.746609,11.576782,
-        11.743280,11.583440,11.58,3,{
-        {11.69,11.69,11.69,11.69,1,1000},
-        {11.615,11.615,11.595,11.595,1,2000},
-        {11.595,11.595,11.575,11.575,1,3000},
-        {11.58,11.58,11.575,11.575,1,4000}}};
-    if (n == 1) return {11.64,11.700131,11.519738,11.698693,11.522614,
-        11.69900,11.52200,11.70,2,{
-        {11.64,11.64,11.64,11.64,1,1000},
-        {11.685,11.70,11.685,11.69,1,2000},
-        {11.69,11.70,11.68,11.695,1,3000},
-        {11.695,11.695,11.66,11.665,1,4000}}};
-    return {12.41,12.500586,12.228828,12.496973,12.236054,
-        12.49700,12.23600,12.50,2,{
-        {12.41,12.41,12.41,12.41,1,1000},
-        {12.46,12.48,12.45,12.48,1,2000},
-        {12.48,12.50,12.48,12.495,1,3000},
-        {12.50,12.515,12.47,12.48,1,4000}}};
+    if (n == 0) return {9.80,9.860,9.672,9.850,9.678,
+        9.840,9.684,9.68,3,{
+        {9.80,9.80,9.80,9.80,1,1000},
+        {9.72,9.72,9.70,9.70,1,2000},
+        {9.70,9.70,9.675,9.675,1,3000},
+        {9.68,9.68,9.675,9.675,1,4000}}};
+    if (n == 1) return {9.60,9.692,9.450,9.687,9.460,
+        9.688,9.460,9.69,2,{
+        {9.60,9.60,9.60,9.60,1,1000},
+        {9.65,9.68,9.65,9.67,1,2000},
+        {9.67,9.69,9.66,9.685,1,3000},
+        {9.68,9.68,9.63,9.64,1,4000}}};
+    return {9.80,9.870,9.648,9.860,9.652,
+        9.850,9.654,9.65,2,{
+        {9.80,9.80,9.80,9.80,1,1000},
+        {9.73,9.73,9.70,9.71,1,2000},
+        {9.71,9.72,9.655,9.655,1,3000},
+        {9.66,9.66,9.62,9.64,1,4000}}};
 }
 
 class CloseTickProbe : public pineforge::source::PineStrategyHost {
@@ -97,7 +105,7 @@ public:
                 : (bar_index_ == 2 ? p_.new_stop : p_.next_stop);
             const double limit = bar_index_ == 1 ? p_.old_limit
                 : (bar_index_ == 2 ? p_.new_limit : p_.next_limit);
-            // The real source issues both directional brackets each close.
+            // A script can issue the brackets of both directions at each close.
             // This other parent never opened in this position cycle.
             if (unbound_)
                 strategy_exit("Opposite", "Other", limit, stop);

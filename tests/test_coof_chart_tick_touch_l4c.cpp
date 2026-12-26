@@ -3,19 +3,26 @@
 #define signed_position_size live_position_size
 #include "oracle_fixture_config_shim.hpp"
 /*
- * Round 14 JOAT: an older plain exit may touch the chart's outward-rounded
- * H/L tick even though the raw COOF segment did not reach its level.
- * Synthetic arrays preserve TV sensor prices; no feed/corpus is loaded.
+ * An older plain exit touches the chart's high or low on its NEAREST TICK, as
+ * on TradingView, even though the raw price doesn't reach its level. It does
+ * so with calc_on_order_fills as without it. All prices are made up; no feed
+ * and no corpus is loaded.
  *
- * F15 May29: short979@10.22, SL10.257194001727152, rawH10.255 ->tick10.26.
- * COOF and ordinary both exit13:45@10.26 (CSV0e7b9a63fa0efd4fefe504152a0b2859e06688dfe1c27d8a265fdfb3bc5cdc25).
- * SL10.27 instead exits14:00 (CSV596d5d38f39a5fcba3fa23e2519e3dd74f531b4575194590c7430012c0a800a3).
- * LongLIMIT at samelevel also exits13:45@10.26 (CSV9198b9f17b99b48dcd61201c72d9e0da162369be96dca8dbf95ff28e6c122b83).
- * F1D Jan26: rawL13.3448 ->tick13.34 reaches13.342 longSTOP/shortLIMIT
- * (CSV6b50fba7e9b743481319fa9a0d3d23f1c6fe3cf380305fc755dba9e96b76223f /
- * f2342928abbcd2d8b613af4ba96a78e8dded5ca375b3ee3c94b6b94fe65c8373).
- * LongSTOP13.33 waits for END nextopen13.64 (CSV6ad6b01ca8d512460ed77f6efbc4feeaf603d94aa2abe402baf57879b7691024).
- * All seven tapes are covered and actual intended seed quantities checked.
+ * HIGH. A short from 9.60 has a stop of 9.677, which stands on the tick of
+ * 9.68. The raw high of 9.675 lies below both, but it counts as 9.68: the exit
+ * is there, on that bar. A long's LIMIT at the same level leaves on the same
+ * bar at the same price. A stop of 9.69 is one tick away and trades on the
+ * next bar.
+ * The nearest tick is not the next one outward: a high of 9.655 counts as
+ * 9.65, so a stop of 9.657, which stands on 9.66, waits for the next bar.
+ *
+ * LOW. The raw low of 9.2148 lies above 9.213 and counts as 9.21, the tick on
+ * which a long's stop and a short's limit of 9.213 stand: both trade there. A
+ * stop of 9.20 isn't reached and leaves the trade to the END at the next open.
+ *
+ * HALF A TICK. A half cent has no exact double, so the quotient decides, not
+ * the decimal text: 9.675 / 0.01 is 967.5 and goes up, 9.655 / 0.01 is
+ * 965.4999999999999 and goes down.
  */
 #include <cmath>
 #include <cstdio>
@@ -81,22 +88,22 @@ private:
     bool extra_order_ = false;
 };
 
-std::vector<Bar> may_bars() {
+std::vector<Bar> upper_bars(double touch = 9.675) {
     return {
-        {10.205,10.205,10.17,10.18,1,1000},
-        {10.215,10.22,10.17,10.19,1,2000},
-        {10.185,10.255,10.185,10.25,1,3000},
-        {10.255,10.275,10.22,10.235,1,4000},
-        {10.23,10.23,10.2,10.21,1,5000},
+        {9.58,9.61,9.57,9.60,1,1000},
+        {9.60,9.62,9.56,9.61,1,2000},
+        {9.61,touch,9.60,9.64,1,3000},
+        {9.64,9.70,9.62,9.65,1,4000},
+        {9.65,9.66,9.61,9.62,1,5000},
     };
 }
-std::vector<Bar> jan_bars() {
+std::vector<Bar> lower_bars() {
     return {
-        {13.405,13.77,13.405,13.77,1,1000},
-        {13.78,13.84,13.7,13.71,1,2000},
-        {13.7,13.7,13.55,13.56,1,3000},
-        {13.56,13.655,13.3448,13.44,1,4000},
-        {13.64,13.945,13.51,13.93,1,5000},
+        {9.30,9.42,9.30,9.41,1,1000},
+        {9.40,9.45,9.36,9.37,1,2000},
+        {9.37,9.38,9.30,9.31,1,3000},
+        {9.31,9.33,9.2148,9.25,1,4000},
+        {9.35,9.50,9.32,9.48,1,5000},
     };
 }
 void check(TickProbe& e, const std::vector<Bar>& bars, double qty,
@@ -117,48 +124,48 @@ void check(TickProbe& e, const std::vector<Bar>& bars, double qty,
     CHECK(near(t.pnl,direction*(exit-entry)*qty-(entry+exit)*qty*.0001));
 }
 
+// expectation corrected: the sizes and prices of the old bars -> those below, because the prices are
+// made up.
 void upper_controls() {
     for (bool coof : {false,true}) {
-        TickProbe short_stop(false,979,10.257194001727152,kNaN,3,coof);
-        check(short_stop,may_bars(),979,10.22,3000,10.26,"X");
+        TickProbe short_stop(false,1000,9.677,kNaN,3,coof);
+        check(short_stop,upper_bars(),1000,9.60,3000,9.68,"X");
     }
-    TickProbe long_limit(true,979,kNaN,10.257194001727152,3);
-    check(long_limit,may_bars(),979,10.22,3000,10.26,"X");
-    TickProbe next_tick(false,979,10.27,kNaN,3);
-    check(next_tick,may_bars(),979,10.22,4000,10.27,"X");
+    TickProbe long_limit(true,1000,kNaN,9.677,3);
+    check(long_limit,upper_bars(),1000,9.60,3000,9.68,"X");
+    TickProbe next_tick(false,1000,9.69,kNaN,3);
+    check(next_tick,upper_bars(),1000,9.60,4000,9.69,"X");
+    // The nearest tick of this high is the one below it, not the next one outward.
+    TickProbe inner_tick(false,1000,9.657,kNaN,3);
+    check(inner_tick,upper_bars(9.655),1000,9.60,4000,9.66,"X");
 }
 void lower_controls() {
-    TickProbe stop(true,100,13.342,kNaN,3);
-    check(stop,jan_bars(),100,13.78,4000,13.34,"X");
-    TickProbe limit(false,100,kNaN,13.342,3);
-    check(limit,jan_bars(),100,13.78,4000,13.34,"X");
-    TickProbe next_tick(true,100,13.33,kNaN,3);
-    check(next_tick,jan_bars(),100,13.78,5000,13.64,"END");
+    TickProbe stop(true,100,9.213,kNaN,3);
+    check(stop,lower_bars(),100,9.40,4000,9.21,"X");
+    TickProbe limit(false,100,kNaN,9.213,3);
+    check(limit,lower_bars(),100,9.40,4000,9.21,"X");
+    TickProbe next_tick(true,100,9.20,kNaN,3);
+    check(next_tick,lower_bars(),100,9.40,5000,9.35,"END");
 }
 void narrow_scope_and_liveness() {
     // A far strategy.order beside the stop changes nothing: the stop books
     // on the touch bar at the chart tick, as it does alone. TradingView
-    // has no competing chart-tick exclusion: the lab tv synthetics
-    // tests/fixtures/coof_competing_tick h-s-stp-k2r-cf and z-s-stp-k2r-cf
-    // (a short's off-grid buy stop between a half-cent raw high and its
-    // chart tick, beside a far strategy.order) book every such event as
-    // their k1 controls do. This row expected 4000 (one bar late) before,
-    // which no tape backed.
-    TickProbe competing(false,979,10.257194001727152,kNaN,3);
+    // has no competing chart-tick exclusion.
+    TickProbe competing(false,1000,9.677,kNaN,3);
     competing.extra_order();
-    check(competing,may_bars(),979,10.22,3000,10.26,"X");
+    check(competing,upper_bars(),1000,9.60,3000,9.68,"X");
 
-    TickProbe e(false,979,10.257194001727152,kNaN,3);
-    auto input=may_bars();
+    TickProbe e(false,1000,9.677,kNaN,3);
+    auto input=upper_bars();
     input.resize(3); // final bar is the raw extreme that causes the new fill
-    check(e,input,979,10.22,3000,10.26,"X");
+    check(e,input,1000,9.60,3000,9.68,"X");
     CHECK(e.observed_after_exit==2); // fill recalc then ordinary close
     CHECK(e.exit_seen_bar==2);
-    CHECK(near(e.last_seen_raw_high,10.255));
-    CHECK(near(e.last_seen_raw_low,10.185));
+    CHECK(near(e.last_seen_raw_high,9.675));
+    CHECK(near(e.last_seen_raw_low,9.60));
     // Reusing the handle has no persisted chart-boundary or cursor state.
     e.observed_after_exit=0;
-    check(e,input,979,10.22,3000,10.26,"X");
+    check(e,input,1000,9.60,3000,9.68,"X");
     CHECK(e.observed_after_exit==2);
 }
 }

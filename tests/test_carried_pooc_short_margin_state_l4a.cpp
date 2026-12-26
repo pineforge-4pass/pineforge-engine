@@ -4,10 +4,16 @@
 #define pending_orders_ source_pending_view()
 
 // A carried short's completed adverse-path liquidation is visible to the
-// process_orders_on_close script, before a close or reversal sizes its order.
-// Compact command fixtures use synthetic timestamps, with quantities/prices
-// independently pinned by the R26 bare, reversal, half, funded and trail TV
-// controls. The original historical probe remains unchanged.
+// process_orders_on_close script, before a close or reversal sizes its order,
+// as on TradingView. Timestamps, quantities and prices are made up.
+//
+// 10 are short at 40000 with 401000.
+//   Bar 1, high 40100: equity 400000, needed 401000. The 1000 that are missing
+//   buy 0.0249377, cut to 0.02493, times four: the call takes 0.09972.
+//   Bar 2, high 40300: 961.34 are missing for 9.90028. They buy 0.0238546, cut
+//   to 0.02385, times four: 0.0954. 9.80488 are left.
+// Nothing is missing at either close, so what the script reads there comes
+// from the high.
 #include <pineforge/engine.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 #include <cmath>
@@ -30,7 +36,7 @@ public:
     bool parked_entry = false;
     double first_view = qnan, second_view = qnan, final_view = qnan;
     std::size_t second_closed = 0;
-    explicit CarriedShort(Action value, double capital = 1392521.546177, double price_scale = 1.0)
+    explicit CarriedShort(Action value, double capital = 401000.0, double price_scale = 1.0)
         : action(value) {
         initial_capital_ = capital * price_scale;
         default_qty_type_ = QtyType::FIXED;
@@ -45,7 +51,7 @@ public:
         process_orders_on_close_ = true;
     }
     void on_source_bar(const Bar&) override {
-        if (bar_index_ == 0) strategy_entry("S", false, qnan, qnan, 12.60172);
+        if (bar_index_ == 0) strategy_entry("S", false, qnan, qnan, 10.0);
         if (bar_index_ == 1) first_view = signed_position_size();
         if (bar_index_ == 2) {
             second_view = signed_position_size();
@@ -61,11 +67,14 @@ public:
 };
 
 const std::vector<Bar> bars = {
-    {110727.28, 110920.00, 110502.44, 110502.45, 1, 1000},
-    {110502.44, 110675.31, 110500.00, 110675.30, 1, 2000},
-    {110675.31, 111326.20, 110666.66, 110981.97, 1, 3000},
-    {110981.98, 111168.00, 110818.18, 110820.93, 1, 4000},
+    {40080.00, 40150.00, 40000.00, 40000.00, 1, 1000},
+    {40000.00, 40100.00, 39995.00, 40090.00, 1, 2000},
+    {40100.00, 40300.00, 40090.00, 40200.00, 1, 3000},
+    {40200.00, 40250.00, 40150.00, 40160.00, 1, 4000},
 };
+
+// expectation corrected: the sizes and prices of the old bars -> those below, because the prices are
+// made up.
 
 void test_carried_script_reads_partial_before_close_or_reverse() {
     for (Action action : {Action::HOLD, Action::REVERSE, Action::HALF}) {
@@ -73,63 +82,59 @@ void test_carried_script_reads_partial_before_close_or_reverse() {
             CarriedShort engine(action);
             engine.trail = trail;
             engine.run(bars.data(), static_cast<int>(bars.size()));
-            CHECK(near(engine.first_view, -12.44432));
-            CHECK(near(engine.second_view, -12.33168));
+            CHECK(near(engine.first_view, -9.90028));
+            CHECK(near(engine.second_view, -9.80488));
             CHECK(engine.second_closed == 2);
             CHECK(engine.rows().size() == (action == Action::HOLD ? 3u : 4u));
             if (engine.rows().size() < 3) continue;
             CHECK(engine.rows()[0].exit_id == "Close position order");
             CHECK(engine.rows()[0].exit_time == 2000);
-            CHECK(near(engine.rows()[0].qty, 0.1574));
-            CHECK(near(engine.rows()[0].exit_price, 110675.31));
+            CHECK(near(engine.rows()[0].qty, 0.09972));
+            CHECK(near(engine.rows()[0].exit_price, 40100.0));
             CHECK(engine.rows()[1].exit_id == "Close position order");
             CHECK(engine.rows()[1].exit_time == 3000);
-            CHECK(near(engine.rows()[1].qty, 0.11264));
-            CHECK(near(engine.rows()[1].exit_price, 111326.2));
+            CHECK(near(engine.rows()[1].qty, 0.0954));
+            CHECK(near(engine.rows()[1].exit_price, 40300.0));
             if (action == Action::HALF) {
-                CHECK(near(engine.rows()[2].qty, 6.16584));
-                CHECK(near(engine.final_view, -6.16584));
+                CHECK(near(engine.rows()[2].qty, 4.90244));
+                CHECK(near(engine.final_view, -4.90244));
             } else if (action == Action::REVERSE) {
-                CHECK(near(engine.rows()[2].qty, 12.33168));
+                CHECK(near(engine.rows()[2].qty, 9.80488));
                 CHECK(near(engine.final_view, 2.0));
             } else {
-                CHECK(near(engine.final_view, -12.33168));
+                CHECK(near(engine.final_view, -9.80488));
             }
         }
     }
 }
 
 void test_funded_and_competing_order_controls() {
-    CarriedShort funded(Action::REVERSE, 2000000.0);
+    CarriedShort funded(Action::REVERSE, 600000.0);
     funded.run(bars.data(), static_cast<int>(bars.size()));
-    CHECK(near(funded.first_view, -12.60172));
-    CHECK(near(funded.second_view, -12.60172));
+    CHECK(near(funded.first_view, -10.0));
+    CHECK(near(funded.second_view, -10.0));
     CHECK(funded.second_closed == 0);
     CHECK(funded.rows().size() == 2);
     CHECK(near(funded.final_view, 2.0));
     // A competing pending ENTRY beside the short changes nothing: the bar-2
     // call is taken on the path before the script reads the book, as without
-    // it (lab tv tape tests/fixtures/margin_residual w5b-pc-seen-size-parked,
-    // lane W5B-ENG-MARGIN-RESIDUAL; ab9714be took no path slice beside a
-    // competing entry and read -12.44432 here).
+    // it. (Without a path slice the script would read -9.90028 here.)
     CarriedShort competing(Action::REVERSE);
     competing.parked_entry = true;
     competing.run(bars.data(), static_cast<int>(bars.size()));
-    CHECK(near(competing.second_view, -12.33168));
+    CHECK(near(competing.second_view, -9.80488));
     // The same command topology with prices and capital rescaled together
     // enters the broker's rounded-margin financial class: its calls are taken
-    // before the script too (lab tv tape tests/fixtures/margin_residual
-    // w5b-pc-seen-size, a rounded-money short whose script reads the called
-    // size; ab9714be deferred them until after the script: -12.60172 and one
-    // row closed).
+    // before the script too. (Deferred until after the script they would
+    // leave it -10 and one row closed.)
     std::vector<Bar> smaller = bars;
     for (auto& bar : smaller) {
         bar.open *= 0.00001; bar.high *= 0.00001;
         bar.low *= 0.00001; bar.close *= 0.00001;
     }
-    CarriedShort rounded_margin(Action::REVERSE, 1392521.546177, 0.00001);
+    CarriedShort rounded_margin(Action::REVERSE, 401000.0, 0.00001);
     rounded_margin.run(smaller.data(), static_cast<int>(smaller.size()));
-    CHECK(near(rounded_margin.first_view, -12.44432));
+    CHECK(near(rounded_margin.first_view, -9.90028));
     CHECK(rounded_margin.second_closed == 2);
 }
 
@@ -184,7 +189,7 @@ public:
     double view = qnan;
     bool dead_bracket_visible = false;
     FullReplacement() {
-        initial_capital_ = 9064.334481;
+        initial_capital_ = 8001.1;
         qty_step_ = 0.00001;
         syminfo_mintick_ = 0.01;
         syminfo_.pointvalue = 1.0;
@@ -196,8 +201,8 @@ public:
     }
     void on_source_bar(const Bar&) override {
         if (bar_index_ == 0) {
-            strategy_entry("S", false, qnan, qnan, 0.07912);
-            strategy_exit("Owned", "S", qnan, 130000.0);
+            strategy_entry("S", false, qnan, qnan, 0.2);
+            strategy_exit("Owned", "S", qnan, 45000.0);
         }
         if (bar_index_ == 1) {
             view = signed_position_size();
@@ -205,8 +210,8 @@ public:
                 if (order.id == "Owned") dead_bracket_visible = true;
             }
             if (view == 0.0) {
-                strategy_entry("S", false, qnan, qnan, 0.07);
-                strategy_exit("Owned", "S", qnan, 114460.0);
+                strategy_entry("S", false, qnan, qnan, 0.15);
+                strategy_exit("Owned", "S", qnan, 39960.0);
             }
         }
         if (bar_index_ == 3) strategy_close_all();
@@ -215,11 +220,13 @@ public:
 };
 
 void test_full_liquidation_retires_only_the_old_owned_bracket() {
+    // 0.2 short at 40000 with 8001.1. At the high of 40003 only 0.1 is missing,
+    // less than one step's worth, so the call takes one whole unit: all of it.
     const std::vector<Bar> replacement = {
-        {114643.19, 114781.21, 114555.00, 114555.00, 1, 1000},
-        {114555.00, 114564.69, 114350.57, 114400.00, 1, 2000},
-        {114400.01, 114600.94, 114378.99, 114454.93, 1, 3000},
-        {114454.93, 114521.97, 114402.65, 114437.70, 1, 4000},
+        {40050.00, 40060.00, 40000.00, 40000.00, 1, 1000},
+        {40000.00, 40003.00, 39900.00, 39910.00, 1, 2000},
+        {39900.00, 40012.20, 39890.00, 39950.00, 1, 3000},
+        {39950.00, 39990.00, 39930.00, 39940.00, 1, 4000},
     };
     FullReplacement engine;
     engine.run(replacement.data(), static_cast<int>(replacement.size()));
@@ -228,14 +235,14 @@ void test_full_liquidation_retires_only_the_old_owned_bracket() {
     CHECK(engine.rows().size() == 2);
     if (engine.rows().size() != 2) return;
     CHECK(engine.rows()[0].exit_id == "Close position order");
-    CHECK(near(engine.rows()[0].qty, 0.07912));
-    CHECK(near(engine.rows()[0].exit_price, 114564.69));
+    CHECK(near(engine.rows()[0].qty, 0.2));
+    CHECK(near(engine.rows()[0].exit_price, 40003.0));
     CHECK(engine.rows()[1].entry_time == 2000);
-    CHECK(near(engine.rows()[1].qty, 0.07));
-    CHECK(near(engine.rows()[1].entry_price, 114400.0));
+    CHECK(near(engine.rows()[1].qty, 0.15));
+    CHECK(near(engine.rows()[1].entry_price, 39910.0));
     CHECK(engine.rows()[1].exit_id == "Owned");
     CHECK(engine.rows()[1].exit_time == 3000);
-    CHECK(near(engine.rows()[1].exit_price, 114460.0));
+    CHECK(near(engine.rows()[1].exit_price, 39960.0));
 }
 }
 
