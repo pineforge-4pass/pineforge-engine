@@ -462,7 +462,8 @@ follows the same rule as every other chart: bars of the closed market are refuse
   bar that it belongs to has been calculated at the close by then: the run names the late one with
   its price in the warning `bars_in_no_chart_bar` (@ref report_schema), and from the next day on it
   waits. A history that has such bars spares you that, but for a run that begins inside these
-  very minutes: its history ends with the close. Breaks inside the day and its last close count
+  very minutes: its history ends with the close. If it has none, the run says so at its start
+  (`live_run_can_part`). Breaks inside the day and its last close count
   apart. A trade needs none of this: it goes into the bar of the last minute as it comes.
 - Engine 2.0.0 needs a feed without any closing print, and 2.0.2 one without those in front
   of a break: [Backtest vs live](@ref backtest_vs_live) says where it needs one without any.

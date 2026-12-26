@@ -1278,11 +1278,11 @@ void source::PineStrategyHost::on_native_input(
 NativeStreamMarks source::PineStrategyHost::native_stream_marks() {
     // The driver asks once, after the warmup and before the first live price. History ticks end here.
     if (config_.calc_on_every_history_tick) {
-        config_.calc_on_every_history_tick = false;
-        history_ticks_set_aside_ = true;
+        history_ticks_set_aside_ = std::exchange(config_.calc_on_every_history_tick, false);
         scheduler_.end_history_ticks();
         adapter_.set_configuration(config_);
     }
+    name_partings();
     return declares_every_tick() ? NativeStreamMarks::Calculation : NativeStreamMarks::Price;
 }
 
@@ -9746,6 +9746,66 @@ void source::PineStrategyHost::name_unseen_bar(const Bar& chart) noexcept {
             + ",\"hint\":\"this chart bar opens ahead of one that the script has had, so the script doesn't get it; a"
               " run over history shows it; session_corrections gives two dates the same hours, so give each hour to"
               " one date\"}");
+    } catch (...) {
+        NativeExecutionConsumer::mark_run_warnings_unavailable(*this);
+    }
+}
+
+namespace {
+
+// Where a live run can part from a backtest over the same bars, as far as its start shows it. Each case has one line
+// here: its name, what to say of it, and its facts, none where this start hasn't got the case. A line goes with the
+// mend of its case.
+struct LiveStart {
+    const NativeExecutionConsumer& run;
+    const NativeStrategyHost& host;
+    const std::string& timezone;
+
+    // This time by the clock of the exchange.
+    std::string clock(std::int64_t ms) const {
+        std::tm local{};
+        decompose_ms_local(ms, timezone, local);
+        char text[32];
+        std::snprintf(text, sizeof text, "\"%02d:%02d\"", local.tm_hour, local.tm_min);
+        return text;
+    }
+};
+struct Parting {
+    const char *name, *hint;
+    std::string (*facts)(const LiveStart&);
+};
+constexpr Parting partings[]{
+    {"hours_go_on_unseen",
+     "The hours go on for a while behind this close, and no bar of the history opens there. If the feed sends one, the"
+     " first one comes too late for the chart bar that has ended at the close: a backtest has it in that bar, and this"
+     " run in none. From the next such close on the run waits for it. A history with such a bar in it spares you that."
+     " A feed of single trades has no part in it.",
+     [](const LiveStart& start) {
+         const auto bar = start.run.close_without_late_rows(start.host);
+         if (!bar) return std::string();
+         const auto [opens, closes, until] = *bar;
+         return "\"close\":" + start.clock(closes) + ",\"until\":" + start.clock(until);
+     }},
+};
+
+}  // namespace
+
+void source::PineStrategyHost::name_partings() noexcept {
+    try {
+        auto& run = detail::run_consumer(*this);
+        // A saved run has named them at its own start, and its warnings come back with it.
+        if (run.loads_saved_run()) return;
+        std::string hint, cases;
+        for (const auto& parting : partings) {
+            const auto facts = parting.facts({run, *this, syminfo_.timezone});
+            if (facts.empty()) continue;
+            hint += (hint.empty() ? "" : " ") + std::string(parting.hint);
+            cases += std::string(",\"") + parting.name + "\":{" + facts + '}';
+        }
+        if (hint.empty()) return;
+        std::string args = "{\"hint\":";
+        internal::canonical_json::append_json_string(args, hint);
+        run.record_live_run_warning(-1, "live_run_can_part", args + cases + '}');
     } catch (...) {
         NativeExecutionConsumer::mark_run_warnings_unavailable(*this);
     }

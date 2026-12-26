@@ -227,6 +227,7 @@ BAR_VIEW_READS = {
         'if (left_out_ && args.n > 0 && args.bars[args.n - 1].timestamp > warmup_bars[n_warmup - 1].timestamp) {',
         'const auto told = args.bars[args.n - 1].timestamp;',
         # The rows of a live run behind a close where the hours go on: they are held, joined or told by its time.
+        'if (bar && !waits_for_late_rows(engine, bar->close_ms)) return bar;',
         'given.bars, static_cast<std::size_t>(given.n), input_tf_, engine.syminfo_);',
         'if (const auto before = bar_before_close(engine, given.bars[row.first].timestamp))',
         'note_late_row(engine, before->close_ms);',

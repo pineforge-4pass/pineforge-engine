@@ -4471,6 +4471,13 @@ private:
     bool give_held_row(NativeStrategyHost&);
     // Gives a finished live row to the run. `told`: how late it is with it, where the row doesn't say it by itself.
     bool take_live_row(NativeStrategyHost&, const Bar& row, std::optional<std::int64_t> told = std::nullopt);
+
+public:
+    // The first close from the newest input on, within a week, behind which the hours go on and where nothing waits
+    // (LateRows), for no row has shown that one comes there. None on rows of days or longer.
+    std::optional<native_calendar::BarBeforeClose> close_without_late_rows(const NativeStrategyHost&) const;
+    // Whether this begin only makes room for a saved run.
+    bool loads_saved_run() const noexcept { return load_bars_ != nullptr; }
 };
 
 // Selected-sink presentation borrows only this many final points. The logical

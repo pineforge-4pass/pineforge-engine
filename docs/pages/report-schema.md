@@ -1048,6 +1048,19 @@ set `closing_prints`: then each day opens with its own first bar. Beside the lis
 the warning doesn't come. `args` holds `first_day` (string, `yyyy-mm-dd`) and `first_time` (string,
 `hh:mm`), that close by the clock of the exchange, and `hint` (string), what to do.
 
+`live_run_can_part` appears once at the start of a live run, ahead of its first live input, if the
+start shows that the run can part from a backtest over the same bars. The run goes on all the same.
+`args` holds `hint` (string), what can differ and what to do, and an object for each such case, under
+its name. There is one case now:
+
+- `hours_go_on_unseen`: the hours go on for a while behind a close, such as `0845-1345E0845-1346`, and
+  no bar of the history opens there. If the feed sends one, the first one comes too late for the
+  chart bar that has ended at the close, and `bars_in_no_chart_bar` names it then. A feed of single
+  trades has no part in it (@ref streaming). The object holds `close` and `until` (strings, `hh:mm`),
+  that close and the end of the hours behind it, by the clock of the exchange.
+
+A run that goes on with its saved state keeps what its first start has said.
+
 An absent getter or an empty list leaves the report byte-identical to the earlier
 shape, with no `warnings` key. Unknown codes and their argument objects are
 preserved; extra element keys are ignored and malformed elements are dropped.

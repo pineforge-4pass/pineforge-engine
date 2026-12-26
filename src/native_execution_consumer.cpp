@@ -21301,6 +21301,21 @@ bool NativeExecutionConsumer::waits_for_late_rows(const NativeStrategyHost& engi
         ? late_rows_.at_closes : late_rows_.at_breaks;
 }
 
+std::optional<native_calendar::BarBeforeClose> NativeExecutionConsumer::close_without_late_rows(
+        const NativeStrategyHost& engine) const {
+    if (!late_rows_.joins || !last_accepted_input_) return std::nullopt;
+    auto day = native_calendar::session_day_at(calendar_, last_accepted_input_->open_ms, calendar_memo_);
+    // The newest day can have hours of its own, such as those of a short one.
+    for (int days = 0; day && days < 7; ++days) {
+        for (const auto& [opens, closes] : day->spans) {
+            const auto bar = bar_before_close(engine, closes - 1);
+            if (bar && !waits_for_late_rows(engine, bar->close_ms)) return bar;
+        }
+        day = native_calendar::session_day_at(calendar_, day->next_origin_ms, calendar_memo_);
+    }
+    return std::nullopt;
+}
+
 void NativeExecutionConsumer::note_late_row(const NativeStrategyHost& engine, std::int64_t close) {
     (native_calendar::closes_trading_day(engine.syminfo_, engine.daily_stamp_calendar_, close)
         ? late_rows_.at_closes : late_rows_.at_breaks) = true;
