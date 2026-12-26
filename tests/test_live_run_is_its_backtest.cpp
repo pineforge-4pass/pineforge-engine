@@ -18,17 +18,18 @@
 // A live run shows its script what the finished run on the same rows shows it: at every chart bar the bar itself and
 // the last whole bar of each request, and in the end the same trades; and a chart bar comes with its own last row,
 // never with the first one behind it. The hours have one part, a night apart from the day that it opens (written in
-// front of it or behind it), an evening in front of the day, a break at noon, or they go round
-// the clock until the weekend. The feed sends closing prints (one trade stamped at the close of each trading day, or
-// at the weekend alone where the hours go round the clock, and the run is told of them), one at the end of every part
-// of the hours (told with 2, the word `all`), or none. The live run begins right behind a close or a break, or inside
-// a part of a day. The requests are plain, or they look ahead and read close[1]. A close or a break can cut the last
-// bar of a request short, and what the history has finished there is finished when the live rows begin.
+// front of it or behind it), an evening in front of the day, a break at noon, over which the bars can count on (U), or
+// they go round the clock until the weekend. The feed sends closing prints (one trade stamped at the close of each
+// trading day, or at the weekend alone where the hours go round the clock, and the run is told of them), one at the end
+// of every part of the hours (told with 2, the word `all`), or none. The live run begins right behind a close or a
+// break, or inside a part of a day. The requests are plain, or they look ahead and read close[1]. A close or a break
+// can cut the last bar of a request short, and what the history has finished there is finished when the live rows
+// begin.
 // The third week has a day off, and a day that closes early. The rows are of 15 minutes and the dates are made up.
 // The prices jump, so that a wrong bar shows in the trades.
-// By itself the program plays 25 live runs on the second and the third week (`scenes`). With the word `all` behind its
+// By itself the program plays 28 live runs on the second and the third week (`scenes`). With the word `all` behind its
 // name it plays each market with every kind of prints, of requests and of charts from every beginning, on four weeks:
-// 589 live runs, which take half a minute in Release. Play them when you change how a live run reads its rows.
+// 679 live runs, which take half a minute in Release. Play them when you change how a live run reads its rows.
 // LEFT OUT:
 // - requests that the script makes while it runs, but for those that a start behind a close or a break, or a print,
 //   could make wrong: with lookahead, on a chart within the day.
@@ -72,13 +73,20 @@ const Market markets[]{
      {{525, 825}, {900, 1740}}, {}, true, true, 0, false, false},
     {"an evening in front of the day", "1900-0745,0830-1315", nullptr, {{-300, 465}, {510, 795}}, {}, false, false, 1,
      false, true, 18},  // the Friday that ends a bar of two days
-    {"round the clock until the weekend", "1700-1700", nullptr, {{-420, 1020}}, {}, false, false, 0, true}};
-enum Which { one_part, night_before, night_behind, noon, night_with_u, evening, weekend };  // these, in their order
+    {"round the clock until the weekend", "1700-1700", nullptr, {{-420, 1020}}, {}, false, false, 0, true},
+    // The bar in front of the break can go on in it, or one can open in it and go on behind it.
+    {"a break at noon, written with a U", "0930-1200U1300-1600", nullptr, {{570, 720}, {780, 960}}, {}, false, true, 1,
+     false, false},
+    {"a break at noon, written with a U and counted from 9:00 on", "0930-1200A0900U1300-1600", nullptr,
+     {{570, 720}, {780, 960}}, {}, false, true, 1, false, false}};
+enum Which { one_part, night_before, night_behind, noon, night_with_u, evening, weekend, noon_with_u, from_nine };
+// These are the markets, in their order.
 
 constexpr const char* charts[]{"15", "45", "60", "1D", "2D"};
 constexpr const char* asked[]{"30", "45", "60", "120", "240", "1D", "2D", "1W"};
 std::vector<std::string> requests_on(const std::string& chart) {
-    const auto shortest = std::find(std::begin(asked), std::end(asked), chart == "15" ? std::string("30") : chart);
+    const auto shortest = std::find(std::begin(asked), std::end(asked),
+                                    std::string(chart == "15" ? "30" : chart == "90" ? "120" : chart));
     return {shortest, std::end(asked)};
 }
 
@@ -123,6 +131,9 @@ const Scene scenes[]{
     {evening, last_close, made_while_it_runs, "60", {second_part}},
     {weekend, last_close, plain, "45", {first_part}},
     {weekend, last_close, made_while_it_runs, "60", {first_part}},
+    {noon_with_u, every_part, plain, "60", {first_part}},
+    {from_nine, last_close, plain, "90", {first_part}},
+    {from_nine, every_part, plain, "90", {first_part}},
 };
 
 pf_strategy_t handle(BacktestEngine& engine) { return static_cast<pf_strategy_t>(&engine); }
