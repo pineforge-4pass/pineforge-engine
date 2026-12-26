@@ -4155,16 +4155,19 @@ bool TimeframeAggregator::night_begins_period(int64_t ms, int64_t opens, std::op
     };
     if (held_on_file(opens) || (next && held_on_file(*next))) return true;
     // Whether the hours open a day with the bar on file at `night`, and count it for the period of the bar before. The
-    // night can lie apart from its day. Or the whole day opens on the evening before its date, as with 1900-1850, and
-    // by the hours and the lists the period opens elsewhere (`by_hours`).
+    // night can lie apart from its day. Or the whole day opens on the evening before its date in one piece, as with
+    // 1900-1850, and by the hours and the lists the period opens elsewhere (`by_hours`). Each evening does so where a
+    // night is cut at midnight, as in 0845-1345,1500-0000,0000-0500, and tells nothing of the period.
     const auto moved = [&](int64_t night, std::optional<int64_t> by_hours) {
         const int at = native_index(night);
-        const bool ahead = at > 0 && (in_opening_night(night, anchor_tz_, anchor_session_)
-            || (by_hours != night && floor_div_day(calendar_clock_ms(night, anchor_tz_))
-                < session_day_index_nominal(night, anchor_tz_, anchor_session_) + trading_date_shift(anchor_session_)));
+        const bool apart = at > 0 && in_opening_night(night, anchor_tz_, anchor_session_);
+        const bool ahead = apart || (at > 0 && by_hours != night && floor_div_day(calendar_clock_ms(night, anchor_tz_))
+            < session_day_index_nominal(night, anchor_tz_, anchor_session_) + trading_date_shift(anchor_session_));
         if (!ahead) return false;
         const NativeDayPartitionScope no_days(nullptr);
         const internal::TradingCalendarScope no_lists(nullptr, nullptr, nullptr);
+        const auto whole = apart ? std::nullopt : internal::trading_day_at(night, anchor_tz_, anchor_session_);
+        if (whole && whole->parts.size() > 1) return false;
         const auto first_date = [&](int64_t instant) {
             return internal::joined_period(
                 internal::session_period_key(instant, anchor_tz_, anchor_session_, cal_period_),
