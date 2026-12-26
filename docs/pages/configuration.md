@@ -305,6 +305,13 @@ When your bars are those of the other profile, the run names it, in the report's
 the screen. `pineforge-live` refuses bars that don't fit the hours, so it names the other one
 ahead of the refusal. For its chart of days take the early and late bars out of the files.
 
+`binance-ethusdt-perpetual` has Binance's own smallest quantity for its contract on Ether.
+TradingView rounds the sizes of this contract to another step. So a size that your script works
+out from its equity can differ from TradingView's in the last digits, and now and then a later
+trade with it. To compare the two, read `syminfo.mincontract` in a script on your chart there
+and say that number yourself: as `mincontract` in your file, or as
+`--syminfo mincontract=NUMBER` on the line of `pineforge-live`.
+
 A profile knows neither your symbol nor your feed. Say `tickerid`, `closing_prints` and the
 rates between currencies yourself.
 

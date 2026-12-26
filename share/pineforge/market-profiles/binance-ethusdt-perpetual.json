@@ -1,0 +1,17 @@
+{
+  "profile": {
+    "name": "Ether against Tether, Binance perpetual",
+    "checked": "2026-12-26",
+    "days_off_until": null,
+    "source": "Read on 26 December 2026 from Binance's own trading rules: fapi.binance.com/fapi/v1/exchangeInfo, symbol ETHUSDT (price filter, lot size, time zone)."
+  },
+  "syminfo": {
+    "type": "crypto",
+    "timezone": "Etc/UTC",
+    "session": "24x7",
+    "mintick": 0.01,
+    "pointvalue": 1,
+    "mincontract": 0.001,
+    "currency": "USDT"
+  }
+}
