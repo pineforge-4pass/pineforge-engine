@@ -2,6 +2,7 @@
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <iostream>
@@ -15,6 +16,10 @@
 // month begins with it at 11:00, and the hours would open it at 10:00. And nobody has to trade on the weekend: then the
 // file's week and month begin on the Monday itself. In none of these cases the bar in front is meant, whether the days
 // are on file, too, or not.
+//
+// Nor is it the bar behind. The months can lie there alone, each with the date in front of its first trading day, as
+// the midnights of a place east of Greenwich have in UTC. By that date the rows of a month's last day lie in the next
+// month's bar, and they are this month's all the same.
 //
 // The hours, the dates and the prices are made up.
 
@@ -144,10 +149,47 @@ bool check(const Scene& scene) {
     }
     return ok;
 }
+
+// The date in front says of a month's last day that it is the next one's. So nothing is asked near the end of a month.
+bool check_dated_in_front() {
+    constexpr const char* name = "FAIL [months dated by the day in front of them]";
+    constexpr Scene nothing{"", -1, false, -1, false};
+    std::vector<Row> rows;
+    std::vector<Bar> bars, months;
+    for (int day = 0; day <= last_day; ++day) {
+        if (day % 7 > 4) continue;
+        const int month = period_of(1, day);
+        if (rows.empty() || month != period_of(1, rows.back().day))
+            months.push_back(bar_at(day - 1, 0, price_of(1, month)));
+        const int evening = day - (day % 7 ? 1 : 3);
+        for (const auto [on, from, until] : {std::array{evening, 17, 25}, std::array{day, 9, 15}})
+            for (int hour = from; hour < until; ++hour)
+                rows.push_back({bar_at(on, hour * 60, static_cast<double>(rows.size() + 1)), day});
+    }
+    for (const Row& row : rows) bars.push_back(row.bar);
+    Script script(nothing);
+    script.set_syminfo_session("1700-0100,0900-1500:23456");
+    const bool taken = script.set_native_security_feed("1M", months.data(), static_cast<int>(months.size()));
+    if (taken) script.run(bars.data(), static_cast<int>(bars.size()), "60", "60");
+    if (!taken || !script.last_error().empty() || script.shown.size() != rows.size()) {
+        std::cerr << name << ": " << script.shown.size() << " chart bars of " << rows.size() << ", '"
+                  << script.last_error() << "'\n";
+        return false;
+    }
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        const auto date = native_calendar::native_civil_date(january + rows[i].day);
+        const auto want = price_of(1, date.month - 1);
+        if (date.month < 2 || date.day > 20 || script.shown[i][1] == want) continue;
+        std::cerr << name << " 1M on chart bar " << i + 1 << " of day " << rows[i].day << ": expected " << want
+                  << ", got " << script.shown[i][1] << '\n';
+        return false;
+    }
+    return true;
+}
 }  // namespace
 
 int main() {
-    bool ok = true;
+    bool ok = check_dated_in_front();
     for (const Scene& scene : scenes) ok &= check(scene);
     return ok ? 0 : 1;
 }

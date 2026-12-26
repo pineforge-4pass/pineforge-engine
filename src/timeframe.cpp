@@ -3878,11 +3878,21 @@ AggregatedBar TimeframeAggregator::feed(const Bar& fed_bar, std::optional<int64_
         // On any chart the hours can open the period ahead of its bar on file: with a Sunday's short day, stamped ahead
         // of the session with which it counts, with a day off, or with a weekend on which nobody trades. The prices of
         // that bar are found where it opens, for ahead of it lies the bar in front. None lies in front of the first
-        // one, so that one goes on to open with the hours, unless such a Sunday begins it.
+        // one, so that one goes on to open with the hours, unless such a Sunday begins it. A file can date each month
+        // by the day ahead of its first one, too. There a month's last inputs lie in the next one's bar. It opens with
+        // this month's last day, as the bar in front, which is this month's own, did with the last day ahead of it.
         if (own >= 0)
-            if (const auto on_file = native_group_open_[static_cast<std::size_t>(own)]; *s.period_open < on_file
-                && (on_file != native_group_open_.front()
-                    || with_next_session(*s.period_open, *s.period_open) >= on_file)) s.period_open = on_file;
+            if (const auto on_file = native_group_open_[static_cast<std::size_t>(own)]; *s.period_open < on_file) {
+                const auto* const first = native_group_open_.begin();
+                const auto* const at = std::lower_bound(first, native_group_open_.end(), on_file);
+                const auto last_day = [&](int64_t ms) {  // ahead of `ms`
+                    return session_period_open_ms(ms - 1, anchor_tz_, anchor_session_, CalendarPeriod::DAY);
+                };
+                const bool next_one = at != first && at[-1] >= last_day(*s.period_open)
+                    && on_file >= last_day(*group->next_open);
+                if ((at != first && !next_one) || with_next_session(*s.period_open, *s.period_open) >= on_file)
+                    s.period_open = on_file;
+            }
         // The inputs of one trading day are in the same group, and only its last ones can end it.
         // Without a next input the chart bar above can reach the close from any of them.
         FeedPeriod bounds;
