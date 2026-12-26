@@ -4,7 +4,7 @@
 
   python3 tests/test_market_profiles.py CASE PINEFORGE-RUN PINEFORGE-LIVE LIBRARY
 
-CASE is history, together, live, names, plan, sisters or shipped.
+CASE is history, together, live, ledger, names, plan, sisters or shipped.
 """
 from datetime import date, datetime, timedelta
 import hashlib
@@ -224,24 +224,35 @@ def together(runner, _live, library, work):
         assert report["error"] == ZONE_ALONE and report["code"] == "run_request_invalid" and facts is None, report
 
 
-def live(_runner, program, library, work):
+def live_runs(program, library, work):
+    """pineforge-live as one call, what a ledger of it has noted, and the folder of its profiles. The calls take the
+    day of their history and that of their feed from trade()."""
     program = installed(program, work)
-    warmup, feed, facts_file, own = work / "warmup.csv", work / "feed.jsonl", work / "facts.json", work / "own=.json"
-    write_csv(warmup, bars(0))
-    feed.write_text("".join(json.dumps({"type": "bar", "bar": bar}) + "\n" for bar in bars(1)))
-    profile = ("--market-profile", "made-up-shares", "--symbol", "MADEUP:ONE")
+    warmup, feed = work / "warmup.csv", work / "feed.jsonl"
+
+    def trade(before, day):
+        write_csv(warmup, bars(before))
+        feed.write_text("".join(json.dumps({"type": "bar", "bar": bar}) + "\n" for bar in bars(day)))
 
     def play(ledger, *options, code=0):
-        result, facts = run([program, "run", "--strategy", library, "--warmup", warmup, "--feed", feed, "--mode",
-                             "bars", "--script-tf", "60", "--ledger", work / ledger, *options], facts_file, code)
+        command = [program, "run", "--strategy", library, "--warmup", warmup, "--feed", feed, "--mode", "bars",
+                   "--script-tf", "60", "--ledger", work / ledger, *options]
+        result, facts = run(command, work / "facts.json", code)
         return result.stderr, facts
 
     def noted(ledger):
-        """The profile that the ledger has noted, or None where its table has no place for one."""
+        """The facts that the ledger has noted."""
         with sqlite3.connect(work / ledger) as store:
-            if "market_profile" not in [row[1] for row in store.execute("PRAGMA table_info(metadata)")]:
-                return None
             return json.loads(store.execute("SELECT market_profile FROM metadata").fetchone()[0])
+
+    trade(0, 1)
+    return play, noted, trade, program.parents[1] / FOLDER
+
+
+def live(_runner, program, library, work):
+    play, noted, trade, _ = live_runs(program, library, work)
+    own = work / "own=.json"
+    profile = ("--market-profile", "made-up-shares", "--symbol", "MADEUP:ONE")
 
     # The file that a backtest takes. Its path has a "=" in it, behind the last "/".
     own.write_text(json.dumps({"syminfo": {
@@ -254,7 +265,7 @@ def live(_runner, program, library, work):
                  "session_corrections": ["20300107 0900-1500", "20300108 0900-1500"]}
     screen, facts = play("file", "--syminfo", own)
     held(facts, from_file, "a file alone")
-    assert "notice: market profile" not in screen and noted("file") is None, screen
+    assert "notice: market profile" not in screen, screen
     # A pair on the line goes before the file, on either side of it, and so do the options of their own. The other names
     # of an ID go with it. The days with hours of their own stay: they are the user's words as well.
     pair = ("--syminfo", "mintick=0.25")
@@ -270,42 +281,18 @@ def live(_runner, program, library, work):
     said = "pineforge-live: notice: market profile made-up-shares, checked on 2030-01-05, days off "
     assert screen.count(said + "up to 2030-03-29\n") == 1, screen
     text = json.dumps(PROFILES["made-up-shares"], indent=2)
+    # expectation corrected: five parts -> six, because a refusal names what a later start has otherwise, also of what
+    # stands on the line (runner/README.md). In "run" all facts of the run are texts, as the line has them.
+    texts = {"tickerid": "MADEUP:ONE", "mintick": "0.01", "session_holidays": ["20300101", "20300115"],
+             "session_corrections": [["20300110", "0900-1200"]]}
     note = {"name": "made-up-shares", "sha256": hashlib.sha256(text.encode()).hexdigest(), "profile": HEAD,
-            "facts": FACTS, "syminfo": FACTS}
+            "facts": FACTS, "syminfo": FACTS, "run": {**FACTS, **texts}}
     assert noted("profile") == note, noted("profile")
     screen, facts = play("over", *profile, *pair, "--syminfo", "session_holidays=20300110")
     held(facts, {**REACHED, "mintick": 0.25, "price_steps": [], "price_limits": [], "session_holidays": [20300110],
                  "session_corrections": []}, "values over the profile")
     assert screen.count(said + "of your own; your own values go before its mintick, variable_tick_size, "
                         "session_holidays, session_corrections\n") == 1, screen
-
-    # The same ledger goes on with a day off that joins the profile ahead of the last bar, and notes the new profile.
-    # When a day of the past is gone, the start is refused and the note stays. It is a file of all facts, those of the
-    # user's file among them: with it alone the ledger goes on.
-    file, few = program.parent.parent / FOLDER / "made-up-shares.json", {"sector": "water", "pointvalue": 2}
-    own.write_text(json.dumps(few))
-    both = (*profile, "--syminfo", own)
-
-    def changed(holidays):
-        facts = {**FACTS, "session_holidays": holidays}
-        file.write_text(json.dumps({"profile": HEAD, "syminfo": facts}))
-        return {"name": "made-up-shares", "sha256": hashlib.sha256(file.read_bytes()).hexdigest(), "profile": HEAD,
-                "facts": facts, "syminfo": {**few, **facts}}
-
-    play("both", *both)
-    ahead = changed([20300101, 20300115, 20300118])
-    play("both", *both)
-    assert noted("both") == ahead, noted("both")
-    changed([20300115, 20300118])
-    screen, _ = play("both", *both, code=1)
-    assert "native ledger deployment identity or schema mismatch" in screen, screen
-    assert noted("both") == ahead, noted("both")
-    kept = work / "kept.json"
-    kept.write_text(json.dumps(ahead))
-    (work / "both.state").unlink(missing_ok=True)  # the strategy writes its facts only where it begins anew
-    _, facts = play("both", "--syminfo", kept, "--symbol", "MADEUP:ONE")
-    held(facts, {**REACHED, "session_holidays": [20300101, 20300115, 20300118], "text sector": "water",
-                 "pointvalue": 2}, "the facts that the ledger has kept")
 
     # A profile without days off: the start says what to do, unless the user has named some.
     futures = ("--market-profile", "made-up-futures", "--symbol", "MADEUP:ONE")
@@ -316,8 +303,7 @@ def live(_runner, program, library, work):
         assert screen.count(f"pineforge-live: {NO_DAYS_OFF}\n") == warned, (ledger, screen)
 
     # A run whose last bar lies behind the profile's days off hears it at its start.
-    write_csv(warmup, bars(84))
-    feed.write_text("".join(json.dumps({"type": "bar", "bar": bar}) + "\n" for bar in bars(85)))
+    trade(84, 85)
     screen, _ = play("late", *profile)
     assert screen.count("pineforge-live: warning: the days off of the market profile made-up-shares end with "
                         "2030-03-29, and the last bar is of 2030-04-01.") == 1, screen
@@ -325,7 +311,7 @@ def live(_runner, program, library, work):
     # The refusal of a bar at 08:00, ahead of these hours, says how to run a chart with early and late bars. Whoever
     # chose a profile has told the hours of the chart (runner/README.md, "Warmup and feeds").
     early = MONDAY + 23 * HOUR  # on Tuesday, behind the bars of Monday
-    write_csv(warmup, [*bars(0), {**bars(1)[0], "ts_open": early}, *bars(1)])
+    write_csv(work / "warmup.csv", [*bars(0), {**bars(1)[0], "ts_open": early}, *bars(1)])
     hours = ("--symbol", "MADEUP:ONE", "--timezone", "Etc/GMT+5", "--session", "0900-1500")
     for options, advised in ((hours, True), (profile, False)):
         screen, _ = play("early", *options, code=1)
@@ -343,6 +329,89 @@ def live(_runner, program, library, work):
         screen, _ = play("refused", *options, code=1)
         assert f"pineforge-live: {words}" in screen, (options, screen)
         assert not (work / "refused").exists(), options
+
+
+def ledger(_runner, program, library, work):
+    """A live run goes on for months, and an update of PineForge can bring a changed profile. The run goes on with its
+    ledger then: by the facts that it began with, and by the profile's days from that of its last bar on. What the user
+    changes stops the start, and the refusal names it (runner/README.md, "A market profile can change")."""
+    play, noted, _, folder = live_runs(program, library, work)
+    own, few, symbol = work / "own.json", {"sector": "water", "pointvalue": 2}, ("--symbol", "MADEUP:ONE")
+    own.write_text(json.dumps(few))
+    profile = ("--market-profile", "made-up-shares", "--syminfo", own, *symbol)
+
+    def changed(days_off_until=HEAD["days_off_until"], **facts):
+        (folder / "made-up-shares.json").write_text(json.dumps(
+            {"profile": {**HEAD, "days_off_until": days_off_until}, "syminfo": {**FACTS, **facts}}))
+
+    def goes_by(facts):
+        """The ledger has noted these facts of the profile, and them with those of the user's file."""
+        note = noted("ledger")
+        assert (note["facts"], note["syminfo"]) == (facts, {**few, **facts}), note
+
+    play("ledger", *profile)
+    goes_by(FACTS)
+
+    # A day off joins the profile ahead of the last bar. It counts from here on, and one start says so.
+    more = [20300101, 20300115, 20300118]
+    changed(session_holidays=more)
+    joined = "notice: the market profile has other days ahead now: session_holidays new 20300118\n"
+    for count in (1, 0):
+        screen, _ = play("ledger", *profile)
+        assert screen.count(joined) == count and "other facts now" not in screen, screen
+        goes_by({**FACTS, "session_holidays": more})
+
+    # expectation corrected: a day of the past that is gone from the profile stopped the start -> the run goes on by its
+    # own facts, because nobody may lose a ledger by an update of PineForge (runner/README.md). Each start says it.
+    changed(mintick=0.05, session="0900-1600", session_holidays=[20300115, 20300118])
+    others = ("notice: the market profile has other facts now, and the ledger goes on with its own: mintick 0.01 -> "
+              "0.05; session 0900-1500 -> 0900-1600; session_holidays gone 20300101. A new ledger takes the "
+              "profile's\n")
+    for _ in range(2):
+        (work / "ledger.state").unlink(missing_ok=True)  # the strategy writes its facts only where it begins anew
+        screen, facts = play("ledger", *profile)
+        assert screen.count(others) == 1 and "other days ahead now" not in screen, screen
+        held(facts, {**REACHED, "session_holidays": more, "text sector": "water", "pointvalue": 2}, "its own facts")
+        goes_by({**FACTS, "session_holidays": more})
+
+    # The user's own changes: another value, another day of the past, no profile any more, another one.
+    for options, named in (
+            ((*profile, "--syminfo", "mintick=0.25"),
+             "mintick 0.01 -> 0.25; variable_tick_size 0.01 10 0.05 -> none"),
+            ((*profile, "--syminfo", "session_holidays=20300104"),
+             "session_holidays new 20300104; session_holidays gone 20300101"),
+            (("--syminfo", own, *symbol), "session 0900-1500 -> none"),
+            (("--market-profile", "made-up-futures", "--syminfo", own, *symbol), "type stock -> futures")):
+        screen, _ = play("ledger", *options, code=1)
+        refusal = screen.splitlines()[-1]
+        assert "native ledger deployment identity or schema mismatch" in refusal, screen
+        assert named in refusal.partition("; this start has other facts than the ledger's run: ")[2], (options, screen)
+        goes_by({**FACTS, "session_holidays": more})
+
+    # A note of the first version doesn't have the facts of the whole run. The ledger goes on with it as well.
+    first = noted("ledger")
+    del first["run"]
+    store = sqlite3.connect(work / "ledger")
+    with store:
+        store.execute("UPDATE metadata SET market_profile=?", (json.dumps(first),))
+    store.close()
+    screen, _ = play("ledger", *profile)
+    assert others in screen and "run" in noted("ledger"), screen
+
+    # The note is a file of all facts, too: with it in the place of the profile and of the user's file the run goes on.
+    kept = work / "kept.json"
+    kept.write_text(json.dumps(noted("ledger")))
+    play("ledger", "--syminfo", kept, *symbol)
+    screen, _ = play("ledger", "--syminfo", kept, *symbol, "--syminfo", "sector=glass", code=1)
+    assert "; this start has other facts than the ledger's run: sector water -> glass" in screen, screen
+
+    # A new ledger takes the facts of today. Its run comes to the end of the profile's days off, and says so once.
+    changed("2030-01-07", mintick=0.05, session_holidays=[20300115])
+    screen, facts = play("new", *profile)
+    held(facts, {"mintick": 0.05, "session_holidays": [20300115]}, "a new ledger")
+    assert "other facts now" not in screen and screen.count(
+        "warning: the days off of the market profile made-up-shares end with 2030-01-07, and the last bar is of "
+        "2030-01-08.") == 1, screen
 
 
 def names(runner, live_program, _library, work):
@@ -488,6 +557,6 @@ def shipped(runner, live_program, library, work):
 
 if __name__ == "__main__":
     case, *arguments = sys.argv[1:]
-    cases = {one.__name__: one for one in (history, together, live, names, plan, sisters, shipped)}
+    cases = {one.__name__: one for one in (history, together, live, ledger, names, plan, sisters, shipped)}
     with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
         cases[case](*map(Path, arguments), Path(directory))

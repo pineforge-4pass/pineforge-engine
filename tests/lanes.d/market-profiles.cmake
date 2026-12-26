@@ -11,6 +11,9 @@ if(PINEFORGE_BUILD_SOURCE_LAYER AND PINEFORGE_BUILD_BATCH_RUNNER AND PINEFORGE_B
     add_test(NAME test_market_profiles_live
         COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_market_profiles.py live
             $<TARGET_FILE:pineforge-run> $<TARGET_FILE:pineforge-live> $<TARGET_FILE:symbol_facts_strategy>)
+    add_test(NAME test_market_profiles_ledger
+        COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_market_profiles.py ledger
+            $<TARGET_FILE:pineforge-run> $<TARGET_FILE:pineforge-live> $<TARGET_FILE:symbol_facts_strategy>)
     add_test(NAME test_market_profiles_names
         COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_market_profiles.py names
             $<TARGET_FILE:pineforge-run> $<TARGET_FILE:pineforge-live> $<TARGET_FILE:symbol_facts_strategy>)
