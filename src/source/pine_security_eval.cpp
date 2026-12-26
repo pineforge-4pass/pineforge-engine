@@ -4917,29 +4917,55 @@ std::vector<std::int64_t> closes_by_hours(const NativeInstrumentFeedReadView& fe
     return closes;
 }
 
+// When a bar of this length is over that opens in the part `its` of a day, if the hours begin one there. It goes on over
+// a break if the next part of its session opens in its time: the count of the bars goes on there, or it stands still.
+// Else it ends ahead of the break. Behind a comma another session begins, and no bar goes on into that one.
+std::optional<std::int64_t> bar_ends(const internal::TradingDay& day, const internal::TradingDay::Part* its,
+                                     std::int64_t opens, std::int64_t length) {
+    using Begins = internal::TradingDay::Part::Begins;
+    const auto stood_still = [](const internal::TradingDay::Part* part) {
+        return part->begins == Begins::paused ? part->from - part[-1].to : 0;
+    };
+    auto counted_from = its->counted_from;
+    for (const auto* part = its; part != day.parts.begin() && part->begins != Begins::anew; --part)
+        counted_from += stood_still(part);
+    if ((opens - counted_from) % length) return std::nullopt;
+    auto over = opens + length, end = its->to;
+    for (const auto* part = its + 1; end < over && part != day.parts.end() && part->begins != Begins::anew; ++part) {
+        over += stood_still(part);
+        if (over <= part->from) break;
+        end = part->to;
+    }
+    return std::min(over, end);
+}
+
 // A bar within the day that came without a close lasts its whole length, too. But the hours end the last one of a day or
-// of a session with that, as on the symbol's own chart. They are asked only where the next bar doesn't open at such a
-// close, and only for a bar that opens where they begin one. So a print at the close keeps its end, and so does each bar
-// of a file that counts from another time. Empty if all of them do.
+// of a session with that, as on the symbol's own chart: four hours from 13:00 on last until 16:00 with 1700-1600, though
+// the next ones open at 17:00. A bar that is over within the trading in which it has opened keeps its end. So does a
+// print at the close, and so does each bar of a file that counts from another time. Empty if all of them do.
 std::vector<std::int64_t> closes_within_day(const NativeInstrumentFeedReadView& feed, const std::string& tf,
                                             const SymInfo& symbol, const internal::TradingSessions* listed) {
     std::vector<std::int64_t> closes;
-    static const std::string none;
     const auto &tz = symbol.timezone, &hours = symbol.session;
     const auto length = std::int64_t{1000} * internal::tf_to_clock_seconds(tf);
     if (tz.empty() || hours.empty() || length <= 0) return closes;
     const NativeDayPartitionScope no_days(nullptr);
     const internal::TradingCalendarScope dates(nullptr, listed, &symbol);
     const auto* const bars = feed.bars.data;
+    std::optional<internal::TradingDay> day;  // and the part of it in which the bar in front has opened
+    const internal::TradingDay::Part* part = nullptr;
     for (std::size_t at = 0; at < feed.bars.size; ++at) {
         const auto opens = bars[at].timestamp, given = feed.close_ms[at];
-        const auto next = at + 1 < feed.bars.size ? bars[at + 1].timestamp : std::numeric_limits<std::int64_t>::max();
-        if (given - opens != length || next == given) continue;
-        if (timeframe_time(opens, tf, none, none, tf, tz, hours) != opens) continue;
-        const auto close = timeframe_time_close(opens, tf, none, none, tf, tz, hours);
-        if (is_na(close) || close <= opens || close == given || close > next) continue;
+        if (given - opens != length) continue;
+        if (!part || opens < part->from || part->to <= opens) {
+            day = internal::trading_day_at(opens, tz, hours);
+            part = day ? day->part_at(opens) : nullptr;
+        }
+        if (!part || given <= part->to) continue;
+        const auto close = bar_ends(*day, part, opens, length);
+        if (!close || *close == given || (at + 1 < feed.bars.size && *close > bars[at + 1].timestamp)) continue;
         if (closes.empty()) closes.assign(feed.close_ms, feed.close_ms + feed.bars.size);
-        closes[at] = close;
+        closes[at] = *close;
     }
     return closes;
 }

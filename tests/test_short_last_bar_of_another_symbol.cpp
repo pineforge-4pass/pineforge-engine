@@ -15,9 +15,10 @@
 // weeks that closes at 16:00 showed the hour before it, on every bar.
 //
 // "A bar within the day ends with that symbol's hours, too, if it opens where they begin one" (the same page): the last
-// one of a day, on a short day that is told as well, and one in front of a break. A bar whose close the file gives
-// keeps it. Round the clock nothing is cut, and a missing hour changes nothing. An array of these bars has the short
-// one in the chart bar in which it ends.
+// one of a day, on a short day that is told as well, and one in front of a break. So it is too where the next bar opens
+// at the very end that the length gives, as behind a pause of one hour. A bar whose close the file gives keeps it. Round
+// the clock nothing is cut, and a missing hour changes nothing. An array of these bars has the short one in the chart
+// bar in which it ends.
 //
 // The dates and the prices are made up: the k-th bar of the other symbol trades at k.
 
@@ -25,7 +26,7 @@ namespace {
 using namespace pineforge;
 using Stamp = std::int64_t;
 
-constexpr Stamp minute = 60'000, whole_day = 1440 * minute, hour = 60 * minute;
+constexpr Stamp minute = 60'000, whole_day = 1440 * minute;
 constexpr Stamp monday = native_calendar::native_civil_days(2030, 1, 7);
 constexpr int days = 12, short_day = 8;  // from that Monday on; the Tuesday behind it closes early
 constexpr const char* short_date = "20300115";
@@ -47,7 +48,8 @@ struct Hours {
 };
 const Hours share{"0930-1600", "0930-1300", {{570, 960}}, 780}, with_a_break{"0900-1130,1230-1500", "0900-1130",
                   {{540, 690}, {750, 900}}, 690},
-    longer{"0930-1700", "0930-1300", {{570, 1020}}, 780}, coin{"24x7", "", {{0, 1440}}, 1440};
+    longer{"0930-1700", "0930-1300", {{570, 1020}}, 780}, coin{"24x7", "", {{0, 1440}}, 1440},
+    nearly_all_day{"1700-1600:23456", "1700-1100", {{1020 - 1440, 960}}, 660};
 
 enum class Ends { by_the_length, of_the_file };
 
@@ -57,6 +59,7 @@ struct Scene {
     Ends ends = Ends::by_the_length;
     bool lacks_an_hour = false;  // of each date, without a trade
     bool told = true;            // the hours of the other symbol
+    int length = 60;             // of its bars, in minutes
 };
 
 struct Look {
@@ -71,7 +74,8 @@ struct Script final : source::PineStrategyHost {
     std::vector<std::vector<double>> arrays;
 
     // An array holds bars that are shorter than the chart's.
-    Script(const Hours& hours, bool with_arrays) : with_arrays_(with_arrays) {
+    Script(const Hours& hours, int length, bool with_arrays)
+        : with_arrays_(with_arrays), timeframe_(std::to_string(length)) {
         set_syminfo_type(hours.all_day() ? "crypto" : "stock");
         set_syminfo_timezone("UTC");
         set_syminfo_session(hours.text);
@@ -83,8 +87,8 @@ struct Script final : source::PineStrategyHost {
 private:
     void configure_security_evaluators() override {
         security_eval_states_.clear();
-        register_security_eval(0, std::string("TEST:B"), std::string("60"), input_tf_, false, false, false);
-        if (with_arrays_) register_security_lower_tf_eval(1, std::string("TEST:B"), std::string("60"), input_tf_);
+        register_security_eval(0, std::string("TEST:B"), timeframe_, input_tf_, false, false, false);
+        if (with_arrays_) register_security_lower_tf_eval(1, std::string("TEST:B"), timeframe_, input_tf_);
     }
     void evaluate_security(int id, const Bar& bar, bool) override {
         if (id == 0) {
@@ -103,6 +107,7 @@ private:
     }
 
     const bool with_arrays_;
+    const std::string timeframe_;
     Look now_;
     std::vector<double> array_;
 };
@@ -124,18 +129,19 @@ bool check(const Scene& scene) {
                 ends.push_back(midnight + (at + 30) * minute);
             }
         for (const auto& [from, to] : scene.other.of(date))
-            for (int at = from; at < to; at += 60) {
+            for (int at = from; at < to; at += scene.length) {
                 if (scene.lacks_an_hour && at == from + 180) continue;
                 const auto number = static_cast<double>(hours.size() + 1);
-                const Stamp opens = midnight + at * minute, end = midnight + std::min(at + 60, to) * minute;
+                const Stamp opens = midnight + at * minute, by_length = opens + scene.length * minute,
+                            end = std::min(by_length, midnight + to * minute);
                 hours.push_back({number, number, number, number, 1, opens});
                 // A close of its own can be another one than that of the hours.
-                right.push_back(scene.ends == Ends::of_the_file ? end - 5 * minute : scene.told ? end : opens + hour);
-                given.push_back(scene.ends == Ends::of_the_file ? right.back() : opens + hour);
+                right.push_back(scene.ends == Ends::of_the_file ? end - 5 * minute : scene.told ? end : by_length);
+                given.push_back(scene.ends == Ends::of_the_file ? right.back() : by_length);
             }
     }
 
-    Script script(scene.hours, of_days);
+    Script script(scene.hours, scene.length, of_days);
     bool taken = scene.hours.all_day() || script.add_session_correction(20300115, scene.hours.on_the_short_day);
     const auto fact = [&](const char* field, const std::string& text) {
         taken = taken && script.set_symbol_facts("TEST:B", field, text);
@@ -146,7 +152,8 @@ bool check(const Scene& scene) {
         if (!scene.other.all_day())
             fact("session_corrections", std::string(short_date) + "=" + scene.other.on_the_short_day);
     }
-    taken = taken && script.set_symbol_feed("TEST:B", "60", hours.data(), given.data(), static_cast<int>(hours.size()));
+    taken = taken && script.set_symbol_feed("TEST:B", std::to_string(scene.length), hours.data(), given.data(),
+                                            static_cast<int>(hours.size()));
     if (taken) script.run(chart.data(), static_cast<int>(chart.size()), of_days ? "1D" : "30", scene.chart);
     // A chart bar of a week goes on from its Monday to its Friday.
     if (of_weeks) {
@@ -187,6 +194,10 @@ int main() {
         {"a share whose hours nobody has told", "1D", longer, share, Ends::by_the_length, false, false},
         {"a share beside a chart that ends later", "1D", longer, share},
         {"a coin that lacks an hour of each day", "30", coin, coin, Ends::by_the_length, true},
+        {"four hours of a market that is shut for one", "1D", nearly_all_day, nearly_all_day, Ends::by_the_length,
+         false, true, 240},
+        {"two hours of a market that is shut for one, a chart of half hours", "30", nearly_all_day, nearly_all_day,
+         Ends::by_the_length, false, true, 120},
     };
     bool ok = true;
     for (const Scene& scene : scenes) ok &= check(scene);
