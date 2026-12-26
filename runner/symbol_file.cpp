@@ -550,7 +550,8 @@ string days_off_missing(const string& profile, const string& days_off, const str
                         int64_t last_bar_ms) {
     if (days_off == "none" && has_hours(session))
         return "the market profile " + profile + " has no days off in it. A live run counts each weekday as a trading "
-               "day then; over history the bars show the days on most markets. Name the days off in session_holidays.";
+               "day then; over history the bars of most markets show the days off, but not those with some hours of "
+               "trading. Name all days off in session_holidays.";
     const std::time_t seconds = last_bar_ms / 1000 - (last_bar_ms % 1000 < 0);
     std::tm calendar{};
     char day[32];

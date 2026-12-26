@@ -449,7 +449,7 @@ each symbol. The array is not part of the fingerprint.
 | `words`, `checked`, `days_off_until`, `source` | string or null | What the profile says of itself: which market it is, the day on which it was checked, the last day that its days off cover, and where its facts come from. |
 | `sha256` | string | The check sum of the profile's file. |
 | `set_over_it` | array of strings | The profile's names that your own values have taken away, whole or in part. |
-| `days_off` | string | Whose list of days off the run had: `"profile"`, `"own"` for one of your own, or `"none"`. With `"none"` a live run counts each weekday as a trading day; over history the bars show the days on most markets. `/diagnostics/notes` says so and what to do, unless the market trades round the clock. |
+| `days_off` | string | Whose list of days off the run had: `"profile"`, `"own"` for one of your own, or `"none"`. With `"none"` a live run counts each weekday as a trading day; over history the bars of most markets show the days off, but not those with some hours of trading (`holidays_counted_as_days`). `/diagnostics/notes` says so and what to do, unless the market trades round the clock. |
 | `session_corrections` | object | From whom the dates with hours of their own are, each date as yyyymmdd. `profile` lists those of the profile that count, `own` those that you have named, and `set_over_it` the dates of the profile, its days off among them, on which your word counts. |
 
 The host queries optional per-run diagnostics after report assembly and before
@@ -717,10 +717,11 @@ history, since they tell that the market has days off. If the history has none, 
 that comes live, with the first bar or trade behind it.
 
 Name the days off in `session_holidays`, all of them: beside a named one every other weekday counts as
-a trading day. And name the days that closed early with their hours in `session_corrections`, for a
-named day also ends the look for early closes in the bars (@ref live_surface). For a live run name
-those that are still to come as well. If the market was open and nothing traded, give the date its
-usual hours in `session_corrections`.
+a trading day. That includes a holiday on which the market traded by day, if the exchange counts it for
+its next trading day, as in Osaka. And name the days that closed early with their hours in
+`session_corrections`, for a named day also ends the look for early closes in the bars (@ref live_surface).
+For a live run name those that are still to come as well. If the market was open and nothing traded, give
+the date its usual hours in `session_corrections`.
 
 On the types `forex` and `cfd` each date of the hours counts, with a bar or without, as on TradingView.
 So nothing is wrong around one there, and nobody has to name it. The warning comes only for a date in
@@ -731,11 +732,41 @@ The warning never comes with the hours `24x7`, nor where the chart's own bars la
 Daily bars show themselves which dates have traded, from the first of them on, so beside them a run
 over history names only dates in front of the first one. The warning leaves out each date in
 one of the two lists above, in the list of all trading days, between the first and the last of the
-exchange's own daily bars beside a shorter chart, and up to the last day that the days off of the
-market profile cover. A day that ended early has bars and isn't meant.
+exchange's own daily bars beside a shorter chart, and among those that the days off of the market
+profile cover, from the first year in its list on. A day that ended early has bars and isn't meant.
 `args` holds `days` (integer), how many dates the run names; `first_day` (string, `yyyy-mm-dd`), the
 first of them; and `hint` (string), what hangs on them and what to do. Where the run tells of such
 days with `weekday_without_bars_counted`, this one doesn't come.
+
+`holidays_counted_as_days` appears once when the run can have more days than the exchange. Many
+markets whose day opens on the evening before, such as `1700-1600`, also trade on holidays, mostly for
+some hours and some of them up to the usual close. The exchange counts these bars for its next trading
+day, and TradingView shows them there. The bars themselves don't tell it. So a run that nobody has
+told of the holiday has a day of its own: one bar more on a chart of days that it joins from shorter
+bars, a requested day that ends too early, and other days in `2D`. Every average over days counts it.
+
+The run looks through its history when the script first asks for a day or longer, or when it joins
+such a chart. A date looks like a holiday if its last bar ends at least an hour ahead of the usual
+close. A trading day that closed early looks the same, and only the exchange's calendar tells one from
+the other.
+
+If there is a market profile with the days off of your market, take it ([The facts of a
+market](@ref market_facts)). Else name every holiday of the exchange from the first bar to the last in
+`session_holidays`, also those that traded for their whole hours, for the run can't see these, and each
+early close with its hours in `session_corrections`. Then the run has the days of the exchange and says
+nothing more. A holiday that traded for its whole hours gives another warning once it is named,
+`whole_session_on_day_off`: leave it on the list.
+
+The warning leaves out each date in one of these two lists, those that the days off of the market
+profile cover, from the first year in its list on, and those up to the last one of the exchange's own
+daily bars. Days off that are named for a part of the data only don't silence it: in a year of which the
+list names none, a date without any bar counts, too. It never comes with the list of all trading days, on
+bars of a day or longer, on hours by day alone or with a night apart from the day, with `24x7`, or on the
+types `forex` and `cfd`, where TradingView has a day for each date. Nor does it where more than a tenth of
+all dates and three more stop early, or more than half of them, as in a market with few trades. A live run
+looks at its history alone.
+`args` holds `days` (integer), how many dates look like a holiday; `first_day` (string, `yyyy-mm-dd`),
+the first of them; and `hint` (string), what to do.
 
 `whole_session_on_day_off` appears once when `session_holidays` names a date on which the run's
 own bars, shorter than a day, fill every slot of the usual hours up to the close, and the script
@@ -895,7 +926,7 @@ the screen (stderr) that tell of a wrong or untold day: `weekday_without_bars_co
 `bars_outside_named_hours`, `bars_stamped_at_their_end`, `bars_stamped_on_another_date`,
 `chart_bars_stamped_ahead`, `closing_print_before_day_off`, `dates_named_by_day_session`,
 `days_cut_elsewhere`, `days_stamped_at_a_close`, `days_without_last_bar`,
-`exchange_bars_stamped_at_a_close`,
+`exchange_bars_stamped_at_a_close`, `holidays_counted_as_days`,
 `listed_days_begin_late`, `bars_on_unlisted_day`, `bars_on_unnamed_day`,
 `no_bars_outside_regular_hours`, `other_symbol_beside_daily_bars`,
 `other_symbol_beside_unlisted_day`, `other_symbol_stamped_early`, `other_symbol_stamped_late`,

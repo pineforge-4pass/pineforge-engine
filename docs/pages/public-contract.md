@@ -293,8 +293,16 @@ requested week, month or year begins
 (@ref report_schema). Its arguments are the integer `days`, the first of them, `first_day`
 (`yyyy-mm-dd`), and `hint`. Name such a day off with #strategy_add_syminfo_session_holiday. A host
 that knows up to which day its list of days off is whole says so with `days_off_until` (`yyyymmdd`)
-in #strategy_set_syminfo_metadata, and no run warns of a date up to there. It doesn't come beside
-`weekday_without_bars_counted`.
+in #strategy_set_syminfo_metadata, and no run warns of a date from the first year in that list up to
+there. It doesn't come beside `weekday_without_bars_counted`.
+
+`holidays_counted_as_days` appears once per run, at site -1, when a script asks for a day or longer,
+or the run joins such bars, on hours that open on the evening before and go on without a break, and
+dates of its history that nobody has spoken about stop at least an hour ahead of their close. They can
+be holidays, whose bars the exchange counts for its next trading day, or days that closed early
+(@ref report_schema). Its arguments are the integer `days`, the first of them, `first_day`
+(`yyyy-mm-dd`), and `hint`. Name the holidays with #strategy_add_syminfo_session_holiday and the early
+closes with #strategy_add_syminfo_session_correction.
 
 `whole_session_on_day_off` appears once per run, at site -1, when a date in the list of days off
 has a bar in every slot of its usual hours, or a daily bar with which a week or a month ends. The

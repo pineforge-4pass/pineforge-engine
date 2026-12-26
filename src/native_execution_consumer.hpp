@@ -1219,6 +1219,10 @@ public:
         const auto* spec = spec_ptr();
         return spec && spec->series_wait_for_close;
     }
+    // How far ahead of its close a day stops that closed early. Exchanges that close early do so by more than an hour,
+    // but for a few days of single markets, which need their hours told. A day that lacks less can be that of a thin
+    // market, and there are hours whose close lies a little behind the last trade of each day.
+    static constexpr std::int64_t least_early_close_ms = 3'600'000;
     // The broker-state hash's closed-row half (pineforge-broker-state/v22,
     // NativeStrategyHost::broker_state_hash_from_execution_hash): a running digest
     // of `rows`' six folded fields, each final row folded once. See the

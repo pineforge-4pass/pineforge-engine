@@ -2661,8 +2661,8 @@ def _days_off_missing(market, session, last_bar_ms):
     None beside a list of the user's own, and None for hours round the clock."""
     if market["days_off"] == "none" and _has_hours(session):
         return (f"the market profile {market['name']} has no days off in it. A live run counts each weekday as a "
-                "trading day then; over history the bars show the days on most markets. Name the days off in "
-                "session_holidays.")
+                "trading day then; over history the bars of most markets show the days off, but not those with some "
+                "hours of trading. Name all days off in session_holidays.")
     until = market["days_off_until"] if market["days_off"] == "profile" else None
     day = time.strftime("%Y-%m-%d", time.gmtime(last_bar_ms // 1000))
     if not until or until >= day:
@@ -5823,9 +5823,9 @@ _DAY_WARNINGS = frozenset((
     "closing_print_before_day_off", "dates_named_by_day_session", "days_cut_elsewhere",
     "days_stamped_at_a_close", "days_without_last_bar", "entries_below_smallest_quantity",
     "entries_not_paid_for", "entry_served_by_earlier_close", "exchange_bars_stamped_at_a_close",
-    "listed_days_begin_late", "no_bars_outside_regular_hours", "other_symbol_beside_daily_bars",
-    "other_symbol_beside_unlisted_day", "other_symbol_stamped_early", "other_symbol_stamped_late",
-    "price_step_not_given", "price_step_too_coarse",
+    "holidays_counted_as_days", "listed_days_begin_late", "no_bars_outside_regular_hours",
+    "other_symbol_beside_daily_bars", "other_symbol_beside_unlisted_day", "other_symbol_stamped_early",
+    "other_symbol_stamped_late", "price_step_not_given", "price_step_too_coarse",
     "untold_days_without_bars", "weekday_without_bars_counted", "whole_session_on_day_off"))
 
 

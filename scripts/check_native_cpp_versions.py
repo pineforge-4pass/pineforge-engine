@@ -435,6 +435,10 @@ BAR_VIEW_READS = {
         # exchange's days beside them. Only dates come out of it (see above).
         'if (internal::native_feed_period(feed.tf) == internal::daily_feed_period && !feed.bars.empty())',
         'look(internal::finer_bars(feed.bars.data(), feed.bars.size(), "1D", tz, session));',
+        # look_for_holidays_with_bars: up to the last of the exchange's own days nobody has to name a holiday. It reads
+        # the stamp of that day alone, no price. The answer goes into a warning and into no value.
+        'if (internal::native_feed_period(feed.tf) == internal::daily_feed_period && !feed.bars.empty())',
+        'row = std::upper_bound(row, rows.end(), feed.bars.back().timestamp + longest_day_ms,',
         'return internal::native_feed_period(feed.tf) == internal::daily_feed_period && !feed.bars.empty()',
         '&& feed.bars.back().timestamp < midnight && date_of(feed.rows().back()) == last;',
         # calendar_input: inside a foreign request, day groups, time offsets and

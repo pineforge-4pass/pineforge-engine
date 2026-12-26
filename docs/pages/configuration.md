@@ -289,17 +289,25 @@ your file, and another `--symbol` takes away its `ticker`, `pro_name`, `prefix` 
 hours in your file stay as they are.
 
 A profile can come without days off. A live run counts each weekday as a trading day then; over
-history the bars show the days on most markets. They don't for the types `forex`, `cfd` and
-`crypto`, nor on hours that leave no close between two days, such as `1700-1700`. Name the days
-off in `session_holidays`: write `{"session_holidays": [20300101, 20300121]}` with the dates of
-your market into a file and give that beside the profile. Name all of them, those of the past,
-too: with one date named every other weekday counts as a trading day. An empty list says that
-there are none. The list of names says which profiles have no days off, and a run with one of
-them says it, too: in the report and on the screen, and `pineforge-live` with a warning at its
-start. When a profile's days off end ahead of the last bar, you read that in the same places,
-and a live run that comes to their end says it then. Where a day, a week or a month that a script
-asks for can be wrong around a date without a bar that nobody has told, a run also names the first
-of these dates, with a profile or without one (`untold_days_without_bars`, @ref report_schema).
+history the bars of most markets show the days off. They don't for the types `forex`, `cfd` and
+`crypto`, nor on hours that leave no close between two days, such as `1700-1700`. And they don't
+show a holiday with some hours of trading, as many futures markets have it. The exchange counts
+these bars for its next trading day, and a chart of days that the run makes of shorter bars has
+one bar too many for each such holiday. Name the days off in `session_holidays`: write
+`{"session_holidays": [20300101, 20300121]}` with the dates of your market into a file and give that
+beside the profile. Name all of them, those of the past and those with some hours of trading, too:
+with one date named every other weekday counts as a trading day. An empty list says that there are
+none. The list of names says which profiles have no days off, and a run with one of them says it,
+too: in the report and on the screen, and `pineforge-live` with a warning at its start. When a
+profile's days off end ahead of the last bar, you read that in the same places, and a live run that
+comes to their end says it then. With which year they begin stands in the `source` of the profile. If
+your data are older, name all days off yourself, from your first bar on: your list takes the place of
+the profile's.
+
+With a profile or without one a run also names the first date without a bar that nobody has told,
+where a day, a week or a month that a script asks for can be wrong around it
+(`untold_days_without_bars`, @ref report_schema), and the first one that looks like a holiday with
+some hours of trading (`holidays_counted_as_days`).
 
 The report names the profile, its day and the sum of its file, the names that you have
 set over it, whose days off counted, and of each date with hours of its own whether it is the

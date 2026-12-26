@@ -29,7 +29,9 @@ with it. How it counts beside your own values stands in
 - `checked` is the day on which somebody compared the facts with their source, and
   `days_off_until` the last day that the lists of days cover. A profile without days off has
   `null` there and neither list. A live run counts each weekday as a trading day then; over
-  history the bars show the days on most markets. Every run with such a profile says so.
+  history the bars of most markets show the days off, but not those with some hours of
+  trading. Every run with such a profile says so. The list holds these holidays, too, from its
+  first year on. For the years ahead of it a run says what it lacks.
   The first trading day behind `days_off_until` can stand in `session_corrections`, when its
   night begins ahead of it.
 - `closed_at_short_notice` lists the days on which the exchange closed, or closed early,

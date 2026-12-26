@@ -2766,15 +2766,21 @@ private:
     // and time_close(), and 0 for timeframe.change(). Each one of a day or longer takes one look, with all that were
     // asked before it, and every other question costs no more than this test.
     void warn_of_untold_days(const std::string& timeframe, int by = ChartClock::by_request) const noexcept {
-        if (!foreign_context_ && asks_anew(timeframe, by)) look_for_untold_days();
+        const bool first = !chart_clock_.asked_days && !chart_clock_.asked_months;
+        if (foreign_context_ || !asks_anew(timeframe, by)) return;
+        if (first) look_for_holidays_with_bars();
+        look_for_untold_days();
     }
     void warn_of_untold_days() const noexcept {  // the script asks for a day
         if (!(chart_clock_.asked_days & ChartClock::one_day)) warn_of_untold_days("D");
     }
     void look_for_untold_days() const noexcept;
+    // Warns once where dates of the history look like holidays whose bars the exchange counts for its next trading day,
+    // and nobody has named them.
+    void look_for_holidays_with_bars() const noexcept;
     // A live row opens at `ms`. If it is the first one behind such a date, the run says so, unless it has already.
     void hear_of_untold_day(std::int64_t ms) const noexcept;
-    std::int64_t days_off_told_until() const;  // the last date for which a market profile has them
+    bool profile_tells_of(std::int64_t date) const;  // whether a market profile's list of days off reaches this date
     // Keeps a timeframe of a day or longer among those that the script has asked for. True where it wasn't yet.
     bool asks_anew(const std::string& timeframe, int by) const noexcept {
         int count = 0;
