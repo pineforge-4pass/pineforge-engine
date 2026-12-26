@@ -135,8 +135,8 @@ configuration**, not one-shot: it stays in effect until a caller passes
    end, until at least half of the days before, and three of them, have ended at one and the same later
    time. The late trading of a share in New York is known. So a bar behind its close is an odd one as long
    as the days before haven't ended there: the day ends with its hours, live as over history. An evening
-   alone on a day off has its first bar, and over history its last one. In a live run list that day off in
-   `session_holidays`: without it the run stops at the missing hours. A request reads the facts and the
+   alone on a day off has its first bar, and over history its last one. In a live run list all days off in
+   `session_holidays`: without that one the run stops at the missing hours. A request reads the facts and the
    bars of its own symbol. Hours past midnight or around the clock have no early and no late bars.
 3. The flag leaves `bar_index` alone. For `last_bar_index`, Pine adds `bar_index_offset` to `horizon_bars - 1` when the horizon is positive, or to the expected last script index otherwise. Where the script asks for the chart's last bars alone, the bars before them come off either number.
    With a positive horizon, `last_bar_time` is exact when the horizon bar is in the

@@ -6232,10 +6232,17 @@ std::string gap_text(const char* words, const SessionCalendar& calendar, const T
     if (!missing) return words;
     std::tm local{};
     decompose_ms_local(*missing, calendar.timezone(), local);
+    // The trading date, for a bar can open on the evening before. Named by a word in this list a day off joins the ones
+    // that the run has. A new list of days off can take their place. With one date named alone every other weekday
+    // counts as a trading day.
+    const SessionDay* const day = memo_session_day_containing(calendar, *missing, memo.state(calendar));
+    const auto date = day ? day->trading_date : CivilDate{local.tm_year + 1900, local.tm_mon + 1, local.tm_mday};
     return std::string(words) + ": the first missing bar opens at " + clock_text(calendar, local)
         + ". If the market was closed, "
         + (live ? "call stream_advance_time with the opening time of your next bar, or " : "")
-        + "add a day off to the run's session_holidays, or a short day with its hours to its session_corrections."
+        + "name the date in the run's session_corrections, beside all other days off and short days, also those of the "
+          "same year ahead of your first bar, such as 1 January: a day off as "
+        + std::to_string(date.year * 10000 + date.month * 100 + date.day) + "=DAYOFF, a short day with its hours."
         + short_bar_text(calendar, tf, *missing, local, memo);
 }
 

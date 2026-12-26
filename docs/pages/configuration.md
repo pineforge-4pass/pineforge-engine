@@ -242,11 +242,16 @@ engine's own value. `null` and an empty text say nothing.
   side of it. `--session`, `--timezone` and `--symbol` count before the file's `session`,
   `timezone` and `tickerid`.
 - Your own list of days off, `session_holidays`, takes the place of the profile's list; the
-  two are not joined.
+  two are not joined. With one date in it every other day off of the profile counts as a trading
+  day.
 - The hours of single dates, `session_corrections`, are joined, date by date. What you say of a
   date counts, and the other dates stay: a short day of your own takes none of the profile's
   away. Those on the line of `pineforge-live` go before the ones in your file in the same way.
   To be rid of a date, name it with the market's usual hours. An empty list takes none away.
+- So a single day off, such as a closing at short notice, goes into `session_corrections`, with the
+  word `DAYOFF` for its hours: `{"session_corrections": [[20270720, "DAYOFF"]]}` in your file, or
+  `--syminfo session_corrections=20270720=DAYOFF` on the line of `pineforge-live`. It joins the
+  profile's days off.
 - A date that you name in one of these two lists leaves the profile's other one, too.
 - Your `session` without a `timezone` is meant in the profile's time zone. Without a profile
   it is in UTC.
@@ -296,14 +301,15 @@ show a holiday with some hours of trading, as many futures markets have it. The 
 these bars for its next trading day, and a chart of days that the run makes of shorter bars has
 one bar too many for each such holiday. Name the days off in `session_holidays`: write
 `{"session_holidays": [20300101, 20300121]}` with the dates of your market into a file and give that
-beside the profile. Name all of them, those of the past and those with some hours of trading, too:
+beside the profile. Name all of them, those of the past and those with some hours of trading, too, and
+those of the same year ahead of your first bar, such as 1 January:
 with one date named every other weekday counts as a trading day. An empty list says that there are
 none. The list of names says which profiles have no days off, and a run with one of them says it,
 too: in the report and on the screen, and `pineforge-live` with a warning at its start. When a
 profile's days off end ahead of the last bar, you read that in the same places, and a live run that
 comes to their end says it then. With which year they begin stands in the `source` of the profile. If
-your data are older, name all days off yourself, from your first bar on: your list takes the place of
-the profile's.
+your data are older, name all days off yourself, from the beginning of their first year on: your list
+takes the place of the profile's.
 
 With a profile or without one a run also names the first date without a bar that nobody has told,
 where a day, a week or a month that a script asks for can be wrong around it
@@ -318,8 +324,8 @@ ledger, those of your file among them. When a later version of PineForge has a c
 profile, the ledger goes on by its own facts and takes the profile's days from that of its
 last bar on ([the runner's guide](../../runner/README.md) has the rules).
 
-For US shares there are two profiles. Both name the days off from 2000 to 2028, and from 2019
-on the days that end early, such as the day after Thanksgiving:
+For US shares there are two profiles. Both name the days off from 2000 to 2028, and from July
+2019 on the days that end early, such as the day after Thanksgiving, without the two of 2020:
 
 - `us-shares` is for a file with the regular hours alone, and for every chart of days, weeks
   or months.
@@ -328,9 +334,10 @@ on the days that end early, such as the day after Thanksgiving:
   4:00, 5:00 and so on. In a chart of days these bars would count, too, and in the days that
   a script requests on TradingView they don't.
 
-  On a day before 2019 that ends early no bar of such a chart has `session.islastbar`, and the
-  bars from 13:00 on count as regular trading. Name that day with its hours, such as
-  `[20181123, "0400-1700"]`, in `session_corrections`; the days of the profile stay.
+  On a day before July 2019 that ended early, and on the two of 2020, no bar of such a chart has
+  `session.islastbar`, and the bars from 13:00 on count as regular trading, as on TradingView's
+  charts. Name such a day only if you want the exchange's own hours, as
+  `[20181123, "0400-1700"]` in `session_corrections`; the days of the profile stay.
 
 When your bars are those of the other profile, the run names it, in the report's notes and on
 the screen. `pineforge-live` refuses bars that don't fit the hours, so it names the other one

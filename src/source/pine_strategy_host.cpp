@@ -4056,10 +4056,12 @@ struct Untold {
             hint += " Let your data begin some days earlier";
         } else {
             if (why & lacking) hint += " If the market was open then, let your data begin some days earlier.";
-            hint += why & to_come ? " Name all days off in session_holidays, those of the past and those to come"
-                                  : " If the market was closed then, name all days off in session_holidays";
+            hint += std::string(why & to_come
+                    ? " Name all days off in session_holidays, those of the past and those to come"
+                    : " If the market was closed then, name all days off in session_holidays")
+                + ", also those of the same year ahead of your first bar, such as 1 January";
             // Some of these markets trade by day on a holiday, too, and the exchange counts that for the next day.
-            if (why & evening) hint += ", also a holiday that traded by day";
+            if (why & evening) hint += ", and each holiday that traded by day";
             // A named day off ends the look for early closes in the bars.
             hint += ", and all early closes in session_corrections, such as 20251128=0930-1300";
             hint += or_by_profile;
@@ -4416,8 +4418,8 @@ void warn_of_untold_days_on_file(const BacktestEngine& host, const std::string& 
             + "\",\"hint\":\"On these days the other symbol's hours are open, but its file has no trades, and nobody"
               " told the run of a day off. With lookahead the script can see the day behind them too early or too late:"
               " it opens at its stamp, or with the next session where the file shows that the market was closed. Name"
-              " that symbol's days off in its own session_holidays, or give it the list of all its trading days as"
-              " session_calendar.\",\"symbol\":";
+              " all days off of that symbol in its own session_holidays, also those of the same year ahead of its first"
+              " bar, such as 1 January, or give it the list of all its trading days as session_calendar.\",\"symbol\":";
         internal::canonical_json::append_json_string(args, name);
         NativeExecutionConsumer::bound(host).record_live_run_warning(
             -1, "other_symbol_beside_unlisted_day", args + '}');
@@ -4587,8 +4589,9 @@ void source::PineStrategyHost::warn_beside_untold_days(const ForeignSecuritySite
         if (!count) return;
         std::string args = "{\"days\":" + std::to_string(count) + ",\"first_day\":\"" + date_text(first)
             + "\",\"hint\":\"On these days the chart has no bars up to its usual close. If its market had closed, the"
-              " script may have seen prices of the other symbol from after that. Name days off in session_holidays and"
-              " short days with their hours in session_corrections." + hint_of_fills_in_own_bar() + "\",\"symbol\":";
+              " script may have seen prices of the other symbol from after that. Name all days off in session_holidays,"
+              " also those of the same year ahead of your first bar, such as 1 January, and all short days with their"
+              " hours in session_corrections." + hint_of_fills_in_own_bar() + "\",\"symbol\":";
         internal::canonical_json::append_json_string(args, site.symbol);
         run.record_live_run_warning(-1, "other_symbol_beside_unlisted_day", args + '}');
     } catch (...) {
@@ -5037,8 +5040,9 @@ void source::PineStrategyHost::warn_beside_other_symbol(const ForeignSecuritySit
                            " time zone in timezone.";
             } else if (longer && !named && (other.session != session || other.timezone != tz)) {
                 hint = "The chart's bars don't show days on which its market closed early. On such a day the script saw"
-                       " prices of the other symbol up to the usual close. Name days off in session_holidays and short"
-                       " days with their hours in session_corrections.";
+                       " prices of the other symbol up to the usual close. Name all days off in session_holidays, also"
+                       " those of the same year ahead of your first bar, such as 1 January, and all short days with"
+                       " their hours in session_corrections.";
             }
         }
         if (!hint.empty())
@@ -5873,8 +5877,9 @@ void source::PineStrategyHost::warn_of_unlisted_days() const noexcept {
             + ", but there are prices of that day. It counts as a day off then, so a day, a week, a month or another"
               " bar of several days can come out wrong, also with a price that is still to come. If the market was open"
               " that day, put it on the list. If the exchange counts these prices for its next trading day, as on many"
-              " holidays, name each such date in session_holidays. If the market was shut, take these rows out of the"
-              " file.\"}");
+              " holidays, name each such date in session_corrections as a day off, such as "
+            + first.substr(0, 4) + first.substr(5, 2) + first.substr(8)
+            + "=DAYOFF. If the market was shut, take these rows out of the file.\"}");
     } catch (...) {
         NativeExecutionConsumer::mark_run_warnings_unavailable(const_cast<PineStrategyHost&>(*this));
     }
@@ -6106,9 +6111,10 @@ void source::PineStrategyHost::look_for_holidays_with_bars() const noexcept {
             " have more days than the exchange, and every average over days counts them. Many markets that open on the"
             " evening before also trade on holidays; the exchange counts those bars for its next trading day. The first"
             " date that looks like a holiday is " + first + "; a trading day that closed early looks the same." + cure
-            + " every holiday of the exchange from your first bar to your last in session_holidays, also those that"
-              " traded, and each early close with its hours in session_corrections, such as 20241129=1700-1215. If the"
-              " run asks about one of these holidays once more (whole_session_on_day_off), leave it on the list\"}");
+            + " every holiday of the exchange up to your last bar in session_holidays, also those that traded and those"
+              " of the same year ahead of your first bar, such as 1 January, and each early close with its hours in"
+              " session_corrections, such as 20241129=1700-1215. If the run asks about one of these holidays once more"
+              " (whole_session_on_day_off), leave it on the list\"}");
     } catch (...) {
         NativeExecutionConsumer::mark_run_warnings_unavailable(const_cast<PineStrategyHost&>(*this));
     }
@@ -6329,11 +6335,14 @@ void source::PineStrategyHost::warn_of_days_without_last_bar(bool live) const no
         const auto date = day && first < day->closes ? day->date : internal::date_on_clock(first, tz);
         args += "\"first_day\":\"" + date_text(date) + clock;
         args += "a day whose bars stop ahead of its end has none with session.islastbar, so what a script closes there"
-                " stays open. TradingView gives such a day no last bar either, unless the exchange closed early. If it"
-                " did, name the day with its hours in session_corrections, such as 20251128=0930-1300, and your days"
-                " off in session_holidays";
-        args += or_by_profile();
-        args += '"';
+                " stays open. TradingView gives such a day no last bar either, unless it knows the early close, as that"
+                " of a US share from July 2019 on. Name all short days of that kind with their hours in"
+                " session_corrections, such as 20251128=0930-1300";
+        // A market profile has the days off, and a list of one's own would take their place.
+        if (const char* const profile = or_by_profile(); *profile)
+            args += std::string(", and all days off in session_holidays, also those of the same year ahead of your"
+                                " first bar, such as 1 January") + profile;
+        args += "; any other one only if you want the exchange's own hours\"";
         if (!live) args += ",\"of_days\":" + std::to_string(of_days);
         NativeExecutionConsumer::bound(*this).record_live_run_warning(-1, "days_without_last_bar", args + '}');
     } catch (...) {
@@ -6458,18 +6467,26 @@ void source::PineStrategyHost::warn_of_unnamed_day(bool live) const noexcept {
         const auto trading_days = scoped_trading_days();
         const auto listed = internal::TradingCalendarScope::filed_day(
             ordinal * kMsPerDay, ordinal, syminfo_.timezone, syminfo_.session);
-        const char* hint = native_calendar::names_each_date(hours)
-            ? "a requested day, week or month leaves these bars out; if the market traded on that date,"
-              " list it with its hours in session_corrections"
-            : listed && !listed->trades && script_tf_seconds_ < kSecPerDay
-            ? "neither the hours nor the list of all trading days name this date, so its bars are in no day;"
-              " if the market traded on it, put it on the list"
-            : chart_clock_.unnamed_goes_on || native_calendar::splits_overnight(hours)
-            ? "the hours don't name this date, so its bars count for the next trading day; if the market traded"
-              " on it, list it with its hours in session_corrections"
-            : "the hours don't name this date, but it has bars, so it was taken as a trading day;"
-              " list it with its hours in session_corrections to say so for good";
-        std::string args = std::string("{\"first_day\":\"") + first + "\",\"hint\":\"" + hint;
+        // With one date named alone every other weekday counts as a trading day, and no bar shows an early close any
+        // more. The entries of a market profile and one's own are joined, and a list of all trading days tells the
+        // other dates.
+        const std::string beside = !symbol_calendar_.empty() || !is_na(get_syminfo_metadata("days_off_until"))
+            ? "" : ", beside all days off, also those of the same year ahead of your first bar, such as 1 January, and"
+                   " all days that close early";
+        std::string args = std::string("{\"first_day\":\"") + first + "\",\"hint\":\"";
+        if (native_calendar::names_each_date(hours))
+            args += "a requested day, week or month leaves these bars out; if the market traded on that date,"
+                    " list it with its hours in session_corrections" + beside;
+        else if (listed && !listed->trades && script_tf_seconds_ < kSecPerDay)
+            args += "neither the hours nor the list of all trading days name this date, so its bars are in no day;"
+                    " if the market traded on it, put it on the list";
+        else if (chart_clock_.unnamed_goes_on || native_calendar::splits_overnight(hours))
+            args += "the hours don't name this date, so its bars count for the next trading day; if the market traded"
+                    " on it, list it with its hours in session_corrections" + beside;
+        else
+            args += "the hours don't name this date, but it has bars, so it was taken as a trading day;"
+                    " list it with its hours in session_corrections" + (beside.empty() ? beside : beside + ',')
+                + " to say so for good";
         if (live) {
             args += ". A live run learns of such a date with its first bar alone, so a week, a month or a bar of"
                     " several days can have ended without it: name the next one with its hours before it comes";
@@ -6482,6 +6499,7 @@ void source::PineStrategyHost::warn_of_unnamed_day(bool live) const noexcept {
                 args += ", such as session_corrections=" + std::to_string(date) + '=' + entry.substr(0, entry.find(':'))
                     + " for this one";
             }
+            if (!beside.empty()) args += ", beside all these days, too";
         }
         args += "\",\"session\":";
         internal::canonical_json::append_json_string(args, syminfo_.session);

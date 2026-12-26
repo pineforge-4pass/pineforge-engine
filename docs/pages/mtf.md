@@ -774,7 +774,7 @@ the exchange's daily bars hold it, and none if only its rows show that it trades
 lookahead on, the new day shows from the first chart bar that opens at 09:30 or later.
 In a live run on trades a week or a bar of several days can show one chart bar earlier,
 on the one in which these hours open: where its first date is off and nobody told the
-run. List that date in `session_holidays`, and it shows as over history. A `"1440"`
+run. List all days off in `session_holidays`, and it shows as over history. A `"1440"`
 request counts minutes and holds every bar. The electronic hours of a future are
 its `regular` ones on TradingView, so give the chart of a future that kind.
 
@@ -871,7 +871,8 @@ Friday. A file can count it for the week before all the same. A chart of weeks t
 still ends with Friday then, and a request for that week shows it with the next chart bar.
 The run says once which date it met
 (`bars_on_unnamed_day`). List the date
-with its hours in `session_corrections`, and it is a trading day for good, also for
+with its hours in `session_corrections`, beside all days off and all days that close early, and it is a
+trading day for good, also for
 `time_tradingday`, which goes by the named days until then. `session.ismarket` and the other
 words of the session don't need that: on such a date they are those of any other day.
 

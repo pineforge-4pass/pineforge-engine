@@ -60,7 +60,8 @@ void warn_of_open_dates(const BacktestEngine& host, const std::string& chart_tf,
         std::string args = "{\"days\":" + std::to_string(dates.count) + ",\"first_day\":\"" + last + "\",\"hint\":";
         internal::canonical_json::append_json_string(args,
             "the daily bar stamped on the evening before " + by_hours + " can be that of " + by_hours + " or of " + last
-                + ". Name all days off in session_holidays" + or_by_profile
+                + ". Name all days off in session_holidays, also those of the same year ahead of your first bar, such"
+                  " as 1 January" + or_by_profile
                 + "; else a month or a week beside such a day can show the price of the next one's first day");
         args += ",\"requested_tf\":";
         internal::canonical_json::append_json_string(args, chart_tf);

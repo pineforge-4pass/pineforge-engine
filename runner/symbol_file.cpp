@@ -551,14 +551,16 @@ string days_off_missing(const string& profile, const string& days_off, const str
     if (days_off == "none" && has_hours(session))
         return "the market profile " + profile + " has no days off in it. A live run counts each weekday as a trading "
                "day then; over history the bars of most markets show the days off, but not those with some hours of "
-               "trading. Name all days off in session_holidays.";
+               "trading. Name all days off in session_holidays, also those of the same year ahead of your first bar, "
+               "such as 1 January.";
     const std::time_t seconds = last_bar_ms / 1000 - (last_bar_ms % 1000 < 0);
     std::tm calendar{};
     char day[32];
     if (days_off != "profile" || until.empty() || !::gmtime_r(&seconds,&calendar)
         || !std::strftime(day,sizeof day,"%Y-%m-%d",&calendar) || until >= day) return {};
     return "the days off of the market profile " + profile + " end with " + until + ", and the last bar is of " + day
-        + ". Behind that day each weekday counts as a trading day. Give a whole list of your own in session_holidays.";
+        + ". Behind that day each weekday counts as a trading day. Give a whole list of your own in session_holidays, "
+          "also with the days off of the same year ahead of your first bar, such as 1 January.";
 }
 
 int day_number(const string& day) {
@@ -587,7 +589,8 @@ std::optional<int> print_market_profiles(int argc, char** argv, const char* prog
                 text += name + ": " + head.get("name").value + "; " + hours + " " + facts.get("timezone").value
                     + "; checked on " + head.get("checked").value + "; "
                     + (!until.empty() ? "days off up to " + until : has_hours(hours)
-                       ? "no days off in it, name them in session_holidays" : "no days off") + "\n";
+                       ? "no days off in it, name all of them in session_holidays, also those of the same year ahead "
+                         "of your first bar, such as 1 January" : "no days off") + "\n";
             }
             check(!text.empty(),option + ": none is installed in " + (install_prefix()/profile_folder).string());
         }

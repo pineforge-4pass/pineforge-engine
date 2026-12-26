@@ -734,8 +734,9 @@ void note_ignored_names(Inputs& in) {
         if (symbol.empty() || !named("symbol_calendar_days") || named("session_calendar")) return;
         all.items.push_back(symbol + " symbol_calendar_days");
         say("warning: the record of " + symbol + " lists its trading days one by one (symbol_calendar_days). That form "
-            "counts for the chart's symbol alone, so the run goes on without this list. Name the days off in "
-            "session_holidays, or all trading days in session_calendar, one open_ms,close_ms pair per line.\n");
+            "counts for the chart's symbol alone, so the run goes on without this list. Name all days off in "
+            "session_holidays, also those of the same year ahead of its first bar, such as 1 January, or all "
+            "trading days in session_calendar, one open_ms,close_ms pair per line.\n");
     };
     if (!in.info.null()) look(in.info, {});
     const auto& symbols = in.index.get("symbols");

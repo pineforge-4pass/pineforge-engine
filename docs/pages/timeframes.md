@@ -206,7 +206,9 @@ the next date with bars by day, also where that is a Saturday, which goes on int
 entry in `session_corrections` can give the first night of the data to a later date, and then no
 weekday between the two counts. Behind its history a live run counts each weekday of the hours:
 on an evening nothing tells it whether the next one is off. Name the days off, and a weekday
-that is missing and isn't among them, such as one lost to a storm, counts, as on TradingView.
+that is missing and isn't among them counts, such as 3 October 2024 in Taiwan, which TradingView
+counts, too. It doesn't count every day that a storm has taken, so name the next one, as
+`[20270720, "DAYOFF"]` in `session_corrections`: there it joins the days off of a market profile.
 
 A chart of weeks or months that the run joins from shorter bars opens each bar on its first
 weekday, also if no bar came on it, and a trade at that opening has the weekday's date. Name

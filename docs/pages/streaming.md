@@ -143,7 +143,9 @@ This is left; every case that we know stands in
 - A Saturday that trades and that nobody has named belongs to its week in a backtest; a live run
   learns of it when its first bar comes, so on that Friday the two can differ. Name the day ahead,
   and they don't: with its hours, such as `session_corrections=20350120=0915-1530`, before its week or
-  month is over. With that first bar or trade the run names the date in the warning
+  month is over. Name it beside all days off and all days that close early, or beside a market profile
+  that has them: with one date named alone every other weekday counts as a trading day.
+  With that first bar or trade the run names the date in the warning
   `bars_on_unnamed_day` (@ref report_schema), if the script asks for a day or longer. A Sunday is no
   other. On a chart of weeks or months made of shorter bars hours that name no days mean Monday to
   Friday, so the live week is over with Friday's close, and the run also names the first bar behind it

@@ -1244,9 +1244,10 @@ starts wherever a run over history starts. A period need not divide the day:
   missing one names the opening of its trading.
 
 The warmup is checked in the same way before a ledger is created. In bars mode a
-missing bar is refused, and the refusal names its time. So a day off of the
-exchange belongs in the run's `session_holidays`, a short day in its
-`session_corrections`. The list is described below.
+missing bar is refused, and the refusal names its time. So the run needs the
+exchange's days off (`session_holidays`) and its short days (`session_corrections`),
+and a day off beside those of a market profile as `20270720=DAYOFF` in the second
+list. Both are described below.
 
 The configured warmup never produces webhook actions, but it can establish a modeled
 position and pending orders. No action tells of an entry made there, but one
@@ -1347,7 +1348,8 @@ finer bars is refused: begin a new one.
 - Hours that name no days mean Monday to Friday. A chart bar ends with the last finer bar of
   its last date, a Friday's too when the hours name no days. If a Saturday or a Sunday trades,
   name it with its hours in `session_corrections` before its week or month is over, such as
-  `--syminfo session_corrections=20270102=0930-1600`. The week then ends with that day's last
+  `--syminfo session_corrections=20270102=0930-1600`, beside all days off and short days or beside
+  a market profile that has them. The week then ends with that day's last
   finer bar, as in a backtest. If nobody has named it, its bars are taken, and requests read
   them, but they are in no week of the chart: the warning `bars_in_no_chart_bar` names the
   first. On a chart of days, and inside a month that goes on, they need no name.
@@ -1462,9 +1464,10 @@ name alone does not download instrument metadata. `--session` defaults to `24x7`
   --syminfo extended_hours=0400-2000 --syminfo session_kind=extended
 ```
 
-For a share in New York `--market-profile us-shares-extended` says all of that but the days
-off. The live run then makes the trades of its backtest, also by requests of `60` and `D` and
-by `session.islastbar`, if that backtest has the same facts. With `--session 0930-1600` alone
+For a share in New York `--market-profile us-shares-extended` says all of that, with the days
+off from 2000 to 2028. The live run then makes the trades of its backtest, also by requests of
+`60` and `D` and by `session.islastbar`, if that backtest has the same facts. With
+`--session 0930-1600` alone
 the run refuses such bars at its start. Single trades outside those hours go through if the
 history file has no such bars, with a warning. The day then ends at 16:00 for the script,
 though trades go on, so leave them out or give all the facts above.
@@ -1474,6 +1477,11 @@ these days. Repeat `--syminfo session_holidays=20261225` for each day off, and
 `--syminfo session_corrections=20261224=0930-1300` for each day with hours of its own.
 A native configuration has both lists in `instrument`, as
 `"session_holidays":[20261225]` and `"session_corrections":[[20261224,"0930-1300"]]`.
+Name all of them, also those of the same year ahead of your first bar, such as 1 January: with some
+of them named every other weekday counts as a trading day.
+A market profile has both lists, and a `session_holidays` of your own takes the place of all its days
+off. So add a single one as `--syminfo session_corrections=20270720=DAYOFF`, or as
+`[20270720, "DAYOFF"]` in your file: that joins the days off that the run has.
 A date in `session_holidays` names the trading day whose last part ends on it. With a night and
 a day session that is the date of the day session, whichever of them the hours write first: a
 market that was shut on Thursday, 10 October 2024, needs `20241010` with `1500-0500,0845-1345` and
@@ -1485,8 +1493,8 @@ refusal names the first missing bar. The check of the feed goes by the list of a
 days as well, if `--syminfo symbol_calendar_days` and its times give the strategy one: no
 bar is due where it has no day. The check of the warmup doesn't: name the days off that lie
 in the warmup in `session_holidays` in any case. The list of days off and short days can
-grow while a deployment runs: add
-the day and start the runner again with the same ledger. The last recorded bar can lie right in
+grow while a deployment runs: add the day, a day off by the word `DAYOFF` as above, and start the
+runner again with the same ledger. The last recorded bar can lie right in
 front of that day, and what was still open there ends with it now, such as a requested day or a
 chart bar made of [finer bars](#finer-bars). The start then records this bar anew, as a run has it
 that knew the day from the start, together with the `time` events behind it, and says so on the

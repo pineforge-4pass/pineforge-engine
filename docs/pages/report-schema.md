@@ -442,7 +442,8 @@ has that symbol in front of it, such as `EXCHANGE:B session_holidays`. What the 
 too, isn't in the array, nor are `null` and an empty text, which leave a setting out.
 `EXCHANGE:B symbol_calendar_days` stands there wherever the record of that symbol lists its trading
 days one by one: that form counts for the chart's symbol alone, so the run goes on without the list.
-Name the days off of the other symbol in `session_holidays`, or all its trading days in
+Name all days off of the other symbol in `session_holidays`, also those of the same year ahead of its first
+bar, such as 1 January, or all its trading days in
 `session_calendar`, one `open_ms,close_ms` pair per line. The screen (stderr) says the same once for
 each symbol. The array is not part of the fingerprint.
 
@@ -760,7 +761,9 @@ that comes live, with the first bar or trade behind it.
 
 Take a market profile that has the days off of your market ([The facts of a market](@ref market_facts)), or
 name them in `session_holidays`, all of them: beside a named one every other weekday counts as
-a trading day. That includes a holiday on which the market traded by day, if the exchange counts it for
+a trading day. That includes those of the same year ahead of your first bar, such as 1 January: with them the
+first week, the first month and a count of several days begin, and no bar shows them. It includes
+a holiday on which the market traded by day, too, if the exchange counts it for
 its next trading day, as in Osaka. And name the days that closed early with their hours in
 `session_corrections`, for a named day also ends the look for early closes in the bars (@ref live_surface).
 For a live run name those that are still to come as well. If the market was open and nothing traded, give
@@ -794,8 +797,9 @@ close. A trading day that closed early looks the same, and only the exchange's c
 the other.
 
 If there is a market profile with the days off of your market, take it ([The facts of a
-market](@ref market_facts)). Else name every holiday of the exchange from the first bar to the last in
-`session_holidays`, also those that traded for their whole hours, for the run can't see these, and each
+market](@ref market_facts)). Else name every holiday of the exchange up to the last bar in
+`session_holidays`, also those that traded for their whole hours, for the run can't see these, and those of the
+same year ahead of the first bar, such as 1 January, and each
 early close with its hours in `session_corrections`. Then the run has the days of the exchange and says
 nothing more. A holiday that traded for its whole hours gives another warning once it is named,
 `whole_session_on_day_off`: leave it on the list.
@@ -833,7 +837,8 @@ without lookahead, the chart's bars last longer than an hour, also if the run jo
 shorter ones, and nobody told the run about its days: no `session_holidays`, no
 `session_corrections`, no list of all trading days and no date in the hours. Such bars don't
 show days on which their market closed early, and on such a day the script saw the other symbol
-up to the usual close. Name days off in `session_holidays` and short days with their hours in
+up to the usual close. Name all days off in `session_holidays`, also those of the same year ahead of the first
+bar, such as 1 January, and all short days with their hours in
 `session_corrections`: then the bar ends in time (@ref untold_close). `args` holds `hint`
 (string), what to do; `session` (string), the hours that the run used; and `symbol` (string),
 the first other symbol as the script names it.
@@ -1077,6 +1082,9 @@ the script asks for a day or longer, `W` and `M` included. It learns of the date
 week, a month or a bar of several days can have ended with the day before. Name the next one with its
 hours before it comes: `hint` has the line that would have named this one, with the usual hours, such as
 `session_corrections=20350120=0915-1530`.
+Name such a date beside all days off and all days that close early. With one date named alone every other
+weekday counts as a trading day, and no bar shows an early close any more. A market profile has these days,
+and your entries in `session_corrections` join its own ([The facts of a market](@ref market_facts)).
 `args` holds `first_day` (string, `yyyy-mm-dd`), the first such date;
 `hint` (string), what became of it and what to do; and `session` (string), the hours that
 the run used. With the date and its hours in `session_corrections` it does not appear.
@@ -1125,10 +1133,11 @@ script requests bars of a day or longer, or the run joins its chart's from short
 takes such a day for a day off (@ref timeframes). A day, a week, a month or another bar of several
 days can come out wrong then, also with a price that is still to come. If the market was open that
 day, put it on the list. If the exchange counts these prices for its next trading day, as on many
-holidays of futures markets, name each such date in `session_holidays`: then they count so here, too. If the
+holidays of futures markets, name each such date in `session_corrections` as a day off, such as
+`[20350115, "DAYOFF"]`: then they count so here, too. If the
 market was shut, a seller has filled in the rows: take them out of the file. Naming the date would put
-them into the next day, which would open at their price. With the date in `session_holidays`, or with hours
-of its own in `session_corrections`, the warning does not appear. Beside bars of several days, weeks or
+them into the next day, which would open at their price. With the date named, as a day off or with hours
+of its own, the warning does not appear. Beside bars of several days, weeks or
 months only the exchange's days
 (#strategy_set_native_security_feed) or the shorter bars of an auxiliary feed show such a day.
 Without them the run says nothing. Nor does it where bars of days can hold the evening of another
@@ -1155,11 +1164,14 @@ has `first_close` (number or null) as well, the closing price of that bar.
 `days_without_last_bar` appears once when the script reads `session.islastbar` and some days have no
 bar with the flag: their bars stop ahead of the end of the day, and nobody named the date. What a script
 closes with the flag stays open over such a day. On TradingView a day without a bar at its end has no
-last bar either, and a thin share can have such days every week. But where the exchange closed early,
-TradingView gives the flag to the last bar of the short day. The run knows that only if you name the
-day with its hours in `session_corrections`, such as `[20251128, "0930-1300"]` for a share in New York,
-and your days off in `session_holidays` (@ref timeframes), or take a market profile that has them
-([The facts of a market](@ref market_facts)).
+last bar either, and a thin share can have such days every week. But where TradingView knows that the
+exchange closed early, it gives the flag to the last bar of the short day: on US shares from July 2019
+on. The run knows that only if you name all short days of that kind with their hours in
+`session_corrections`, such as `[20251128, "0930-1300"]` for a share in New York,
+and all days off in `session_holidays` (@ref timeframes), or take a market profile that has them
+([The facts of a market](@ref market_facts)). Name an older short day only if you want the exchange's own
+hours: on TradingView's charts it is a whole day. Beside a market profile `hint` leaves the days off out,
+for a list of your own would take their place.
 
 A run over history looks through its days at the end. The last day of the data doesn't count, since it
 can still go on, nor does a date that is named. On a chart of the regular hours alone it needs one named

@@ -6346,9 +6346,9 @@ static void warn_of_untold_beginning(const BacktestEngine& host, const std::stri
                               day.day);
                 std::string args = "{\"days\":" + std::to_string(count) + ",\"first_day\":\"" + date
                     + "\",\"hint\":\"On these days the other symbol's hours are open, but its file has no trades, and"
-                      " nobody told the run of a day off. " + shown + " Name that symbol's days off in its own"
-                      " session_holidays, or give it the list of all its trading days as session_calendar.\","
-                      "\"symbol\":";
+                      " nobody told the run of a day off. " + shown + " Name all days off of that symbol in its own"
+                      " session_holidays, also those of the same year ahead of its first bar, such as 1 January, or"
+                      " give it the list of all its trading days as session_calendar.\",\"symbol\":";
                 internal::canonical_json::append_json_string(args, name);
                 write(args + '}');
             });

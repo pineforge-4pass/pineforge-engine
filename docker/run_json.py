@@ -2658,18 +2658,18 @@ def _sister_fits(args, days, warnings):
 
 
 def _days_off_missing(market, session, last_bar_ms):
-    """What to say where the run lacks days off: its profile has none, or they end ahead of the last bar.
-    None beside a list of the user's own, and None for hours round the clock."""
+    """What to say where the profile lacks days off. None beside the user's own list or with hours round the clock."""
     if market["days_off"] == "none" and _has_hours(session):
         return (f"the market profile {market['name']} has no days off in it. A live run counts each weekday as a "
                 "trading day then; over history the bars of most markets show the days off, but not those with some "
-                "hours of trading. Name all days off in session_holidays.")
+                "hours of trading. Name all days off in session_holidays, also those of the same year ahead of your "
+                "first bar, such as 1 January.")
     until = market["days_off_until"] if market["days_off"] == "profile" else None
     day = time.strftime("%Y-%m-%d", time.gmtime(last_bar_ms // 1000))
-    if not until or until >= day:
-        return None
-    return (f"the days off of the market profile {market['name']} end with {until}, and the last bar is of {day}. "
-            "Behind that day each weekday counts as a trading day. Give a whole list of your own in session_holidays.")
+    return None if not until or until >= day else (
+        f"the days off of the market profile {market['name']} end with {until}, and the last bar is of {day}. Behind "
+        "that day each weekday counts as a trading day. Give a whole list of your own in session_holidays, also with "
+        "the days off of the same year ahead of your first bar, such as 1 January.")
 
 
 # This file is vendored: pineforge-release copies it from the pineforge-engine
@@ -2965,8 +2965,7 @@ def _ignored_names_note(args):
         if not isinstance(record, dict):
             continue
         table = record.get("syminfo_metadata")
-        if not isinstance(table, dict):
-            table = {}
+        table = table if isinstance(table, dict) else {}
         if symbol:  # texts are facts of another symbol, too, but not the fields that the record itself has to name
             told = {key for key, _ in _other_fields(table, {key for key, _ in _SYMBOL_FACT_KEYS})} | {"trades_at_zero"}
         else:  # these four count in the record itself alone
@@ -2984,8 +2983,9 @@ def _ignored_names_note(args):
                 and not (record.get("session_calendar") or table.get("session_calendar"))):
             every.append(f"{symbol} symbol_calendar_days")
             say(f"warning: the record of {symbol} lists its trading days one by one (symbol_calendar_days). That form "
-                "counts for the chart's symbol alone, so the run goes on without this list. Name the days off in "
-                "session_holidays, or all trading days in session_calendar, one open_ms,close_ms pair per line.")
+                "counts for the chart's symbol alone, so the run goes on without this list. Name all days off in "
+                "session_holidays, also those of the same year ahead of its first bar, such as 1 January, or all "
+                "trading days in session_calendar, one open_ms,close_ms pair per line.")
     return every or None
 
 

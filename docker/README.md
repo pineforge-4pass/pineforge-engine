@@ -152,9 +152,9 @@ and no `minutes_late`.
 without lookahead, the chart's bars last longer than an hour and the run was told
 no day off and no short day. Such bars don't show that the market closed early on
 a day, and on it the script saw prices of the other symbol up to the usual close.
-Name days off in `session_holidays` and short days with their hours in
-`session_corrections` ([below](#instrument-metadata-pineforge_syminfo)). Once a day
-is named the warning is gone, so name all of them. `args.session` gives the hours the
+Name all days off in `session_holidays`, also those of the same year ahead of your first bar, such as
+1 January, and all short days with their hours in `session_corrections`. Once one is named the warning
+is gone ([below](#instrument-metadata-pineforge_syminfo)). `args.session` gives the hours the
 run used, `args.symbol` the first other symbol, and `args.hint` also says if an order of
 the script can fill in that same bar. The warning doesn't appear if you gave hours without
 a close, such as `24x7`, or if both symbols have the same hours in the same time zone. If
@@ -758,10 +758,10 @@ a day session that is the date of the day session, whichever of them the hours w
 date, and Monday's for a Friday. The warning `dates_named_by_day_session` says so once.
 
 The word `DAYOFF` in the place of a date's hours, such as `[20250109, "DAYOFF"]`, makes it a day
-off, too. Give both lists for all of the run, or neither. Without a list a day ends with
-its last bar; on the types `"crypto"`, `"forex"` and `"cfd"`, and in hours without a
-close between two days, such as `1700-1700`, a day that stops early
-shows its daily value with the first bar of the next trading day instead.
+off, too. Give both lists for all of the run, also with the days off of the same year ahead of its
+first bar, such as 1 January, or neither. Without a list a day ends with its last bar; on the types
+`"crypto"`, `"forex"` and `"cfd"`, and in hours without a close between two days, such as
+`1700-1700`, a day that stops early shows its daily value with the first bar of the next trading day instead.
 A list is a timetable: the days that it names end at their own
 time, and all others at the usual one. A short day that the list leaves out
 shows its daily value with the first bar of the next trading day, and no longer
