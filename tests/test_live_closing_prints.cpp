@@ -373,6 +373,9 @@ int main() {
     odd(night, {"15", "30", "60"}, {"a holiday that is off halts at noon", {{10, {{-420, noon}}}}, {{10, "off"}}});
     odd(night, {"15", "30"}, {"the next date names what a holiday trades", {{10, {{-420, noon, false}}}},
                               {{10, "off"}, {11, "1700F2-1200F1,1700-1600"}}});
+    for (const bool trades : {false, true})
+        odd(night, {"30", "60"}, {"the same holiday, and nobody says that it is off", {{10, {{-420, noon, false}}}},
+                                  {{11, "1700F2-1200F1,1700-1600"}}}, trades);
     odd(night, {"15", "30", "60"}, {"a holiday ends at noon", {{10, {{-420, noon}}}}, {{10, "1700-1200"}}});
     // With the day part first in the text a date is that of the day part, too. expectation corrected: Wednesday, day 9,
     // is told as day 10 -> as day 9, because its night is the one in front of it (see day_first).
