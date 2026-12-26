@@ -323,7 +323,10 @@ has prices of its own, and there the shape of its bars shows which day each of t
 bar shows from its stamp on: stamp such days at their opening or at the exchange's midnight.
 Date a week or a month by its first day. Many exports date a week by its Friday, and a date at midnight
 is read as the day on which the bar begins: on a chart of days a request shows an older bar then,
-about a week or a month late, never one from the future, and no warning comes.
+about a week or a month late, never one from the future. But a month that bears the date of the evening
+on which it opens can show a day too early. No month begins with the last trading day of a calendar
+month. So where the run takes two months or more from such a day on, it warns (`days_cut_elsewhere`).
+Of a week no warning comes.
 
 A chart of several days, of weeks or of months goes by such stamps in every run: a finer
 request with lookahead shows the last bar that isn't stamped behind the chart bar's own

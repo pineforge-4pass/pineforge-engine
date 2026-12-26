@@ -2682,6 +2682,13 @@ int64_t minutes_behind_midnight(int64_t stamp, int64_t opens, const std::string&
 // only names a date. Gives the exchange's own midnight of each bar's date, if every stamp lies `apart` from it by these
 // minutes, but for two hours at most: the two clocks can change on different days. Empty for any other file.
 std::vector<int64_t> dates_of_stamps(const std::vector<Bar>& bars, int64_t apart, const std::string& tz);
+// The first month of a file that bears a date and no time and that the run takes (`opened`) from the trading day of
+// this date on, if that is the last one of a calendar month, and if there are two of them. No month of an exchange
+// begins there. The file dates each by the evening on which it opens, or by its last day. It needs no prices to tell
+// that. A night in front of a day off that nobody told can open a month, too. By the hours it is the night of that day,
+// and not of the date.
+std::optional<std::size_t> months_from_last_days(const std::vector<Bar>& bars, const std::vector<Bar>& opened,
+                                                 const std::string& tz, const std::string& session);
 // The answer comes from the prices and the volumes, beside rows shorter than a day. A bar is made of some rows if it
 // opens at the first one's price and has the volume of all of them. Their other three prices show it as well, but three
 // bars have to agree then. Most of the bars beside such stamps decide. A stamp at the hours' own opening time is none

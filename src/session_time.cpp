@@ -4813,6 +4813,30 @@ std::vector<int64_t> internal::dates_of_stamps(const std::vector<Bar>& bars, int
     return midnights;
 }
 
+std::optional<std::size_t> internal::months_from_last_days(const std::vector<Bar>& bars, const std::vector<Bar>& opened,
+                                                           const std::string& tz, const std::string& session) {
+    constexpr auto day = CalendarPeriod::DAY;
+    const NativeDayPartitionScope by_hours(nullptr);
+    const auto month_of = [&](int64_t ms) { return session_period_key(ms, tz, session, CalendarPeriod::MONTH); };
+    const auto first_of = [](int64_t date) { return joined_period(date, CalendarPeriod::MONTH, 1).first; };
+    std::optional<std::size_t> first;
+    for (std::size_t i = 0; i < bars.size(); ++i) {
+        const auto date = date_by_label(bars[i].timestamp, tz);
+        if (!date) continue;
+        const auto its = session_covered_instant_ms(opened[i].timestamp, tz, session);
+        const auto opens = session_period_open_ms(its, tz, session, day);
+        const auto next = session_covered_instant_ms(session_period_close_ms(its, tz, session, day), tz, session);
+        const auto month = month_of(opens);
+        // Beside days on file a date without a bar counts with the day before it. So does a Sunday that is the first of
+        // a month, and it ends none.
+        if (session_period_key(opens, tz, session, day) != *date || first_of(month) != first_of(*date)
+            || month == month_of(next)) continue;
+        if (first) return first;
+        first = i;
+    }
+    return std::nullopt;
+}
+
 bool internal::stamp_names_date(int64_t stamp, int64_t opens, bool ended, const std::string& tz,
                                 const std::string& session) {
     if (ended) return true;

@@ -972,6 +972,9 @@ and `timeframe` (string), that of the file.
 The same code appears where the run's own days are cut inside the trading hours, and the prices show
 that the exchange's own week or month ends inside such a day: without lookahead a request has its
 last price on the chart bar before. Hand in days, weeks and months that begin where the hours open.
+And it appears where a file of months carries dates and no times, and by these the run takes two months
+or more from the last trading day of a calendar month on, as where each bears the date of its last day
+or of the evening on which it opens. No month begins there, so a price can come too early or too late.
 
 `other_symbol_stamped_late` appears once when a run over history requests days, weeks or months of
 another symbol with lookahead, the stamps of these bars lie inside its trading day, behind the

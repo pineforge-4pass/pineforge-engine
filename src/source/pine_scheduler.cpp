@@ -812,8 +812,39 @@ void PineStrategyHost::warn_of_days_cut_elsewhere(const std::string& timeframe) 
                 file = &feed;
             if (period == asked) break;
         }
-        if (!file || file->own_periods) return;  // with these each bar lasts to its last price, and none comes early
         const auto &tz = syminfo_.timezone, &session = syminfo_.session;
+        if (unit == CalendarPeriod::MONTH) {
+            // Several months are made of the single ones on file, if it has none of their own length.
+            const bool own_length = file && internal::native_feed_period(file->tf) == asked;
+            const auto months = std::find_if(native_security_feeds_.begin(), native_security_feeds_.end(),
+                [&](const NativeSecurityFeed& feed) {
+                    return own_length ? &feed == file
+                        : internal::native_feed_period(feed.tf) == internal::native_feed_period("M");
+                });
+            const auto trading_days = scoped_trading_days();
+            // A file whose own dates have given way to those of its openings is read by its prices (lay_by_dates).
+            const bool asked_already = months == native_security_feeds_.end() || months->ends_at_stamps
+                || months->elsewhere || !months->given.empty() || months->cut != FileCut::none;
+            const auto bar = asked_already ? std::nullopt
+                : internal::months_from_last_days(months->bars, months->rows(), tz, session);
+            if (bar) {
+                const auto opens = session_period_open_ms(
+                    session_covered_instant_ms(months->rows()[*bar].timestamp, tz, session), tz, session,
+                    CalendarPeriod::DAY);
+                const auto hint = "These results can't be trusted. The exchange's file of months carries dates and no"
+                    " times, and by these the run takes two months or more from the last trading day of a calendar"
+                    " month on. No month begins there. So the script could see prices too early or too late. Leave the"
+                    " file out, and the run makes days, weeks and months of the chart's own bars. Or stamp each month"
+                    " where its first day opens, at " + time_of_day(opens, tz) + " in " + (tz.empty() ? "UTC" : tz)
+                    + '.';
+                NativeExecutionConsumer::bound(*this).record_live_run_warning(-1, "days_cut_elsewhere",
+                    "{\"cut_at\":" + quoted(time_of_day(months->bars[*bar].timestamp, "UTC") + " UTC") + ",\"hint\":"
+                        + quoted(hint) + ",\"session\":" + quoted(session) + ",\"timeframe\":" + quoted(months->tf)
+                        + '}');
+                return;
+            }
+        }
+        if (!file || file->own_periods) return;  // with these each bar lasts to its last price, and none comes early
         const auto* const hours = native_calendar::kept_calendar(session, tz);
         const auto& bars = file->bars;
         const auto file_unit = calendar_period_for(file->tf);
