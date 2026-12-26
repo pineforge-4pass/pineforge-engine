@@ -59,8 +59,9 @@ protected:
 };
 
 // The three prices are the opens at the first, second and replacement fills.
-// The newer-first book is TradingView's Jan 18 sequence; the older-first book
-// is Jan 24. The small tests use its printed sizes explicitly.
+// They are made up. Each size is 10000 over its price, cut to 0.00001. The stop
+// of the dearer entry, 500 below it, is met first: in the older-first book that is
+// the first entry's, in the newer-first book the second's.
 struct Book {
     double first;
     double second;
@@ -70,8 +71,15 @@ struct Book {
     double third_qty;
 };
 
-constexpr Book older_first{40179.53, 39769.98, 39654.39, 0.24626, 0.24854, 0.24914};
-constexpr Book newer_first{42807.04, 42915.32, 42738.70, 0.23252, 0.23199, 0.23258};
+// expectation corrected: the sizes and prices of the old bars -> those below, because the prices are made up.
+constexpr Book made_older_first{40200.0, 39800.0, 39650.0, 0.24875, 0.25125, 0.25220};
+constexpr Book made_newer_first{42800.0, 42900.0, 42700.0, 0.23364, 0.23310, 0.23419};
+#if __has_include("fixtures/pyramiding_bracket_admission/books.hpp")
+#include "fixtures/pyramiding_bracket_admission/books.hpp"
+#define PF_MORE_BOOKS 1
+#else
+#define PF_MORE_BOOKS 0
+#endif
 // Half the first entry is exactly one unit.
 constexpr Book partial{100.0, 104.0, 103.0, 2.0, 1.0, 1.0};
 constexpr double slice = 0.00000123456789;
@@ -175,7 +183,7 @@ void check_slot(const Book& book, Exit exit, bool is_long, bool any, double step
 
     const double closed = exit == Exit::Neither ? 0.0
         : half ? 1.0 : older ? book.first_qty : book.second_qty;
-    // expectation corrected: 0.00021512 -> 0.00021395, because each cut spends 123456789 steps.
+    // expectation corrected: 0.00022512 -> 0.00022395, because each cut spends 123456789 steps.
     const double first_left = std::round((book.first_qty - (any ? 0.0 : closed) - slices * slice) * 1e8) * 1e-8;
     const double second_left = book.second_qty - (any ? closed : 0.0);
     std::vector<Lot> want;
@@ -351,11 +359,10 @@ void row(const std::string& name, Check check) {
         std::cerr << "FAIL " << name << ": " << e.what() << '\n';
     }
 }
-}
 
-int main() {
+void check_books(const Book& older_first, const Book& newer_first, const std::string& which) {
     for (double step : {fine_step, 0.00001}) {
-        const std::string grid = step == fine_step ? ", fine quantity step" : ", five-decimal step";
+        const std::string grid = (step == fine_step ? ", fine quantity step" : ", five-decimal step") + which;
         for (bool is_long : {true, false}) {
             const std::string side = is_long ? "long" : "short";
             row(side + ", older stop first" + grid, [&] {
@@ -371,6 +378,24 @@ int main() {
         row("named stop with ANY" + grid, [&] {
             check_slot(newer_first, Exit::NamedStop, true, true, step);
         });
+    }
+    row("FIFO named stop with a declared step" + which, [&] {
+        check_slot(newer_first, Exit::NamedStop, true, false, 0.00001);
+    });
+    // These closes all debit one record and cut the older of two surviving FIFO lots.
+    row("newer stop then 256 unrounded partial closes" + which, [&] {
+        check_slot(newer_first, Exit::Ticks, true, false, fine_step, 256);
+    });
+}
+}
+
+int main() {
+    check_books(made_older_first, made_newer_first, "");
+#if PF_MORE_BOOKS
+    check_books(more_older_first, more_newer_first, ", more books");
+#endif
+    for (double step : {fine_step, 0.00001}) {
+        const std::string grid = step == fine_step ? ", fine quantity step" : ", five-decimal step";
         row("partial strategy.close" + grid, [&] {
             check_slot(partial, Exit::PartialClose, true, false, step);
         });
@@ -378,13 +403,6 @@ int main() {
             check_slot(partial, Exit::Percent, true, false, step);
         });
     }
-    row("FIFO named stop with a declared step", [] {
-        check_slot(newer_first, Exit::NamedStop, true, false, 0.00001);
-    });
-    // These closes all debit one record and cut the older of two surviving FIFO lots.
-    row("newer stop then 256 unrounded partial closes", [] {
-        check_slot(newer_first, Exit::Ticks, true, false, fine_step, 256);
-    });
     row("hourly bars, pyramiding 2", [] { check_report(2); });
     row("hourly bars, pyramiding 1", [] { check_report(1); });
     return failures == 0 ? 0 : 1;

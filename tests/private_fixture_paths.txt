@@ -12,7 +12,7 @@
 // entry_fee_reserve, order_calculations, order_link_default_size,
 // order_link_margin, order_link_programs), and the us_equity_captures
 // directory with the four files that four more *_private rows read.
-// dirs: 2717
+// dirs: 2722
 // The series-origin tape reader also requires its feed and bounds, which
 // adds two files and two paths. So do the feeds of the two rows that read the
 // tapes under qty_step_mincontract/btc60 and requested_bar_grid/btc60. The list
@@ -21,9 +21,11 @@
 // each. The cases that ten more rows read beside their tapes add ten files, two
 // of them in directories of their own (coof_open_recalc_context and
 // ltf_lookahead_first_bucket). The cells of limit_fill_penetration add a
-// directory and a file.
-// files: 10265
-// paths: 12982
+// directory and a file. So do the numbers of close_first_admission,
+// high_value_price_admission, percent_limit_stock_shape, pooc_money_admission
+// and pyramiding_bracket_admission.
+// files: 10270
+// paths: 12992
 D tests/fixtures/add_sibling_margin
 D tests/fixtures/add_sibling_margin/tailb-adds-mkt-c0s0
 D tests/fixtures/add_sibling_margin/tailb-adds-mkt-c10s2
@@ -269,6 +271,7 @@ D tests/fixtures/cash_fee_sizing/pcf-order-p200-m25
 D tests/fixtures/cash_fee_sizing/pcf-order-p50-m25
 D tests/fixtures/cash_fee_sizing/pcf-order-priced-m25
 D tests/fixtures/checked_settings
+D tests/fixtures/close_first_admission
 D tests/fixtures/color_tv
 D tests/fixtures/color_tv/w11-color-alpha-eth15
 D tests/fixtures/color_tv/w11-color-v5-eth15
@@ -808,6 +811,7 @@ D tests/fixtures/half_tick_rounding
 D tests/fixtures/half_tick_rounding/pm2-round-es
 D tests/fixtures/half_tick_rounding/pm2-round-us_eq_b
 D tests/fixtures/half_tick_rounding/pm2-round-us_eq_b-print
+D tests/fixtures/high_value_price_admission
 D tests/fixtures/int28_compositions
 D tests/fixtures/int28_compositions/int28-c1-two-parent-reversal-v6
 D tests/fixtures/int28_compositions/int28-c2-pooc-global-pair-opening
@@ -2181,6 +2185,7 @@ D tests/fixtures/percent_entry_reservation/new-percent
 D tests/fixtures/percent_entry_reservation/rearm-default
 D tests/fixtures/percent_entry_reservation/reset-fixed
 D tests/fixtures/percent_entry_reservation/reset-margin
+D tests/fixtures/percent_limit_stock_shape
 D tests/fixtures/percentile_window
 D tests/fixtures/percentile_window/tailh-pct-edges-btc15
 D tests/fixtures/percentile_window/tailh-pct-fullwin-btc15
@@ -2237,6 +2242,7 @@ D tests/fixtures/pooc_margin_call_sizing/w4-mcs-plain
 D tests/fixtures/pooc_margin_call_sizing/w4-mcs-plain-coof
 D tests/fixtures/pooc_margin_call_sizing/w4-mcs-pooc
 D tests/fixtures/pooc_margin_call_sizing/w4-mcs-pooc-coof
+D tests/fixtures/pooc_money_admission
 D tests/fixtures/pooc_pair_gross
 D tests/fixtures/pooc_pair_gross/hel-h1-pooc-pair-gross-slip
 D tests/fixtures/pooc_pair_gross/hel-h2-pooc-pair-gross-zero
@@ -2285,6 +2291,7 @@ D tests/fixtures/pooc_stop_reentry_bracket
 D tests/fixtures/pooc_stop_reentry_bracket/int26-reentry-bracket-chart
 D tests/fixtures/pooc_stop_reentry_bracket/int26-reentry-bracket-mag
 D tests/fixtures/pooc_stop_reentry_bracket/int26-reentry-noexit-chart
+D tests/fixtures/pyramiding_bracket_admission
 D tests/fixtures/pyramiding_count
 D tests/fixtures/pyramiding_count/hm-orders-m13-us_eq_b-pyramiding
 D tests/fixtures/pyramiding_count/hm-orders-m13-us_eq_b-pyramiding-cap-orders
@@ -3979,6 +3986,7 @@ F tests/fixtures/cash_fee_sizing/pcf-order-priced-m25/strategy.pine
 F tests/fixtures/cash_fee_sizing/pcf-order-priced-m25/tv_trades.csv
 F tests/fixtures/checked_settings/generated.cpp
 F tests/fixtures/checked_settings/strategy.pine
+F tests/fixtures/close_first_admission/numbers.hpp
 F tests/fixtures/color_tv/README.md
 F tests/fixtures/color_tv/w11-color-alpha-eth15/meta.json
 F tests/fixtures/color_tv/w11-color-alpha-eth15/metrics.json
@@ -6364,6 +6372,7 @@ F tests/fixtures/half_tick_rounding/pm2-round-us_eq_b/meta.json
 F tests/fixtures/half_tick_rounding/pm2-round-us_eq_b/metrics.json
 F tests/fixtures/half_tick_rounding/pm2-round-us_eq_b/strategy.pine
 F tests/fixtures/half_tick_rounding/pm2-round-us_eq_b/tv_trades.csv
+F tests/fixtures/high_value_price_admission/numbers.hpp
 F tests/fixtures/int28_compositions/README.md
 F tests/fixtures/int28_compositions/int28-c1-two-parent-reversal-v6/meta.json
 F tests/fixtures/int28_compositions/int28-c1-two-parent-reversal-v6/metrics.json
@@ -10587,6 +10596,7 @@ F tests/fixtures/percent_entry_reservation/reset-margin/meta.json
 F tests/fixtures/percent_entry_reservation/reset-margin/metrics.json
 F tests/fixtures/percent_entry_reservation/reset-margin/strategy.pine
 F tests/fixtures/percent_entry_reservation/reset-margin/tv_trades.csv
+F tests/fixtures/percent_limit_stock_shape/rows.hpp
 F tests/fixtures/percentile_window/README.md
 F tests/fixtures/percentile_window/bars.inc
 F tests/fixtures/percentile_window/tailh-pct-edges-btc15/meta.json
@@ -10847,6 +10857,7 @@ F tests/fixtures/pooc_margin_call_sizing/w4-mcs-pooc/meta.json
 F tests/fixtures/pooc_margin_call_sizing/w4-mcs-pooc/metrics.json
 F tests/fixtures/pooc_margin_call_sizing/w4-mcs-pooc/strategy.pine
 F tests/fixtures/pooc_margin_call_sizing/w4-mcs-pooc/tv_trades.csv
+F tests/fixtures/pooc_money_admission/cases.hpp
 F tests/fixtures/pooc_pair_gross/README.md
 F tests/fixtures/pooc_pair_gross/bars.inc
 F tests/fixtures/pooc_pair_gross/hel-h1-pooc-pair-gross-slip/meta.json
@@ -11029,6 +11040,7 @@ F tests/fixtures/pooc_stop_reentry_bracket/int26-reentry-noexit-chart/meta.json
 F tests/fixtures/pooc_stop_reentry_bracket/int26-reentry-noexit-chart/metrics.json
 F tests/fixtures/pooc_stop_reentry_bracket/int26-reentry-noexit-chart/strategy.pine
 F tests/fixtures/pooc_stop_reentry_bracket/int26-reentry-noexit-chart/tv_trades.csv
+F tests/fixtures/pyramiding_bracket_admission/books.hpp
 F tests/fixtures/pyramiding_count/README.md
 F tests/fixtures/pyramiding_count/bars.inc
 F tests/fixtures/pyramiding_count/expectations.inc
