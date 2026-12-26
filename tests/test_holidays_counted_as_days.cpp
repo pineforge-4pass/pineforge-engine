@@ -54,6 +54,7 @@ struct Market {
     const char* hours;
     std::vector<Part> parts;
     const char* type = "futures";
+    std::vector<Part> mondays{};  // where these have hours of their own
 };
 constexpr int noon = 720, evening = -120, shut = -100'000;
 const Market over_midnight{"1700-1600", {{-420, 960}}};
@@ -150,7 +151,7 @@ std::vector<Bar> rows_of(const Case& run) {
     for (Stamp date = run.from; date <= run.until; ++date) {
         if (weekday(date) > 4 && run.market.hours != std::string("24x7")) continue;
         const auto stops = run.stops.find(date);
-        for (const Part& part : run.market.parts) {
+        for (const Part& part : weekday(date) || run.market.mondays.empty() ? run.market.parts : run.market.mondays) {
             const int until = stops == run.stops.end() ? part.closes : std::min(part.closes, stops->second);
             for (int at = part.opens; at < until; at += step) {
                 const double price = 100 + static_cast<double>(rows.size() % 7);
@@ -355,6 +356,10 @@ std::vector<Case> cases() {
                                  Market{"1700-0300,0900-1500", {{-420, 180}, {540, 900}}},
                                  Market{"24x7", {{0, 1440}}, "crypto"}})
         add(market.hours, 0).market = market;
+    // By hours of several entries that is asked for each date by itself. Here Mondays open on Friday's evening and have
+    // a break behind it, and the holiday that stops at noon is one of them.
+    add("a break on Mondays alone", 1, its_evening_alone).market = {
+        "1700-1600:3456|1700F3-2300F3,0900-1600:2", {{-420, 960}}, "futures", {{-3300, -2940}, {540, 960}}};
     // On forex and cfd TradingView has a day for each date. Crypto is also the type of a run that nobody has told one.
     const std::pair<const char*, int> types[]{{"forex", 0}, {"cfd", 0}, {"index", 2}, {"stock", 2}, {"crypto", 2}};
     for (const auto& [type, days] : types) add(type, days).market.type = type;

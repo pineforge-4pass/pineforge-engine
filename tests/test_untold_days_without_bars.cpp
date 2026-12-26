@@ -86,6 +86,7 @@ struct Market {
     std::vector<Part> parts;
     bool far_monday = false;
     const char* type = "futures";
+    std::vector<Part> mondays{};  // where these have hours of their own
 };
 const std::vector<Part> night_and_day{{-420, 180}, {540, 900}};
 const Market by_day{"0900-1500", {{540, 900}}, false, "stock"}, with_night{"1700-0300,0900-1500", night_and_day},
@@ -185,7 +186,7 @@ std::vector<Bar> rows_of(const Case& run) {
     for (Stamp date = run.from; date <= last_date; ++date) {
         if (weekday(date) > 4 && run.market.hours != std::string("24x7")) continue;
         const bool without = std::find(run.without.begin(), run.without.end(), date) != run.without.end();
-        for (const Part& part : run.market.parts) {
+        for (const Part& part : weekday(date) || run.market.mondays.empty() ? run.market.parts : run.market.mondays) {
             const bool night = part.opens < 0;
             if (without && !(night && run.nights_trade)) continue;
             const Stamp its_date = night && run.market.far_monday && weekday(date) == 0 ? date - 2 : date;
@@ -378,6 +379,21 @@ std::vector<Case> cases() {
         auto& two = closed("time(W) behind two of them", monday, {{Ask::opening, "W"}}, night ? 0 : 2);
         two.without = {monday, monday + 1};
     }
+    // Hours of several entries have to have such a night in each of them. Here Mondays alone have one, and time() goes
+    // by the date also for a week that begins with a Monday off.
+    const Market break_on_mondays{"1700-1600:3456|1700F3-2300F3,0900-1600:2", {{-420, 960}}, true, "futures",
+                                  {{-420, -60}, {540, 960}}};
+    for (const Market& market : {of_two_entries, break_on_mondays})
+        for (const auto& [asked, date] : {std::pair{"W", monday}, std::pair{"M", month_begins}})
+            for (const Ask what : {Ask::opening, Ask::end, Ask::request}) {
+                const bool counts = what != Ask::request && !market.mondays.empty();
+                auto& run = one(market.hours + std::string(", closed all day, question ")
+                                    + std::to_string(static_cast<int>(what)) + " for " + asked,
+                                date, {{what, asked}}, counts);
+                run.market = market;
+                run.nights_trade = false;
+                run.because = opening;
+            }
     auto& round_the_clock = add("24x7", 0);
     round_the_clock.market = {"24x7", {{0, 1440}}, false, "crypto"};
     round_the_clock.asks = {{Ask::request, "D"}, {Ask::opening, "W"}};
