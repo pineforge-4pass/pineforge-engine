@@ -159,6 +159,7 @@ What each gate refuses:
 | `check_native_cpp_versions.py`, `check_aggregate_cpp_versions.py` | an internal C++ epoch moved without its consumers |
 | `check_adapter_spec_shadowing.py` | the adapter setting a kernel field it is ruled not to set |
 | `check_saved_members.py` | a class that a saved live run holds with a data member that is neither named in its line (`include/pineforge/save/line.hpp`) nor left out with a reason; a loaded run would go on without it |
+| `check_calendar_sources.py` | a function that works out a trading day for itself, from the hours, the dates that the run is told, the days on file or a zone's clock, and isn't in `scripts/calendar_sources.txt`, or that looks there more often than this list says; the list only gets shorter |
 | `check_rng_draw_order.py` | two random draws in one call's arguments or one operator's operands, whose order the compiler picks (x86-64 GCC and AppleClang would test different batteries) |
 | `check_doc_anchors.py` | a `path:line` citation that no longer points at the symbol it claims |
 | `check_doc_lint.py` | a stale epoch, a roadmap label or a "there is no … yet" claim the tree has falsified | <!-- verified HEAD -->

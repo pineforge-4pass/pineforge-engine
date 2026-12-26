@@ -139,6 +139,13 @@ finding to report, not a step to take.
     of what a run brings back when it is loaded. *Enforced:*
     `scripts/check_saved_members.py`.
 
+12. **A trading day is asked for, not worked out once more.** `src/trading_day.hpp`
+    says what a day is and has the four questions: the day that holds a moment,
+    the day of a date, the next one and the last one before it. A function that
+    looks into the hours, the told dates, the days on file or a zone's clock for
+    itself stands in `scripts/calendar_sources.txt`, and that list only gets
+    shorter. *Enforced:* `scripts/check_calendar_sources.py`.
+
 ## The recipe for a lane
 
 ### 1. Set up an isolated worktree
