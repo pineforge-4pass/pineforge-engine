@@ -738,7 +738,8 @@ all the same:
   `1500-0500,0845-1345`. They count for this date and not for the next trading day. So a requested
   day, `2D`, `time_tradingday` and `ta.vwap` are wrong there, and a week or a month that ends with it.
 - On any other hours `time()` and `time_close()` of a week or a month that begins with the date count
-  from it, and not from the first day with trades.
+  from it, and not from the first day with trades. So they do on hours of several entries if one of
+  them has no such night.
 - It lies right in front of the first bar. Take data from 2 January on, on hours by day alone. Nobody
   has said that 1 January was a day off, so the first month and the first year count as begun before
   the data: a request for `M` stays `na` to the end of February and one for `12M` to the end of the

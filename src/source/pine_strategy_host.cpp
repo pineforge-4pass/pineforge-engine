@@ -5880,12 +5880,22 @@ void source::PineStrategyHost::warn_of_unlisted_days() const noexcept {
     }
 }
 
+// Whether the night of this day stands apart from it, behind a break. By hours of several entries it can do so on some
+// weekdays alone, as for a Monday that opens on Friday's evening.
+static bool night_stands_apart(const internal::TradingDay& day, const native_calendar::SessionCalendar& hours,
+                               const std::string& tz) {
+    if (!hours.dated()) return native_calendar::has_split_night(hours);
+    return day.parts.size() > 1 && internal::date_on_clock(day.opens, tz) < day.date;
+}
+
 // What hangs on a date that the hours name, on which nobody traded by day and of which nobody has told the run. Over
 // history the later rows show that the market was closed. So a day, a week, a month and a bar of several days hold the
 // right rows and end in time, but for three things:
 //   Its evening has traded, on hours with a night apart from the day. These rows count for the date then, and not for
 //   the next one that trades. So a day is wrong there, and a week or a month that ends with the date.
-//   On other hours time() and time_close() of a week or a month that begins with the date count from it.
+//   On other hours time() and time_close() of a week or a month that begins with the date count from it. Where each day
+//   has such a night the run dates its days by its bars (two_leg_trading_day_stamps), and one entry without it is
+//   enough for the hours to do so on all dates.
 //   It lies right in front of the first row. A week, a month or a year that begins with it counts from it, mostly as
 //   begun ahead of the data, and then no request shows it. One that is shown all the same lacks the date, which can
 //   have traded. And several days are counted from it on.
@@ -5911,6 +5921,8 @@ void source::PineStrategyHost::look_for_untold_days() const noexcept {
         const int asked = chart_clock_.asked_days;
         const bool each_counts = hours_stand_alone();
         const bool nights = !each_counts && native_calendar::has_split_night(*hours);
+        const bool dated_by_bars = hours->every_schedule(
+            [](const auto& entry) { return native_calendar::splits_overnight(entry); });
         const bool several = !each_counts && (asked & ChartClock::several_days);
         const bool by_clock = !each_counts && (asked & ChartClock::by_clock);
         std::vector<std::pair<CalendarPeriod, int>> periods;
@@ -5990,15 +6002,19 @@ void source::PineStrategyHost::look_for_untold_days() const noexcept {
                     for (const auto date : untold_between(rows[i - 1].timestamp, rows[i].timestamp, stamps, syminfo_))
                         note(date, Untold::to_come);
         } else if (live || nights || by_clock) {
-            // The dates without trading by day since the last one with it, and whether their evenings traded.
-            std::vector<std::pair<std::int64_t, bool>> closed;
+            // The dates without trading by day since the last one with it.
+            struct Closed {
+                std::int64_t date;
+                bool its_evening, apart;  // whether that has traded, and whether it stands apart from the day
+            };
+            std::vector<Closed> closed;
             auto traded = day->date;
             const auto trades_again = [&](std::int64_t next) {
-                for (const auto& [date, its_evening] : closed) {
-                    const bool touched = nights && its_evening
+                for (const auto& [date, its_evening, apart] : closed) {
+                    const bool touched = apart && its_evening
                         && ((asked & (ChartClock::one_day | ChartClock::several_days)) || anew(date, next));
                     note(date, (live ? Untold::to_come : 0) | (touched ? Untold::evening : 0)
-                             | (!nights && by_clock && anew(traded, date) ? Untold::opening : 0));
+                             | (!dated_by_bars && by_clock && anew(traded, date) ? Untold::opening : 0));
                 }
                 closed.clear();
                 traded = next;
@@ -6008,10 +6024,11 @@ void source::PineStrategyHost::look_for_untold_days() const noexcept {
             for (auto now = behind(day->date); now && now->opens <= newest;) {
                 for (auto date = day->date + 1; !told && date < now->date; ++date)
                     if (const auto [before, usual, after] = by_text(date); before && usual)
-                        if (const auto its = shut(*before, *usual, after)) closed.emplace_back(date, *its);
+                        if (const auto its = shut(*before, *usual, after))
+                            closed.push_back({date, *its, night_stands_apart(*usual, *hours, tz)});
                 auto next = behind(now->date);
                 const auto its = now->by == TradingDay::By::hours ? shut(*day, *now, next) : std::nullopt;
-                if (its) closed.emplace_back(now->date, *its);
+                if (its) closed.push_back({now->date, *its, night_stands_apart(*now, *hours, tz)});
                 else trades_again(now->date);
                 day = std::move(now);
                 now = std::move(next);
@@ -6039,9 +6056,13 @@ void source::PineStrategyHost::look_for_holidays_with_bars() const noexcept {
         if (rows.empty() || tz.empty() || session.empty() || calendar_period_for(input_tf_) != CalendarPeriod::NONE
             || !symbol_calendar_.empty() || hours_stand_alone()) return;
         const auto* const hours = native_calendar::kept_calendar(session, tz);
-        // Behind a break the day itself shows whether the market was open (look_for_untold_days).
+        // Behind a break the day itself shows whether the market was open (look_for_untold_days). By hours of several
+        // entries each date is asked for that, and whether it opens on the evening before at all.
         if (!hours || hours->all_day() || native_calendar::each_within_one_date(*hours)
-            || native_calendar::has_split_night(*hours)) return;
+            || (!hours->dated() && native_calendar::has_split_night(*hours))) return;
+        const auto goes_on_over_midnight = [&](const internal::TradingDay& day) {
+            return !hours->dated() || (day.parts.size() == 1 && internal::date_on_clock(day.opens, tz) < day.date);
+        };
         const Bar* row = rows.begin();
         for (const auto& feed : native_security_feeds_)
             if (internal::native_feed_period(feed.tf) == internal::daily_feed_period && !feed.bars.empty())
@@ -6065,7 +6086,7 @@ void source::PineStrategyHost::look_for_holidays_with_bars() const noexcept {
             ++dates;
             row = std::lower_bound(row, rows.end(), day->closes,
                                    [](const Bar& bar, std::int64_t ms) { return bar.timestamp < ms; });
-            if (day->by != internal::TradingDay::By::hours) continue;
+            if (day->by != internal::TradingDay::By::hours || !goes_on_over_midnight(*day)) continue;
             const bool traded = row != rows.begin() && row[-1].timestamp >= day->opens;
             const bool looks_like_one = traded
                 ? day->closes - (row[-1].timestamp + length) >= NativeExecutionConsumer::least_early_close_ms
