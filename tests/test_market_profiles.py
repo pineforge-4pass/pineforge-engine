@@ -4,7 +4,7 @@
 
   python3 tests/test_market_profiles.py CASE PINEFORGE-RUN PINEFORGE-LIVE LIBRARY
 
-CASE is history, together, live, ledger, names, plan, sisters or shipped.
+CASE is history, together, dates, live, ledger, names, plan, sisters or shipped.
 """
 from datetime import date, datetime, timedelta
 import hashlib
@@ -95,12 +95,15 @@ def held(facts, expected, what):
     assert got == expected, (what, "expected", expected, "got", got)
 
 
-def told(set_over_it=(), days_off="profile"):
+def told(set_over_it=(), days_off="profile", of_profile=(20300110,), days_set_over_it=()):
     """What a report says of the profile: its own head, its sum, and what the user has set over it."""
     text = json.dumps(PROFILES["made-up-shares"], indent=2)
+    # expectation corrected: eight parts -> nine, because the report says of each date with hours of its own from whom
+    # it is (docs/pages/report-schema.md).
     return {"name": "made-up-shares", "words": HEAD["name"], "checked": HEAD["checked"],
             "days_off_until": HEAD["days_off_until"], "source": HEAD["source"],
-            "sha256": hashlib.sha256(text.encode()).hexdigest(), "set_over_it": list(set_over_it), "days_off": days_off}
+            "sha256": hashlib.sha256(text.encode()).hexdigest(), "set_over_it": list(set_over_it), "days_off": days_off,
+            "session_corrections": {"profile": list(of_profile), "own": [], "set_over_it": list(days_set_over_it)}}
 
 
 def backtests(runner, library, work):
@@ -145,7 +148,8 @@ def history(runner, _live, library, work):
         held(facts, {**REACHED, "mintick": 0.25, "price_steps": [], "price_limits": [], "session_holidays": [20300110],
                      "session_corrections": [], "text sector": "water"}, "beside a file")
         assert report["applied_runtime"]["market_profile"] == told(
-            ("mintick", "variable_tick_size", "session_holidays", "session_corrections"), "own"), report
+            ("mintick", "variable_tick_size", "session_holidays", "session_corrections"), "own",
+            of_profile=(), days_set_over_it=(20300110,)), report
     assert answers[0][0]["applied_runtime"] == answers[1][0]["applied_runtime"], answers
 
     # The chart goes on to 1 April, a Monday, and the profile's days off end with 29 March.
@@ -247,6 +251,79 @@ def live_runs(program, library, work):
 
     trade(0, 1)
     return play, noted, trade, program.parents[1] / FOLDER
+
+
+def dates(runner, live_program, library, work):
+    """The hours of single dates are joined, date by date. What the user says of a date counts, on the line ahead of the
+    file, and the other dates stay. The three programs go by one table, and they say from whom the dates are."""
+    backtest, (play, noted, _, _) = backtests(runner, library, work), live_runs(live_program, library, work)
+    tenth, the_17th, the_24th = "20300110 0900-1200", "20300117 0900-1200", "20300124 0900-1300"
+    listed = [[int(day), hours] for day, hours in map(str.split, (tenth, the_17th, the_24th))]
+    for folder in work.glob(f"*/{FOLDER}"):
+        (folder / "made-up-shares.json").write_text(
+            json.dumps({"profile": HEAD, "syminfo": {**FACTS, "session_corrections": listed}}))
+    own, symbol = work / "own.json", ("--symbol", "MADEUP:ONE")
+    options = ("--market-profile", "made-up-shares", "--syminfo", own)
+    all_days = {"symbol_calendar_days": 2, **{f"symbol_calendar_{name}:{day}": MONDAY + (24 * day + hour) * HOUR
+                                              for day in (0, 1) for name, hour in (("open", 0), ("close", 6))}}
+
+    def january(days):
+        return [20300100 + day for day in days]
+
+    # What the user's file says, the days off and the dates with hours of their own that the strategy gets, and which of
+    # the latter are the profile's, which are the user's, and on which the user's word has replaced the profile's.
+    for number, (what, record, off, hours, sources) in enumerate((
+            ("nothing", {}, [1, 15], [tenth, the_17th, the_24th], ([10, 17, 24], [], [])),
+            ("an empty list", {"session_corrections": []},
+             [1, 15], [tenth, the_17th, the_24th], ([10, 17, 24], [], [])),
+            ("a new date", {"session_corrections": [[20300131, "0900-1200"]]},
+             [1, 15], ["20300131 0900-1200", tenth, the_17th, the_24th], ([10, 17, 24], [31], [])),
+            ("other hours for one", {"session_corrections": [[20300117, "1000-1200"]]},
+             [1, 15], ["20300117 1000-1200", tenth, the_24th], ([10, 24], [17], [17])),
+            ("the usual hours for one", {"session_corrections": [[20300117, "0900-1500"]]},
+             [1, 15], ["20300117 0900-1500", tenth, the_24th], ([10, 24], [17], [17])),
+            ("a day off on one", {"session_holidays": [20300117]}, [17], [tenth, the_24th], ([10, 24], [], [17])),
+            ("hours for a day off", {"session_corrections": [[20300115, "0900-1200"]]},
+             [1], ["20300115 0900-1200", tenth, the_17th, the_24th], ([10, 17, 24], [15], [15])),
+            # The profile's dates go with its usual hours, with its time zone and beside a list of all trading days.
+            ("another session", {"session": "0900-1500:234567", "session_corrections": [[20300131, "0900-1200"]]},
+             [1, 15], ["20300131 0900-1200"], ([], [31], [])),
+            ("another time zone", {"timezone": "Etc/GMT+4", "session": "1000-1600",
+                                   "session_corrections": [[20300131, "1000-1300"]]},
+             [1, 15], ["20300131 1000-1300"], ([], [31], [])),
+            ("all trading days", {"syminfo_metadata": all_days}, [], [], ([], [], [])))):
+        own.write_text(json.dumps(record))
+        reached = {"session_holidays": january(off), "session_corrections": hours}
+        source = dict(zip(("profile", "own", "set_over_it"), map(january, sources)))
+        answers = backtest(*options)
+        for report, _, facts in answers:
+            held(facts, reached, what)
+            market = report["applied_runtime"]["market_profile"]
+            assert market.get("session_corrections") == source, (what, "expected", source, "got", market)
+        assert answers[0][0]["applied_runtime"] == answers[1][0]["applied_runtime"], (what, answers)
+        screen, facts = play(f"ledger-{number}", *options, *symbol)
+        held(facts, reached, (what, "live"))
+        of_profile, of_user, over = map(len, sources)
+        said = f"; days with hours of their own: {of_profile} of the profile's and {of_user} of yours"
+        assert screen.count(said) == bool(of_user and (of_profile or over)), (what, screen)
+
+    # A date on the line goes before the same one in the file. The ledger has all of them, and goes on with them.
+    own.write_text(json.dumps({"session_corrections": [[20300117, "0900-1300"], [20300131, "0900-1200"]]}))
+    line = (*options, *symbol, "--syminfo", "session_corrections=20300117=1000-1200")
+    joined = ["20300117 1000-1200", "20300131 0900-1200", tenth, the_24th]
+    screen, facts = play("line", *line)
+    held(facts, {"session_corrections": joined}, "the line, the file and the profile")
+    assert "; days with hours of their own: 2 of the profile's and 2 of yours" in screen, screen
+    assert noted("line")["run"]["session_corrections"] == [day.split() for day in joined], noted("line")
+    play("line", *line)
+
+    # What is no list is refused, not passed over for the profile's.
+    own.write_text(json.dumps({"session_corrections": "20300131=0900-1200"}))
+    words = "syminfo.session_corrections must be an array"
+    for report, _, facts in backtest(*options, code=1):
+        assert words in report["error"] and facts is None, report
+    screen, facts = play("refused", *options, *symbol, code=1)
+    assert words in screen and facts is None, screen
 
 
 def live(_runner, program, library, work):
@@ -557,6 +634,6 @@ def shipped(runner, live_program, library, work):
 
 if __name__ == "__main__":
     case, *arguments = sys.argv[1:]
-    cases = {one.__name__: one for one in (history, together, live, ledger, names, plan, sisters, shipped)}
+    cases = {one.__name__: one for one in (history, together, dates, live, ledger, names, plan, sisters, shipped)}
     with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
         cases[case](*map(Path, arguments), Path(directory))
