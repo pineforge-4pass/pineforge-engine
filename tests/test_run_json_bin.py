@@ -46,6 +46,13 @@ def csv_file(tmp_path, name="chart.csv", count=5, step=60000):
     return path
 
 
+def price_step(tmp_path):
+    """The options with the step of these bars: a run without one says so on the screen."""
+    path = tmp_path / "symbol.json"
+    path.write_text('{"mintick": 1}', encoding="utf-8")
+    return ["--syminfo", str(path)]
+
+
 def binary_file(tmp_path, *, feed=False, values=None, closes=None, name="bars.bin"):
     values = ([(100., 102., 99., 101., 3., T0),
                (101., 103., 100., 102., 4., T0 + 60000)] if values is None else values)

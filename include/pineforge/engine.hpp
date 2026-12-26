@@ -1427,9 +1427,9 @@ protected:
 
     detail::SuppliedSymbolFacts supplied_symbol_facts() const {
         auto facts = supplied_symbol_facts_;
-        // A table can be removed, and either count can be replaced. Use the
-        // current grid's inputs, with the same test as fill_run_grid.
-        facts.mintick = facts.mintick || !syminfo_.tick_table.empty()
+        // Either count can be replaced. Use the current grid's inputs, with the same test as fill_run_grid.
+        // A table of steps names none for a script: it has one at every price, today's.
+        facts.mintick = facts.mintick
             || (order_machine::whole_price_count(get_syminfo_metadata("pricescale"))
                 && order_machine::whole_price_count(get_syminfo_metadata("minmove")));
         return facts;

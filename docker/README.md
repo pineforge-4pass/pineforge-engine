@@ -112,8 +112,8 @@ how to give them. For example,
 `{"session":"24x7","mintick":0.01}` means the run used round-the-clock hours
 and a price step of 0.01. Give `session`, `timezone`, `mintick`, `pointvalue`
 and `currency` in the `--syminfo` JSON file. An explicit default counts too.
-For the price step you can also give `pricescale` and `minmove` together or
-a `variable_tick_size` table.
+For the price step you can also give `pricescale` and `minmove` together. A
+`variable_tick_size` table doesn't give a script its step.
 
 `bars_outside_named_hours` appears once if an intraday chart bar opens
 outside the session on a trading day. `args.session` gives the hours the
@@ -203,7 +203,8 @@ When a run has ended well, its warnings of a wrong or untold day
 `no_bars_outside_regular_hours`, `other_symbol_beside_daily_bars`,
 `other_symbol_beside_unlisted_day`, `other_symbol_stamped_early`,
 `other_symbol_stamped_late`, `untold_days_without_bars`, `weekday_without_bars_counted` and
-`whole_session_on_day_off`), those of a C++ program's closes without a number (`closes_count_as_one` and
+`whole_session_on_day_off`), those of a price step that nobody named or that is too coarse
+(`price_step_not_given` and `price_step_too_coarse`), those of a C++ program's closes without a number (`closes_count_as_one` and
 `entry_served_by_earlier_close`), that of an account without a rate from the symbol's currency
 (`account_currency_rate_missing`), that of an account that can't pay for more than half of the entries
 (`entries_not_paid_for`) and that of entries smaller than the symbol's smallest quantity
@@ -763,8 +764,10 @@ value came that late.
 as Korean and Taiwanese shares. It takes TradingView's table as one text: a step,
 the price up to which it applies, the next step, and so on, and last the step
 above the highest of these prices, for example
-`"0.01 10 0.05 50 0.1 100 0.5 500 1 2500 5"`. Without the table a run takes
-`mintick` for the only step.
+`"0.01 10 0.05 50 0.1 100 0.5 500 1 2500 5"`. It counts for a C++ program. A
+script has one step at every price, as on TradingView, where `syminfo.mintick` is
+today's: name that one as `mintick` beside the table, or the script counts in
+steps of 0.01.
 
 `scripts/run_strategy.py --runner docker` sends the remaining by-name numeric
 settings in a separate `syminfo_metadata` object. For example:
@@ -844,13 +847,15 @@ for both runners to agree.
   Raw metadata calls are recorded under `applied_runtime.syminfo.syminfo_metadata`
   as `[name, value]` pairs so that the fingerprint retains their order. Nonfinite
   doubles are recorded as `"nan"`, `"inf"` or `"-inf"`.
-- Without a `mintick` (or a `variable_tick_size`, or `pricescale` with `minmove`) a run counts prices in steps of
-  0.01. When more than two thirds of the prices of the last 250 chart bars lie between two of those
-  steps, the screen (stderr) names one of them, once, and the `mintick` to give,
-  and the report has `/diagnostics/price_step_not_given`.
+- Without a `mintick` (or `pricescale` with `minmove`) a script counts prices in steps of 0.01, and so do its
+  `loss=`, `profit=`, `slippage` and `syminfo.mintick`. The run says so once, on the screen (stderr) and as
+  `price_step_not_given` among the warnings of the report, if the script gives a distance in steps or if the
+  prices of the last 250 chart bars don't fit: more than a third of them lie between two steps, or all of them
+  are multiples of a coarser step. It names the step that the prices show. Take it from your market's exchange,
+  and if it is 0.01, name that.
 - A step that you name has to be your market's own. With the 0.01 of a coin of a hundred dollars every
   fill of one of 0.02 dollars is at 0.02. If more than two thirds of these prices lie between two steps,
-  the screen says so once, and the report has `/diagnostics/price_step_too_coarse`. A step twice as
+  the run says so once (`price_step_too_coarse`). A step twice as
   coarse isn't noticed: half of the prices lie on it. The prices of a share that are adjusted for splits
   or dividends lie between its steps as well. Then the step is right, and you can leave it.
 

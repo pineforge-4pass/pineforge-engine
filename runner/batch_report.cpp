@@ -244,8 +244,9 @@ Value run_warnings(const Run& run, const string& directory, vector<Column>& list
 }
 // The warnings that a day or its hours are wrong or were not told, that closes without a number of their own
 // close less than a C++ program asks for, that the account counts another currency 1 to 1, that it can't pay
-// for entries, and that entries are smaller than the symbol's smallest quantity. The screen has them, too, in the
-// engine's own words (docs/pages/report-schema.md). docker/run_json.py has the same list.
+// for entries, that entries are smaller than the symbol's smallest quantity, and that the run counts prices in a
+// step that nobody told or that doesn't fit them. The screen has them, too, in the engine's own words
+// (docs/pages/report-schema.md). docker/run_json.py has the same list.
 void say_day_warnings(const Value& warnings) {
     for (const auto& warning : warnings.items) {
         const auto& code = warning.at("code").value;
@@ -263,6 +264,7 @@ void say_day_warnings(const Value& warnings) {
              && code != "no_bars_outside_regular_hours"
              && code != "other_symbol_beside_daily_bars" && code != "other_symbol_beside_unlisted_day"
              && code != "other_symbol_stamped_early" && code != "other_symbol_stamped_late"
+             && code != "price_step_not_given" && code != "price_step_too_coarse"
              && code != "untold_days_without_bars"
              && code != "weekday_without_bars_counted" && code != "whole_session_on_day_off")
             || args.get("hint").kind != Value::Kind::String) continue;
@@ -316,7 +318,6 @@ Value diagnostics(const Options& o, const Inputs& inputs, const Run& run, const 
         {"bar_magnifier_enabled",bool(r.bar_magnifier_enabled)}});
     if (auto limits = list_limits(o, run); !limits.null()) d["list_limits"] = std::move(limits);
     if (!inputs.ignored_names.null()) d["syminfo_metadata_ignored"] = inputs.ignored_names;
-    if (const auto& note = inputs.price_step; !note.null()) d[note.keys.front()] = note.items.front();
     annualization(d, run, rows, o.selected);
     if (auto fn = PF_BATCH_OPTION(run.lib, pf_report_scratch_arena_stats); fn && o.metrics.empty()) {
         std::uint64_t high{}, capacity{};
@@ -337,6 +338,14 @@ Value diagnostics(const Options& o, const Inputs& inputs, const Run& run, const 
     }
     if (auto warnings = run_warnings(run, directory, rows.report.warnings); !warnings.items.empty()) {
         say_day_warnings(warnings);
+        // Where many prices lie between two steps, the first of them has its old place in the report, too.
+        for (const auto& warning : warnings.items) {
+            const auto& code = warning.at("code").value;
+            if (code != "price_step_not_given" && code != "price_step_too_coarse") continue;
+            if (const auto& found = warning.at("args").at("found"); found.has("price"))
+                d[code] = object({{"price_step",found.at("price_step")},{"price",found.at("price")},
+                                  {"time_ms",found.at("time_ms")}});
+        }
         d["warnings"] = std::move(warnings);
     }
     if (auto told = converter_warnings(o.converter_warnings); !told.items.empty())

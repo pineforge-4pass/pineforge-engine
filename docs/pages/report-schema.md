@@ -435,28 +435,9 @@ Name the days off of the other symbol in `session_holidays`, or all its trading 
 `session_calendar`, one `open_ms,close_ms` pair per line. The screen (stderr) says the same once for
 each symbol. The array is not part of the fingerprint.
 
-`/diagnostics/price_step_not_given` is an object. It is present only when the
-file for the symbol names no price step (no `mintick`, no `variable_tick_size` and
-no `pricescale` with `minmove`) and more than two thirds of the prices of the last 250 chart bars
-lie between two steps of 0.01, so that fills are rounded. The open, high, low and close of each bar
-count, and a shorter chart counts with all its bars. A price is on a step if it is less than a
-millionth of itself away, because a file can hold four-byte numbers. `price_step` is that 0.01,
-a number; `price` is the first such price of these bars, a number, and `time_ms` the open time
-of its bar, an integer. The screen (stderr) says the same once. The object is not
-part of the fingerprint. A native module (`PINEFORGE_EXPORT_NATIVE_STRATEGY`)
-sets its own step and never has it.
-
-`/diagnostics/price_step_too_coarse` is an object with the same three members. It is present only when
-the file for the symbol names the price step, or a market profile does, and more than two thirds of the
-same prices lie between two steps. With the 0.01 of a coin of a hundred dollars every fill of one of
-0.02 dollars is at 0.02. `price_step` is the step that counts at the first such price: the one of a
-`variable_tick_size` table, or `minmove` divided by `pricescale`, or the `mintick`, in this order.
-A step ten or a hundred times too coarse shows in most prices, the newest ones as well. Trades at half
-a cent don't show one: some shares have more than half of their prices there. Nor do older bars that are
-adjusted for a split, or that come from a time with another step. A step twice as coarse isn't noticed,
-because half of the prices lie on it. Where the last bars themselves are adjusted for splits or
-dividends, the object is there although the step is right. The screen (stderr) says the same once. The
-object is not part of the fingerprint, and a native module never has it.
+`/diagnostics/price_step_not_given` and `/diagnostics/price_step_too_coarse` are objects with the
+`price_step`, the `price` and the `time_ms` that the run warning of the same name has in its `args.found`
+(see below). They are present only where that names a price. They are not part of the fingerprint.
 
 `/applied_runtime/market_profile` is an object. It is present only for a run with
 `--market-profile` ([The facts of a market](@ref market_facts)), and it is also in
@@ -623,8 +604,36 @@ uses defaults for the chart symbol. `args.facts` is an object with only the
 missing facts and the values used for them: `session` (`"24x7"`), `timezone`
 (`"UTC"`), `mintick` (`0.01`), `pointvalue` (`1`) and `currency` (`"USD"`).
 `args.hint` says how to give them.
-An explicit value counts even if it equals the default. A table of price steps
-or a `pricescale` and `minmove` pair also supplies the price step.
+An explicit value counts even if it equals the default. A `pricescale` and `minmove`
+pair also supplies the price step. A `variable_tick_size` table doesn't: a script has one
+step at every price, as on TradingView, where `syminfo.mintick` is today's.
+
+`price_step_not_given` appears once when nobody named the price step of the chart's symbol, so that
+the script counts in steps of 0.01, and when one of two things makes that matter:
+
+- The script gives a distance in steps: `loss=`, `profit=`, `trail_points=` or `trail_offset=` in
+  `strategy.exit`, or `slippage` in `strategy()`. For a future in whole points `loss=50` is then half
+  a point and not fifty.
+- The open, high, low and close of the last 250 chart bars don't fit 0.01. Either more than a third of
+  these prices lie between two steps, so that fills are rounded, or all of them, 100 at least, are
+  multiples of a coarser step, 0.05 or more.
+
+`args.hint` (string) says it in the words of the script, for example "`loss=50` is 0.5 here", and names
+the step that the prices show. That is what the file shows and no more: take the step from your own market.
+Once it is named, also as 0.01, the warning goes away. `args.found` is an object. `price_step` (number)
+is that 0.01. `multiple_of` (number) is the coarsest step on which all those prices lie, among 1, 2, 2.5
+and 5 of a decimal and 1/8, 1/32, 1/64 and 1/128. It is there only if the warning says something of the
+prices and if they lie on one: those adjusted for splits or dividends mostly don't. `price` (number) and
+`time_ms` (integer) are the first price between two steps and the open time of its bar in Unix milliseconds,
+if more than a third lie there. A price is on a step if it is less than a millionth of itself away, because
+a file can hold four-byte numbers.
+
+`price_step_too_coarse` appears once when the symbol's file or a market profile names the step and more than
+two thirds of the same prices lie between two of its steps. With the 0.01 of a coin of a hundred dollars
+every fill of one of 0.02 dollars is at 0.02. `args` holds the same two, with the step that was named as
+`price_step`. A step twice as coarse as the market's isn't noticed, because half of the prices lie on it. Nor is
+one that is too fine. Where the last bars are adjusted for splits or dividends, the warning is there although the
+step is right. A native program sets its own step and has neither of the two.
 
 `account_currency_rate_missing` appears once, at the start of a historical or live run,
 when the script names an account currency, the chart's symbol has another one and the run
@@ -893,7 +902,8 @@ the screen (stderr) that tell of a wrong or untold day: `weekday_without_bars_co
 `untold_days_without_bars` and `whole_session_on_day_off`.
 The two about a C++ program's closes without a number, `closes_count_as_one` and
 `entry_served_by_earlier_close`, stand there, too, and so do
-`account_currency_rate_missing` and `entries_not_paid_for`. Each warning is one line with the code, the
+`account_currency_rate_missing`, `entries_not_paid_for`, `price_step_not_given` and
+`price_step_too_coarse`. Each warning is one line with the code, the
 `hint` and the other `args`, such as `(session: 0930-1600)`. The reports of `pineforge-live`
 have no such list. It says every warning on the screen, once, as soon as the run has it. Its ledger
 keeps them all, and `pineforge-live status --ledger L` shows them as `warnings`: each once, with its

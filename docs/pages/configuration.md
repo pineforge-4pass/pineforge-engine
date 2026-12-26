@@ -271,10 +271,15 @@ Where one price step is several units of the last decimal, as 0.05 is with two d
 them. Only then do a script's prices have the same last digit as on TradingView.
 
 Take the step from your own market, not from an example. With 0.01 for a coin of 0.02 dollars every
-fill is at 0.02. A backtest says so once, on the screen and in its report (`price_step_too_coarse`,
+fill is at 0.02. A run says so once, on the screen and in its report (`price_step_too_coarse`,
 @ref report_schema), when more than two thirds of the prices of its last 250 chart bars lie between
 two steps. A step twice as coarse isn't noticed: half of the prices lie on it. Prices adjusted for
-splits or dividends lie between steps as well; then the step is right.
+splits or dividends lie between steps as well; then the step is right. If you name no step, the run
+counts in 0.01 and says that, too (`price_step_not_given`), when those prices don't fit it or when the
+script gives something in steps, such as `loss=50`.
+
+A script counts in one step at every price, as on TradingView, where `syminfo.mintick` is today's. So
+name `mintick` beside a `variable_tick_size` table as well. The table counts for a C++ program alone.
 
 On the line of `pineforge-live` a price step or a `mincontract` takes the same names away from
 your file, and another `--symbol` takes away its `ticker`, `pro_name`, `prefix` and `root`. The

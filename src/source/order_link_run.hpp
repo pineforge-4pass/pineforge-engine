@@ -572,6 +572,20 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
     void count_small(double units);
     void look_at_refusal(const order_machine::Fill& fill); // at its turn
 
+    // The step that the run's prices count in, and what the newest prices of the chart say of it. Where the
+    // symbol's record names none, it is 0.01.
+    struct PriceStep {
+        bool named = true;        // by the symbol's record
+        bool counted = true;      // nothing more to say of a distance that the script gives in steps
+        double multiple_of = 0;   // the coarsest step on which all those prices lie, if there is something to say of it
+        double between = 0;       // the first of them that lies between two steps of the run, if too many do
+        std::int64_t time_ms = 0; // the opening of its bar
+    } price_step;
+    void look_at_price_step(const Bar* bars, std::size_t count);
+    void count_in_steps(const ExitWords& call);
+    // The one sentence of the run on its price step. `name` is the argument of the script's first distance.
+    void say_price_step(const char* name = nullptr, double steps = 0) const noexcept;
+
     void withdrawn(order_machine::Ticket place, native_order::CancelReason reason);
     // The opening and the cover together identify one set of waiting legs.
     struct ChildKey {

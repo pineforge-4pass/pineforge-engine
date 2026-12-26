@@ -2418,12 +2418,6 @@ def _currency_rates_record(one, other, times, rates):
             "effective_values_sha256": digest.hexdigest()}
 
 
-class _SyminfoRecord(dict):
-    """apply_syminfo's record of what it set, which also remembers how the file names the price
-    step (_named_price_step)."""
-    price_step = None
-
-
 # The texts and numbers of the chart's record that apply_syminfo checks one by one.
 _SYMINFO_CHECKED = frozenset((
     "qty_step", "mincontract", "series_origin_ms", "variable_tick_size", "country",
@@ -2729,7 +2723,7 @@ def apply_syminfo(lib, strat, syminfo_path):
         return getattr(lib, name)
 
     si = _symbol_record(syminfo_path)
-    applied = _SyminfoRecord()
+    applied = {}
     calls = []
     lot_values = {}
     for key in ("qty_step", "mincontract"):
@@ -2919,7 +2913,6 @@ def apply_syminfo(lib, strat, syminfo_path):
             raise SyminfoError("the engine refused syminfo.variable_tick_size " + shown,
                                "symbol_metadata_rejected", {"field": "price_tick_table"})
         applied["variable_tick_size"] = shown
-    applied.price_step = _named_price_step(si, tick_table)
     return applied
 
 
@@ -2938,38 +2931,6 @@ def series_origin_echo(applied, first_bar_ms):
     if applied["series_origin_ms"] > first_bar_ms:
         echo["series_origin_warning"] = "origin_after_first_bar"
     return echo
-
-
-def _price_step_note(lib, named, bars, count):
-    """The report's note on the price step, under its key, or None. Without a step from the symbol
-    file the engine counts in steps of 0.01 (SymInfo::mintick). When more than two thirds of the
-    prices of the last 250 chart bars lie between two steps, those or the ones that the file names
-    (_named_price_step), the screen says so once, with the first such price. A step ten or a hundred
-    times too coarse shows in most prices, the newest ones as well. Trades at half a cent don't show
-    one: they can be more than half of a share's prices. Nor do older bars that are adjusted for a
-    split or that have another step. A native module sets its own step and is told nothing; only
-    such a module has the export asked for here. runner/batch_feeds.cpp has the same rule."""
-    if hasattr(lib, "strategy_metrics_only_capability_v1"):
-        return None
-    prices, between = 0, []
-    for index in range(max(count - 250, 0), count):
-        bar = bars[index]
-        for price in (bar.open, bar.high, bar.low, bar.close):
-            if not math.isfinite(price):
-                continue
-            prices += 1
-            step = named[2][sum(limit <= price for limit in named[1])] if named else 0.01
-            # In a file of four-byte numbers 5.31 is 5.309999942779541, and that is on a step of 0.01.
-            if abs(math.remainder(price, step)) > abs(price) * 1e-6:
-                between.append((price, step, int(bar.timestamp)))
-    if len(between) * 3 <= prices * 2:
-        return None
-    price, step, time_ms = between[0]
-    with suppress(OSError, ValueError):  # a closed screen does not end the run
-        sys.stderr.write(_price_step_words(price, step, named))
-        sys.stderr.flush()
-    return {"price_step_too_coarse" if named else "price_step_not_given": {
-        "price_step": step, "price": price, "time_ms": time_ms}}
 
 
 def _ignored_names_note(args):
@@ -3027,15 +2988,12 @@ def _ignored_names_note(args):
     return every or None
 
 
-def _add_input_notes(diagnostics, ignored_names, price_step):
+def _add_input_notes(diagnostics, ignored_names):
     """Behind list_limits and before annualization, where pineforge-run writes them."""
-    if ignored_names is None and price_step is None:
+    if ignored_names is None:
         return
     annualization = diagnostics.pop("annualization", None)
-    if ignored_names is not None:
-        diagnostics["syminfo_metadata_ignored"] = ignored_names
-    if price_step is not None:
-        diagnostics.update(price_step)
+    diagnostics["syminfo_metadata_ignored"] = ignored_names
     if annualization is not None:
         diagnostics["annualization"] = annualization
 
@@ -4884,14 +4842,13 @@ def _selected_run(args, inputs, overrides, input_tf, script_tf, bar_magnifier,
         aux_feed = _AuxSecurityFeed(lib, args.aux_security_feed, args.aux_security_input_tf)
     bar_magnifier, vw_on = _magnifier_settings(lib, bar_magnifier, args.magnifier_volume_weighted)
     syminfo_applied: dict = {}
-    price_step_named = None  # by the --syminfo file
     if getattr(args, "report_sink_format", 1) == 2:
         args._sink_origin = _result_origin(args, source_values_sha256)
 
     def _make_state():
         """A fresh, fully configured strategy state (the ordinary run's setup without the
         legacy trade-start gate, which selected mode refuses); freed again if it fails."""
-        nonlocal syminfo_applied, price_step_named
+        nonlocal syminfo_applied
         st = _create_strategy_with_ta_lookback(lib, checked, args)
         sink = None
         try:
@@ -4899,7 +4856,6 @@ def _selected_run(args, inputs, overrides, input_tf, script_tf, bar_magnifier,
             apply_settings(lib, st, inputs, overrides, checked)
             if args.syminfo:
                 r = _apply_symbol(lib, st, args)
-                price_step_named = getattr(r, "price_step", None)
                 syminfo_applied = series_origin_echo(
                     dict(r) if isinstance(r, dict) else {},
                     chart["bars"][0].timestamp if fed_count else None)
@@ -4989,7 +4945,6 @@ def _selected_run(args, inputs, overrides, input_tf, script_tf, bar_magnifier,
                     f"--ohlcv: {args.ohlcv}: timestamp {ts} is out of the calendar's range",
                     "value") from None
         ignored_names = _ignored_names_note(args)
-        price_step = _price_step_note(lib, price_step_named, chart["bars"], fed_count)
         window = swr.build_report_window(request, plan, applied=True, feed=feed,
                                          calendar=calendar)
         applied_runtime = {
@@ -5043,7 +4998,7 @@ def _selected_run(args, inputs, overrides, input_tf, script_tf, bar_magnifier,
             window_anchor=True, initial_capital=engine_initial_capital, **replay_options)
         if sink is None:
             _validate_report_result(out)
-        _add_input_notes(out["diagnostics"], ignored_names, price_step)
+        _add_input_notes(out["diagnostics"], ignored_names)
         _add_scratch_arena_diagnostics(lib, out["diagnostics"], args)
         _add_cache_diagnostics(lib, state, out["diagnostics"])
         _add_run_warnings(lib, state, out["diagnostics"], output_files or binary_inputs, args, sink)
@@ -5471,7 +5426,6 @@ def _main(argv, binary_inputs) -> int:
     # The metadata the last _make_state() applied (the body run's), for
     # applied_runtime["syminfo"]; {} when none.
     syminfo_applied: dict = {}
-    price_step_named = None  # by the --syminfo file
     # Request feeds, read once before the first state (None without
     # --symbol-feeds).
     symbol_feeds = None
@@ -5484,7 +5438,7 @@ def _main(argv, binary_inputs) -> int:
         """Fully configure a fresh handle outside the timed run_backtest_full call.
         Match the validation harness's setup and free a state whose
         configuration fails before propagating its failure."""
-        nonlocal syminfo_applied, price_step_named
+        nonlocal syminfo_applied
         st = _create_strategy_with_ta_lookback(lib, checked, args)
         sink = None
         try:
@@ -5493,7 +5447,6 @@ def _main(argv, binary_inputs) -> int:
             if args.syminfo:
                 r = (metrics.apply_syminfo(st) if metrics is not None
                      else _apply_symbol(lib, st, args))
-                price_step_named = getattr(r, "price_step", None)
                 syminfo_applied = series_origin_echo(
                     dict(r) if isinstance(r, dict) else {}, first_ts)
             if symbol_feeds:
@@ -5613,7 +5566,6 @@ def _main(argv, binary_inputs) -> int:
                     f"--ohlcv: {args.ohlcv}: timestamp {ts} is out of the calendar's range",
                     "value") from None
         ignored_names = _ignored_names_note(args)
-        price_step = _price_step_note(lib, price_step_named, chart["bars"], n)
         applied_runtime = {
             "input_tf":           input_tf.decode() if input_tf else "",
             "script_tf":          script_tf.decode() if script_tf else "",
@@ -5666,7 +5618,7 @@ def _main(argv, binary_inputs) -> int:
             metrics.add_annualization(out)
         if sink is None:
             _validate_report_result(out)
-        _add_input_notes(out["diagnostics"], ignored_names, price_step)
+        _add_input_notes(out["diagnostics"], ignored_names)
         _add_scratch_arena_diagnostics(lib, out["diagnostics"], args)
         _add_cache_diagnostics(lib, state, out["diagnostics"])
         _add_run_warnings(lib, state, out["diagnostics"], output_files or binary_inputs, args, sink)
@@ -5861,8 +5813,9 @@ def _add_cache_diagnostics(lib, state, diagnostics):
 
 # The warnings that a day or its hours are wrong or were not told, that closes without a number of their own
 # close less than a C++ program asks for, that the account counts another currency 1 to 1, that it can't pay
-# for entries, and that entries are smaller than the symbol's smallest quantity. The screen has them, too, in the
-# engine's own words (docs/pages/report-schema.md). runner/batch_report.cpp has the same list.
+# for entries, that entries are smaller than the symbol's smallest quantity, and that the run counts prices in a
+# step that nobody told or that doesn't fit them. The screen has them, too, in the engine's own words
+# (docs/pages/report-schema.md). runner/batch_report.cpp has the same list.
 _DAY_WARNINGS = frozenset((
     "account_currency_rate_missing",
     "bars_on_unlisted_day", "bars_on_unnamed_day", "bars_outside_named_hours", "bars_stamped_at_their_end",
@@ -5872,6 +5825,7 @@ _DAY_WARNINGS = frozenset((
     "entries_not_paid_for", "entry_served_by_earlier_close", "exchange_bars_stamped_at_a_close",
     "listed_days_begin_late", "no_bars_outside_regular_hours", "other_symbol_beside_daily_bars",
     "other_symbol_beside_unlisted_day", "other_symbol_stamped_early", "other_symbol_stamped_late",
+    "price_step_not_given", "price_step_too_coarse",
     "untold_days_without_bars", "weekday_without_bars_counted", "whole_session_on_day_off"))
 
 
@@ -5909,6 +5863,11 @@ def _add_run_warnings(lib, state, diagnostics, resources, args, sink):
     if warnings:
         diagnostics["warnings"] = warnings
         _say_day_warnings(warnings)
+        # Where many prices lie between two steps, the first of them has its old place in the report, too.
+        for warning in warnings:
+            found = warning["args"].get("found", {}) if warning["code"].startswith("price_step_") else {}
+            if "price" in found:
+                diagnostics[warning["code"]] = {key: found[key] for key in ("price_step", "price", "time_ms")}
 
 
 _CONVERTER_WARNING = {"code": (str,), "line": (int,), "column": (int,), "message": (str,),
@@ -12327,50 +12286,6 @@ def _judged_feeds(args, symbols):
                 name=f"{name} {tf}", binary=binary,
                 at_zero=lambda: _chart_at_zero(args) if own else _says_at_zero(one["syminfo"]))
     return symbols
-
-
-def _named_price_step(record, table):
-    """How a symbol file names the price step: its key there, the prices at which the next step begins,
-    and the steps, one more than those. None without one. The engine takes the table of steps first,
-    then pricescale with minmove, which count in syminfo_metadata as well, and then the mintick."""
-    if table is not None:
-        return ("variable_tick_size", *table[:2])
-    more = record.get("syminfo_metadata")
-
-    def whole(key):  # or 0
-        own, later = record.get(key), more.get(key) if isinstance(more, dict) else None
-        value = later if _in_table(key, later) else own if type(own) in (int, float) else None
-        return float(value) if _in_table(key, value) and float(value).is_integer() else 0.0
-
-    scale, move = whole("pricescale"), whole("minmove")
-    if scale >= 1 and move >= 1:
-        return "pricescale", [], [move / scale]
-    return ("mintick", [], [float(record["mintick"])]) if "mintick" in record else None
-
-
-def _written_out(number):
-    """The shortest digits of a number without an exponent, and how many of them stand behind the point."""
-    digits, _, power = repr(number).partition("e")
-    places = max(len(digits.removesuffix(".0").partition(".")[2]) - int(power or 0), 0)
-    return f"{number:.{places}f}", places
-
-
-def _price_step_words(price, step, named):
-    """What the screen says of prices between two steps, such as this one (_price_step_note)."""
-    shown, places = _written_out(price)
-    key = named[0] if named else "mintick"
-    advice = {"mintick": 'for example {"mintick": ' + ("0." + "0" * (places - 1) if places else "") + "1}",
-              "pricescale": 'for example {"pricescale": 1' + "0" * places + ', "minmove": 1}',
-              "variable_tick_size": "in variable_tick_size"}[key]
-    if named:
-        given = f"The price step was given as {_written_out(step)[0]}."
-        right = "If that is not the market's own step, name the right one" + "s" * (key == "variable_tick_size")
-        also = " Prices adjusted for splits or dividends lie between steps as well; then the step is right."
-    else:
-        given = "No price step was given, so this run counts in steps of 0.01."
-        right, also = "Name the step", ""
-    return (f"{given} More than two thirds of the newest prices lie between two steps, such as {shown}, and "
-            f"fills are rounded. {right} in the file for PINEFORGE_SYMINFO, {advice}.{also}\n")
 
 
 def _apply_symbol(lib, strat, args):

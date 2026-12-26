@@ -5087,6 +5087,7 @@ void source::PineStrategyHost::scheduler_prepare_security_sequence(
                          config_.calc_on_every_history_tick, static_cast<QtyType>(config_.default_qty_type),
                          [this](const std::string& timeframe) { return prices_on_file(timeframe); });
     warn_of_missing_account_rate();
+    link_.look_at_price_step(bars.data(), bars.size());
     // An explicit request origin overrides the one set from the full feed.
     std::optional<int64_t> start;
     const double stated = get_syminfo_metadata("security_range_start_ms");
