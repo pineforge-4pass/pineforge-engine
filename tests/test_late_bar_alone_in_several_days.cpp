@@ -14,8 +14,8 @@
 
 // Beside early and late trading a date can have a late bar alone. The exchange's own daily bars have the regular
 // hours, so none of them is that date's. A requested week or month is made of these bars and doesn't have the late
-// one. Several days, "2D" or "3D", are made of the chart's rows. Where nobody tells the run the regular hours, every
-// row counts, and that one lies in several days like any other.
+// one. Neither do several days, "2D" or "3D", unless none of their dates has such a bar. But where nobody tells the run
+// the regular hours, every row counts for the time at which they are over.
 //
 // So with lookahead a request shows the very bar that it shows without it once this one is over: not one that begins
 // a row later or ends a row earlier. That holds for several days, weeks and months, whether the request is known

@@ -1460,8 +1460,7 @@ bool PineStrategyHost::has_bars_without_rows(const NativeSecurityFeed& feed) con
 }
 
 std::vector<Bar> PineStrategyHost::bars_without_rows(
-        const TimeframeAggregator& request, const std::string& timeframe, std::int64_t given,
-        std::int64_t from) const {
+        const TimeframeAggregator& request, const std::string& timeframe, std::int64_t given, std::int64_t from) const {
     std::vector<Bar> found;
     const auto unit = request.calendar_period();
     if (native_security_feeds_.empty() || foreign_context_ || unit == CalendarPeriod::NONE) return found;
@@ -1473,8 +1472,9 @@ std::vector<Bar> PineStrategyHost::bars_without_rows(
         return nullptr;
     };
     const auto* feed = feed_of(timeframe);
-    // A week or a month without bars of its own is made of the exchange's days, but not the chart's own one.
-    const bool of_days = !feed && unit >= CalendarPeriod::WEEK && !is_chart_timeframe(timeframe);
+    // Several days, a week or a month without bars of their own have the exchange's days, but not the chart's own ones.
+    const bool of_days = !feed && (unit >= CalendarPeriod::WEEK || request.several_days())
+        && !is_chart_timeframe(timeframe);
     if (of_days && days_on_file_for(unit) >= 0) feed = feed_of("D");
     auto row = feed ? first_row_from(from) : std::nullopt;
     if (!row) return found;

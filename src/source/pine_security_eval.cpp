@@ -3028,8 +3028,8 @@ void source::PineStrategyHost::take_official_prices(const PineRuntimeSecurityCur
     int feed = requested_feed_index(native_security_feeds_, cursor.timeframe);
     // The chart's own weeks and months stay as they are. So do rows that are the requested weeks or months themselves,
     // on a chart that the run joins from them, as for a request that the script names (prepare_native_security_feeds).
-    const bool of_days = feed < 0 && cursor.period_ >= CalendarPeriod::WEEK && !of_chart
-        && cursor.aggregator.is_active();
+    const bool of_days = feed < 0 && (cursor.period_ >= CalendarPeriod::WEEK || cursor.aggregator.several_days())
+        && !of_chart && cursor.aggregator.is_active();
     if (of_days) feed = days_on_file_for(cursor.period_);
     if (feed < 0) {
         // Several months are made of the exchange's single ones where the rows don't end with a month.
@@ -3049,7 +3049,8 @@ void source::PineStrategyHost::take_official_prices(const PineRuntimeSecurityCur
     const Bar* const behind = [&] {
         const Bar* const all = begin + file.rows().size();
         // With lookahead a week and a month hold the days behind the end of the data, too (docs/pages/mtf.md).
-        const bool by_days = calendar_period_for(file.tf) == CalendarPeriod::DAY && !(of_days && cursor.lookahead_on);
+        const bool by_days = calendar_period_for(file.tf) == CalendarPeriod::DAY
+            && !(of_days && cursor.lookahead_on && cursor.period_ >= CalendarPeriod::WEEK);
         const auto data_end = by_days ? data_end_on_file(file.rows()) : std::nullopt;
         return data_end ? std::lower_bound(begin, all, *data_end, opens_before) : all;
     }();

@@ -2616,7 +2616,7 @@ private:
     const NativeDayPartition* days_of_weeks() const;
     // Whether a file of the exchange gives this timeframe its prices: its own bars, or those of days for a
     // week or a month. So do single months for several of them (joined_months), if the file lacks none ahead of the
-    // last such bar. Several days are counted from the run's rows alone.
+    // last such bar. Not asked for several days: rows that take the exchange's days for them end with these anyway.
     bool prices_on_file(const std::string& timeframe) const;
     std::shared_ptr<TimeframeAggregator::PeriodSource> counted_date_source(
         MultiDayFeeds& feeds, const std::string& timeframe) const;
@@ -2634,8 +2634,8 @@ private:
     // trading, and not with the day before (NativeSecurityFeed::late_ends). With lookahead the lists alone say to
     // which week a date belongs.
     void install_late_ends(TimeframeAggregator&, const std::string& timeframe) const;
-    // And a bar that the rows of such a request have made takes the prices of the exchange's own one, or for
-    // a week or a month without any those of its days (substitute_native_security_bar). In the chart's own
+    // And a bar that the rows of such a request have made takes the prices of the exchange's own one, or for several
+    // days, a week or a month without any those of its days (substitute_native_security_bar). In the chart's own
     // timeframe those count that open in the chart bar (publish_native_intrabar_requests).
     void take_official_prices(const PineRuntimeSecurityCursor&, Bar& bar) const;
     // The bar of this file that a request of the chart's own timeframe shows with lookahead on the chart bar that opens
