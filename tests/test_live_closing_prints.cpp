@@ -30,14 +30,15 @@
 // - On such a holiday requests of 300 minutes, which don't divide a day: each evening begins its own count.
 // - Beside that list the chart's last bar holds the print, as one of 45 minutes does. A request in the chart's own
 //   timeframe has this very bar, also if nothing trades right in front of the print.
+// - The rows are shorter than the chart's bars. The print opens a chart bar then, and no later row fills it.
 // - One print doesn't come. A request can be late at that close then, up to the next row, and nowhere else.
 // - No print ever comes. Where the chart's last bar would hold it, the requests end with that bar.
 // Last, a finished run whose rows end at a close waits for no print.
 //
 // NOT ASKED YET: a print in front of a break inside the day, for which nothing waits.
 //
-// The rows are of 15 minutes, or of 5, and the dates are made up. The prices jump, so that a wrong bar shows in the
-// trades.
+// The rows are of 15 minutes, of 5 or of one, and the dates are made up. The prices jump, so that a wrong bar shows in
+// the trades.
 
 namespace {
 using namespace pineforge;
@@ -73,6 +74,7 @@ const Market long_evening{"1900-0745,0830-1320:23456", {{510, 800}, {1140, 1905,
 // day part -> with the day part, because "a part over midnight ends on its trading date, wherever it stands in the
 // text" (docs/pages/native-engine.md, "Session strings").
 const Market day_first{"0845-1345,1500-0500:23456", {{525, 825}, {900, 1740, false}}};
+const Market corn{"1900-0745,0830-1320", {{-300, 465, false}, {510, 800}}, 1};
 
 struct OddDay {
     int day;
@@ -398,6 +400,11 @@ int main() {
     count({share, "45", {"45"}, true, at(live_day, 660), true,
            {"that list, and nothing trades right in front of day 8's print", short_day, {}, true, no_day, 8}});
     odd(share, {"15", "30"}, {"no print on day 8", {}, {}, false, 8});
+    // Thursday, day 10, closes at 12:05, inside a requested bar of 15 minutes.
+    const std::vector<OddDay> short_thursday{{10, {{-300, 465, false}, {510, 725}}}};
+    for (const Odd& days : {weekend, Odd{"a short Thursday", short_thursday, {{10, "1900-0745,0830-1205"}}},
+                            Odd{"a list of all trading days with a short Thursday", short_thursday, {}, true}})
+        count({corn, "5", {"15", "30", "60", "1D"}, true, at(live_day, 630), false, days});
     std::cout << plays << " live runs beside their finished runs, " << unlike << " unlike\n";
 
     bool ok = unlike == 0;
