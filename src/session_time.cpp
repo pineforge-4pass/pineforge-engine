@@ -4983,6 +4983,14 @@ std::shared_ptr<const internal::DaysOnFile> internal::days_on_file(
                               : how == RowStamps::plain ? opens : last_day_close(stamp, tz, session, how));
     }
     if (!stamps->ordered()) return nullptr;
+    const auto* const hours = native_calendar::kept_calendar(session, tz);
+    const auto named = [hours](int64_t date) {
+        const auto& entry = hours->on_day(date);
+        return entry.valid() && (entry.trading_days() & (1u << (((date + 4) % 7 + 7) % 7 + 1))) != 0;
+    };
+    const auto far_apart = [](int64_t date, int64_t next) { return next - date > 10; };
+    file->all_named = file->dates && hours && hours->dated() && std::all_of(stamps->begin(), stamps->end(), named)
+        && std::adjacent_find(stamps->begin(), stamps->end(), far_apart) == stamps->end();
     stamps->discard_pages();
     file->stamps = std::move(stamps);
     if (rows.ms <= 0 || !rows.count) return file;

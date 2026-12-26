@@ -195,6 +195,17 @@ std::uint64_t number_of_told(const std::string& tz, const std::string& session) 
     return told->number;
 }
 
+// What is said of a date, by the first one that speaks of it.
+struct Word {
+    By by = By::hours;
+    bool trades = false;  // whether it is a day
+    bool counts = true;   // also in runs of days
+    const std::string* own = nullptr;                  // the text of its own hours
+    const SessionDates::value_type* listed = nullptr;  // its row on the list of all trading days
+    // Late trading that is all of the day, or on a date without a day what counts for the next one.
+    Parts parts;
+};
+
 // The days of one symbol that were asked for last, each in the place of its date.
 struct KeptDays {
     struct Place {
@@ -205,6 +216,12 @@ struct KeptDays {
         std::optional<bool> covered;         // whether a later one opens ahead of it, once somebody has asked
         TradingDay usual;                    // by the hours alone
         ShownByRows shown;
+        // The dates around it ask for these again and again: what is said of the date, unless it has hours of its own
+        // or a row on the list, its bar on file, and its day by the text.
+        std::optional<std::int64_t> said_date, bar_date, text_date;
+        Word said;
+        std::optional<BarOfDate> bar;
+        TradingDay by_text;
     };
     // How many dates have counted by each date of a year, from its first of January on.
     struct Year {
@@ -232,11 +249,9 @@ struct KeptDays {
     Place& place_of(std::int64_t date) { return places[static_cast<std::uint64_t>(date) % places.size()]; }
     void forget_days() {
         from = until = 0;
-        for (auto& place : places) {
-            place.date.reset();
-            place.usual_date.reset();
-            place.shown_date.reset();
-        }
+        for (auto& place : places)
+            for (auto* const date : {&place.date, &place.usual_date, &place.shown_date, &place.said_date,
+                                     &place.bar_date, &place.text_date}) date->reset();
         for (auto& year : years) year.january.reset();
     }
 };
@@ -408,17 +423,6 @@ private:
         return found;
     }
 
-    // What is said of a date, by the first one that speaks of it.
-    struct Word {
-        By by = By::hours;
-        bool trades = false;  // whether it is a day
-        bool counts = true;   // also in runs of days
-        const std::string* own = nullptr;                  // the text of its own hours
-        const SessionDates::value_type* listed = nullptr;  // its row on the list of all trading days
-        // Late trading that is all of the day, or on a date without a day what counts for the next one.
-        Parts parts;
-    };
-
     std::int64_t ms_of(std::int64_t minute) const { return wall_minute_ms(minute, tz_); }
     std::int64_t minute_of(std::int64_t ms) const {
         std::tm local{};
@@ -488,10 +492,26 @@ private:
         return word;
     }
 
+    // Keeps an answer about a date in its place, unless a moment that is taken for a row has a share in it.
+    template <class Answer>
+    void keep(std::int64_t date, const Answer& answer, std::optional<std::int64_t>& its_date, Answer& its) const {
+        if (moment_) return;
+        its_date.reset();  // a copy that fails leaves none
+        its = answer;
+        its_date = date;
+    }
+
     Word said_of(std::int64_t date) {
         if (date < -last_date || date > last_date) return {};
+        auto& place = kept_.place_of(date);
+        if (place.said_date == date && !moment_) {
+            // Another date can have taken the place of the hours that the rows gave this one (take_hours_with_rows).
+            if (has_rows_ && place.shown_date != date) (void)rows_on(date);
+            return place.said;
+        }
         bool off = false;
         auto word = told_of(date, off);
+        // These two point into what the run is told, and by the next question that can lie elsewhere.
         if (word.own || word.listed) return word;
         const auto rows = rows_on(date);
         if (rows.late_alone) {
@@ -506,6 +526,7 @@ private:
         } else {
             on_free_date(date, rows, word);
         }
+        keep(date, word, place.said_date, place.said);
         return word;
     }
 
@@ -761,12 +782,18 @@ private:
     // The bar on file that holds a date.
     std::optional<BarOfDate> bar_of(std::int64_t date) {
         if (!has_file_) return std::nullopt;
+        auto& place = kept_.place_of(date);
+        if (place.bar_date == date && !moment_) return place.bar;
         bool off = false;
         const auto day = day_by_hours(date, told_of(date, off));
-        if (day.parts.empty()) return std::nullopt;
-        auto front_closes = std::numeric_limits<std::int64_t>::min();
-        if (const auto before = neighbour(date, -1)) front_closes = close_of(*before, told_of(*before, off));
-        return bar_of_date(day, front_closes, rows_on(date).by_day, tz_, session_);
+        std::optional<BarOfDate> bar;
+        if (!day.parts.empty()) {
+            auto front_closes = std::numeric_limits<std::int64_t>::min();
+            if (const auto before = neighbour(date, -1)) front_closes = close_of(*before, told_of(*before, off));
+            bar = bar_of_date(day, front_closes, rows_on(date).by_day, tz_, session_);
+        }
+        keep(date, bar, place.bar_date, place.bar);
+        return bar;
     }
     // The next date to which a bar can belong, or with a `step` of -1 the last one before: one that the user or the
     // hours name, or that rows show by day.
@@ -852,7 +879,13 @@ private:
     }
     // What the hours make of a date by itself, its own ones or the usual ones.
     TradingDay day_by_hours(std::int64_t date, const Word& word) {
-        return word.own || is_named(date) ? day_of(date, windows_of(date, word)) : usual_day(date);
+        if (word.own) return day_of(date, windows_of(date, word));
+        if (!is_named(date)) return usual_day(date);
+        auto& place = kept_.place_of(date);
+        if (place.text_date == date) return place.by_text;
+        const auto day = day_of(date, windows_by_text(date));
+        keep(date, day, place.text_date, place.by_text);
+        return day;
     }
     std::int64_t close_of(std::int64_t date, const Word& word) {
         return word.listed ? word.listed->second : day_by_hours(date, word).closes;
@@ -1291,12 +1324,12 @@ std::uint64_t trading_days_mark(const std::string& tz, const std::string& sessio
 }
 
 std::uint64_t kept_days_bytes(std::size_t session_length) {
-    // A window takes nine characters and a separator. A day with more than four parts has them in a list, three of them
+    // A window takes nine characters and a separator. A day with more than four parts has them in a list, five of them
     // for each date, and the numbers of a year stand in another one. Such a list has twice the room at most. What was
     // told of the days lies beside them, and its lists count with those of the run.
     const auto windows = (session_length + 1) / 10;
     const auto parts = windows > 4 ? 2 * windows * sizeof(Part) : 0;
-    constexpr auto lists = 3 * std::tuple_size_v<decltype(KeptDays::places)>;
+    constexpr auto lists = 5 * std::tuple_size_v<decltype(KeptDays::places)>;
     constexpr auto numbers = 2 * 366 * std::tuple_size_v<decltype(KeptDays::years)>;
     return sizeof(KeptDays) + sizeof(Told) + lists * parts + numbers * sizeof(int);
 }

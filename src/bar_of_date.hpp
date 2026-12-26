@@ -32,6 +32,9 @@ struct DaysOnFile {
     std::shared_ptr<const PeriodStamps> stamps;
     RowStamps how = RowStamps::plain;
     bool dates = false;
+    // With `dates` and hours of several entries: these name each of the dates, and none lies more than ten days behind
+    // the one before it.
+    bool all_named = false;
     // From here on the run has rows shorter than a day, and they tell what trades by day, or will tell it in a live
     // run. By default it has none.
     std::int64_t rows_from = std::numeric_limits<std::int64_t>::max();
@@ -81,6 +84,11 @@ struct BarOfDate {
 // stamps dates or closes is asked first. A row of several days, a week or a month says nothing of single dates.
 std::optional<BarOfDate> bar_of_date(const TradingDay& by_hours, std::int64_t front_closes, std::optional<bool> by_day,
                                      const std::string& tz, const std::string& session);
+
+// Whether a date that hours of several entries leave out, such as a Saturday, can be a day by its bar on file. It can't
+// without a file, nor where each file has `all_named` and nobody has told the run of any date: a date in between only
+// seems to have the bar behind it then, for the next date that the hours name has that one.
+bool can_hold_left_out_date(const std::string& tz, const std::string& session);
 
 // On which evening the night of a date opens that lies behind dates which the hours leave out, such as a Monday:
 // whether on the one right before it, and not on that of the last date that they name. The text can leave that open,

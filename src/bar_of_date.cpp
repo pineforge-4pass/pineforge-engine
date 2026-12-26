@@ -104,6 +104,16 @@ std::optional<BarOfDate> bar_of_date(const TradingDay& by_hours, std::int64_t fr
     return found;
 }
 
+bool can_hold_left_out_date(const std::string& tz, const std::string& session) {
+    const auto* const symbol = Scope::symbol_in_force(tz, session);
+    const auto* const list = symbol ? Scope::days_in_force() : nullptr;
+    const bool told = (list && !list->empty())
+        || (symbol && !(symbol->session_holidays.empty() && symbol->session_corrections.empty()));
+    bool can = false;
+    each_file(tz, session, [&](const DaysOnFile& file) { return can = told || !file.all_named; });
+    return can;
+}
+
 std::optional<bool> night_right_before_on_file(std::int64_t date, const std::string& tz, const std::string& session) {
     const auto* const hours = native_calendar::kept_calendar(session, tz);
     if (!hours || hours->dated() || !native_calendar::splits_overnight(*hours)) return std::nullopt;

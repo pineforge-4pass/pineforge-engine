@@ -911,7 +911,7 @@ static void open_left_out_dates(const std::vector<Bar>& bars, std::vector<Bar>& 
         bars.data(), bars.size(), opened.empty() ? bars.data() : opened.data(), how, internal::FileCut::none, rows, tz,
         session, directory));
     const auto& file = files.days_on_file.front();
-    if (!file || (!file->dates && how == internal::RowStamps::plain)) return;
+    if (!file || file->all_named || (!file->dates && how == internal::RowStamps::plain)) return;
     internal::RowsOfRun shown;
     if (rows.bars) shown.take_history(rows.bars, rows.count, rows.ms);
     const internal::TradingCalendarScope known(nullptr, nullptr, &symbol, &files, nullptr, nullptr, nullptr, nullptr,
@@ -919,6 +919,8 @@ static void open_left_out_dates(const std::vector<Bar>& bars, std::vector<Bar>& 
     bool behind = false;  // whether the bar before is that of such a date
     for (std::size_t i = 0; i < bars.size(); ++i) {
         const auto stamp = (*file->stamps)[i];
+        // A bar with a date that the hours name, behind another one of those, has its opening already.
+        if (file->dates && !behind && internal::named_by_hours(stamp, tz, session)) continue;
         const auto day = file->dates ? internal::trading_day_of(stamp, tz, session)
                                      : internal::trading_day_of_row(stamp, how, tz, session);
         const bool left_out = day && day->by == internal::TradingDay::By::file

@@ -5,6 +5,7 @@
 #include <pineforge/native_calendar.hpp>
 #include <pineforge/detail/scratch_array.hpp>
 #include <pineforge/run_failure.hpp>
+#include "bar_of_date.hpp"
 #include "engine_internal.hpp"
 #include "native_calendar_memo.hpp"
 #include "session_grid_policy.hpp"
@@ -1199,7 +1200,11 @@ static int64_t session_day_close_real_ms(int64_t d, const std::string& tz,
 static std::optional<internal::TradingDay> left_out_day_at(int64_t ms, const std::string& tz,
                                                            const std::string& session) {
     const auto* const hours = native_calendar::kept_calendar(session, tz);
-    auto day = hours && hours->dated() ? internal::trading_day_at(ms, tz, session) : std::nullopt;
+    if (!hours || !hours->dated()) return std::nullopt;
+    // Each row asks, and nearly every run has no such day. Whoever lends the days can still know one.
+    if (!internal::can_hold_left_out_date(tz, session) && !internal::TradingDayScope::in_force(tz, session))
+        return std::nullopt;
+    auto day = internal::trading_day_at(ms, tz, session);
     if (day && (day->by != internal::TradingDay::By::file || internal::named_by_hours(day->date, tz, session)))
         day.reset();
     return day;

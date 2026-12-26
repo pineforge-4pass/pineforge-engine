@@ -865,8 +865,17 @@ OpenedDay opened_on_any_date(const SessionCalendar& calendar, int64_t ms) {
     };
     const auto holds = [ms](const OnAnyDate& one) { return still_holds(one.day, ms); };
     return kept_day<OnAnyDate>(calendar, holds, [&] {
-        if (names_each_date(calendar)) return OnAnyDate{opened_day(calendar, ms)};
-        OnAnyDate one{opened_day(hours_on_any_day(calendar, window_calendar_memo(calendar)).calendar, ms)};
+        OnAnyDate one{opened_day(calendar, ms)};
+        if (names_each_date(calendar)) return one;
+        // Nearly every instant lies in the day of a date that the entries name. That day is the same there, but it ends
+        // where the clock opens the next date, whether they name this one or not.
+        const auto over = one.day.from_ms == kInt64Min ? ms
+            : wall_minute_ms(clock_opening(calendar, one.day.date + 1), calendar.timezone());
+        if (ms < over) {
+            one.day.until_ms = std::min(one.day.until_ms, over);
+            return one;
+        }
+        one.day = opened_day(hours_on_any_day(calendar, window_calendar_memo(calendar)).calendar, ms);
         one.day.hours = &ListedDates::on_each_date(calendar, one.day.date);  // the memo's own can go before the answer
         return one;
     }).day;
@@ -3961,8 +3970,9 @@ bool memo_steady(const SessionCalendar& cal, MemoState& m, int64_t from, int64_t
 
 void memo_note_cycle(const SessionCalendar& cal, MemoState& m, int64_t ms, int64_t open_day,
                      int64_t origin_ms, int64_t next_origin_ms) noexcept {
-    // UTC reads no local date: there is nothing to save, and nothing is asked.
-    if (m.utc) return;
+    // UTC reads no local date: there is nothing to save, and nothing is asked. But by several entries a day has to be
+    // looked for among theirs, in UTC as well, and there the clock never changes.
+    if (m.utc && !cal.dated()) return;
     for (const MemoState::CycleSlot& cycle : m.cycles) {
         if (cycle.kind != MemoState::CycleKind::None && cycle.open_day == open_day
             && cycle.origin_ms == origin_ms && cycle.next_origin_ms == next_origin_ms) {
@@ -3972,7 +3982,7 @@ void memo_note_cycle(const SessionCalendar& cal, MemoState& m, int64_t ms, int64
     }
     bool certified = false;
     try {
-        certified = zone_certifies_cycle_at(cal, m, ms);
+        certified = m.utc || zone_certifies_cycle_at(cal, m, ms);
     } catch (...) {
         // Reading the zone's table allocates. The lookup has its answer and
         // does not fail for a short cut it can do without: refused.
