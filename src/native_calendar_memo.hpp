@@ -598,10 +598,11 @@ inline constexpr int64_t kNothingSaid = std::numeric_limits<int64_t>::min();
 // `expected` is the slot after the bar at `previous`, `at` the bar that came: the
 // first slot from `expected` on that is due, or that lacks its bar (closed_until).
 // Here and below nothing traded before `quiet`: no slot that opened earlier lacks a bar.
-// Nor does one that the list of all `trading_days` leaves out (left_out_until).
+// Nor does one that the list of all `trading_days` leaves out (left_out_until), or a week or
+// a month whose only trading counts there for the next one.
 // Behind the bar of a day, a week or a month that opened with trading on a listed day off
-// the next date's own can be missing: that one bar can hold both (early_period). The bar
-// of a week or a month that opens so comes before the calendar's own opening.
+// the next date's own can be missing: that one bar can hold both (early_chart_bar, by either
+// list). The bar of a week or a month that opens so comes before the calendar's own opening.
 int64_t next_open_with_bars(const SessionCalendar& calendar, const SymInfo& symbol, const Timeframe& input_tf,
                             int64_t expected, int64_t previous, int64_t at, SessionDayMemo& memo,
                             int64_t quiet = kNothingSaid, const SessionDates* trading_days = nullptr);

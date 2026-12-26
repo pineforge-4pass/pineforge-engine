@@ -4304,15 +4304,16 @@ int64_t next_open_with_bars(const SessionCalendar& calendar, const SymInfo& symb
     if (!input_tf.is_fixed() && (expected < at || weeks)) {
         // One bar can hold trading on a day off and the next date that trades. Then that date has none of its own.
         const auto early = previous < expected
-            ? early_chart_bar(calendar, symbol, input_tf, previous, memo) : std::nullopt;
+            ? early_chart_bar(calendar, symbol, input_tf, previous, memo, trading_days) : std::nullopt;
         if (early && early->next_open_ms <= at) {
             const auto held = interval_containing(calendar, input_tf, early->next_open_ms - 1, memo);
             if (held) expected = std::max(expected, held->next_input_open_ms);
+            (void)pass_left_out();
         }
         if (expected >= at) {
             // A week or a month can open with a day off that lies in the calendar's one before it.
             const auto opened = weeks && at < expected && !(early && at < early->next_open_ms)
-                ? early_chart_bar(calendar, symbol, input_tf, at, memo) : std::nullopt;
+                ? early_chart_bar(calendar, symbol, input_tf, at, memo, trading_days) : std::nullopt;
             return opened && opened->open_ms == at && expected < opened->next_open_ms ? at : expected;
         }
         // A day, a week or a month has a bar unless all of its dates are off. The
@@ -4323,9 +4324,19 @@ int64_t next_open_with_bars(const SessionCalendar& calendar, const SymInfo& symb
         const bool off = listed && listed->carried;
         auto next = interval_containing(calendar, input_tf, off ? listed->bounds.close - 1 : expected, memo);
         if (!next) return expected;
-        const auto due = off ? std::max(expected, next->eligible_open_ms) : expected;
+        auto due = off ? std::max(expected, next->eligible_open_ms) : expected;
+        // The list of all trading days has one day for a date off that trades and for the date for which this counts.
+        // So a week or a month can have trading and no bar. The list doesn't say what was ahead of its first day.
+        const auto* const day = weeks ? listed_behind(trading_days, expected) : nullptr;
+        const auto counted = day && (day != trading_days->begin() || day->first <= expected)
+            ? interval_containing(calendar, input_tf, day->second - 1, memo) : std::nullopt;
+        if (counted && next->open_ms < counted->open_ms) {
+            next = counted;
+            due = next->eligible_open_ms;
+        }
         // The bar that came can open with trading on a day off before that, in any part of the hours.
-        const auto opened = at < due ? early_period(calendar, symbol, input_tf, at, memo) : std::nullopt;
+        const auto opened = at < due
+            ? early_chart_bar(calendar, symbol, input_tf, at, memo, trading_days) : std::nullopt;
         if (opened && opened->open_ms == at) return at;
         // Before a Monday the bar that came names the evening that traded.
         return open_with_input(calendar, nullptr, at, *next, memo) && next->eligible_open_ms == at ? at : due;
