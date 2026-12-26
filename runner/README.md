@@ -11,7 +11,7 @@ if event["type"] == "tick" and event["price"] <= 0: event = {"type": "time", "ts
 if event["type"] == "tick": event["seq"] -= left_out
 ```
 
-The next version will take such a bar or trade as time without a trade, unless the market has traded below 0 or you say that it can stand at 0.
+This version takes such a bar or trade as time without a trade, unless your history has a price below 0 or you say that the market can trade at 0 (`--syminfo trades_at_zero=true`): see [A price of 0](#a-price-of-0). With it you don't need these lines.
 
 ---
 
