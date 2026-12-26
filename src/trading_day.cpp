@@ -566,12 +566,13 @@ private:
         in_order(windows);
         return windows;
     }
-    // The same with the night where the rows have shown it. If they haven't, and the text has both a Friday's evening
-    // and a Sunday's in front of a Monday, then both.
+    // The same with the night on the evening on which it trades: the rows show it, or else the stamps on file. If
+    // neither does, and the text has both a Friday's evening and a Sunday's in front of a Monday, then on both.
     std::vector<Window> windows_by_text(std::int64_t date) {
         const auto evening = evening_of(date);
         if (evening == date - 1) return windows_on(date, evening);
-        const auto right_before = has_rows_ ? rows_on(date).night_right_before : std::nullopt;
+        auto right_before = has_rows_ ? rows_on(date).night_right_before : std::nullopt;
+        if (!right_before && has_file_) right_before = night_right_before_on_file(date, tz_, session_);
         auto windows = windows_on(date, right_before.value_or(false) ? date - 1 : evening);
         const auto* const calendar = text();
         if (right_before || !native_calendar::opens_both_evenings(entry_of(*calendar, date))) return windows;

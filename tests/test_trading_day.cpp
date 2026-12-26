@@ -401,6 +401,11 @@ void reads_the_file_of_days() {
          {{26, 20, By::file, {{25, 1500, 2900}, {26, 845, 1345}}},
           {27, 21, By::file, {{26, 1500, 2900}, {27, 845, 1345}}},
           {29, 22, By::file, {{27, 1500, 2900}, {29, 845, 1345}}}}},
+        // The text puts Monday's night on Friday's evening. On a chart of days its own stamp alone shows where it is.
+        {"a chart of days with a night on Sunday's evening", "1900-0745,0830-1320:23456", {}, false,
+         {{23, 1900}, {24, 1900}, {25, 1900}, {28, 1900}, {29, 1900}}, {},
+         {{26, 20, By::file, {{25, 1900, 3145}, {26, 830, 1320}}},
+          {29, 21, By::file, {{28, 1900, 3145}, {29, 830, 1320}}}}},
     };
     for (const auto& scene : filed) {
         SymInfo symbol;
