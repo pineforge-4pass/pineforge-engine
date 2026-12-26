@@ -812,10 +812,11 @@ Name all days off in `session_holidays`, also those of the same year ahead of yo
 1 January, or take a market profile that has them ([The facts of a market](@ref market_facts)). The
 warning is gone then, as with the list of all trading days, and so it is with an empty list of days
 off, which says that your market has none. With a profile it comes only if the days off of that
-profile don't reach from the first bar to the last. It never comes on the types `forex` and
-`cfd`, where each date of the hours counts, nor with the hours `24x7`. Where a second feed shows such a
-day and the run names it with `weekday_without_bars_counted`, this one doesn't come. `args` holds `hint`
-(string), what to do, and `timeframe` (string), that of the chart's bars.
+profile don't reach from the first bar to the last. On the types `forex` and `cfd` each date of the
+hours counts, as on TradingView. So there it comes only if the bars themselves pass over one: behind it
+they open out of step with the dates of the hours. With the hours `24x7` it never comes. Where a second
+feed shows such a day and the run names it with `weekday_without_bars_counted`, this one doesn't come.
+`args` holds `hint` (string), what to do, and `timeframe` (string), that of the chart's bars.
 
 `holidays_counted_as_days` appears once when the run can have more days than the exchange. Many
 markets whose day opens on the evening before, such as `1700-1600`, also trade on holidays, mostly for

@@ -303,7 +303,8 @@ day, week or month can come a bar late or too early then (@ref report_schema). I
 and `timeframe`, that of the bars. Name all days off with #strategy_add_syminfo_session_holiday, hand
 in the list of all trading days (`symbol_calendar_days`), or say with `no_days_off` that there are none.
 With `days_off_until` it comes only if these days off don't reach from the first bar to the last. The
-types `forex` and `cfd` don't raise it. It doesn't come beside `weekday_without_bars_counted`.
+types `forex` and `cfd`, where each date of the hours counts, raise it only if the bars themselves pass
+over one. It doesn't come beside `weekday_without_bars_counted`.
 
 `holidays_counted_as_days` appears once per run, at site -1, when a script asks for a day or longer,
 or the run joins such bars, on hours that open on the evening before and go on without a break, and

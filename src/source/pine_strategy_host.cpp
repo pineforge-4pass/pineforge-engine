@@ -4056,6 +4056,34 @@ std::vector<std::int64_t> untold_between(std::int64_t row, std::int64_t next, st
     return out;
 }
 
+// Whether a file's bars of so many `days` pass over a date that the hours name. Each year counts these dates anew, and
+// behind such a one the bars are out of step with that count. A single bar out of step passes over none: it opens late,
+// with the first of its days that trades, or it is the short last one of a year.
+bool pass_over_a_date(source::PineScheduler::InputView rows, internal::RowStamps stamps, int days,
+                      const SymInfo& symbol) {
+    const auto &tz = symbol.timezone, &session = symbol.session;
+    const internal::TradingCalendarScope named(nullptr, nullptr, &symbol);
+    const NativeDayPartitionScope by_hours(nullptr);
+    const auto year = [](std::int64_t date) { return native_calendar::native_civil_date(date).year; };
+    const int at_end = stamps == internal::RowStamps::own_close;  // then a row has the date of its last day
+    std::optional<internal::TradingDay> day;  // the one at hand
+    int place = 0, before = 0;                // of this day in its year, and how far the last row was out of step
+    for (const Bar& row : rows) {
+        const auto its = internal::trading_day_of_row(row.timestamp, stamps, tz, session);
+        if (!its) continue;
+        if (!day || year(day->date) != year(its->date)) {
+            const auto new_year = native_calendar::native_civil_days(year(its->date), 1, 1);
+            day = internal::trading_day_behind(new_year - 1, tz, session);
+            place = before = 0;
+        }
+        for (; day && day->date < its->date; ++place) day = internal::trading_day_behind(day->date, tz, session);
+        const int step = (place + at_end) % days;
+        if (step && step == before) return true;
+        before = step;
+    }
+    return false;
+}
+
 // Why the run names a date that the hours name and that has no bar by day (look_for_untold_days). These dates come in
 // their order.
 struct Untold {
@@ -6093,8 +6121,8 @@ void source::PineStrategyHost::look_for_untold_days() const noexcept {
 // each year by the hours to know where such a bar ends (chart_bar_close_ms). A day off that nobody has named counts
 // there, too, and shifts that count for all bars behind it, up to the end of its year. So many of these end a day too
 // early for the requests. No row tells it, so the run asks for the days off whether or not there are any. With all of
-// them named each end is right. On forex and cfd each date of the hours counts (hours_stand_alone), and round the clock
-// there is no day off.
+// them named each end is right. On forex and cfd each date of the hours counts (hours_stand_alone), so there only a
+// file whose bars pass over one has days off. Round the clock there is none.
 void source::PineStrategyHost::warn_of_unnamed_days_off(const std::string& timeframe) const noexcept {
     try {
         const auto rows = scheduler_.retained_input();
@@ -6102,14 +6130,14 @@ void source::PineStrategyHost::warn_of_unnamed_days_off(const std::string& timef
         if (foreign_context_ || rows.empty() || tz.empty() || session.empty() || !symbol_calendar_.empty()
             || calendar_period_for(input_tf_) != CalendarPeriod::DAY || tf_multiplier(input_tf_) == 1
             || calendar_period_for(timeframe) == CalendarPeriod::NONE
-            || internal::same_timeframe(timeframe, input_tf_) || hours_stand_alone()) return;
+            || internal::same_timeframe(timeframe, input_tf_)) return;
         const auto* const hours = native_calendar::kept_calendar(session, tz);
         auto& run = NativeExecutionConsumer::bound(*this);
         if (!hours || hours->all_day() || run.has_run_warning(-1, "days_off_not_named")
             || run.has_run_warning(-1, "weekday_without_bars_counted")) return;  // which names such a day
         const bool by_profile = !is_na(get_syminfo_metadata("days_off_until"));
+        const auto stamps = run.read_row_stamps(rows.data()).value_or(internal::RowStamps::plain);
         if (by_profile) {
-            const auto stamps = run.read_row_stamps(rows.data()).value_or(internal::RowStamps::plain);
             const auto told = [&](const Bar& row) {
                 const auto day = internal::trading_day_of_row(row.timestamp, stamps, tz, session);
                 return day && profile_tells_of(day->date);
@@ -6118,6 +6146,7 @@ void source::PineStrategyHost::warn_of_unnamed_days_off(const std::string& timef
         } else if (!told_days_off().empty() || get_syminfo_metadata("no_days_off") > 0) {
             return;  // the second one is the user's word that there are none
         }
+        if (hours_stand_alone() && !pass_over_a_date(rows, stamps, tf_multiplier(input_tf_), syminfo_)) return;
         std::string args = std::string("{\"hint\":\"")
             + (by_profile ? "The days off of the market profile don't reach all dates of this chart, and its bars don't"
                             " show the others."
