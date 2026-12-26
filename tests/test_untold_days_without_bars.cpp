@@ -46,8 +46,9 @@ std::string text(Stamp date) {
 }
 
 // What the run says of the dates. `each_counts`: on a type of symbol for which each date of the hours counts.
+// `by_profile`: the run has the days off of a market profile already, which are no other way out then.
 constexpr int evening = 1, opening = 2, hidden = 4, begun = 8, counted = 16, to_come = 32, lacking = 64,
-              each_counts = 128;
+              each_counts = 128, by_profile = 256;
 std::string words(int because) {
     std::string all = "no bar came by day on a date that the hours name";
     all += because & each_counts ? "." : ", and nobody has named it as a day off.";
@@ -71,8 +72,9 @@ std::string words(int because) {
     if (because & lacking) all += " If the market was open then, let your data begin some days earlier.";
     all += because & to_come ? " Name all days off in session_holidays, those of the past and those to come"
                              : " If the market was closed then, name all days off in session_holidays";
-    return all + (because & evening ? ", also a holiday that traded by day" : "")
-        + ", and all early closes in session_corrections, such as 20251128=0930-1300";
+    if (because & evening) all += ", also a holiday that traded by day";
+    all += ", and all early closes in session_corrections, such as 20251128=0930-1300";
+    return all + (because & by_profile ? "" : ", or take a market profile that has them (--market-profile)");
 }
 
 // In minutes of a date. An evening lies on the date before, and a Monday's on that of Friday if `far_monday`.
@@ -295,16 +297,21 @@ std::vector<Case> cases() {
         return run.set_native_security_feed("1D", days.data(), static_cast<int>(days.size()));
     };
     const std::pair<Stamp, int> profiles[]{{thursday, 0}, {wednesday, 1}, {wednesday - 1, 2}};
-    for (const auto& [until, days] : profiles)
-        add("a market profile with its days off until " + text(until), days, days == 1 ? thursday : wednesday).tell =
-            [until = until](Script& run) {
-                run.set_syminfo_metadata("days_off_until", yyyymmdd(until));
-                return true;
-            };
+    for (const auto& [until, days] : profiles) {
+        auto& run = add("a market profile with its days off until " + text(until), days,
+                        days == 1 ? thursday : wednesday);
+        run.because = evening | by_profile;
+        run.tell = [until = until](Script& script) {
+            script.set_syminfo_metadata("days_off_until", yyyymmdd(until));
+            return true;
+        };
+    }
     // Its list tells nothing of the years ahead of the first one in it.
-    add("a market profile with its days off from the next year on", 2).tell = [](Script& run) {
-        run.set_syminfo_metadata("days_off_until", 20361231);
-        return run.add_session_holiday(20360101);
+    auto& later = add("a market profile with its days off from the next year on", 2);
+    later.because = evening | by_profile;
+    later.tell = [](Script& script) {
+        script.set_syminfo_metadata("days_off_until", 20361231);
+        return script.add_session_holiday(20360101);
     };
 
     // Which questions. A day and several days are wrong around each such date.

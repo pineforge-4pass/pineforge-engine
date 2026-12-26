@@ -1291,10 +1291,15 @@ void late_ends_chosen() {
 // comes on Wednesday the 3rd, on Tuesday the 9th and at the weekends.
 const std::vector<int> two_empty_days{6, 6, 0, 6, 6, 0, 0, 6, 0, 6, 6, 6, 0, 0, 3};
 
+// expectation corrected: "name it in session_holidays" -> all days off, also those ahead of the data, and the early
+// closes, or a market profile, because with the one date named that the run says every other weekday still counts, and
+// a week that ends with an early close has its time_close() at the usual one.
 std::string counted_text(int days, const char* first) {
     return "[{\"args\":{\"days\":" + std::to_string(days) + ",\"first_day\":\"" + first
-        + "\",\"hint\":\"if the market was closed on it, name it in session_holidays\","
-          "\"requested_tf\":\"8D\"},\"code\":\"weekday_without_bars_counted\"}]";
+        + "\",\"hint\":\"if the market was closed on it, name all days off in session_holidays, also those of the same"
+          " year ahead of your first bar, such as 1 January, and each early close with its hours in"
+          " session_corrections, or take a market profile that has them (--market-profile)\",\"requested_tf\":\"8D\"},"
+          "\"code\":\"weekday_without_bars_counted\"}]";
 }
 
 // Where the hours tell the dates, because a day off is listed or by the kind of the symbol, a
@@ -1688,6 +1693,9 @@ void a_date_beside_named_days() {
         bool friday_night = true;  // Hours over midnight trade then. Otherwise their week opens on Sunday evening.
         bool left_out = false;  // That list has every other date and leaves the Saturday out.
         bool day_off = false;  // The Friday is told as off. It trades all but its last hour.
+        // Monday's night trades on Sunday's evening, and the hours put it on Friday's. They name that Monday all the
+        // same, and nobody trades on the Saturday.
+        bool sunday = false;
     } rows[] = {
         {"no request", six_hours, "", false, "60", {}, "[]"},
         {"no request, hours over midnight", over_midnight, "", false, "60", {}, "[]"},
@@ -1715,6 +1723,10 @@ void a_date_beside_named_days() {
         {"a month, hours over midnight, chosen during the run", over_midnight, "M", true, "60", {}, "[]"},
         {"a day, a night apart from the day", night_apart, "D", false, "60", {}, goes_on},
         {"a week, a night apart from the day", night_apart, "W", false, "60", {}, "[]"},
+        {"a day, a night apart from the day on Sunday's evening", night_apart, "D", false, "60", {}, "[]", false, true,
+         false, false, true},
+        {"a day on a weekly chart, a night apart from the day on Sunday's evening", night_apart, "D", false, "W", {},
+         "[]", false, true, false, false, true},
         {"a day, a night apart from the day, and the date is listed", night_apart, "D", false, "60",
          {{20240106, "1800-0800,0900-1400"}}, "[]"},
         // expectation corrected: [] -> the value of that day came with Monday's first bar, because its bars stop
@@ -1758,8 +1770,9 @@ void a_date_beside_named_days() {
         auto hourly = hours == night_and_day ? nights_and_days : hours_of(counts, night ? -6 : 9);
         if (hours == night_apart) {
             // Five days with the nights behind them, the Saturday's day part and the next Monday's.
-            hourly = hours_of({8, 8, 8, 8, 8, 5, 0, 8}, 9);
-            for (const Bar& bar : hours_of({14, 14, 14, 14, 14}, 18)) hourly.push_back(bar);
+            hourly = hours_of({8, 8, 8, 8, 8, row.sunday ? 0 : 5, 0, 8}, 9);
+            const std::vector<int> evenings{14, 14, 14, 14, row.sunday ? 0 : 14, 0, row.sunday ? 14 : 0};
+            for (const Bar& bar : hours_of(evenings, 18)) hourly.push_back(bar);
             std::sort(hourly.begin(), hourly.end(),
                       [](const Bar& a, const Bar& b) { return a.timestamp < b.timestamp; });
         }

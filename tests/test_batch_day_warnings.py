@@ -102,7 +102,7 @@ def hours(runner, module, work):
     whole = {**SHARE, "session": "0400-2000", "session_kind": "extended", "regular_hours": "0930-1600"}
     regular = weekdays(20, *(100 * hour + 30 for hour in range(9, 16)))
     said(both(runner, module, work, regular, ("60", "60"), whole),
-         "no_bars_outside_regular_hours", "set session_kind to regular",
+         "no_bars_outside_regular_hours", "or take a market profile that is for the regular hours alone",
          "days: 20, regular_hours: 0930-1600, session: 0400-2000")
     # One early bar is enough, and the screen is silent.
     for screen, report in both(runner, module, work, [MONDAY + timedelta(hours=8), *regular], ("60", "60"), whole):
@@ -112,7 +112,7 @@ def hours(runner, module, work):
 def counted(runner, module, work):
     """Two days go on over a Wednesday without a bar. The bars are stamped with their dates."""
     said(both(runner, module, work, weekdays(10, 0, but=(2,)), ("D", "2D"), {**SHARE, "session": "1700-1700"}),
-         "weekday_without_bars_counted", "name it in session_holidays",
+         "weekday_without_bars_counted", "name all days off in session_holidays, also those of the same year",
          "days: 1, first_day: 2024-01-10, requested_tf: 2D")
     # Where the hours don't count the days, such a date has a warning of its own if something hangs on it. Here the bars
     # begin on Tuesday, 2 January, and several days are counted from the first trading day of the year on.
@@ -214,7 +214,7 @@ def short_list(runner, module, work):
          "first_bar: 2024-01-08, first_day: 2024-01-10")
     lacking = [day for day in [*before, *days] if day != days[7]]
     said(both(runner, module, work, days, ("D", "W"), listed(lacking)),
-         "bars_on_unlisted_day", "The list of trading days leaves out 2024-01-17",
+         "bars_on_unlisted_day", "If the market was shut, take these rows out of the file.",
          "days: 1, first_day: 2024-01-17")
     for screen, report in both(runner, module, work, days, ("D", "W"), listed([*before, *days])):
         assert "warning" not in screen and "listed_day" not in report, (screen, report[:2000])
