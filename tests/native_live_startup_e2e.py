@@ -39,6 +39,16 @@ def identity_of(path):
         return db.execute('SELECT identity FROM metadata WHERE singleton=1').fetchone()[0]
 
 
+def other_parts(one, other):
+    """The parts of their identities that two ledgers have different sums for."""
+    sums = []
+    for path in (one, other):
+        with sqlite3.connect(path) as db:
+            sums.append(json.loads(db.execute('SELECT identity_parts FROM metadata').fetchone()[0]))
+    assert sums[0].keys() == sums[1].keys(), sums
+    return {part for part, value in sums[0].items() if value != sums[1][part]}
+
+
 def native_config(path, **clock):
     limit_penetration = clock.pop('limit_fill_penetration_ticks', None)
     has_limit_penetration = 'limit_fill_penetration_ticks_raw' in clock
@@ -398,6 +408,12 @@ with tempfile.TemporaryDirectory(prefix='pineforge-native-startup-') as raw:
     native_config(cfg_tz, timezone='UTC+5')
     p = invoke(base_cmd(stub, warmup5, ledger, cfg_tz), success=False)
     assert 'identity' in p.stderr
+    # The ledgers say which part it is (runner/README.md, "The saved state"). What the system's files say of the zones
+    # is a part of its own with a native configuration.
+    ledger_tz = root / 'tz.sqlite3'
+    invoke(base_cmd(stub, warmup5, ledger_tz, cfg_tz))
+    assert other_parts(ledger, ledger2) == {'settings'}, other_parts(ledger, ledger2)
+    assert other_parts(ledger, ledger_tz) == {'facts', 'zone_rules'}, other_parts(ledger, ledger_tz)
 
     cfg_lib = root / 'same.json'
     native_config(cfg_lib)
