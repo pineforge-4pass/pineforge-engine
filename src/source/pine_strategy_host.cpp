@@ -9606,6 +9606,19 @@ std::optional<Days::UsualDay> day_of_row(const source::PineStrategyHost& host, s
     return Days::closing_day(print && !print->in_day ? ms - 1 : ms, symbol.timezone, symbol.session);
 }
 
+// Up to when the rows from `ms` on lie in its `day` and in the same part of the usual hours. No row of them shows
+// anything that gives this day another close. None beside the usual hours, on a named date with its evening, and where
+// the list of all trading days doesn't have this time: there the day of each row is looked for.
+std::int64_t same_day_until(std::int64_t ms, const std::optional<Days::UsualDay>& day, const SymInfo& symbol,
+                            const SessionDates& listed) {
+    const auto* const hours = native_calendar::kept_calendar(symbol.session, symbol.timezone);
+    const auto unnamed = Days::quiet_around(ms, symbol.timezone, symbol.session);
+    std::pair<std::int64_t, std::int64_t> part{};
+    if (!day || !hours || !native_calendar::in_session(*hours, ms, native_calendar::window_calendar_memo(*hours), &part)
+        || !unnamed.holds(ms) || (!listed.empty() && !dated_session(listed, ms))) return LiveCloses::none;
+    return std::min({day->close, day->until, part.second, unnamed.until});
+}
+
 // The record of a live run. It begins with what `rows`, those of its warmup, tell.
 LiveCloses* live_closes(const source::PineStrategyHost& host, source::PineScheduler::InputView rows,
                         std::int64_t width, const SymInfo& symbol) {
@@ -9823,20 +9836,30 @@ void source::PineStrategyHost::note_live_close(std::int64_t ms) const {
     const auto rows = scheduler_.retained_input();
     if (foreign_context_ || row_unit() != CalendarPeriod::NONE
         || (!rows.empty() && ms <= rows.back().timestamp)) return;
-    const auto* const noted = detail::timeframe_change_state(*this);
+    auto* const noted = detail::timeframe_change_state(*this);
     if (noted && ms <= noted->live_closes.newest) return;
+    // Nearly every row lies in the day of the one before it. Then nobody has to look for it again.
+    if (noted && ms < noted->live_closes.same_until) {
+        noted->live_closes.newest = ms;
+        return;
+    }
+#ifndef NDEBUG
+    ++tz_util::ZoneRestoreScope::live_days_for_test;
+#endif
     const auto trading_days = scoped_trading_days();
     const auto width = PineScheduler::row_width(*this);
     auto* const live = live_closes(*this, rows, width, syminfo_);
     if (!live || ms <= live->newest) return;
     if (ms > live->close) name_traded_day_off(ms);
     if (ms > live->close && !live->outside) live->outside = Days::trades_outside(live->newest, ms, width, syminfo_);
-    if (ms > live->close && Days::traded_early(ms, syminfo_)) return;
+    const auto day = day_of_row(*this, ms, syminfo_);
+    const auto same_until = same_day_until(ms, day, syminfo_, symbol_calendar_);
+    // A row in the usual trading of its day is no early one.
+    if (ms > live->close && same_until <= ms && Days::traded_early(ms, syminfo_)) return;
     bool trades = true;  // the hours or an earlier row show that its date does
     const bool behind = ms >= live->until;
     // A date can get hours of its own while the run is in it.
     if (behind || lists_trading_days()) {
-        const auto day = day_of_row(*this, ms, syminfo_);
         if (behind && !(day && day->until == live->until)) {  // it opens a day
             trades = day && day->trades;
             live->day_before = live->newest;
@@ -9860,6 +9883,9 @@ void source::PineStrategyHost::note_live_close(std::int64_t ms) const {
     if (trades && (ms == live->close ? newest_is_print(*this, *live, rows, syminfo_)
                                      : print_at_break(*this, ms, syminfo_)))
         live->prints.push_back(ms);
+    live->same_from = ms;
+    live->same_until = same_until;
+    live->ahead_until = ms < same_until ? same_until - width : LiveCloses::none;
 }
 
 bool source::PineStrategyHost::print_at(const void* host, std::int64_t close, std::int64_t ms) {
@@ -9930,6 +9956,9 @@ bool source::PineStrategyHost::print_follows(std::int64_t close, const Timeframe
 std::optional<std::int64_t> source::PineStrategyHost::print_behind(std::int64_t at,
                                                                    const TimeframeAggregator* request) const {
     if (!scheduler_.retains_stream() || foreign_context_) return std::nullopt;
+    // Nearly every row ends ahead of the close of its day and of any break, and every request asks for every row.
+    const auto* const run = detail::timeframe_change_state(*this);
+    if (run && run->live_closes.same_from <= at && at < run->live_closes.ahead_until) return std::nullopt;
     // The warmup knows the rows behind its own.
     const auto rows = scheduler_.retained_input();
     if (!rows.empty() && at < rows.back().timestamp) return std::nullopt;
@@ -9970,10 +9999,6 @@ std::optional<std::int64_t> source::PineStrategyHost::print_due_behind(std::int6
     // Without a list and dates of its own a run knows no early close.
     if (!announced && !lists_trading_days()) return std::nullopt;
     note_live_close(at);
-    // The close of this row's day is noted now, and nearly every row ends ahead of it: no print follows then.
-    const auto* const noted = detail::timeframe_change_state(*this);
-    if (noted && noted->live_closes.newest == at && !sends_at_breaks(*this)
-        && at + PineScheduler::row_width(*this) < noted->live_closes.close) return std::nullopt;
     const auto print = print_behind(at, request);
     if (!print || !ends_with_print(*print)) return std::nullopt;
     const auto trading_days = scoped_trading_days();

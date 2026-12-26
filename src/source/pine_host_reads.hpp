@@ -323,6 +323,10 @@ struct TimeframeChangeState : NativeHostState {
         bool outside = false;
         std::vector<std::int64_t> prints;
         std::optional<bool> mondays_on_friday;
+        // From `same_from` to `same_until` each row lies in the day of the newest one and in the same part of the usual
+        // hours. So its day closes at the same time, and it is no print. Up to `ahead_until` it also ends ahead of that
+        // part's end.
+        std::int64_t same_from = none, same_until = none, ahead_until = none;
     } live_closes;
     // The newest live row, one of a day as well (PineStrategyHost::hear_of_untold_day).
     std::int64_t newest_row = std::numeric_limits<std::int64_t>::min();

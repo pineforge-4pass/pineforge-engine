@@ -158,6 +158,9 @@ PF_SAVED(source::multi_day_detail::LiveDays, extra_);
 PF_SAVED(source::multi_day_detail::SessionReader, origin_, next_origin_);
 PF_SAVED(TimeframeChangeState::LiveCloses, newest, close, until, day_before, first, outside, prints,
          mondays_on_friday);
+PF_SAVED_NOT(TimeframeChangeState::LiveCloses, same_from, "answers of the calendar that are kept to spare a question");
+PF_SAVED_NOT(TimeframeChangeState::LiveCloses, same_until, "answers of the calendar that are kept to spare a question");
+PF_SAVED_NOT(TimeframeChangeState::LiveCloses, ahead_until, "answers of the calendar that are kept to spare a question");
 PF_SAVED(TimeframeChangeState, live_reader, live_days, text_periods, next_text_period, openings, live_closes,
          newest_row, pending_clamp);
 PF_SAVED_NOT(TimeframeChangeState, kind_, "from the start: what kind of state this is");
