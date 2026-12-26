@@ -5815,7 +5815,7 @@ def _take_corpus_minimum(strategy_dir: Path, ohlcv_path: Path, run_kwargs: dict)
 
 def _main_run(args, resources) -> int:
     if args.trade_reasons_csv is not None:
-        if args.runner in ("docker", "program"):
+        if args.runner == "docker" or args.runner == "program":
             sys.exit(
                 f"error: --trade-reasons-csv is not supported with --runner {args.runner}.")
         if os.environ.get(REPORT_SINK_ENV) == "1":
