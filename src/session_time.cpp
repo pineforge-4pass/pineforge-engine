@@ -4425,7 +4425,9 @@ std::vector<Bar> internal::opened_rows(const std::vector<Bar>& bars, CalendarPer
             // that carries the Sunday before it doesn't.
             const auto begins = [&](int64_t on) { return joined_period(on, unit, 1).first; };
             const auto first = unit > day ? opening_for(day) : dated;
-            if (first < dated && begins(*date) == begins(recurring_date(dated, tz, session))
+            // Only a row says so. A day off in front of the data has none, and the bar opens with the day behind it.
+            const auto* const row = std::lower_bound(rows, end, first, opens_before);
+            if (row != end && row->timestamp < dated && begins(*date) == begins(recurring_date(dated, tz, session))
                 && that_trades(first) == first) return {first, false};
             return {that_trades(dated), false};
         }
