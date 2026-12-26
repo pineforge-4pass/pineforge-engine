@@ -6670,8 +6670,8 @@ bool Machine::advance(Lot& lot, Exit& x, Round& round, double print) {
 bool Machine::trails(Round& round, std::size_t first, std::optional<double> tick) {
     round.made.clear();
     const double print = tick.value_or(round.chart); // Only a start's own halt sends a tick.
-    if (tick) round.paused = tick;
-    // That halt has shown the trails all of an extreme that goes no farther than the start.
+    if (tick && round.visit == Visit::OnTheWay) round.paused = tick;
+    // A halt on the way here has shown the trails all of an extreme that goes no farther than the start.
     if (!tick && round.visit == Visit::Extreme && round.paused == round.price)
         return round.chart != round.price && follow(&round, round.chart); // one that is an order follows the print
     const bool none_starts = round.starts_none(*this);

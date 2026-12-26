@@ -131,6 +131,20 @@ void trail(bool is_long, double offset, const Prices& bar, double entry, double 
     traded(label("trail", is_long, bar), host, entry, exit);
 }
 
+// The lot opens by its limit at the bar's first extreme, and there its trail starts. The extreme is a price of its
+// own that counts on that tick, and the trail sees both. Red before: it saw only the tick, as if the way had halted
+// at that start before the lot was there.
+void trail_from_extreme(bool is_long, double before, const Prices& bar, double level, double exit) {
+    Script host(8, 2);
+    host.calculate = [&](Script& s, const Bar&) {
+        if (s.pine_bar_index() != 0) return;
+        s.strategy_entry("lot", is_long, level, none, 1);
+        s.strategy_exit("out", "lot", none, none, none, 1, level);
+    };
+    play(host, before, bar);
+    traded(label("trail from an extreme", is_long, bar), host, level, exit);
+}
+
 // A contract bought at 101. The high and the close of 101.075 count on 101.25, the low of
 // 100.85 on 101. A quarter of a point is worth 1,250.
 void open_lot() {
@@ -292,6 +306,15 @@ int main() {
     // The low brings the stop to -1, and the close of -1.16 counts there.
     trail(false, 2, {-0.91, -0.91, -1.36, -1.16}, -0.75, -1);
     trail(true, 1, {-0.91, -0.74, -1.36, -0.74}, -0.75, -0.75);
+    // A tick behind the high of -1.16 is -0.91, and a rising price reaches that from -1 on. A tick behind the low of
+    // -1.20 is -1.45, and a falling price reaches that from -1.25 on. So both trade where they have started. Behind
+    // -1 and -1.25 themselves the stops would be a tick farther. That the trail sees the extreme's own price there is
+    // recorded.
+    trail_from_extreme(false, -1.5, {-1.41, -1.16, -2.61, -1.74}, -1, -1);
+    trail_from_extreme(true, -0.75, {-1.05, -0.55, -1.20, -1.05}, -1.25, -1.25);
+    // Above zero a level goes away from the price, so a tick behind 1.34 and behind 1.50 is 1.75. Behind the low of
+    // 0.64 it is 1.
+    trail_from_extreme(false, 1, {1.14, 1.34, 0.64, 1.09}, 1.50, 1);
     // These follow the same rule.
     open_lot();
     default_size();

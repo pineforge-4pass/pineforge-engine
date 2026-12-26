@@ -253,7 +253,7 @@ At a pause:
 - e. The script calculates if due.
 - f. Run a second round here, even if the script sent nothing. Include waiting margin orders, new orders, moved stops and what the way here has run past unseen (rule 1). Skip this round at a separate chart open and at a smaller close followed by a jump, there also for what a look has just put exactly at this price. Rule 3a decides at the chart close. Without `market_trades_on_the_way` a new market order has no turn here: it waits for the next opening or for the round behind the closing calculation.
 
-If b finds a start, run another round at once. Repeat a to d before the script calculates.
+If b finds a start, run another round at once. Repeat a to d before the script calculates. At an extreme the trails then see its raw price (rule 12d), also the one of a lot that has just opened there with its start at this tick (recorded).
 Do the same after f while another trail first stands at its start here. A start alone brings no calculation. Behind all this the trails do not look again.
 Other prices along a move get only a round of fills.
 
