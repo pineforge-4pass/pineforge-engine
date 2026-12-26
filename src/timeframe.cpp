@@ -4152,10 +4152,15 @@ bool TimeframeAggregator::night_begins_period(int64_t ms, int64_t opens, std::op
             anchor_tz_, anchor_session_).has_value();
     };
     if (held_on_file(opens) || (next && held_on_file(*next))) return true;
-    // Whether the hours open a day with the bar on file at `night`, and count it for the period of the bar before.
-    const auto moved = [&](int64_t night) {
+    // Whether the hours open a day with the bar on file at `night`, and count it for the period of the bar before. The
+    // night can lie apart from its day. Or the whole day opens on the evening before its date, as with 1900-1850, and
+    // by the hours and the lists the period opens elsewhere (`by_hours`).
+    const auto moved = [&](int64_t night, std::optional<int64_t> by_hours) {
         const int at = native_index(night);
-        if (at <= 0 || !in_opening_night(night, anchor_tz_, anchor_session_)) return false;
+        const bool ahead = at > 0 && (in_opening_night(night, anchor_tz_, anchor_session_)
+            || (by_hours != night && floor_div_day(calendar_clock_ms(night, anchor_tz_))
+                < session_day_index_nominal(night, anchor_tz_, anchor_session_) + trading_date_shift(anchor_session_)));
+        if (!ahead) return false;
         const NativeDayPartitionScope no_days(nullptr);
         const internal::TradingCalendarScope no_lists(nullptr, nullptr, nullptr);
         const auto first_date = [&](int64_t instant) {
@@ -4166,7 +4171,7 @@ bool TimeframeAggregator::night_begins_period(int64_t ms, int64_t opens, std::op
         return session_period_open_ms(night, anchor_tz_, anchor_session_, CalendarPeriod::DAY) == night
             && first_date(night) == first_date(native_stamps_[static_cast<std::size_t>(at) - 1]);
     };
-    return moved(open) || (!last && moved(*behind));
+    return moved(open, opens) || (!last && moved(*behind, next));
 }
 
 bool TimeframeAggregator::set_native_period_source(std::shared_ptr<PeriodSource> source) {
