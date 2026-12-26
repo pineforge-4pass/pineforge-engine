@@ -4208,17 +4208,21 @@ internal::RowStamps internal::told_by_longer_bars(const Bar* rows, std::size_t c
 // What trades between two stamps of a file lies in the bar that ends with the second of them or, if each bar begins
 // behind its stamp, in the one with the first. So a row between them has its high and its low inside those of this
 // bar, and one that holds both stamps has them around it.
-static internal::RowStamps told_by_ranges(const std::vector<Bar>& file, const Bar* rows, std::size_t count) {
+// `surely` gets whether nearly all rows agree if they say that the bars end at their stamps. Read the other way a bar
+// can come late, but never early.
+static internal::RowStamps told_by_ranges(const std::vector<Bar>& file, const Bar* rows, std::size_t count,
+                                          bool* surely) {
     const auto inside = [](const Bar& part, const Bar& whole) {
         return whole.low <= part.low && part.high <= whole.high;
     };
-    int ends = 0, begins = 0;  // how often only the one bar fits, and only the other one
-    std::size_t row = 0;       // the last one that has opened by the first stamp
+    int ends = 0, begins = 0, neither = 0;  // how often only the one bar fits, only the other one, and none
+    std::size_t row = 0;                    // the last one that has opened by the first stamp
     for (std::size_t i = 1; i < file.size(); ++i) {
         const Bar &first = file[i - 1], &second = file[i];
         const auto ask = [&](bool with_second, bool with_first) {
             ends += with_second && !with_first;
             begins += with_first && !with_second;
+            neither += !with_second && !with_first;
         };
         while (row + 1 < count && rows[row + 1].timestamp <= first.timestamp) ++row;
         // The last row can still go on.
@@ -4227,13 +4231,51 @@ static internal::RowStamps told_by_ranges(const std::vector<Bar>& file, const Ba
         for (auto at = row; at + 1 < count && rows[at + 1].timestamp <= second.timestamp; ++at)
             if (rows[at].timestamp >= first.timestamp) ask(inside(rows[at], second), inside(rows[at], first));
     }
+    if (surely) *surely = ends <= begins || ends > 4 * begins + neither;
     return ends > begins ? internal::RowStamps::own_close
         : begins > ends ? internal::RowStamps::last_close : internal::RowStamps::plain;
 }
 
+// The same by the places of the opening and of the close between the low and the high, beside shorter rows. A seller
+// can have taken the dividends off. Then no price of the older bars is one of the rows, and a row can lie inside the
+// wrong one of the two bars. But no factor and no distance moves these places. So the rows that open between two
+// stamps, taken together, have them where their own bar has them, but for a dividend inside it. All bars together say
+// which of the two that is: it lies less than half as far away as the other one. Else they say nothing
+// (RowStamps::plain), as in a market that only rises, where all bars have one shape.
+static internal::RowStamps told_by_places(const std::vector<Bar>& file, const Bar* rows, std::size_t count) {
+    const auto moves = [](const Bar& bar) { return bar.high > bar.low; };
+    const auto apart = [](const Bar& one, const Bar& other) {
+        const auto place = [](double price, const Bar& bar) { return (price - bar.low) / (bar.high - bar.low); };
+        return std::abs(place(one.open, one) - place(other.open, other))
+            + std::abs(place(one.close, one) - place(other.close, other));
+    };
+    double to_second = 0, to_first = 0;  // how far from the bar with the second stamp, and from that with the first
+    const Bar* const end = rows + count;
+    const Bar* row = rows;
+    for (std::size_t i = 1; i < file.size(); ++i) {
+        const Bar &first = file[i - 1], &second = file[i];
+        row = std::lower_bound(row, end, first.timestamp, stamped_before);
+        const Bar* const behind = std::lower_bound(row, end, second.timestamp, stamped_before);
+        if (behind == end) break;  // the last row can still go on
+        if (row == behind) continue;
+        Bar between = *row;
+        for (const Bar* one = row; one != behind; ++one) {
+            between.high = std::max(between.high, one->high);
+            between.low = std::min(between.low, one->low);
+        }
+        between.close = behind[-1].close;
+        if (!moves(between) || !moves(first) || !moves(second)) continue;
+        to_second += apart(between, second);
+        to_first += apart(between, first);
+    }
+    return 2 * to_second < to_first ? internal::RowStamps::own_close
+        : 2 * to_first < to_second ? internal::RowStamps::last_close : internal::RowStamps::plain;
+}
+
 internal::RowStamps internal::told_by_rows(const std::vector<Bar>& file, CalendarPeriod unit, const LongerBars& rows,
                                            const FinerBars& finer, const std::string& tz,
-                                           const std::string& session) {
+                                           const std::string& session, bool* surely) {
+    if (surely) *surely = true;
     const auto told = rows.unit < CalendarPeriod::WEEK ? told_by_shorter_rows(file, unit, finer, tz, session)
         : told_by_longer_bars(file.data(), file.size(), unit, rows, tz, session);
     // Weeks or months at the close of their first day open with it, and the prices above tell that. A row lasts from
@@ -4241,7 +4283,11 @@ internal::RowStamps internal::told_by_rows(const std::vector<Bar>& file, Calenda
     if (told != RowStamps::plain || unit < CalendarPeriod::WEEK || rows.unit == CalendarPeriod::NONE
         || rows.stamps == RowStamps::own_close
         || closes_first_days(file.data(), file.size(), unit, tz, session)) return told;
-    return told_by_ranges(file, rows.bars, rows.count);
+    const auto by_ranges = told_by_ranges(file, rows.bars, rows.count, surely);
+    if (surely && rows.unit < unit)
+        if (const auto by_places = told_by_places(file, rows.bars, rows.count); by_places != RowStamps::plain)
+            *surely = by_places == by_ranges;
+    return by_ranges;
 }
 
 internal::FinerBars internal::days_beside_longer_rows(const std::vector<Bar>& days, const LongerBars& rows,

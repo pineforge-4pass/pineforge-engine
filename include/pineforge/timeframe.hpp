@@ -2525,9 +2525,11 @@ RowStamps told_by_longer_bars(const Bar* rows, std::size_t count, CalendarPeriod
 // front of that: by the prices of shorter ones or of longer ones, as above. Of weeks and months beside rows of days
 // or longer, also of another length than theirs, the highs and the lows tell it where the opening and the closing
 // prices don't: what trades between two stamps of the file lies inside the one bar or the other. Nothing
-// (RowStamps::plain) where both hold it.
+// (RowStamps::plain) where both hold it. `surely` gets whether nothing speaks against this answer: a file without the
+// dividends can have a high or a low in the wrong bar, but not the places of its openings and closes between them.
 RowStamps told_by_rows(const std::vector<Bar>& file, CalendarPeriod unit, const LongerBars& rows,
-                       const FinerBars& finer, const std::string& tz, const std::string& session);
+                       const FinerBars& finer, const std::string& tz, const std::string& session,
+                       bool* surely = nullptr);
 // Round the clock: the exchange's days as the finer bars of a run's weeks or months. No stamp tells there where a day
 // ends, so the first days of `rows` say how the file stamps them.
 FinerBars days_beside_longer_rows(const std::vector<Bar>& days, const LongerBars& rows, const std::string& tz,

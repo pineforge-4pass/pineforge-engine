@@ -440,7 +440,9 @@ day is read as the one that ends at its stamp then, and `timeframe` is that of t
 `exchange_bars_stamped_at_a_close` appears once per historical or live run, at site -1, when the
 exchange's own daily, weekly or monthly bars (#strategy_set_native_security_feed) are stamped where
 a session closes and the prices of the run's shorter bars don't tell whether they end there. Each is
-read as the bar that opens next (@ref mtf). If they end there, stamp them at their opening. Its
+read as the bar that opens next (@ref mtf). If they end there, stamp them at their opening. It also
+appears where weeks or months are read as the ones that end at their stamps and not all of their prices
+agree, as in a file without the dividends; `hint` says which of the two it is. Its
 arguments are `hint`, `session` and `timeframe`, that of the first such bars.
 
 `chart_bars_stamped_ahead` appears once per historical or live run, at site -1, when the chart is run

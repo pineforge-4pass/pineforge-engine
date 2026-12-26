@@ -279,7 +279,12 @@ With either stamp the week or the month opens by the usual hours, unless the
 run's bars show another first day, such as the night in front of a day off that nobody told, or a
 Saturday that trades. Where neither its stamps nor its prices tell it, a file that stamps each bar
 at its own close is read one session late: stamp its bars at their opening. The run warns of it then
-(`exchange_bars_stamped_at_a_close`), of days only where its own bars are shorter than a day. On
+(`exchange_bars_stamped_at_a_close`), of days only where its own bars are shorter than a day. In weeks and
+months without the dividends the prices of the older bars are lower than those of the run's own bars, and
+the highs and the lows can say the wrong thing: that each bar ends at its stamp, though it opens behind
+it. A request shows its last price from its first day on then. The places of the opening and the close
+between the low and the high stay as they are. If they say otherwise, or if they say nothing and the
+highs and the lows don't agree among themselves, the run warns with the same code. On
 hours without a close between two days, such as `1700-1700`
 and `24x7`, the run leaves the days of such a file out. It shows days of its own bars then, at the
 right time, but not with the prices on file. On `24x7` no warning comes.

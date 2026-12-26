@@ -4338,6 +4338,11 @@ void warn_of_rows_on_days_off(const BacktestEngine& host, const SymInfo& symbol,
 constexpr const char* closes_untold =
     "The exchange's bars are stamped where a session closes, and the prices of the run's own bars don't tell whether"
     " they end there. Each is read as the bar that opens next. If they end there, stamp them at their opening.";
+constexpr const char* openings_untold =
+    "These results can't be trusted. The exchange's bars are stamped where a session closes, and their prices aren't"
+    " those of the run's own bars, as in a file without the dividends. Each is read as the bar that ends there, but not"
+    " all of its prices agree. If each opens behind its stamp, the script could see prices up to its whole length too"
+    " early. Stamp them at their opening.";
 
 // Bars of this timeframe are stamped so that the run reads them for another time than they have, or can do so.
 void warn_of_stamps(const BacktestEngine& host, const char* code, const char* hint, const std::string& session,
@@ -5257,18 +5262,22 @@ void source::PineStrategyHost::scheduler_prepare_security_sequence(
         const internal::TradingCalendarScope lists(nullptr, &symbol_calendar_, &syminfo_);
         const auto rows = rows_at_openings();
         const auto finer = finest_rows(rows.data(), static_cast<int>(rows.size()));
+        // Beside rows that end at their stamps a file that looks alike does so, too.
+        const bool rows_end = NativeExecutionConsumer::bound(*this).rows_end_at_stamps();
         const auto open_question = [&](const NativeSecurityFeed& feed) {
             const auto unit = calendar_period_for(feed.tf);
-            return unit >= CalendarPeriod::WEEK && unit != row_period && tf_multiplier(feed.tf) == 1
-                && !feed.ends_at_stamps
+            bool surely = true;  // and nothing says otherwise where the rows aren't asked
+            return (unit >= CalendarPeriod::WEEK && unit != row_period && tf_multiplier(feed.tf) == 1
+                && !(rows_end && feed.ends_at_stamps)
                 && internal::row_stamps(feed.bars.data(), feed.bars.size(), unit, tz, session, finer)
                     == Stamps::own_close
                 && internal::told_by_rows(feed.bars, unit, {rows.data(), rows.size(), row_period}, finer, tz,
-                                          session) == Stamps::plain;
+                                          session, &surely) == Stamps::plain) || !surely;
         };
         const auto feed = std::find_if(native_security_feeds_.begin(), native_security_feeds_.end(), open_question);
         if (feed != native_security_feeds_.end())
-            warn_of_stamps(*this, "exchange_bars_stamped_at_a_close", closes_untold, session, feed->tf);
+            warn_of_stamps(*this, "exchange_bars_stamped_at_a_close",
+                           feed->ends_at_stamps ? openings_untold : closes_untold, session, feed->tf);
     }
     for (const auto& state : security_eval_states_) {
         const auto& pine = pine_security_state(state.sec_id);

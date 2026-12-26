@@ -1068,7 +1068,10 @@ have such bars at both places then, or no other bar has their closes nor their o
 five weeks or months or fewer one is enough. Beside days, weeks or months it comes for weeks and
 months alone, where the highs and the lows can tell it, too: both readings of the stamps hold them
 then. The run reads
-each as the bar that opens next (@ref mtf). If they end there, stamp them at their opening. `args`
+each as the bar that opens next (@ref mtf). If they end there, stamp them at their opening. It comes,
+too, where the highs and the lows of weeks or months say one thing and the places of their openings and
+closes another, as in a file without the dividends. If the run reads each as the one that ends at its
+stamp then, and it opens there, the script could see prices up to its whole length too early. `args`
 holds `hint` (string), what became of them and what to do; `session` (string), the hours that the
 run used; and `timeframe` (string), that of the first such bars.
 
