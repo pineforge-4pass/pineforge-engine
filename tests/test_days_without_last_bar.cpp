@@ -176,9 +176,9 @@ Got play(const Row& row) {
 }  // namespace
 
 int main() {
-    // expectation corrected: "..., or take a market profile, which has them all" -> nothing, because none of the
-    // profiles that come with the engine has any day off or short day (share/pineforge/market-profiles:
-    // "days_off_until": null in all eight).
+    // expectation corrected: "..., or take a market profile, which has them all" -> nothing, because no profile has
+    // them all: most markets have none, and that of US shares has its short days from 2019 on alone
+    // (share/pineforge/market-profiles).
     const std::string words =
         "a day whose bars stop ahead of its end has none with session.islastbar, so what a script closes there stays"
         " open. TradingView gives such a day no last bar either, unless the exchange closed early. If it did, name the"

@@ -612,6 +612,10 @@ def shipped(runner, live_program, library, work):
     run with it. Whether its values are right isn't asked here."""
     files = sorted((DOCKER.parent / FOLDER).glob("*.json"))
     assert files, "no profile comes with this version"
+    subprocess.run(["cmake", "--install", runner.parents[1], "--component", "batch", "--prefix", work / "installed"],
+                   check=True, capture_output=True)
+    installed_files = {file.name for file in (work / "installed" / FOLDER).iterdir()}
+    assert {file.name for file in files} <= installed_files, installed_files
     must = ("type", "timezone", "session", "mintick")
     may = ("session_kind", "regular_hours", "extended_hours", "pricescale", "minmove", "variable_tick_size",
            "pointvalue", "qty_step", "mincontract", "currency", "country", "session_holidays", "session_corrections")
@@ -619,7 +623,12 @@ def shipped(runner, live_program, library, work):
         name, document = file.stem, json.loads(file.read_text())
         head, facts = document["profile"], document["syminfo"]
         assert re.fullmatch("[a-z0-9]+(-[a-z0-9]+)*", name) and set(document) == {"profile", "syminfo"}, name
-        assert set(HEAD) <= set(head) <= {*HEAD, "sister"} and head["name"] and head["source"], (name, head)
+        own = {*HEAD, "closed_at_short_notice"}
+        assert own <= set(head) <= {*own, "sister"} and head["name"] and head["source"], (name, head)
+        # The days of an open list go out with its licence.
+        for open_list in re.findall(r"open list (\w+ [\d.]*\d)", head["source"]):
+            texts = {f"{open_list.replace(' ', '-')}-{text}" for text in ("LICENSE", "NOTICE")}
+            assert texts <= installed_files, (name, texts)
         assert {*must} <= set(facts) <= {*must, *may}, (name, facts)
         assert not any(value in (None, "") for value in facts.values()), (name, facts)
 
@@ -630,14 +639,25 @@ def shipped(runner, live_program, library, work):
             kinds = [one.get("session_kind", "regular") for one in (facts, other["syminfo"])]
             assert sorted(kinds) == ["extended", "regular"], (name, kinds)
 
-        # Both lists of days are sorted, no date stands there twice, and the head says up to which day they reach.
+        # Both lists of days are sorted, no date stands there twice, and the head says up to which day they reach. The
+        # first trading day behind it can have hours of its own: its night begins ahead of it.
         off, short = facts.get("session_holidays", []), facts.get("session_corrections", [])
         days, until = off + [day for day, _ in short], head["days_off_until"]
         assert off == sorted(off) and short == sorted(short) and len(set(days)) == len(days), (name, days)
         assert not any(hours.strip().upper() == "DAYOFF" for _, hours in short), (name, short)
         for day in filter(None, (head["checked"], until)):
             assert date.fromisoformat(day).isoformat() == day, (name, day)
-        assert max(days) <= int(until.replace("-", "")) if days else until is None, (name, until)
+        assert bool(days) == bool(until), (name, until)
+        if until:
+            end = date.fromisoformat(until)
+            late = [one for one in short if one[0] > int(f"{end:%Y%m%d}")]
+            assert off[-1] <= int(f"{end:%Y%m%d}") and len(late) < 2, (name, until, late)
+            assert all("F" in hours and day <= int(f"{end + timedelta(days=7):%Y%m%d}") for day, hours in late), (name, late)
+
+        # The days that were closed at short notice are dates, sorted, each of them once.
+        sudden = head["closed_at_short_notice"]
+        assert sudden == sorted(set(sudden)), (name, sudden)
+        assert all(datetime.strptime(str(day), "%Y%m%d").year > 1999 for day in sudden), (name, sudden)
 
         # Six minutes from the first opening that the hours name, on a Wednesday.
         opening = facts["session"][:4]

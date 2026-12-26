@@ -1,7 +1,8 @@
 # Market profiles
 
 Each `NAME.json` in this folder is a market profile: the facts of one kind of market, to
-choose with `--market-profile NAME`. How it counts beside your own values stands in
+choose with `--market-profile NAME`. It is for a price file that you bring; no prices come
+with it. How it counts beside your own values stands in
 [The facts of a market](../../../docs/pages/configuration.md#market_facts).
 
 ```json
@@ -10,6 +11,7 @@ choose with `--market-profile NAME`. How it counts beside your own values stands
     "name": "Which market this is, in a few words",
     "checked": "2030-01-05",
     "days_off_until": "2030-12-31",
+    "closed_at_short_notice": [20300121],
     "source": "Where the facts come from"
   },
   "syminfo": {
@@ -28,6 +30,16 @@ choose with `--market-profile NAME`. How it counts beside your own values stands
   `days_off_until` the last day that the lists of days cover. A profile without days off has
   `null` there and neither list. A live run counts each weekday as a trading day then; over
   history the bars show the days on most markets. Every run with such a profile says so.
+  The first trading day behind `days_off_until` can stand in `session_corrections`, when its
+  night begins ahead of it.
+- `closed_at_short_notice` lists the days on which the exchange closed, or closed early,
+  although its calendar had them open, as for a typhoon. It is information only; the engine
+  does not read it. Most of these dates also stand in `session_holidays` or
+  `session_corrections`. A date that stands in neither runs as an ordinary trading day, so
+  the evening before it keeps its own daily bar. A market without such a day has an empty list.
+- Some profiles take days from an open list, and their `source` names it with its version. Its
+  licence and its notice stand here beside them, as `LIST-VERSION-LICENSE` and
+  `LIST-VERSION-NOTICE`, and go into every installation with them.
 - `syminfo` has the form of [a symbol's file](../../../docker/README.md#instrument-metadata-pineforge_syminfo),
   but no table `syminfo_metadata`: each value stands under its own name.
   Only what holds for every symbol of the market belongs there: no `tickerid`, nothing about

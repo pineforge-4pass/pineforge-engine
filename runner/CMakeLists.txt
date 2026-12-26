@@ -16,6 +16,8 @@ foreach(_pf_market_profile IN LISTS _pf_market_profile_files)
     configure_file("${_pf_market_profile}"
         "${CMAKE_BINARY_DIR}/${_pf_market_profiles}/${_pf_market_profile_name}" COPYONLY)
 endforeach()
+# An installation has the profiles, and the licences of the open lists that some of their days come from.
+set(_pf_market_profile_installed FILES_MATCHING PATTERN "*.json" PATTERN "*-LICENSE" PATTERN "*-NOTICE")
 if(PINEFORGE_BUILD_BATCH_RUNNER)
     add_executable(pineforge-run
         batch_main.cpp batch_json.cpp batch_run.cpp batch_bars.cpp batch_feeds.cpp
@@ -306,7 +308,7 @@ if(PINEFORGE_BUILD_BATCH_RUNNER)
         DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT batch)
     # The market profiles, and what stands beside them.
     install(DIRECTORY ${PROJECT_SOURCE_DIR}/share/pineforge
-        DESTINATION share COMPONENT batch FILES_MATCHING PATTERN "*.json")
+        DESTINATION share COMPONENT batch ${_pf_market_profile_installed})
     # The image stages the batch host once, before per-request strategy compilation.
     add_custom_target(pineforge-run-image
         COMMAND ${CMAKE_COMMAND} --install "${PROJECT_BINARY_DIR}" --component batch
@@ -352,7 +354,7 @@ target_include_directories(pineforge-live PRIVATE
 target_link_libraries(pineforge-live PRIVATE pineforge_live_startup ${CMAKE_DL_LIBS})
 target_compile_options(pineforge-live PRIVATE -Wall -Wextra -Wpedantic -Werror=switch -ffp-contract=off)
 install(TARGETS pineforge-live RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
-install(DIRECTORY ${PROJECT_SOURCE_DIR}/share/pineforge DESTINATION share FILES_MATCHING PATTERN "*.json")
+install(DIRECTORY ${PROJECT_SOURCE_DIR}/share/pineforge DESTINATION share ${_pf_market_profile_installed})
 # examples/strategy.cpp derives from pineforge::source::PineStrategyHost, so
 # it is the one example that a kernel-only build cannot compile.
 if(PINEFORGE_BUILD_SOURCE_LAYER)
