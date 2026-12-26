@@ -5346,6 +5346,22 @@ bool trading_over(const SessionCalendar& calendar, const SymInfo& symbol, const 
         && (by_hours || next_trading(calendar, symbol, bar.open_ms, told, memo) < told);
 }
 
+bool print_fills_bar(const SessionCalendar& calendar, const SymInfo& symbol, const NativeInterval& bar,
+                     SessionDayMemo& memo) {
+    return trading_ends_at(calendar, symbol, bar.open_ms, memo)
+        && next_trading(calendar, symbol, bar.open_ms, bar.next_period_open_ms, memo) >= bar.next_period_open_ms;
+}
+
+NativeInterval by_usual_hours(const SessionCalendar& calendar, const Timeframe& chart, const Timeframe& input,
+                              const NativeInterval& bar, SessionDayMemo& memo) {
+    const auto first = session_day_ordinal(calendar, bar.open_ms, memo);
+    const auto last = session_day_ordinal(calendar, bar.next_period_open_ms - 1, memo);
+    if (!first || !last || !memo.state(calendar).own.within(*first, *last)) return bar;
+    SessionDayMemo usual;
+    const auto whole = chart_for_input(calendar, chart, input, bar.open_ms, usual);
+    return whole && whole->open_ms == bar.open_ms ? *whole : bar;
+}
+
 bool utc_calendar(const SessionCalendar& calendar, SessionDayMemo& memo) {
     return memo.state(calendar).utc;
 }

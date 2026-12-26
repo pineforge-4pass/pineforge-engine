@@ -799,9 +799,10 @@ std::optional<int64_t> print_before_day_off(const SessionCalendar& calendar, con
 inline constexpr char kPrintBeforeDayOff[] = "closing_print_before_day_off";
 inline constexpr char kPrintBeforeDayOffHint[] =
     "This closing print lies in front of a day off that would open at the same moment. So the run takes it for the"
-    " opening of the next trading day, of its week and its month, and shows its time there. A chart of days or longer"
-    " that is made of shorter bars can begin a bar with it, and a live run stops there. Leave all closing prints out,"
-    " of the feed and of the history file, and don't set closing_prints.";
+    " opening of the next trading day, of its week and its month, and shows its time there. On a chart that is made of"
+    " shorter bars a requested week or longer can come one bar late then, and on one of weeks a live run can trade"
+    " otherwise than its backtest. Leave all closing prints out, of the feed and of the history file, and don't set"
+    " closing_prints.";
 // The close at which a feed that has announced closing prints owes the next one behind its newest input: the last one
 // of that trading day, or with `at_breaks` the end of the part of the hours that holds the input. `last` is the time of
 // this trade or the opening of this bar, which lasts `until` then. None where the feed owes none, such as behind the
@@ -845,6 +846,14 @@ std::optional<RowsBehindClose> rows_behind_close(const Bar* rows, std::size_t co
 // time. Trading on a listed day off ends by the hours alone.
 bool trading_over(const SessionCalendar& calendar, const SymInfo& symbol, const NativeInterval& bar,
                   int64_t told, SessionDayMemo& memo);
+// Whether a closing print at the opening of `bar`, a chart's, is all that this bar gets: trading ends there and
+// doesn't begin again inside the bar, as it can behind a break, or behind a day off where the hours go round the clock.
+bool print_fills_bar(const SessionCalendar& calendar, const SymInfo& symbol, const NativeInterval& bar,
+                     SessionDayMemo& memo);
+// `bar`, a chart's that is joined from bars of `input`, as the usual hours have it. It is another one only where a
+// date in it has hours of its own.
+NativeInterval by_usual_hours(const SessionCalendar& calendar, const Timeframe& chart, const Timeframe& input,
+                              const NativeInterval& bar, SessionDayMemo& memo);
 
 // Whether `calendar`'s zone is UTC, as the memo decided once for it and the
 // memo-free calendar decides at every resolution. A UTC calendar is integer

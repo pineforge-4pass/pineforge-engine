@@ -976,15 +976,16 @@ do.
 a Thursday on `1700-1700` with the Friday off. The print is the last price of that Thursday. But the
 run also takes it for the opening of the next trading day, of its week and its month: their times,
 such as `time("D")` behind the day off, show Thursday's 17:00 in place of Sunday's. A chart of days,
-weeks or months that the run joins from shorter bars can begin a bar with the print, and a live run
-stops there. Where one weekday opens at another time than the day before it closes, such as Monday
-on `1700-1700:3456|1715F-1700:2`, the trading day in front of the day off lacks the print as well. A
-run over history names the first such print as it begins: a bar at that close with no other one on
-the day off. A live run names the first that comes, if `closing_prints` is set. Leave all closing
-prints out, of the feed and of the history file, and don't set `closing_prints`: then each day opens
-with its own first bar, and such a chart goes on. Beside the list of all trading days the warning
-doesn't come. `args` holds `first_day` (string, `yyyy-mm-dd`) and `first_time` (string, `hh:mm`),
-that close by the clock of the exchange, and `hint` (string), what to do.
+weeks or months that the run joins from shorter bars can begin a bar with the print. A requested week
+or longer can come one chart bar late there, and on a chart of weeks a live run can have more of them
+late than its backtest and trade otherwise. Where one weekday opens at another time than the day
+before it closes, such as Monday on `1700-1700:3456|1715F-1700:2`, the trading day in front of the
+day off lacks the print as well. A run over history names the first such print as it begins: a bar at
+that close with no other one on the day off. A live run names the first that comes, if
+`closing_prints` is set. Leave all closing prints out, of the feed and of the history file, and don't
+set `closing_prints`: then each day opens with its own first bar. Beside the list of all trading days
+the warning doesn't come. `args` holds `first_day` (string, `yyyy-mm-dd`) and `first_time` (string,
+`hh:mm`), that close by the clock of the exchange, and `hint` (string), what to do.
 
 An absent getter or an empty list leaves the report byte-identical to the earlier
 shape, with no `warnings` key. Unknown codes and their argument objects are

@@ -13,15 +13,14 @@
 
 // Round the clock a day off would open at the very close of the trading day in front of it, so a closing print there
 // has the time of both. It is the last price of the day that ends, "but the run also takes it for the opening of the
-// next trading day, of its week and its month", and a live run on a chart of days that is made of shorter bars stops
-// there (docs/pages/report-schema.md). So the run names the first such print in the warning
-// `closing_print_before_day_off`: over history as it begins, by its rows, where no other one lies on the day off, and
-// live as the print comes, if the feed has announced its prints. It is silent without a print, on a day off that
-// trades, with a Monday off, and on hours with a pause between two days.
+// next trading day, of its week and its month" (docs/pages/report-schema.md). So the run names the first such print in
+// the warning `closing_print_before_day_off`: over history as it begins, by its rows, where no other one lies on the
+// day off, and live as the print comes, if the feed has announced its prints. It is silent without a print, on a day
+// off that trades, with a Monday off, and on hours with a pause between two days.
 //
 // THE WARNING STANDS ONLY AS LONG AS THIS IS SO. The test also holds what the warning says: time("D") behind the day
-// off is the print's, and the chart of days stops. When the next trading day opens with its own first row, these checks
-// turn red. Then the warning goes, and this test with it.
+// off is the print's, and so is the time of that day's own bar on a chart of days. When the next trading day opens with
+// its own first row, these checks turn red. Then the warning goes, and this test with it.
 //
 // The rows are of 15 minutes. The dates and the prices are made up.
 
@@ -46,7 +45,6 @@ struct Scene {
     bool off_trades = false;  // the market trades on that date all the same
     int live_from = 0;        // the rows of this date and of all later ones come live. At 0 all rows are history
     const char* chart = "60";
-    bool stops = false;       // the live run doesn't take all of them
     bool trades(int date) const { return (date + 3) % 7 < 5 && (date != off || off_trades); }
     int opening(int date) const { return (date + 3) % 7 == 0 ? monday_opens : opens; }
 };
@@ -122,17 +120,19 @@ bool check(const Scene& scene) {
         script.run(rows.data(), static_cast<int>(rows.size()), width, scene.chart);
         goes = script.last_error().empty();
     }
-    if (goes == scene.stops) return say(goes ? "the run doesn't stop any more" : "it stops: " + script.last_error());
+    if (!goes) return say("it stops: " + script.last_error());
     if (const auto told = named_by(script); told != scene.told)
         return say("the run names '" + told + "', expected '" + scene.told + "'");
-    if (scene.stops || scene.off_trades) return true;
+    if (scene.off_trades) return true;
 
     // On the first chart bar of the next trading day time("D") is the print's with the warning, else its own opening.
+    // On a chart of days that bar is the day itself, and it opens there, too.
     int next = scene.off + 1;
     while (!scene.trades(next)) ++next;
     const Stamp opens = at(next, scene.opening(next)), want = *scene.told ? print : opens;
+    const Stamp from = scene.chart == std::string("1D") ? want : opens;
     const auto bar = std::find_if(script.bars.begin(), script.bars.end(),
-                                  [&](const auto& one_bar) { return one_bar.first >= opens; });
+                                  [&](const auto& one_bar) { return one_bar.first >= from; });
     if (bar == script.bars.end()) return say("no chart bar behind the day off");
     if (bar->second == want) return true;
     return say("time(\"D\") behind the day off lies " + std::to_string((bar->second - want) / minute)
@@ -158,10 +158,12 @@ int main() {
     add("history, the day off trades", "", [](Scene& scene) { scene.off_trades = true; });
     add("live, the print comes live", on_thursday, [](Scene& scene) { scene.live_from = monday; });
     add("live, the print lies in the history", on_thursday, [](Scene& scene) { scene.live_from = monday + 7; });
+    // expectation corrected: the run stops at Monday's first row -> it goes on, because the print opens the bar of the
+    // next trading day ("the opening of the next trading day", docs/pages/report-schema.md), and that day's own rows
+    // belong to this bar, too.
     add("live, a chart of days", on_thursday, [](Scene& scene) {
         scene.live_from = monday;
         scene.chart = "1D";
-        scene.stops = true;
     });
     bool ok = true;
     for (const Scene& scene : scenes) ok &= check(scene);

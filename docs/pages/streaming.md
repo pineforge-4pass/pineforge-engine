@@ -144,10 +144,11 @@ This is left; every case that we know stands in
   gives Friday's closing print a bar of its own. If the strategy requests a week there, the
   live run can part from its backtest: leave the print out.
 - On the same hours a closing print in front of a day off has the very time at which the day
-  off would open. The next trading day shows this time as its opening, in a backtest as well,
-  and a live run on a chart of days or longer that is made of shorter bars can stop there. The
-  run names the first one in the warning `closing_print_before_day_off` (@ref report_schema).
-  Leave all closing prints out there, and don't set `closing_prints`.
+  off would open. The next trading day shows this time as its opening, in a backtest as well. A
+  requested week or longer can come one chart bar late there, and on a chart of weeks a live run
+  can trade otherwise than its backtest. The run names the first such print in the warning
+  `closing_print_before_day_off` (@ref report_schema). Leave all closing prints out there, and
+  don't set `closing_prints`.
 - A chart of two, three or five days is made of shorter bars, such as `--input-tf 1D`. From
   ready bars of its own length, or from single trades, the run stops at its start on a market
   that closes on some days.

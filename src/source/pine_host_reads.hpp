@@ -112,6 +112,12 @@ inline const NativeCurrentPointView* callback_point(const NativeStrategyHost& ho
     return live_callback_point(host);
 }
 
+// Whether the callback under way is that of a whole chart bar, and not of one that only the end of a live run ends.
+inline bool on_whole_bar(const NativeStrategyHost& host) {
+    const auto* const point = live_callback_point(host);
+    return point && point->decision.coordinate.completion != NativeCompletionKind::PartialFinalized;
+}
+
 // The requests read rows that came in with their closes for stamps at the openings of these bars, and so they ask
 // about times. The script asks with the stamps, and so does a request of the chart's own length while its expression
 // runs. Round the clock an opening is also the stamp of the row before it, so only who asks tells which one it is.

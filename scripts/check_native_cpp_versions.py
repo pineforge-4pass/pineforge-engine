@@ -1748,9 +1748,9 @@ def check_texts(files):
                  'notification.ordinal', 'notification.point', 'consuming_request_', 'draining_notifications_',
                  'preparing_begin_', 'callback_context_.sub_index',
                  'callback_context_.script_bar_open_ms', 'callback_context_.driver_statistics',
-                 'input_callback_context_.has_value()', 'hash_input_context(f, *input_callback_context_)',
+                 'input_callback_context_.has_value()', 'hash_input_context(f, numbered(*input_callback_context_))',
                  'input_callback_bar_.has_value()', 'hash_bar(f, *input_callback_bar_)',
-                 'tick_callback_context_.has_value()', 'hash_tick_context(f, *tick_callback_context_)',
+                 'tick_callback_context_.has_value()', 'hash_tick_context(f, numbered(*tick_callback_context_))',
                  'tick_callback_bar_.has_value()', 'hash_bar(f, *tick_callback_bar_)',
                  'staged_ingress_fx_', 'driver_statistics_', 'hash_cohorts(f, requests_)'):
         if fact not in continuation:

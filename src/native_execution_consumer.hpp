@@ -3339,11 +3339,11 @@ private:
     void advance_closed_rows_prefix(const TradeLedger& rows) const;
     void verify_closed_rows(const NativeStrategyHost& engine) const;
     void rewind_closed_rows(std::size_t first) const;
-    void write_streamed_trade(const NativeStrategyHost& engine, std::size_t global,
-                               const TradeC& row) const;
+    void write_streamed_trade(const NativeStrategyHost& engine, std::size_t global, const TradeC& row) const;
     void fill_streamed_report(const NativeStrategyHost& engine, ReportC* out) const;
     uint64_t spec_digest(const NativeRunSpec& spec, uint64_t run_base) const noexcept;
     std::optional<std::uint64_t> past_listed_days(const NativeRunSpec& spec) const;
+    template <class Of> Of numbered(Of of) const noexcept;
     void forget_spec_digests() const noexcept;
 
     NativeLifecycle state_{NativeUnconfigured{}};

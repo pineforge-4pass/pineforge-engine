@@ -5424,16 +5424,13 @@ void source::PineStrategyHost::scheduler_feed_security_input(
     }
 }
 
-void source::PineStrategyHost::scheduler_feed_chart_security(
-        int chart_index, bool last_row_missing, bool no_row) {
+void source::PineStrategyHost::scheduler_feed_chart_security(int chart_index, bool last_row_missing, bool no_row) {
     const detail::RequestTimes times(*this, true);
-    // Only a chart bar that the run joins from finer rows can lack one, and only one that was
-    // handed in all of them. The run is asked only then: the question ends a row of quiet bars,
-    // and nearly every chart bar has its rows.
+    // Only a chart bar that the run joins from finer rows can lack one, and only one that was handed in all of them.
+    // The run is asked only then: the question ends a row of quiet bars, and nearly every chart bar has its rows.
     no_row = no_row && !chart_bars_.empty();
     if (last_row_missing || no_row) {
-        const bool joined = !scheduler_uses_aux_security_feed()
-            && NativeExecutionConsumer::bound(*this).joins_input();
+        const bool joined = !scheduler_uses_aux_security_feed() && NativeExecutionConsumer::bound(*this).joins_input();
         last_row_missing = last_row_missing && joined;
         no_row = no_row && joined;
     }
@@ -5442,6 +5439,9 @@ void source::PineStrategyHost::scheduler_feed_chart_security(
     const auto ended = [&](const SecurityEvalState& state) {
         if (request_inputs(state).by_chart_bars) return false;
         const auto& pine = pine_security_state(state.sec_id);
+        // One of the chart's own length is the chart bar itself, in a live run and its history as in a finished run.
+        if (!pine.lookahead_on && scheduler_.retains_stream() && is_chart_timeframe(state.tf)
+            && state.aggregator.has_pending_partial() && detail::on_whole_bar(*this)) return true;
         const bool finer = pine.calling_close_completes_partial || pine.calling_open_latches_first;
         if (!finer && !last_row_missing) return false;
         const auto chart_open = chart_bar_at_opening()->timestamp;

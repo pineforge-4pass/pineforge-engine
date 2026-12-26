@@ -4462,7 +4462,8 @@ void NativeExecutionConsumer::ReportDriver::follow() noexcept {
     callback_context_.sub_bar_open_ms = context.sub_bar_open_ms;
     callback_context_.script_bar_open_ms = context.script_bar_open_ms;
     callback_context_.driver_statistics = context.driver_statistics;
-    script_ = driver.script_;
+    script_ = usually(!driver.calendar_memo_.has_own_hours()) ? driver.script_ : driver.numbered(driver.script_);
+    if (rarely(driver.calendar_memo_.has_own_hours())) callback_context_ = driver.numbered(callback_context_);
     forming_ = driver.forming_;
     driver_statistics_ = driver.driver_statistics_;
     last_accepted_input_ = driver.last_accepted_input_;
@@ -4488,8 +4489,7 @@ void NativeExecutionConsumer::ReportDriver::follow() noexcept {
     has_last_price_ = driver.has_last_price_;
 }
 
-// The pieces that the run's settings bring. Nothing changes them behind its
-// begin.
+// The pieces that the run's settings bring. Nothing changes them behind its begin.
 std::uint32_t NativeExecutionConsumer::declared_pieces() const noexcept {
     using Digest = detail::ReportDigest;
     const auto bit = [](Digest::Piece name, bool there) { return std::uint32_t{there} << name; };
@@ -4668,11 +4668,11 @@ std::uint64_t NativeExecutionConsumer::continuation_prefix(std::size_t deferred)
     d.b(at.preparing_begin_);
     if (f.piece(Digest::Contexts, 4)) {
         f.b(input_callback_context_.has_value());
-        if (input_callback_context_) hash_input_context(f, *input_callback_context_);
+        if (input_callback_context_) hash_input_context(f, numbered(*input_callback_context_));
         f.b(input_callback_bar_.has_value());
         if (input_callback_bar_) hash_bar(f, *input_callback_bar_);
         f.b(tick_callback_context_.has_value());
-        if (tick_callback_context_) hash_tick_context(f, *tick_callback_context_);
+        if (tick_callback_context_) hash_tick_context(f, numbered(*tick_callback_context_));
         f.b(tick_callback_bar_.has_value());
         if (tick_callback_bar_) hash_bar(f, *tick_callback_bar_);
     }
@@ -4695,7 +4695,7 @@ std::uint64_t NativeExecutionConsumer::continuation_prefix(std::size_t deferred)
     d.b(at.draining_notifications_);
     if (f.piece(Digest::Frame, 1)) {
         f.b(current_frame_.has_value());
-        hash_current_point(f, current_frame_->point);
+        hash_current_point(f, numbered(current_frame_->point));
         f.u(current_frame_->acceptance_cutoff);
     }
     const auto* windows = requests_.instance_ ? requests_.instance_->windows.get() : nullptr;
@@ -4709,7 +4709,7 @@ std::uint64_t NativeExecutionConsumer::continuation_prefix(std::size_t deferred)
             f.u(notification.history_index);
             f.u(notification.ordinal);
             const auto* own = std::get_if<NativeCurrentPointView>(&notification.point);
-            hash_current_point(f, own ? *own : shown_point(notification));
+            hash_current_point(f, numbered(own ? *own : shown_point(notification)));
             if (notification.margin_call_index) {
                 f.u(1);
                 f.u(*notification.margin_call_index);
@@ -17697,9 +17697,9 @@ bool NativeExecutionConsumer::end_traded_bar(NativeStrategyHost& engine, int64_t
             if (date && date->spans.empty() && told < date->next_origin_ms) return true;
         }
     }
-    // A closing print can be all that a chart's bar gets.
+    // A closing print can be all that a chart's bar gets. Behind a break or a day off that bar can go on.
     const bool print_alone = script_.has_data && spec_ptr()->closing_prints
-        && native_calendar::trading_ends_at(calendar_, engine.syminfo_, bar->open_ms, calendar_memo_);
+        && native_calendar::print_fills_bar(calendar_, engine.syminfo_, *bar, calendar_memo_);
     if (!print_alone
         && !native_calendar::trading_over(calendar_, engine.syminfo_, *bar, told, calendar_memo_)) return true;
     PumpScope pump(*this);
@@ -21186,6 +21186,38 @@ bool NativeExecutionConsumer::on_open_weekend(const native_calendar::NativeInter
 
 bool NativeExecutionConsumer::ends_trading(const NativeStrategyHost& engine, std::int64_t ms) const {
     return native_calendar::trading_ends_at(calendar_, engine.syminfo_, ms, calendar_memo_);
+}
+
+// `of` as the state's number has it: the open chart bar that a live run joins, or what a callback or a price knows of
+// that bar. Such a run can hear of a date's own hours only when bars stay away. So these count once that day is over
+// (past_listed_days). Until then the usual ones end the bar.
+template <class Of>
+Of NativeExecutionConsumer::numbered(Of of) const noexcept {
+    if (!run_is_stream_ || !aggregates_input() || script_period_.source || !calendar_memo_.has_own_hours()) return of;
+    if constexpr (std::is_same_v<Of, native_calendar::NativeInterval>) {
+        try {
+            return native_calendar::by_usual_hours(calendar_, script_tf_, input_tf_, of, calendar_memo_);
+        } catch (...) {
+            requests_.carry_live_read_failure(std::current_exception());
+        }
+    } else if constexpr (std::is_same_v<Of, ScriptBucket>) {
+        if (of.has_data) of.interval = numbered(of.interval);
+    } else if constexpr (std::is_same_v<Of, NativeInputContext>) {
+        of.script_interval = numbered(of.script_interval);
+    } else if constexpr (std::is_same_v<Of, NativeDecisionContext>) {
+        const auto listed = of.script_interval, usual = numbered(listed);
+        of.script_interval = usual;
+        // The place of a price has the ends of the chart bar, too.
+        auto& at = of.coordinate;
+        if (at.open_ms == listed.open_ms && at.next_period_open_ms == listed.next_period_open_ms) {
+            at.last_traded_close_ms = usual.last_traded_close_ms;
+            at.next_period_open_ms = usual.next_period_open_ms;
+            at.next_input_open_ms = usual.next_input_open_ms;
+        }
+    } else {
+        of.decision = numbered(of.decision);
+    }
+    return of;
 }
 
 }  // namespace pineforge::engine_script_run_v23
