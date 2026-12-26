@@ -4233,8 +4233,9 @@ bool TimeframeAggregator::night_begins_period(int64_t ms, int64_t opens, std::op
     // date of its opening lies on the last day before it. But where the days on file make the week or the month
     // themselves, they have told already for which of them the night counts, and by finer rows than the list of days
     // knows. Several entries end each period by themselves, and so a day off that trades tells it there on its own
-    // date, too, also if it opens later than its usual hours do. That is for a file of weeks or months: beside days
-    // each morning can seem to begin one, where the hours and the days on file don't agree about a week.
+    // date, too, also if it opens later than its usual hours do. That is for a file of weeks or months, and for months
+    // that the days on file make, if such a day opens by the hours. But each morning can seem to begin a week of these
+    // days, where the hours and the file don't agree about that week.
     const auto* const hours = native_calendar::kept_calendar(anchor_session_, anchor_tz_);
     const auto moved = [&](int64_t night, std::optional<int64_t> by_hours) {
         const int at = native_index(night);
@@ -4243,7 +4244,7 @@ bool TimeframeAggregator::night_begins_period(int64_t ms, int64_t opens, std::op
         const auto place = static_cast<std::size_t>(at);
         const auto begins = [&](std::size_t stamp) { return native_group_open_[stamp] == native_stamps_[stamp]; };
         const bool of_days = !begins(place - 1) || (place + 1 < native_stamps_.size() && !begins(place + 1));
-        const bool several = !of_days && hours && hours->dated();
+        const bool several = (!of_days || cal_period_ == CalendarPeriod::MONTH) && hours && hours->dated();
         // The row of a day can be stamped ahead of its opening, as at midnight. A night that lies apart from its day
         // keeps its stamp: behind a day off that was told, such as a Friday, the next period opens with it.
         if (several && !in_opening_night(night, anchor_tz_, anchor_session_))
@@ -4278,7 +4279,7 @@ bool TimeframeAggregator::night_begins_period(int64_t ms, int64_t opens, std::op
         };
         const auto before = first_date(native_stamps_[place - 1]);
         const bool opens_day = session_period_open_ms(night, anchor_tz_, anchor_session_, CalendarPeriod::DAY) == night;
-        return (opens_day || (several && whole)) && first_date(night) == before
+        return (opens_day || (several && !of_days && whole)) && first_date(night) == before
             && !(told && first_of(trades->date) == before);
     };
     return moved(open, opens) || (!last && moved(*behind, next));
