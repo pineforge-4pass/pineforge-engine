@@ -140,6 +140,13 @@ This is left; every case that we know stands in
   comes in time: with #strategy_stream_advance_time, in `pineforge-live` with an event of the type
   `time`. Tell no time on the day off itself: it lies behind the stamp of the feed's next bar, and
   the run stops there.
+- **A day off that trades for the next trading day, on a chart within the day, where the run has the
+  list of all trading days alone:** the list doesn't say when trading stops on that day off. A chart
+  bar that such a stop cuts short can come only with the next bar of the feed. So its order goes out
+  one bar later than the backtest's; the trades are those of a backtest. The run names the first such
+  day off at its start, in the warning `live_run_can_part`. Give the later day hours of its own in
+  `session_corrections`, with those of the day off in front, such as `0900F1-1500F1,0800-2350`, and
+  every chart bar comes in time.
 - A Saturday that trades and that nobody has named belongs to its week in a backtest; a live run
   learns of it when its first bar comes, so on that Friday the two can differ. Name the day ahead,
   and they don't: with its hours, such as `session_corrections=20350120=0915-1530`, before its week or

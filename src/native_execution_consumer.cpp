@@ -21445,6 +21445,32 @@ std::optional<std::int64_t> NativeExecutionConsumer::day_off_before_waiting_bar(
     return std::nullopt;
 }
 
+std::optional<std::pair<std::int64_t, std::int64_t>> NativeExecutionConsumer::date_in_later_day(
+        const NativeStrategyHost& engine) const {
+    const auto& symbol = engine.syminfo_;
+    const auto* const hours = native_calendar::kept_calendar(symbol.session, symbol.timezone);
+    if (!hours || !last_accepted_input_ || !input_tf_.is_fixed() || !script_tf_.is_fixed() || !aggregates_input())
+        return std::nullopt;
+    const auto& days = engine.daily_stamp_calendar_;
+    const internal::TradingCalendarScope lists(nullptr, &days, &symbol);
+    // Its date by the usual hours alone.
+    auto& memo = native_calendar::window_calendar_memo(*hours);
+    const auto usual = [&](std::int64_t ms) { return native_calendar::session_day_at(*hours, ms, memo); };
+    const auto now = last_accepted_input_->next_period_open_ms;  // the end of the newest row
+    auto listed = std::upper_bound(days.begin(), days.end(), now,
+        [](std::int64_t ms, const auto& one) { return ms < one.second; });
+    for (; listed != days.end(); ++listed) {
+        const auto [from, close] = *listed;
+        const auto last = usual(close - 1);
+        for (auto day = usual(from); last && day && day->ordinal < last->ordinal; day = usual(day->next_origin_ms)) {
+            if (day->spans.empty() || day->spans.back().second <= from) continue;
+            const auto own = lists.corrected_day(day->spans.back().first, symbol.timezone, symbol.session);
+            if (!own || !own->held) return std::pair{day->ordinal, last->ordinal};
+        }
+    }
+    return std::nullopt;
+}
+
 void NativeExecutionConsumer::note_late_row(const NativeStrategyHost& engine, std::int64_t close) {
     (native_calendar::closes_trading_day(engine.syminfo_, engine.daily_stamp_calendar_, close)
         ? late_rows_.at_closes : late_rows_.at_breaks) = true;

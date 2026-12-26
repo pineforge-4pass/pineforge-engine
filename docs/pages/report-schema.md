@@ -1254,7 +1254,7 @@ the warning doesn't come. `args` holds `first_day` (string, `yyyy-mm-dd`) and `f
 `live_run_can_part` appears once at the start of a live run, ahead of its first live input, if the
 start shows that the run can part from a backtest over the same bars, or have a chart bar later than
 the feed. The run goes on all the same. `args` holds `hint` (string), what can differ and what to do,
-and an object for each such case, under its name. There are two cases now:
+and an object for each such case, under its name. There are three cases now:
 
 - `hours_go_on_unseen`: the hours go on for a while behind a close, such as `0845-1345E0845-1346`, and
   no bar of the history opens there. If the feed sends one, the first one comes too late for the
@@ -1269,6 +1269,14 @@ and an object for each such case, under its name. There are two cases now:
   evening. Behind each bar of the feed tell the run the time a few minutes after the close of its day,
   ahead of its evening, and the bar comes in time (@ref streaming). The object holds `timeframe` (string),
   that of the chart, and `day_off` (string, `yyyy-mm-dd`), the first such day off.
+- `day_off_ends_unseen`: the list of all trading days (`symbol_calendar_days`) has a date on which the
+  usual hours trade in the day of a later one, as a day off that trades for the next trading day. It
+  doesn't say when trading stops ahead of that day's close. Where such a stop cuts a chart bar short, the
+  bar can come only with the next bar of the feed. Its order goes out one bar later than the backtest's
+  then, and the trades are those of a backtest. It is so on a chart within the day that the run puts
+  together from shorter bars. Give the later day hours of its own in `session_corrections`, with those of
+  the day off in front, such as `0900F1-1500F1,0800-2350`, and the bar comes in time. The object holds
+  `day_off` and `counts_for` (strings, `yyyy-mm-dd`), the first such date and the later one.
 
 A run that goes on with its saved state keeps what its first start has said.
 

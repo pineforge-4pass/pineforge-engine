@@ -9945,6 +9945,17 @@ constexpr Parting partings[]{
          const auto off = start.on_last_evening ? start.run.day_off_before_waiting_bar(start.host) : std::nullopt;
          return off ? "\"timeframe\":\"" + start.chart + "\",\"day_off\":\"" + date_text(*off) + '"' : std::string();
      }},
+    {"day_off_ends_unseen",
+     "The list of all trading days has this date in the day of a later one, as a day off that trades for the next trading"
+     " day, and it doesn't say when trading stops ahead of that day's close. Where such a stop cuts a chart bar short, the"
+     " bar can come only with the next row of the feed: its order goes out one bar later than the backtest's. Give the"
+     " later day hours of its own in session_corrections, with those of the day off in front, such as"
+     " 0900F1-1500F1,0800-2350, and the bar comes in time.",
+     [](const LiveStart& start) {
+         const auto dates = start.run.date_in_later_day(start.host);
+         return dates ? "\"day_off\":\"" + date_text(dates->first) + "\",\"counts_for\":\"" + date_text(dates->second) + '"'
+                      : std::string();
+     }},
 };
 
 }  // namespace

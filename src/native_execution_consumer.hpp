@@ -4513,6 +4513,10 @@ public:
     // last day with the evening on which the day off would open, the bar doesn't end with its row: it waits for the next
     // one, or for a time that is told. The date, in days since 1970-01-01.
     std::optional<std::int64_t> day_off_before_waiting_bar(const NativeStrategyHost&) const;
+    // On a chart whose bars are put together within the day: the first date on which the usual hours trade and that the
+    // list of all trading days has in the day of a later one, with that one, unless that day is over. The list doesn't
+    // say when trading stops there. None where the later one has hours of its own that do. Both in days since 1970-01-01.
+    std::optional<std::pair<std::int64_t, std::int64_t>> date_in_later_day(const NativeStrategyHost&) const;
     // Whether this begin only makes room for a saved run.
     bool loads_saved_run() const noexcept { return load_bars_ != nullptr; }
 };
