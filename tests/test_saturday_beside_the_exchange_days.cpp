@@ -277,13 +277,16 @@ enum Seller { Exchange, OtherOpenings, OtherPrices };
 constexpr const char* sellers[]{"", ", another seller's openings", ", another seller's openings and closes"};
 enum Files { DaysAlone, MonthsAlone, AllOfThem };
 constexpr const char* laid[]{"", ", its months alone beside it", ", its weeks and months beside it"};
+enum Rows { OfAnHour, ReadyDays, ReadyDaysAndOneOff };
+constexpr const char* sources[]{"", ", made of ready days", ", made of ready days by a run that knows a day off"};
 
 // The exchange's days lie beside a chart of an hour, or of days that the run makes of its rows, alone or with its weeks
 // and months, each bar stamped where it opens. Another seller has the same times with other prices. So a request shows
 // each bar of them from its last row on, or with lookahead from its first one. On a chart of weeks, and where the
-// months lie there alone, only months are asked. Each bar can be stamped at the `midnight` of its date as well.
+// months lie there alone, only months are asked. Each bar can be stamped at the `midnight` of its date as well, also
+// where the rows are the days themselves, stamped at their openings. The day off that a run knows lies behind the data.
 bool check_files(const char* hours, const std::string& name, const std::vector<Trading>& exchange, Seller seller,
-                 Files given, const std::string& chart = "60", bool midnight = false) {
+                 Files given, const std::string& chart = "60", bool midnight = false, Rows source = OfAnHour) {
     struct Filed {
         int period, first, last;
         double close;
@@ -311,16 +314,21 @@ bool check_files(const char* hours, const std::string& name, const std::vector<T
             }
         }
     }
+    auto days = files[0];
+    for (std::size_t i = 0; i < days.size(); ++i)
+        days[i].timestamp = rows[static_cast<std::size_t>(filed[0][i].first - 1)].timestamp;
+    const auto& read = source == OfAnHour ? rows : days;
     bool ok = true;
     for (const bool made : {false, true}) {
         Script script(made, hours);
-        bool taken = true;
+        bool taken = source != ReadyDaysAndOneOff || script.add_session_holiday(20301225);
         for (std::size_t i = given == MonthsAlone ? 2 : 0; i < (given == DaysAlone ? 1 : 3); ++i)
             taken = taken && script.set_native_security_feed(i ? i > 1 ? "M" : "W" : "D", files[i].data(),
                                                              static_cast<int>(files[i].size()));
-        if (taken) script.run(rows.data(), static_cast<int>(rows.size()), "60", chart);
+        if (taken) script.run(read.data(), static_cast<int>(read.size()), source == OfAnHour ? "60" : "1D", chart);
         const std::string scene = std::string(hours) + ", " + name + sellers[seller] + ", chart " + chart
-            + laid[given] + (midnight ? ", stamped at midnight" : "") + (made ? ", made during the run" : "");
+            + sources[source] + laid[given] + (midnight ? ", stamped at midnight" : "")
+            + (made ? ", made during the run" : "");
         // The rows end inside a week, and the chart has no bar of that one.
         const bool weekly = chart == "1W";
         const auto bars_due = weekly ? files[1].size() - 1 : chart == "60" ? rows.size() : files[0].size();
@@ -391,6 +399,9 @@ bool check_weekends() {
                 ok &= check_files(hours, scene.name, exchange, Exchange, AllOfThem, "1W", midnight);
                 for (const char* const chart : {"60", "1D", "1W"})
                     ok &= check_files(hours, scene.name, exchange, Exchange, MonthsAlone, chart, midnight);
+                for (const char* const chart : {"1D", "1W"})
+                    for (const Rows source : {ReadyDays, ReadyDaysAndOneOff})
+                        ok &= check_files(hours, scene.name, exchange, Exchange, MonthsAlone, chart, midnight, source);
             }
         }
     }

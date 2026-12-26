@@ -6878,6 +6878,15 @@ std::vector<Bar> internal::stamped_as_rows(const std::vector<Bar>& bars, Calenda
             for (std::size_t i = 0; i < bars.size(); ++i)
                 if (!next_rows[i]) next_rows[i] = opens_behind(bars[i], true);
     }
+    // A month can carry a date that the hours leave out, such as a Saturday, and open with it if there is a row. The
+    // weeks of the year begin with a Monday, so one that carries the Sunday before it doesn't.
+    const auto first_row = [&](int64_t stamp, int64_t opens) {
+        const auto date = unit > day && days.empty() ? date_by_label(stamp, tz) : std::nullopt;
+        const auto begins = [&](int64_t on) { return joined_period(on, unit, 1).first; };
+        if (!date || begins(*date) != begins(recurring_date(opens, tz, session))) return opens;
+        const auto* const row = std::lower_bound(rows, end, wall_minute_ms(*date * 1440, tz), opens_before);
+        return row != end ? std::min(opens, row->timestamp) : opens;
+    };
     // The bars with the stamps of the rows of their dates. `bars_by_end`, `rows_by_end`: they are read as ones that
     // are stamped where they end, whatever the stamps alone say.
     const auto laid = [&](bool bars_by_end, bool rows_by_end) {
@@ -6888,6 +6897,7 @@ std::vector<Bar> internal::stamped_as_rows(const std::vector<Bar>& bars, Calenda
             auto& stamp = stamped[i].timestamp;
             if (bars_by_end) stamp = ended(bars[i].timestamp).value_or(stamp);
             else if (!rows_by_end && !next_rows.empty()) stamp = next_rows[i].value_or(stamp);
+            if (!bars_by_end && !rows_by_end) stamp = first_row(bars[i].timestamp, stamp);
             // The first of two bars that name one session keeps its stamp, also where that lies ahead of it.
             dates.push_back(date_of(session_covered_instant_ms(stamp, tz, session)));
             // Beside such rows a bar that has none ends at its stamp as well.
