@@ -548,6 +548,10 @@ public:
     bool buys(double money, Side side, double price, Steps position) const;
     // Would an order of these units leave some open on a side that is shut (Terms::shut)?
     bool shut(Side side, double price, Steps units) const;
+    // These units were refused at this price. If it was for the money, what did they need, and
+    // what was free for them? `highest`: up to which price the money of their call reaches.
+    std::optional<Unpaid> unpaid(Deal::Refusal why, Side side, double price, Steps units,
+                                 const std::optional<double>& highest = {}) const;
     // The fee of a fill of these units at this rate. Every trade it closes and the lot it
     // opens bear their share of it. The answer stands until the next question.
     const order_action::CommissionBasis& fee_for(double price, Steps units, double fx) const {

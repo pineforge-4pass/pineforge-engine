@@ -95,6 +95,9 @@ PF_SAVED(source::OrderLink::Run::Pending::Row, key, child);
 PF_SAVED(source::OrderLink::Run::Pending, items);
 PF_SAVED(source::OrderLink::Run::ListedLot, ticket, opening, steps, place);
 PF_SAVED(source::OrderLink::Run::Opening, number, place, standing);
+PF_SAVED(source::OrderLink::Run::MoneyAsked::Count, now, most);
+PF_SAVED(source::OrderLink::Run::MoneyAsked, bar_ms, calls, refused, small);
+PF_SAVED(source::OrderLink::Run::PriceStep, named, counted, multiple_of, between, time_ms);
 PF_SAVED(order_machine::storage::Index<source::OrderLink::Run::Opening>, slots_);
 
 // The orders that the host sends by itself, beside the calls of its script.
@@ -121,7 +124,8 @@ PF_SAVED_BY_HAND(source::OrderLink::Run, market, machine, borrowed, text_numbers
 PF_SAVED(source::OrderLink::Run, account, settings, risk, walk, opening_starts,
          pending_children, notes_made, next_look, last_look, stood, fill_bar_opens, fill_bar_digest,
          exit_intent_digest, bar, source_time_ms, source_index, so_far, here, phase, destination, closing,
-         long_names, rate, checked_position, at_point, entry_lots, last_opening, closed, openings, requests);
+         long_names, rate, checked_position, at_point, money_asked, price_step, entry_lots, last_opening, closed,
+         openings, requests);
 PF_SAVED_NOT(source::OrderLink::Run, quarter, "history ticks alone read it, and a live bar has none");
 PF_SAVED_NONE(source::OrderLink::Run, "a guess where a search begins", note_behind, last_note);
 PF_SAVED_NOT(source::OrderLink::Run, call_point, "nothing between two calculations");

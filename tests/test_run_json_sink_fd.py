@@ -890,7 +890,7 @@ def native_module(outputs, *, required=False):
 def test_native_fd_matches_file_document_and_wire(tmp_path, transport, outputs):
     source, path = bars.csv_file(tmp_path, count=97), tmp_path / "native.sink"
     extra = ["--so", native_module(outputs), "--input-tf", "1", "--script-tf", "1",
-             "--run-id", RUN_ID, *(["--outputs"] if outputs else [])]
+             "--run-id", RUN_ID, *bars.price_step(tmp_path), *(["--outputs"] if outputs else [])]
     reference = child_run(source, [*extra, "--report-sink", str(path)], stub=False)
     assert reference[0] == 0 and reference[2] == "", reference
     actual = child_run(source, extra, stub=False, transport=transport)
@@ -912,7 +912,7 @@ def test_native_fd_records_leave_only_small_stdout(tmp_path, run_id):
     environment.update(PYTHONDONTWRITEBYTECODE="1", TMPDIR=str(tmp_path))
     with Stream() as stream:
         argv = ["--so", module, "--ohlcv", str(source), "--input-tf", "1",
-                "--script-tf", "1", "--report-sink-fd", str(stream.writer)]
+                "--script-tf", "1", "--report-sink-fd", str(stream.writer), *bars.price_step(tmp_path)]
         if run_id is not None:
             argv += ["--run-id", run_id]
         process = subprocess.Popen([sys.executable, "-B", str(ROOT / "docker" / "run_json.py"),

@@ -49,7 +49,7 @@ FILES = {
     "nothing at all": "",
     "no line end behind the names": HEADER[:-1],
     "a missing column": "timestamp,open,high,low,close\n1000,1,2,0.5,1.5\n",
-    "a column named twice": "open," + HEADER + "9," + GOOD + "9," + NEXT,
+    "a column named twice": "open," + HEADER + "1," + GOOD + "1.5," + NEXT,
     "a price that is no number": HEADER + GOOD + "61000,x,2,0.5,1.5,3\n",
     "a time with a fraction": HEADER + GOOD + "61000.5,1,2,0.5,1.5,3\n",
     "a time beyond 64 bits": HEADER + GOOD + "9223372036854775808,1,2,0.5,1.5,3\n",
@@ -63,19 +63,21 @@ FILES = {
 CELLS = ["0", "-0", "-0.0", "+3", "007", "1.", ".5", "1e5", "1E-7", "0.30000000000000004", "4.9e-324",
          "9007199254740993", "123456789012345678.75", "1.7976931348623157e308", "1e400", "1e-400",
          "nan", "-nan", "inf", " 7", "7\t", "1_0", '"8"', '"9.5" ', '"a""b"', "", "x", "0x10", ".", "1e",
-         "-", "1,2", "\u0663", "\0"]
+         "-", "1,2", "\u0663", "\0", "20240101", "20241301", "1704067200000", "1704067260", "2024-01-01T00:00:00Z"]
 
 
 def odd_file(dice):
-    """Some thirty rows, nearly all plain; the columns stand in any order."""
+    """Some thirty rows, nearly all plain; the columns stand in any order. One file in four is TradingView's, with its
+    names and its times in seconds."""
+    theirs = {"timestamp": "time", "volume": "Volume"} if dice.random() < 0.25 else {}
     names = HEADER[:-1].split(",") + ["note"] * dice.randrange(2)
     dice.shuffle(names)
     end = dice.choice(("\n", "\n", "\r\n", "\r"))
-    rate, lines = dice.choice((0, 0.002, 0.02)), [",".join(names)]
+    rate, lines = dice.choice((0, 0.002, 0.02)), [",".join(theirs.get(name, name) for name in names)]
     for i in range(dice.randrange(1, 40)):
         price = round(dice.uniform(0.0001, 70000), dice.randrange(9))
         cells = {name: repr(price + dice.randrange(5)) for name in names}
-        cells["timestamp"] = str(START + i * MINUTE)
+        cells["timestamp"] = str((START + i * MINUTE) // (1000 if theirs else 1))
         lines.append(",".join(dice.choice(CELLS) if dice.random() < rate else cells[name] for name in names))
         if dice.random() < rate:
             lines.append("")
@@ -144,6 +146,20 @@ def steps(work):
         assert 1 <= passes < 1.1, f"{name}: the file is read {passes:.2f} times"
         assert 2 <= len(slow) < rows // 100, f"{name}: {len(slow)} of {rows} rows went through csv"
     pf_bars._csv_unknown_rows = by_csv
+    # The library reads TradingView's file, too, and none of it goes the programs' own way.
+    path.write_text("time,open,high,low,close,Volume\n" + "".join(
+        line.replace("000,", ",", 1) for line in lines if ", " not in line), encoding="ascii")
+    answer = pf_bars.read_csv_bars
+
+    def whole(*given, **options):
+        bars = answer(*given, **options)
+        assert bars is not None, "the library's reader leaves TradingView's file"
+        return bars
+
+    pf_bars.read_csv_bars = whole
+    for read in READERS.values():
+        read(path, LIBRARY)
+    pf_bars.read_csv_bars = answer
 
 
 def bytes_read():

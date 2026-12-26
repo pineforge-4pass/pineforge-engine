@@ -36,6 +36,43 @@ and names the line and the column of the mark, unless it stands in the last cell
 hides nothing. It can't see a missing mark if the next cell in marks begins with a comma or a
 line end, spaces aside.
 
+Two joined tables can give a file two columns with one name, such as `close`. The run reads the
+last one, and refuses the file if the two differ. It names both columns and the first line in which
+they do. Take one of them out, or give it another name.
+
+Each row needs a cell for every name in the first line. A download that broke off ends in the
+middle of a row, and half a number would be its last close. A price with a comma for the thousands,
+such as 1,234.50, makes two cells, and those behind it stand in the wrong columns. So the run
+refuses a file with a row that is shorter or longer than the first line, and names the row and both
+numbers. The volume may be missing in every row, if its name is the last one. Empty cells behind
+the last name do no harm.
+
+`timestamp` has to hold milliseconds. Some exchanges write microseconds, and many programs write
+seconds. An exchange can also have changed its unit, so that a file joined from several months
+begins in one and goes on in the other. The run refuses such a file, names the first line in the
+other unit and says by what you divide or multiply its times. A time behind the year 2099 counts as
+one in another unit. So does a whole file whose times lie within seven weeks of 1 January 1970, if
+its bars stand a thousandth of their length apart.
+
+Many files of days hold the day alone, as `2025-12-01` or `20251201`. That doesn't say when the bar
+opened: the day of a market with trading hours doesn't begin at midnight. So the run refuses such a
+file, too, and names its first line. Write the time at which each bar opens, in milliseconds. In
+TradingView's own file export the times as UNIX timestamps.
+
+Some price files write a time without a trade as a row of noughts, and a run would trade at that
+price. So the run refuses a chart with a price of 0 and names the line. If nothing traded then, leave
+the row out. If your market can really trade at 0, as a spread can, say so in `market.json` (below):
+`"trades_at_zero": true`. A file with a price below 0 is read as it is.
+
+The open and the close of a bar lie between its low and its high. TradingView's own files have a few
+rows where they don't. A chart with such a row is refused, because nobody knows how an order fills in
+it. The run names the line and the two numbers. Widen the high and the low so that they hold the open
+and the close, or take the row out.
+
+In another symbol's file neither of the two stops the run. The report notes how many such rows the
+file has, and the line of the first one. A low above the high is refused in every file, because no
+right file has one.
+
 If you have no prices at hand, the first block on
 [the image's page](https://github.com/pineforge-4pass/pineforge-release#see-a-backtest)
 fetches an example.
@@ -47,7 +84,8 @@ fits a coin that trades around the clock:
 {"type": "crypto", "currency": "USD", "mintick": 0.01, "pointvalue": 1, "mincontract": 0.00001, "session": "24x7", "timezone": "UTC"}
 ```
 
-`currency` is what the prices are in. `mintick` is the smallest step of the price, and
+`currency` is what the prices are in. `mintick` is the smallest step of the price. Take it from your
+market: 0.01 fits a coin of a hundred dollars, and one of 0.02 dollars needs a far smaller step.
 `pointvalue` is what one unit earns when the price rises by 1. `mincontract` is the smallest number
 of units in an order. `session` holds the trading hours, in the local time of `timezone`. For a
 future, a share or a currency pair, copy the line for your market from

@@ -45,8 +45,9 @@ def main():
         feed.write_text("")
         declare()
 
-        def start(ledger, market, word=None, in_file=None, bars=None, hours=None, chart="15", mode="bars"):
-            """One start on a chart of its history's bars. closing_prints stands on the line or in the file of facts."""
+        def start(ledger, market, word=None, in_file=None, bars=None, hours=None, chart="15", mode="bars", rows=None):
+            """One start on a chart of its history's bars, or of shorter `rows`. closing_prints stands on the line or in
+            the file of facts."""
             zone, usual = MARKETS[market][:2]
             write_csv(warmup, bars or history(market))
             config = dict(config_for(chart), timezone=zone, session=hours or usual)
@@ -54,6 +55,8 @@ def main():
                 config["syminfo"] = [*config["syminfo"], ["closing_prints", word]]
             command = [program, "run", "--strategy", library, "--warmup", warmup, "--feed", feed, "--ledger",
                        root / ledger, "--mode", mode, *config_args(config)]
+            if rows is not None:
+                command += ["--input-tf", rows]
             if in_file is not None:
                 facts.write_text(json.dumps({"closing_prints": in_file}))
                 command += ["--syminfo", facts]
@@ -63,7 +66,7 @@ def main():
             question = (f"pineforge-live: closing_prints=1 doesn't say enough on these hours: trading ends at {first} "
                         f"and at {last} ({MARKETS[market][0]}), and {last} is the day's last close. Set --syminfo "
                         f"closing_prints=last if the feed sends a print at {last} alone, or closing_prints=all if it "
-                        "sends one at each of these times")
+                        "sends one at each of these times, and leave closing_prints out if it sends none")
             for number, said in enumerate((dict(word="1"), dict(word="true"), dict(in_file=1), dict(in_file=True))):
                 ledger = f"{market}-asked-{number}"
                 result = start(ledger, market, **said)
@@ -84,12 +87,20 @@ def main():
         assert result.returncode == 1 and all(end in result.stderr for end in ("trading ends at", "13:45", "05:00")), (
             result.stderr)
 
-        # No print can come in a feed of whole days, so it isn't asked. Trades can come at noon on such a chart, too.
+        # No bar of a chart of days ends at noon. It has what trades there in its day, whichever prints the feed sends.
         days = [bar for _, bar in bars_of("hong_kong", "1D", dates("hong_kong", "20250107", "20250109"))]
-        result = start("days", "hong_kong", word="1", bars=days, chart="D")
-        assert result.returncode == 0, f"a feed of whole days is asked about noon: {result.stderr}"
-        result = start("days-of-trades", "hong_kong", word="1", bars=days, chart="D", mode="ticks")
-        assert result.returncode == 1 and "trading ends at 12:00 and at 16:00" in result.stderr, result.stderr
+        for name, chart in (("days", dict(bars=days)), ("days-of-trades", dict(bars=days, mode="ticks")),
+                            ("days-of-minutes", dict(rows="15")),
+                            ("days-with-noon", dict(rows="15", bars=with_prints_at_noon(history("hong_kong"))))):
+            result = start(name, "hong_kong", word="1", chart="D", **chart)
+            assert result.returncode == 0, f"a chart of days is asked about noon ({name}): {result.stderr}"
+
+        # Hours can go on for a while behind a break. What trades there belongs to the bar before it, whatever is said.
+        # So only the other breaks are asked about, such as the end of Taiwan's night.
+        result = start("goes-on", "hong_kong", word="1", hours="0930-1200E0930-1206,1300-1600E1300-1611")
+        assert result.returncode == 0, f"asked about a break behind which the hours go on: {result.stderr}"
+        result = start("last-minute", "taipei", word="1", hours="1500-0500,0845-1345E0845-1346")
+        assert result.returncode == 1 and "trading ends at 05:00 and at 13:45" in result.stderr, result.stderr
 
         # Without a break 1 says all of it. The ledger's identity holds the same for last, so its run goes on.
         for word in ("1", "last"):

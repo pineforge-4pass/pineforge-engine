@@ -838,7 +838,7 @@ the `ordinal` of its `PF_NATIVE_EVENT_ACCEPTED` event. With one number in every
 order, for example 1, all orders of the run are one batch.
 
 `on_native_bar_open` fires at the modeled opening, before that point's matching
-pass (`native_execution_consumer.cpp:11813`). A market order sent from it takes
+pass (`native_execution_consumer.cpp:11855`). A market order sent from it takes
 part in that pass. An order at a price has its first turn behind it, where the
 bar's way begins, at the same price. In a run fed by prints both take part in the
 pass of the print that opens the bar: a limit or a stop that the print has reached
@@ -846,7 +846,7 @@ trades there, and a close at a price comes behind all market orders of that prin
 With sub-bars it is the first sub-bar's open, also if the chart
 gives another one (see *Sub-bars* below). **Lookahead warning:** the
 `Bar` it receives is the *complete* script bar — the consumer has already set
-`engine.current_bar_ = open_view` (`native_execution_consumer.cpp:11804-11805`), the
+`engine.current_bar_ = open_view` (`native_execution_consumer.cpp:11846-11847`), the
 complete bar unless the spec asks for `NativeOpenBarView::OpenOnly` — so its
 high, low and close are the finished bar's, not what is known at the open. A
 host that must decide on open-only information reads
@@ -1428,12 +1428,12 @@ the lot's opening price before counting the working level.
 
 Under one exit ID a script takes units from a lot once (`terms`,
 `include/orders/call.hpp:66-71`). The machine keeps the ID of a partial exit
-with its lot (`spend`, `src/order_machine.cpp:5524-5529`). Changing the
+with its lot (`spend`, `src/order_machine.cpp:5535-5540`). Changing the
 percentage or cancelling the remaining legs does not give that ID a fresh
 bracket on the same lot. When the caller repeats the exit, the machine looks
-up the ID before it reserves units (`own_exit`, `src/order_machine.cpp:5540-5556`).
+up the ID before it reserves units (`own_exit`, `src/order_machine.cpp:5551-5567`).
 An exit cancelled before it fills can still be replaced.
-The ID leaves with its lot (`forget`, `src/order_machine.cpp:5531-5536`).
+The ID leaves with its lot (`forget`, `src/order_machine.cpp:5542-5547`).
 Native hosts choose their own bracket policy.
 
 ### From strategy.exit to submit_bracket
@@ -1855,6 +1855,10 @@ highest price of its own. A size that is known only at the fill (`AtMatch`,
 shape that the host gives an order at its fill. A host that covers shortfalls
 itself (`AdmitWithHostMargin`) leaves the setting off, and its orders are asked
 at the fill as before.
+
+What is refused for want of money, at the call or at the fill, the run counts,
+closes apart, and says it in one warning, `entries_not_paid_for`
+(@ref report_schema).
 
 A zero initial fraction removes the opening requirement on that side.
 Omitting maintenance disables both the maintenance check and the liquidation
@@ -2356,7 +2360,7 @@ traded at once by itself, and the script isn't calculated for it.
 
 One walk along the bar's way matches a script's orders and a program's requests.
 The order machine
-finds the next crossing in `next` (`src/order_machine.cpp:6356-6358`). How a
+finds the next crossing in `next` (`src/order_machine.cpp:6367-6369`). How a
 script's trail starts, rides its best price and trades is rule 12 of
 `docs/order-machine.md`. A touch reaches a `Stop`, and a touch reaches the stop of
 a trail. That holds for a script's trail without a distance, too: TradingView books
@@ -2460,7 +2464,7 @@ forming; a D/W/M bar holds whole days, so all four are true. Every callback of
 one script bar carries the same four, fills and fill recalculations included,
 and a C host reads the first three from `pf_native_decision_v1`'s session bytes
 (`native_c_api.h:1603`). The kernel resolves each session day once through
-`native_calendar::session_day_at` (`native_calendar.hpp:583`), which a host
+`native_calendar::session_day_at` (`native_calendar.hpp:587`), which a host
 may call too. The private test `test_native_session_day_facts` holds them against
 recordings of TradingView's flags. The context is a presentation snapshot,
 read by const reference while the callback runs: writing to a copy cannot move
@@ -2666,7 +2670,7 @@ default, set while no run is active — because each row is a full
 the live state, not the run's length: the closed rows enter through a running
 digest). With the switch on,
 one row follows each point, after the extremes that point just folded
-(`record_script_report_point`, `native_execution_consumer.cpp:12887-12915`), so
+(`record_script_report_point`, `native_execution_consumer.cpp:12929-12957`), so
 
 ```text
 broker_state_hash_len == equity_curve_len == script_bars_processed
@@ -2992,9 +2996,28 @@ for its next input either way
 
 Session strings: empty or `"24x7"`; comma-separated `HHMM-HHMM` windows;
 `2400` as a legal end; overnight wrap; equal start/end as a full day from
-that clock; optional `:1234567` mask (`1` = Sunday … `7` = Saturday). The
-first declared window start is the civil-cycle origin. Windows joined by a
-comma lie on one grid: a day's bars count from that start, over the break,
+that clock; optional `:1234567` mask (`1` = Sunday … `7` = Saturday). A trading
+day begins with the first window, and that is the night's, if there is one:
+**A part over midnight ends on its trading date, wherever it stands in the text.**
+So `0845-1345,1500-0500` and `1500-0500,0845-1345` are the same hours. The night
+lies on the evening before the day part, Friday's night opens Monday's day, and
+a date in `session_holidays` or `session_corrections` is that of the day part.
+TradingView reads the hours in a script's `time()` and `time_close()` so, and
+the hours of a chart go by the same words here. Of several parts
+over midnight only the first one comes to the front. The order of the
+text counts in two cases. One is an `F` that names another day, on the night or
+on a part in front of it; a bare `F` on a night says what the night says without
+one. The other is a part behind the night that opens earlier than the first one,
+as in `2000-2200,2230-0100,0900-1130`: the trading day begins with the evening
+there. An evening that ends before midnight is no part over midnight. Behind the
+day part, as in `0845-1345,2100-2300`, it is the evening of the same date. To have
+it in front of the next one, write it first. That holds for the hours of a chart: you
+write them, and their order says where such an evening belongs. In the hours that a
+script writes into `time()` and `time_close()` the order says nothing, and each part
+belongs to the date on which it ends (@ref mtf).
+
+Windows joined by a comma lie on one grid: a day's bars count from the start of the
+first one, over the break,
 and the run's settings show the comma as `U`, which a program may write
 itself. A night part, most of it before midnight, with a day part no shorter
 than the break between them (`0845-1345,1500-0500`) keeps the comma, and each
@@ -3013,7 +3036,7 @@ run waits for the bar of 13:45 before it hands out the day. If your data never
 has that bar, write `0845-1345`: the day then comes with the bar of 13:30.
 Timezone names, offsets, and POSIX forms are accepted or refused by
 `native_calendar::timezone_accepted`; see that header rather than guessing
-IANA aliases. Where a break splits a night part and a day part, both make one trading day. It counts in the week and in the month of the date on which its last part closes: with `0845-1345,1500-0500` Friday's day and its night stay in Friday's week, and with `1500-0500,0845-1345` Friday's night opens Monday's day and so Monday's week.
+IANA aliases. Where a break splits a night part and a day part, both make one trading day. It counts in the week and in the month of the date on which its last part closes, so Friday's night opens Monday's week.
 
 **Batch** may be sparse (missing in-session slots are allowed; no synthetic
 prices). **Stream warmup** requires at least one input and every **provided**
@@ -3049,7 +3072,9 @@ print reaches `on_native_tick` and the orders that were sent before, and a confi
 bar is refused, for such a feed doesn't fit the hours. Behind the close of a date with
 hours of its own (`session_corrections`) the usual hours still run, and some feeds go
 on there. Then a confirmed bar is taken as well, so that no such day ends the run, and
-no order trades in either. The print reaches `on_native_tick`, and what a program
+no order trades in either. It is the same with a bar of a Saturday or a Sunday that
+trades although the hours name no days: a week and a month have ended with the trading
+of their last weekday by then. The print reaches `on_native_tick`, and what a program
 trades at once in that hook still trades at it. The bar reaches the declared series
 and `on_native_input`, where `completes_script_interval` is false. The run warning
 `bars_in_no_chart_bar` names the first of them (@ref report_schema). Whatever comes
@@ -3076,6 +3101,11 @@ and the refusal names the setting. Only under `FeedTolerant` labels one is still
 that opens a bar of its own on the chart. A script's run gets both with the facts of its
 symbol: `strategy_set_syminfo_metadata(s, "closing_prints", 1)`, or 2 with those in front
 of the breaks.
+
+Hours can go on for a while behind a close, as `0845-1345E0845-1346` do. A bar that opens
+there belongs to the last one in front of that close. A script's run joins the two
+(@ref mtf). A program's joins none, live or over history: join them ahead of the run, or
+leave the later one out.
 
 ## Higher-timeframe series for native hosts
 
@@ -3358,9 +3388,12 @@ with `authoritative_bars` holds it: it isn't over before the last bar that these
 that opens in a break of the hours and trades behind it counts as one inside them.
 So does the closing print: a bar that opens exactly at the close of its date, the usual
 one or an early one, or in front of a break, with no other behind it before the hours open
-again. Round the clock, as on `1700-1700`, only the bar in front of a date without trading
-is one, such as that of Friday's close. Once a batch has had another bar outside the hours,
-such a bar is late trading, and at an early close it is a print only behind a day that
+again. One that stands alone a good while later, such as at 14:30 behind the auction of
+13:30, changes nothing there, but it does behind an early close. Round the clock, as on
+`1700-1700`, only the bar in front of a date without trading is one, such as that of Friday's
+close. Once a batch has had an early bar, or two in a row behind a close (the first of them
+at it or later, the next one no more than an input bar behind), a bar at a close is late
+trading, and at an early close it is a print only behind a day that
 ended with one. With `closing_prints` neither matters. In a stream nobody knows yet what
 follows. There such a bar counts if `closing_prints` is set, and the day waits for the one
 at its close.
@@ -3914,7 +3947,7 @@ over, so this recipe has no lookahead. In `on_native_bar_open` or in
 `on_native_applied`, `last_daily_` can already hold the close of the bar that is
 being walked. It is the same class the kernel's own subscription evaluator
 aggregates with, and the one that the Pine scheduler walks its input span with
-(`ScriptBucketCursor::next` `native_execution_consumer.cpp:20936-20981`). What it does
+(`ScriptBucketCursor::next` `native_execution_consumer.cpp:21005-21050`). What it does
 **not** give you is what a
 declared subscription does: an `authoritative_bars` feed, the `gaps` and
 `lookahead` delivery rules, the lazy-seal chronology, a C spelling, and the
@@ -4654,10 +4687,10 @@ A native C++ host can submit or replace a `BindOpenings` close with either an
 inline list or an external reader. The order core freezes the accepted handles
 in canonical order. The continuation hash includes the same count and handles
 in either form, both for the request owner (`hash_owner`,
-`src/native_execution_consumer.cpp:2207-2244`) and for its authority (`hash_authority`,
-`src/native_execution_consumer.cpp:2298-2350`). Two such closes share a sibling claim
+`src/native_execution_consumer.cpp:2228-2265`) and for its authority (`hash_authority`,
+`src/native_execution_consumer.cpp:2319-2371`). Two such closes share a sibling claim
 only when their cycles and canonical lists match (`same_reduction_scope`,
-`src/native_execution_consumer.cpp:2098-2139`). If a required handle cannot be read,
+`src/native_execution_consumer.cpp:2119-2160`). If a required handle cannot be read,
 the hash or sizing call reports the failure without returning a partial result.
 The host builds its opening observations from the supplied handles. C callers
 pass them as an array of opening incarnation numbers in `owner_incarnations`

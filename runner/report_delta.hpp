@@ -99,7 +99,7 @@ inline std::optional<std::uint64_t> stored_report_ratio_cursor(
     constexpr std::string_view tail =
         ",\"schema_version\":\"pineforge-native-report-delta/v1\"}";
     constexpr std::string_view key = ",\"ratios_as_of_input\":";
-    if (report_equality_checked && stored.size() <= 1024 * 1024 && stored.size() >= tail.size() &&
+    if (report_equality_checked && stored.size() >= tail.size() &&
         stored.substr(stored.size() - tail.size()) == tail) {
         const auto end = stored.size() - tail.size();
         auto begin = end;
@@ -117,9 +117,9 @@ inline std::optional<std::uint64_t> stored_report_ratio_cursor(
         }
     }
     // Legacy full documents, noncanonical JSON, missing markers and malformed
-    // tokens keep the previous parser/accessor semantics, including its errors
-    // and frame limit. Rows below a verified checkpoint always take this path.
-    const auto payload = parse_json(stored);
+    // tokens keep the previous parser/accessor semantics, including its errors.
+    // Rows below a verified checkpoint always take this path.
+    const auto payload = parse_own_json(stored);
     if (const auto* schema = payload.find("schema_version"))
         if (schema->kind == Json::Kind::String && schema->text() == "pineforge-native-report-delta/v2")
             return payload.at("ratios").at("as_of_input").integer<std::uint64_t>();

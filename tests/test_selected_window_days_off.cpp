@@ -190,7 +190,10 @@ int main() {
         ok &= both(tf, {"after close", dated, {close - minute, close + minute}, 1});
         ok &= both(tf, {"two prints", dated, {close, close + minute}, 0});
         // 12:35 falls inside a bar. Both inputs belong to that one bar.
-        ok &= both(tf, {"clipped bar", clipped, {early - minute, early}, 1});
+        // input corrected: the date's own hours beside the string 0900-1300 -> 0900-1235, because these count and not
+        // the string's: "a trading date with exactly these hours" (docs/pages/timeframes.md).
+        ok &= both(tf, {"clipped bar", clipped, {early - minute, early}, 1,
+                        {{20210205, "0900-1235"}, {20210206, "1000-1200"}}});
         // The same cut from the date's own hours alone, with no mark in the session string.
         ok &= both(tf, {"own clipped bar", regular, {early - minute, early}, 1,
                         {{20210205, "0900-1235"}, {20210206, "1000-1200"}}});

@@ -44,6 +44,10 @@ CHANNEL_OPTIONS = {
 # BASE still has these. docs/pages/public-contract.md lists them under
 # "Options that 2.0.0 removed".
 REMOVED_OPTIONS = {b"--report-mode", b"--tv-compat"}
+# The warning that this tree gives for a strategy of the subset and BASE doesn't: its account can't
+# pay for some of its entries. That one line may be more on stderr, for that strategy alone. When
+# BASE moves to a commit that has the warning, its row goes out.
+NEW_WARNINGS = {"validation/anomaly-equity-mirror-strategy-equity-01": b"entries_not_paid_for"}
 
 # Only the child's clock observations are fixed. Its actual script entry point,
 # _host_main, native execution, report writers and encoders remain in charge.
@@ -285,6 +289,14 @@ def without_ticker_of_id(stdout, tickerid):
     stdout = cut(stdout, fingerprint["token"].encode(), base64.b64encode(bare), 1)
     return cut(stdout, fingerprint["digest"].encode(),
                b"sha256:" + hashlib.sha256(bare).hexdigest().encode(), 1)
+
+
+def without_new_warning(stderr, code):
+    """``stderr`` without the line that warns of ``code``, which has to stand there exactly once."""
+    lines = stderr.splitlines(keepends=True)
+    kept = [line for line in lines if not line.startswith(b"warning: " + code + b": ")]
+    require(len(lines) - len(kept) == 1, f"{code!r} warns {len(lines) - len(kept)} times, not once")
+    return b"".join(kept)
 
 
 def added_usage_options(main, tree):
@@ -543,13 +555,15 @@ class OffIdentity(unittest.TestCase):
             self.assert_bytes_equal("stderr", reference.stderr, actual.stderr)
         self.assert_bytes_equal("sink", reference.sink, actual.sink)
 
-    def compare(self, request, route, name, *, usage_may_grow=False):
+    def compare(self, request, route, name, *, usage_may_grow=False, new_warning=None):
         directory = self.work / name
         reference = invoke(self.reference, request, route, directory / "main", self.environment)
         actual = invoke(self.runner, request, route, directory / "tree", self.environment)
         compared, tickerid = actual, id_without_ticker(request)
         if tickerid and reference.exit_status == actual.exit_status == 0:
             compared = replace(actual, stdout=without_ticker_of_id(actual.stdout, tickerid))
+        if new_warning:
+            compared = replace(compared, stderr=without_new_warning(actual.stderr, new_warning))
         self.assert_identical(reference, compared, usage_may_grow=usage_may_grow)
         return reference, actual
 
@@ -591,7 +605,8 @@ class OffIdentity(unittest.TestCase):
         for index, (probe, request) in enumerate(zip(self.probes, self.requests)):
             for route in ROUTES:
                 with self.subTest(probe=probe, route=route):
-                    reference, actual = self.compare(request, route, f"probe-{index}-{route}")
+                    reference, actual = self.compare(
+                        request, route, f"probe-{index}-{route}", new_warning=NEW_WARNINGS.get(probe))
                     self.assert_success(reference, route)
                     self.assert_success(actual, route)
                     completed.append((probe, route))
@@ -736,7 +751,8 @@ class OffIdentity(unittest.TestCase):
             needle, needle + b'    sys.stdout.write("OFF identity negative control\\n")\n'
             b"    sys.stdout.flush()\n", 1)
         altered = write_reference(self.work / "altered-main", sources)
-        reference, actual = self.compare(self.requests[0], "full", "negative-control-real")
+        reference, actual = self.compare(self.requests[0], "full", "negative-control-real",
+                                         new_warning=NEW_WARNINGS.get(self.probes[0]))
         self.assert_success(reference, "full")
         self.assert_success(actual, "full")
         doctored = invoke(altered, self.requests[0], "full",
@@ -771,6 +787,17 @@ class OffIdentity(unittest.TestCase):
                 ("a fingerprint of another text", named.replace(b"sha256:", b"sha256:0", 1))):
             with self.subTest(wrong=name), self.assertRaises(AssertionError):
                 without_ticker_of_id(wrong, "EXCHANGE:ABC")
+
+    def test_off_identity_new_warning(self):
+        # Only the named line may be more, and it has to be there.
+        self.assertLessEqual(set(NEW_WARNINGS), set(self.probes))
+        code, line = b"entries_not_paid_for", b"warning: entries_not_paid_for: Some words.\n"
+        other = b"warning: entries_not_paid: Some words.\n"
+        self.assertEqual(without_new_warning(line, code), b"")
+        self.assertEqual(without_new_warning(other + line + b"more\n", code), other + b"more\n")
+        for wrong in (b"", other, line + line, b" " + line):
+            with self.subTest(wrong=wrong), self.assertRaises(AssertionError):
+                without_new_warning(wrong, code)
 
     def test_off_identity_help(self):
         # A new option adds its own help text, so the two texts are not compared

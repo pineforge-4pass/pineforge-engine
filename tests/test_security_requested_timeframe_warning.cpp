@@ -576,8 +576,11 @@ void session_days() {
         // The evening before the day can end before midnight.
         {"2100-2300,0900-1130", 21,
          "[{\"args\":{\"session\":\"2100-2300,0900-1130\"},\"code\":\"session_days_not_named\"}]"},
-        // The night after the day is open on Friday and never on Sunday.
-        {"0845-1345,1500-0500", 15, "[]"},
+        // A night that is written behind its day opens the next one all the same. expectation corrected: no warning ->
+        // this one, because "a part over midnight ends on its trading date, wherever it stands in the text"
+        // (docs/pages/native-engine.md, "Session strings"), so Friday's and Sunday's are both in the session.
+        {"0845-1345,1500-0500", 15,
+         "[{\"args\":{\"session\":\"0845-1345,1500-0500\"},\"code\":\"session_days_not_named\"}]"},
     };
     std::string wrong;
     for (const auto& row : rows) {
@@ -690,21 +693,21 @@ void chart_hours(const char* session, const std::vector<Bar>& bars, const std::s
 }
 
 // The list of trading days opens this Monday at 08:00, ahead of the hours. So the run was told of the bars there, and
-// they are no early ones, for which the hint names other settings. A listed day from 04:00 to 20:00 is that of a chart
-// with early and late trading, and there the hint is right.
+// they are no early ones, for which the hint names other settings. The same goes for a listed day from 04:00 to 20:00.
+// Expectation corrected there: the warning -> none, because a listed day has the hours that the list gives it.
 void bars_inside_a_listed_day() {
     const auto bars = five_minute_bars(8 * 60, 15 * 60 + 55);
     const auto four = bars.front().timestamp - 4 * hour_ms;
     const SessionDates::Values monday_from_8{{bars.front().timestamp, bars.back().timestamp + hour_ms / 12}};
     const SessionDates::Values whole_day{{four, four + 16 * hour_ms}};
-    for (const auto& [list, count] : {std::pair(monday_from_8, 0), std::pair(whole_day, 1)}) {
+    for (const auto& list : {monday_from_8, whole_day}) {
         SecurityHost host;
         host.requests.clear();
         host.set_syminfo_timezone("America/New_York");
         host.set_syminfo_session("0930-1600");
         require(host.set_symbol_calendar(list), "the list was refused");
         run_success(host, bars, "5", "5");
-        expect_count(warnings(host), static_cast<std::size_t>(count));
+        expect_count(warnings(host), 0);
     }
 }
 
@@ -1310,6 +1313,9 @@ void counted_weekdays() {
         {"one of them listed as off", "cfd", six_hours, {20240109}, false, counted_text(1, "2024-01-03")},
         {"both listed as off", "cfd", six_hours, {20240103, 20240109}, false, "[]"},
         {"round the clock", "crypto", "24x7", {}, false, counted_text(2, "2024-01-03")},
+        // expectation corrected in this row and in the last one: the warning untold_days_without_bars -> silence,
+        // because the two weekdays don't count here, so nothing that the script asks for is wrong around them
+        // (docs/pages/report-schema.md).
         {"no list, only days with bars count", "stock", six_hours, {}, false, "[]"},
         {"another day listed as off", "stock", six_hours, {20240116}, false, counted_text(2, "2024-01-03")},
         // expectation corrected: both weekdays counted -> none, because only a listed day off makes the others count
@@ -1332,8 +1338,8 @@ void counted_weekdays() {
             run_success(host, hours_of(two_empty_days, 9));
             const auto observed = warnings(host).text;
             if (observed != row.expected)
-                wrong += std::string("\n  ") + row.name + (chosen ? ", chosen during the run" : "")
-                    + ": expected " + row.expected + ", got " + observed;
+                wrong += std::string("\n  ") + row.name + (chosen ? ", chosen during the run" : "") + ": expected "
+                    + row.expected + ", got " + observed;
         }
     require(wrong.empty(), "the weekdays without a bar are not told right:" + wrong);
 }
@@ -1531,11 +1537,14 @@ void another_symbol_beside_untold_days() {
 // ahead of the day, that of Friday opens on Thursday evening, and nobody knows whether it traded. The same is open
 // where the file is cut at midnight, inside the sessions: Wednesday's bar ends at 17:00 there, and Thursday's begins
 // at midnight and first trades at 18:00. The run names the date, unless it was told of the day off
-// (docs/pages/report-schema.md). On any other file that day moves nothing. The dates and the hours are made up.
+// (docs/pages/report-schema.md). On any other file that day moves nothing. The night in front of Thursday can also have
+// traded for Friday, whose bar opens on Wednesday evening then. By the hours that is Thursday's, but Thursday is the date
+// without trades, whether the bar's close tells it or the next bar alone. The dates and the hours are made up.
 void a_day_off_of_another_symbol() {
     constexpr const char *night = "1800-0500,0900-1500", *over_midnight = "1800-1700", *shares = "0900-1500";
-    enum class File { openings, dates, dates_alone, cut };  // what its stamps are; `dates_alone`: without ends
-    enum class Case { off, traded, told, listed, no_lookahead, chart_by_day };
+    // What its stamps are; `alone`: without ends.
+    enum class File { openings, openings_alone, dates, dates_alone, cut };
+    enum class Case { off, traded, told, listed, no_lookahead, chart_by_day, night_trades, night_trades_told };
     const struct {
         const char *name, *hours;
         File file;
@@ -1552,6 +1561,11 @@ void a_day_off_of_another_symbol() {
         {"a night apart, all trading days are listed", night, File::openings, false, Case::listed},
         {"a night apart, no lookahead", night, File::openings, false, Case::no_lookahead},
         {"a night apart, no chart bar in it", night, File::openings, false, Case::chart_by_day},
+        {"a night apart that trades for Friday", night, File::openings, true, Case::night_trades},
+        {"a night apart that trades for Friday, no ends", night, File::openings_alone, true, Case::night_trades},
+        {"a night apart that trades for Friday, told", night, File::openings, false, Case::night_trades_told},
+        {"a night apart that trades for Friday, told, no ends", night, File::openings_alone, false,
+         Case::night_trades_told},
         {"cut inside the sessions", over_midnight, File::cut, true},
         {"cut inside the sessions, hours that name their days", "1800-1700:23456", File::cut, true},
         {"cut inside the sessions, no day off", over_midnight, File::cut, false, Case::traded},
@@ -1568,6 +1582,7 @@ void a_day_off_of_another_symbol() {
     for (const auto& row : rows) {
         const std::string hours = row.hours;
         const bool apart = hours.rfind(night, 0) == 0, by_day = hours == shares;
+        const bool night_trades = row.about == Case::night_trades || row.about == Case::night_trades_told;
         const auto trades = [&](int day) {  // from Monday, 1 January, to Friday the 12th
             return day >= 0 && day < 12 && day % 7 < 5 && (day != 3 || row.about == Case::traded);
         };
@@ -1587,11 +1602,14 @@ void a_day_off_of_another_symbol() {
             }
             if (!trades(day)) continue;
             // Monday's night apart lies on Friday's evening.
-            const auto opens = by_day ? hour_of(day, 9) : hour_of(apart && day % 7 == 0 ? day - 3 : day - 1, 18);
+            const int evening = apart && day % 7 == 0 ? day - 3 : night_trades && day == 4 ? day - 2 : day - 1;
+            const auto opens = by_day ? hour_of(day, 9) : hour_of(evening, 18);
             const auto closes = hour_of(day, by_day || apart ? 15 : 17);
             listed += (listed.empty() ? "" : "\n") + std::to_string(opens) + ',' + std::to_string(closes);
-            const auto stamp = row.file == File::openings ? opens : hour_of(day, 0);
-            add(stamp, row.file == File::dates_alone ? stamp + 24 * hour_ms : closes);
+            const bool at_openings = row.file == File::openings || row.file == File::openings_alone;
+            const bool alone = row.file == File::openings_alone || row.file == File::dates_alone;
+            const auto stamp = at_openings ? opens : hour_of(day, 0);
+            add(stamp, alone ? stamp + 24 * hour_ms : closes);
         }
         SecurityHost host({{0, "1D"}});
         host.symbol = "TEST:B";
@@ -1601,7 +1619,7 @@ void a_day_off_of_another_symbol() {
         require(host.set_syminfo_string("tickerid", "TEST:A")
                     && host.set_symbol_facts(host.symbol, "timezone", "UTC")
                     && host.set_symbol_facts(host.symbol, "session", hours)
-                    && (row.about != Case::told
+                    && ((row.about != Case::told && row.about != Case::night_trades_told)
                         || host.set_symbol_facts(host.symbol, "session_holidays", "20240104"))
                     && (row.about != Case::listed || host.set_symbol_facts(host.symbol, "session_calendar", listed))
                     && host.set_symbol_feed(host.symbol, "1D", days.data(), ends.data(),
@@ -2236,8 +2254,9 @@ int main(int argc, char** argv) {
                         outside_hours_warning("0930-1200,1300-1600:23456"));
         }},
         {"day_not_named", [] {
-            // The hours name Tuesday through Friday. These Monday bars are on a day off.
-            chart_hours("0930-1600:3456", five_minute_bars(8 * 60, 10 * 60), "[]");
+            // The hours name Tuesday through Friday. Bars from 09:30 on show that this Monday trades all the same, and
+            // those from 08:00 on lie ahead of its hours. Expectation corrected: none -> the warning, for that reason.
+            chart_hours("0930-1600:3456", five_minute_bars(8 * 60, 10 * 60), outside_hours_warning("0930-1600:3456"));
         }},
         {"whole_day_from_evening", [] {
             // Monday's full day ends at 17:00. Tuesday is not named.

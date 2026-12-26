@@ -348,6 +348,8 @@ For CSV feeds read by `scripts/run_strategy.py`, write `timestamp` as a
 decimal integer in Unix milliseconds, within the signed 64-bit range.
 The runner reports the file and line for fractional or exponent notation
 and keeps integer timestamps exactly, whether or not NumPy is installed.
+It refuses a time behind the year 2099, and a file whose times are seconds:
+they are in another unit.
 
 ```python
 import csv

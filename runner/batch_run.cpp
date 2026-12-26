@@ -438,12 +438,14 @@ bool accepted_extent(Run& run) {
 static std::optional<Report> prepare_inputs(Options& o, Inputs& inputs, Phases& phases, Window& window) {
     phases.advance(0);
     try {
-        inputs.chart = load_bars(o.chart, o.binary, o.verify, inputs.rows_of(o.chart), {}, o.selected);
+        inputs.chart = load_bars(o.chart, o.binary, o.verify, inputs.rows_of(o.chart), {}, o.selected, nullptr,
+                                 o.input_tf);
     } catch (const FeedInputError& error) {
         const string reason = error.reason;
         throw Failure("--ohlcv: " + string(error.what()), "chart_bars_unreadable",
                       object({{"reason", reason == "feed_unreadable" ? string("io") : reason}}));
     }
+    judge_chart(o, inputs);
 #ifdef PINEFORGE_TEST_PROGRAM
     if (env("PF_BATCH_TEST_LOAD") == "1") {
         // No strategy is admitted and no report is published in this test.
@@ -541,7 +543,7 @@ static Report produce(Options& o, Clock& clock, Phases& phases, Window& window,
     const int abi = PF_BATCH_API(lib, pf_abi_version)();
     if (abi != PF_ABI_VERSION)
         throw Failure("pineforge ABI mismatch: .so reports " + std::to_string(abi) +
-                      ", harness expects " + std::to_string(PF_ABI_VERSION) + "; rebuild.",
+                      ", harness expects " + std::to_string(PF_ABI_VERSION) + runner::compile_again,
                       "strategy_library_incompatible", object({{"reason","abi_mismatch"},{"abi",abi}}));
     for (auto key : {"strategy_create","strategy_set_input","strategy_set_override",
                      "run_backtest_full","strategy_free","report_free"})
@@ -671,10 +673,11 @@ static Report produce(Options& o, Clock& clock, Phases& phases, Window& window,
             throw Failure("--aux-security-feed requires strategy_set_aux_security_feed",
                           "strategy_library_incompatible", object({{"reason","setter_missing"}}));
         if (!inputs.aux_security.count) // else the plan of a range has read it
-            inputs.aux_security = load_aux_security_bars(o.aux_feed, inputs.rows_of(o.aux_feed));
+            inputs.aux_security = load_aux_security_bars(o.aux_feed, inputs.rows_of(o.aux_feed), o.aux_input_tf);
     }
     if (!o.finer_feed.empty())
-        inputs.aux_security_finer = load_aux_security_bars(o.finer_feed, inputs.rows_of(o.finer_feed), true);
+        inputs.aux_security_finer = load_aux_security_bars(o.finer_feed, inputs.rows_of(o.finer_feed),
+                                                           o.finer_input_tf, true);
     if (!o.magnifier_chart.empty())
         inputs.magnifier_chart = load_magnifier_chart(o.magnifier_chart, inputs.rows_of(o.magnifier_chart));
     drop_pipes();
@@ -777,7 +780,6 @@ static Report produce(Options& o, Clock& clock, Phases& phases, Window& window,
         check(!phases.enabled || phases.entered == 3, "missing result assembly boundary");
         if (o.selected) window.verify(run);
         note_ignored_names(inputs);
-        note_price_step(run.lib, inputs);
         Report result = assemble(o,inputs,run,elapsed,samples,phases);
         if (!o.trade_text.empty()) write_trade_text(o,run);
         // Now the files of the engine and the lists for the report stand beside each other.

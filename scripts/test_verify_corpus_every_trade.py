@@ -195,12 +195,12 @@ class EveryTradeTests(unittest.TestCase):
         self.excellent(trades(), other[::-1])
 
     def test_the_noise_of_a_floating_point_number(self):
-        recorded = trades(entry="3085.74", exit="3095.74", qty="0.3")
-        noisy = trades(entry="3085.7400000000002", exit="3095.7399999999998", qty="0.30000000000000004")
+        recorded = trades(entry="2500.70", exit="2510.70", qty="0.3")
+        noisy = trades(entry="2500.7000000000003", exit="2510.6999999999998", qty="0.30000000000000004")
         units = {**UNITS, "qty_step": 0.1}
         self.excellent(recorded, noisy, units)
         self.excellent(recorded, noisy, {})
-        self.assertEqual(self.grade(recorded, trades(entry="3085.7401", exit="3095.74", qty="0.3"), {}).label, "strong")
+        self.assertEqual(self.grade(recorded, trades(entry="2500.7001", exit="2510.70", qty="0.3"), {}).label, "strong")
 
     def test_a_position_that_is_still_open_has_no_exit_yet(self):
         # TradingView's newer lists name no order there, the older ones say "Open". The price, the bar and the

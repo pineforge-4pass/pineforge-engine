@@ -3,11 +3,13 @@
  * routing into the evaluators' buckets
  */
 
+#include "bar_of_date.hpp"
 #include "engine_internal.hpp"
 #include "native_calendar_memo.hpp"
 #include "native_execution_consumer.hpp"
 #include "native_feed_period.hpp"
 #include "timezone.hpp"
+#include "trading_day_of_row.hpp"
 #include <pineforge/cache_policy.hpp>
 #include <pineforge/detail/native_rows.hpp>
 #include <pineforge/run_failure.hpp>
@@ -1041,6 +1043,7 @@ void BacktestEngine::open_native_feeds(const Bar* rows, int n, bool carry_on, bo
         feed.with_next_row.clear();
         feed.cut = internal::FileCut::none;
         feed.cut_stamp = 0;
+        feed.on_file.reset();
         feed.own_periods.reset();
         feed.first_rows.clear();
         feed.rows_from = rows && n > 0 ? rows->timestamp : std::numeric_limits<int64_t>::max();
@@ -1309,6 +1312,20 @@ void BacktestEngine::open_native_feeds(const Bar* rows, int n, bool carry_on, bo
         if (row_unit == CalendarPeriod::NONE && !feed.own_periods && daily_stamp_calendar_.empty())
             feed.behind_days_off = internal::bars_behind_days_off(feed.bars, feed.rows(), syminfo_.timezone,
                                                                   syminfo_.session, rows, n);
+        // Rows of a day or longer give the bars the stamps of their own. So beside these each is asked by that on file.
+        if (unit == CalendarPeriod::DAY && frame && frame->count() == 1 && !feed.own_periods && !feed.cut_days) {
+            // Round the clock a day opens at the very close of the one before it, so by the prices of shorter rows a
+            // file of openings is one of the closes in front. Its stamps tell more: behind a weekend one lies where
+            // Monday opens. Beside rows of a day or longer the stamps have been asked, and these rows tell the rest.
+            const bool by_prices_alone = row_unit == CalendarPeriod::NONE && told == internal::RowStamps::last_close;
+            const auto stamps = !by_prices_alone ? told
+                : internal::row_stamps(feed.bars.data(), feed.bars.size(), unit, syminfo_.timezone, syminfo_.session,
+                                       prices);
+            feed.on_file = internal::days_on_file(
+                feed.bars.data(), feed.bars.size(),
+                row_unit == CalendarPeriod::NONE ? feed.rows().data() : feed.bars.data(), stamps, feed.cut, prices,
+                syminfo_.timezone, syminfo_.session, report_scratch_directory());
+        }
     };
     // Where a file has whole trading days and the run counts them from elsewhere, its stamps are midnights of another
     // place and only name dates. So it is read as one that is stamped at the exchange's own midnights, and its weeks
@@ -1368,8 +1385,42 @@ void BacktestEngine::open_native_feeds(const Bar* rows, int n, bool carry_on, bo
         if (cut_there != internal::FileCut::untold) told.push_back(&feed);
         if (!priced->empty()) from_elsewhere.emplace_back(feed, std::move(*priced));
     };
+    // A file can have a bar for a date on which nobody trades. It has no volume, and it is flat at the last price in front
+    // of it, or it repeats the four prices of the bar in front of it, as in a table that somebody has filled up with
+    // days. If the run was told that the date is off, or the hours leave it out, it is no day, and the run reads the file
+    // without this bar. Where the hours name the date and nobody has told it off, such a bar is its day. And one that
+    // is stamped where a day of the run opens is that day's.
+    const auto leave_out_idle = [&](NativeSecurityFeed& feed) {
+        const auto idle = [&bars = feed.bars](std::size_t at) {
+            const Bar& bar = bars[at];
+            if (bar.volume > 0) return false;
+            const auto repeats = [&](const Bar& front) {
+                return bar.open == front.open && bar.high == front.high && bar.low == front.low
+                    && bar.close == front.close;
+            };
+            return bar.low == bar.high || (at > 0 && repeats(bars[at - 1]));
+        };
+        std::size_t first = 0;
+        while (first < feed.bars.size() && !idle(first)) ++first;
+        if (row_unit != CalendarPeriod::NONE || first == feed.bars.size()) return;
+        const auto &tz = syminfo_.timezone, &session = syminfo_.session;
+        const auto how = internal::told_by_shorter_rows(feed.bars, CalendarPeriod::DAY, finer, tz, session);
+        internal::RowsOfRun shown;
+        if (rows && n > 0)
+            shown.take_history(rows, static_cast<std::size_t>(n),
+                               int64_t{1000} * internal::tf_to_clock_seconds(input_tf_));
+        const internal::TradingCalendarScope known(nullptr, &daily_stamp_calendar_, &syminfo_, nullptr, nullptr,
+                                                   nullptr, nullptr, nullptr, nullptr, false, nullptr, &shown);
+        const NativeDayPartitionScope by_hours(nullptr);
+        std::vector<Bar> days_alone(feed.bars.begin(), feed.bars.begin() + static_cast<std::ptrdiff_t>(first));
+        for (auto at = first; at < feed.bars.size(); ++at)
+            if (!idle(at) || !internal::stands_for_no_day(feed.bars[at].timestamp, how, tz, session))
+                days_alone.push_back(feed.bars[at]);
+        if (days_alone.size() < feed.bars.size()) feed.all = std::exchange(feed.bars, std::move(days_alone));
+    };
     for (auto& feed : native_security_feeds_) {
         if (!of_days(feed)) continue;
+        leave_out_idle(feed);
         price_as_rows(feed);
         lay_by_dates(feed);
         filed = &feed;
@@ -2031,6 +2082,13 @@ void BacktestEngine::prepare_native_security_feeds(const Bar* input_bars, int n_
         keep_late_opens_on_file(late_day_opens, native_security_feeds_[f].behind);
         break;
     }
+    // Within the day a bar on file lies in the cell that the run counts for its date: where the date has hours of its
+    // own, by these (aggregate_security_input). The host of a script can have put its dates in force by now.
+    using Dates = internal::TradingCalendarScope;
+    const bool own_hours = !syminfo_.session_corrections.empty()
+        && !Dates::symbol_in_force(syminfo_.timezone, syminfo_.session);
+    internal::EarlyOpenings answers;
+    if (own_hours) answers.hours = native_calendar::kept_calendar(syminfo_.session, syminfo_.timezone);
     std::shared_ptr<SecurityEvalState::Labels::Directory> labels;
     for (auto& state : security_eval_states_) {
         // The feed index, labels and clock were reset above for every request.
@@ -2042,6 +2100,9 @@ void BacktestEngine::prepare_native_security_feeds(const Bar* input_bars, int n_
         if (!state.aggregator.is_active()) {
             continue;
         }
+        std::optional<Dates> dates;
+        if (own_hours && state.aggregator.calendar_period() == CalendarPeriod::NONE)
+            dates.emplace(nullptr, &daily_stamp_calendar_, &syminfo_, nullptr, &answers);
         if (!labels) labels = std::make_shared<SecurityEvalState::Labels::Directory>(
             NativeExecutionConsumer::bound(*this).host_windows().site_window_bytes,
             report_scratch_directory(), scratch_io_policy_for_run());

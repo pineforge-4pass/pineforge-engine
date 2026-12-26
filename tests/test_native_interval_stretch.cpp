@@ -171,8 +171,8 @@ void every_bar_of_a_year() {
     }
 }
 
-// A night beside a day. It counts for the date it opens on or for the next one
-// that trades, also over a weekend, and some dates have hours of their own.
+// A night beside a day. It counts for the next date that trades, also over a weekend
+// and with the day first in the text, and some dates have hours of their own.
 const std::vector<Hours> kNights = {
     {"0900-1500,2100-0230", "Asia/Tokyo", 4},
     {"1500-0500,0845-1345", "Asia/Tokyo", 4},

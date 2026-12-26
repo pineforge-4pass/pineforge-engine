@@ -219,9 +219,10 @@ inline SizedOrder order_size(const Settings& settings, const Moment& moment,
     const double quantity = std::isfinite(qty) ? qty
         : settings.size_kind == SizeKind::Units ? settings.size
         : money_quotient(settings, unit_price(), moment.equity, moment.rate, purchase);
-    const auto size = cut_size(quantity, settings.step);
+    SizedOrder size{cut_size(quantity, settings.step), basis};
     check_size(std::isfinite(quantity) ? bounded_units(size, settings.step) : quantity, function);
-    return {size, basis};
+    if (quantity > 0 && size.steps == om::Steps{0}) size.below_step = quantity;
+    return size;
 }
 
 } // namespace pine::orders

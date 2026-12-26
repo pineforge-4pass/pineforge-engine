@@ -432,10 +432,10 @@ public:
     bool chart_bar_counts(const TimeframeAggregator& requested, std::int64_t stamp,
                           const std::string& timezone, const std::string& session,
                           bool on_listed_day = false, internal::KeptAnswers::Stretch* quiet = nullptr) const;
-    // The instant by which that list knows an input of `seconds` length. The chart bar that reaches
-    // the close of a listed day can hold inputs behind it, and they count with the day's last
-    // instant. So does the print at a close for a requested day, week or month. The chart bar in
-    // which a listed day opens can hold inputs ahead of it, and for these they count with its opening.
+    // The instant by which that list knows an input of `seconds` length. The chart bar that reaches the close of a
+    // listed day can hold inputs behind it, and they count with the day's last instant. So does the print at a close.
+    // The chart bar in which a listed day opens can hold inputs ahead of it, and for a requested day, week or month
+    // they count with its opening.
     std::int64_t listed_instant(const TimeframeAggregator& requested, std::int64_t stamp, std::int64_t seconds,
                                 const std::string& timezone, const std::string& session) const;
     // Where the chart bar opens that holds such an input. One as long as the chart's bars is one
@@ -474,10 +474,13 @@ public:
         return input && input->open_ms < ms;
     }
     // When the next input opens behind the one that holds `ms`: `usual`, by the usual hours alone, or before
-    // that where a date with hours of its own comes first.
+    // that where a date with hours of its own comes first. The row of such a date can also hold `usual`, as
+    // that of a Monday does that begins with a Friday off. Then the next one opens behind it.
     std::int64_t next_opening(std::int64_t ms, std::int64_t usual) const {
         const auto input = native_calendar::interval_containing(calendar_, input_tf_, ms, calendar_memo_);
-        return input && input->next_input_open_ms > ms ? std::min(input->next_input_open_ms, usual) : usual;
+        if (!input || input->next_input_open_ms <= ms) return usual;
+        const bool inside = input->open_ms <= usual && usual < input->last_traded_close_ms;
+        return inside ? input->next_input_open_ms : std::min(input->next_input_open_ms, usual);
     }
     // `slot` is that of the row at `stamp`: the same, ended where the row itself ends.
     native_calendar::NativeInterval ended_with_row(const native_calendar::NativeInterval& slot,
@@ -727,10 +730,10 @@ public:
         return published_point_ && current_frame_ && published_point_ != &current_frame_->point
             ? published_point_->price : chart_price;
     }
-    double report_price(double chart_close) const noexcept {
+    double report_price(const SessionDates& trading_days, double chart_close) const {
         // A print can move the forming bar without another calculation. In a late input it moves
         // none of the chart's (pass_input).
-        return has_forming_ && !forms_late() ? forming_.close : chart_close;
+        return has_forming_ && !forms_late(trading_days) ? forming_.close : chart_close;
     }
     // The input bar in progress, or null. It takes a print after the print's callbacks.
     const Bar* forming_input() const noexcept { return has_forming_ ? &forming_ : nullptr; }
@@ -920,6 +923,7 @@ public:
         bool in_run_begin() const noexcept { return run_.in_run_begin(); }
         bool calculating() const noexcept { return run_.calculating(); }
         bool aggregates_input() const noexcept { return run_.aggregates_input(); }
+        bool joins_input() const noexcept { return run_.joins_input(); }
         const CacheDefaults::LinkWindows& link_windows() const noexcept { return run_.link_windows(); }
         std::optional<native_calendar::NativeInterval> script_period_interval(std::int64_t stamp) const {
             return run_.script_period_interval(stamp);
@@ -957,6 +961,15 @@ public:
         // A quiet bar writes nothing into the journal.
         bool history_exceeds(std::size_t rows) const noexcept {
             return run_.requests_.history_exceeds(rows);
+        }
+        // The entries that the account can't pay for and those smaller than one step are counted
+        // beside the run. A quiet bar has them, too, and no quiet bar moves the counts.
+        void count_asked() const noexcept { run_.count_asked(); }
+        void count_unpaid(std::int64_t bar_open_ms, const order_machine::Unpaid& unpaid) const noexcept {
+            run_.count_unpaid(bar_open_ms, unpaid);
+        }
+        void count_small(std::int64_t bar_open_ms, double quantity, double smallest) const noexcept {
+            run_.count_small(bar_open_ms, quantity, smallest);
         }
         bool path_high_first(const Bar& bar) const { return run_.path_high_first(bar); }
         std::int64_t chart_open_for(std::int64_t script_open) const {
@@ -2269,8 +2282,8 @@ private:
     bool apply_staged_ingress(NativeStrategyHost& engine);
     bool refuse_mixed_input_mode(NativeStrategyHost& engine, InputMode requested);
     void select_input_mode(InputMode requested);
-    // How late it is by the caller's last word.
-    int64_t told_until() const noexcept { return told_ms_ ? *told_ms_ : decision_floor_ms_; }
+    // How late it is by the caller's last word. One that came while a row waits stands with that row alone (LateRows).
+    int64_t told_until() const { return late_rows_.held ? late_rows_.told_ms : told_ms_.value_or(decision_floor_ms_); }
     // Until when nothing traded, if the caller has said so since the last input.
     int64_t quiet_until() const noexcept {
         return time_said_ ? told_until() : std::numeric_limits<int64_t>::min();
@@ -2445,13 +2458,13 @@ private:
                           int index, InputContribution kind,
                           const native_calendar::NativeInterval* script_slot = nullptr,
                           std::optional<std::int64_t> next = std::nullopt);
-    // Behind the close of a date's own hours an input can come whose script bar has been calculated
-    // already. It lies in none. The history of the inputs, the hook and the series have it as ever.
-    bool pass_input(NativeStrategyHost& engine, const Bar& bar,
-                    const native_calendar::NativeInterval& interval, int index);
-    // A run over all bars at once has such an input in its script bar. So a warning names the first
-    // one, or the first print of that kind, by its time `at`. The list of warnings keeps no second one.
-    void name_passed_input(std::int64_t at) noexcept;
+    // Behind the early close of a date, or Friday's if a weekend trades, an input can come whose script bar has been
+    // calculated already. It lies in none. The history of the inputs, the hook and the series have it as ever.
+    bool pass_input(NativeStrategyHost&, const Bar& bar, const native_calendar::NativeInterval& interval, int index);
+    bool on_open_weekend(const native_calendar::NativeInterval& script, std::int64_t stamp) const;
+    bool ends_trading(const NativeStrategyHost&, std::int64_t ms) const;  // as native_calendar::trading_ends_at
+    // A run over all bars at once has such an input in its script bar. So a warning names the first by its time `at`.
+    void name_passed_input(std::int64_t at, bool weekend = false) noexcept;
     // The same for the first bar that is stamped where trading ends, or the first trade in that minute, if nobody has
     // said that the feed sends closing prints, or where the trading day goes on behind that close. The run takes it
     // like any other one, and one over history reads it otherwise in its requests.
@@ -2459,13 +2472,13 @@ private:
     // Ahead of the next live bar, trade or time, at `now`: whether a closing print that the feed has announced didn't
     // come behind the newest one. It names the first of these.
     void name_missing_print(const NativeStrategyHost& engine, std::int64_t now);
-    void name_live_input(const char* code, const char* hint, std::int64_t at) noexcept;
+    void name_live_input(const char* code, const char* hint, std::int64_t at, const double* price = nullptr) noexcept;
     // Whether trades are making such an input.
-    bool forms_late() const noexcept {
-        if (!has_forming_ || !calendar_memo_.has_own_hours()) return false;
+    bool forms_late(const SessionDates& trading_days) const {
         native_calendar::NativeInterval slot;
         slot.open_ms = forming_.timestamp;
-        return script_index_for_input(slot) < next_script_index_;
+        return has_forming_ && script_index_for_input(slot) < next_script_index_
+            && (calendar_memo_.has_own_hours() || beside_own_hours(trading_days, slot.open_ms));
     }
     // What an input leaves behind that its script bar, if it closed one, has done with.
     bool count_input(NativeStrategyHost& engine, const Bar& bar, int index, bool quiet);
@@ -3339,11 +3352,11 @@ private:
     void advance_closed_rows_prefix(const TradeLedger& rows) const;
     void verify_closed_rows(const NativeStrategyHost& engine) const;
     void rewind_closed_rows(std::size_t first) const;
-    void write_streamed_trade(const NativeStrategyHost& engine, std::size_t global,
-                               const TradeC& row) const;
+    void write_streamed_trade(const NativeStrategyHost& engine, std::size_t global, const TradeC& row) const;
     void fill_streamed_report(const NativeStrategyHost& engine, ReportC* out) const;
     uint64_t spec_digest(const NativeRunSpec& spec, uint64_t run_base) const noexcept;
     std::optional<std::uint64_t> past_listed_days(const NativeRunSpec& spec) const;
+    template <class Of> Of numbered(Of of) const noexcept;
     void forget_spec_digests() const noexcept;
 
     NativeLifecycle state_{NativeUnconfigured{}};
@@ -3562,7 +3575,7 @@ private:
     detail::ScratchArray<Bar> kept_rows_;
     // Reads `count` rows from now on, which `write` puts into a list of the run's own.
     template<class Write> void read_own_rows(std::size_t count, Write write);
-    void join_rows_behind_close(const SymInfo&, const native_calendar::Timeframe& input);
+    void join_rows_behind_close(const SymInfo&, const native_calendar::Timeframe* input);
     void keep_rows_in_hours(const SymInfo&, const SessionDates& trading_days,
                             const native_calendar::SessionCalendar& hours, std::int64_t seconds,
                             bool closing_prints);
@@ -3615,11 +3628,12 @@ private:
     mutable std::size_t certified_cycle_last_ = 0;
     // Forget every memo over the calendar and the lookups it keys: called
     // wherever calendar_ is rebuilt, with the hours that single dates have of
-    // their own in the run that begins.
-    void reset_calendar_memos(const SessionCorrections& own_hours) const {
+    // their own in the run that begins. Hours of several entries have their days
+    // from its list of all trading days as well (SessionDayMemo::own_hours).
+    void reset_calendar_memos(const SessionCorrections& own_hours, const SessionDates* trading_days = nullptr) const {
         session_day_memo_.reset();
         calendar_memo_.reset();
-        calendar_memo_.own_hours(calendar_, own_hours);
+        calendar_memo_.own_hours(calendar_, own_hours, false, trading_days);
         session_points_ = {};
         session_point_next_ = 0;
         for (CertifiedCycle& cycle : certified_cycles_) cycle.origin_ms = cycle.next_origin_ms = 0;
@@ -4328,6 +4342,8 @@ public:
         std::function<void(const std::function<void(std::string_view)>& write)>;
     void record_live_run_warning(int site_id, const std::string& code,
                                  const RunWarningArguments& arguments);
+    // Whether the run has said that already.
+    bool has_run_warning(int site_id, const std::string& code) const;
     // Takes that warning back, if the run has it: another one tells the same and more.
     void withdraw_run_warning(int site_id, const std::string& code);
     // The last bar before the trading day of `stamp`: its opening, the end of its chart
@@ -4351,6 +4367,15 @@ public:
                 && aggregator.current().timestamp != result.bar.timestamp))
             look_for_late_end(engine, site_id, timeframe, aggregator, stamp, previous);
     }
+    // An entry or a plain order asks for its money once, at its call or at its fill. One that the
+    // account can't pay is refused whole, there or behind a yes of its call at its fill. The run
+    // counts both in one warning, with what the first one refused needed and what was free for it.
+    // `bar_open_ms`: the opening of the chart bar.
+    void count_asked() noexcept;
+    void count_unpaid(std::int64_t bar_open_ms, const order_machine::Unpaid& unpaid) noexcept;
+    // An entry or a plain order of a script whose size, `quantity`, came to less than the `smallest`
+    // quantity of the symbol opens nothing. The run counts these in a warning of their own.
+    void count_small(std::int64_t bar_open_ms, double quantity, double smallest) noexcept;
     // The instant a fixed clock observes an input at: its label `stamp_ms`, moved onto traded
     // time of this run's calendar and never past `horizon_ms`, the end of what the input is
     // accepted for. `eligible_open_ms` is the first traded instant of the input's slot. For a
@@ -4391,8 +4416,15 @@ private:
     void look_for_late_end(const BacktestEngine& engine, int site_id, const std::string& timeframe,
                            const TimeframeAggregator& aggregator, std::int64_t stamp,
                            std::optional<std::int64_t> previous) noexcept;
+    // Counts a call of the program so that was taken, or one that was refused, if it was for the money.
+    void count_asked_call(const std::optional<NativeOrderLink::Quote>& quoted) noexcept;
+    void count_unpaid_call(const std::optional<NativeOrderLink::Quote>& quoted,
+                           std::optional<native_order::RequestRejectReason> reason) noexcept;
     // Brings the list of warnings up to the counted dates before somebody reads it.
     void tell_late_ends();
+    // And up to the counted entries.
+    void tell_unpaid();
+    void tell_small();
     // Starts the run's list of warnings with what its hours leave open.
     void begin_run_warnings() noexcept;
     std::uint64_t scratch_live_order_ids_limit_ = 0;
@@ -4405,6 +4437,80 @@ private:
     const NativeCurrentPointView* called_ = nullptr;
     // As long as `fill_passed_` says so. It is large, so it lies behind all that every bar reads.
     std::optional<AppliedNotification> passed_fill_;
+    // Hours can go on for a while behind a close, as 0845-1345E0845-1346 do. What trades there belongs to the last row
+    // in front of that close, and over history the two are one row when the run begins (join_rows_behind_close). Live
+    // they come one after the other. So the first one waits at the stream's entry until the hours are over by the
+    // feed's own word, and the run gets one row, too. Nothing behind that entry hears of it.
+    struct LateRows {
+        bool joins = false;        // whether the run reads its history so
+        bool at_closes = false;    // whether such a row has come behind the last close of a day, over history or live,
+        bool at_breaks = false;    // and whether one has come in front of a break
+        std::optional<Bar> held{}; // the row that waits, with those that have joined it
+        std::int64_t told_ms = 0;  // how late it is by then
+
+        bool any() const noexcept { return held || at_closes || at_breaks; }
+        template <class Fold> void fold(Fold& f) const {
+            f.s("late-rows/v1");
+            f.b(at_closes);
+            f.b(at_breaks);
+            f.b(held.has_value());
+            if (!held) return;
+            for (const double value : {held->open, held->high, held->low, held->close, held->volume}) f.d(value);
+            f.i(held->timestamp);
+            f.i(told_ms);
+        }
+    };
+    LateRows late_rows_;
+    std::optional<native_calendar::BarBeforeClose> bar_before_close(const NativeStrategyHost&, std::int64_t ms) const;
+    // Whether the last row in front of this close waits: once a row has come behind a close of this kind. A feed can
+    // send none there, and then no order may wait. Announced closing prints don't say it, for the hours hold them.
+    bool waits_for_late_rows(const NativeStrategyHost&, std::int64_t close) const;
+    void note_late_row(const NativeStrategyHost&, std::int64_t close);
+    // Behind the warmup: what the rows that the caller handed in, `given`, have shown, and how late it is.
+    void begin_late_rows(const NativeStrategyHost&, const NativeBeginArgs& given);
+    // Takes a finished live row that lies in front of such a close or behind it: whether that went well. Nothing where
+    // the row has nothing to do with one.
+    std::optional<bool> take_beside_close(NativeStrategyHost&, const Bar& bar);
+    bool hold_row(NativeStrategyHost&, const Bar& row, std::int64_t told);
+    // Whether a row waits on when the feed has told this time.
+    bool waits_on(const NativeStrategyHost&, std::int64_t told);
+    // Gives the row that waits to the run, if there is one.
+    bool give_held_row(NativeStrategyHost&);
+    // Gives a finished live row to the run. `told`: how late it is with it, where the row doesn't say it by itself.
+    bool take_live_row(NativeStrategyHost&, const Bar& row, std::optional<std::int64_t> told = std::nullopt);
+    // When the newest row is over, a finished one that the caller has stamped so. The hours' own bars tell it, unless
+    // the list of all trading days opens the day beside them, as an evening at 18:00 behind hours from 9:15 on. A row
+    // lasts as long as every other one then, up to the close of that day.
+    std::int64_t end_of_newest_row(const NativeStrategyHost&, std::int64_t stamp) const;
+    // When trading ends on the date at `ms`, one that the hours leave out, such as a Saturday: at `close`, as on any
+    // other day, or where the list of all trading days ends it. None without such a `close`.
+    static std::optional<std::int64_t> close_by_list(const SessionDates& trading_days, std::int64_t ms,
+                                                     std::optional<std::int64_t> close);
+    // Whether the usual hours trade at `ms` though the day is over there, by hours of its own or by the list of all
+    // trading days. No bar is due then, but one that comes is taken.
+    bool beside_own_hours(const SessionDates& trading_days, std::int64_t ms) const;
+    // Whether the chart's bar `bar` still goes on at `ms`, behind its end by the hours. Hours with a comma, or in
+    // several entries, end the last bar of a day at their close. What the list of all trading days lets trade there
+    // belongs to it all the same, up to where the next bar opens on the grid.
+    bool goes_on_at(const NativeStrategyHost&, const native_calendar::NativeInterval& bar, std::int64_t ms) const;
+    // Such a bar with all that it can still take, for live trades: their row goes on in the same way. Every other bar
+    // stays as it is.
+    native_calendar::NativeInterval with_listed_rest(const NativeStrategyHost&,
+                                                     const native_calendar::Timeframe& timeframe,
+                                                     const native_calendar::NativeInterval& bar) const;
+    // The row that live trades are making, up to where it ends. None before its first trade.
+    std::optional<native_calendar::NativeInterval> forming_row(const NativeStrategyHost&) const;
+
+public:
+    // The first close from the newest input on, within a week, behind which the hours go on and where nothing waits
+    // (LateRows), for no row has shown that one comes there. None on rows of days or longer.
+    std::optional<native_calendar::BarBeforeClose> close_without_late_rows(const NativeStrategyHost&) const;
+    // On rows of days: the first day off, within a year, in front of the last day of a chart bar. If the feed stamps that
+    // last day with the evening on which the day off would open, the bar doesn't end with its row: it waits for the next
+    // one, or for a time that is told. The date, in days since 1970-01-01.
+    std::optional<std::int64_t> day_off_before_waiting_bar(const NativeStrategyHost&) const;
+    // Whether this begin only makes room for a saved run.
+    bool loads_saved_run() const noexcept { return load_bars_ != nullptr; }
 };
 
 // Selected-sink presentation borrows only this many final points. The logical

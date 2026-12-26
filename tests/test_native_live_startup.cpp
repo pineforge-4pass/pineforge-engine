@@ -370,11 +370,18 @@ void warmup_refusal_reasons() {
     // a bar at the close itself is refused by naming it (runner/README.md, "Pine strategies use
     // chart-timeframe input"). The setting has a word for each kind of such a feed (the same page).
     // expectation corrected: true -> "last", because that word is an answer on hours with a break, too (the same page).
-    const std::string print = ". If the feed sends closing prints, set closing_prints in the native config, \"last\" "
-                              "for one at the last close of each trading day, \"all\" if it sends one in front of each "
-                              "break inside that day as well, such as noon or the end of a night";
-    CHECK(reason(at(15, 45), at(16, 0)) == closed(at(16, 0)) + print);
-    CHECK(reason(at(15, 0), at(18, 0)) == closed(at(18, 0)));
+    // expectation corrected: "If the feed sends closing prints" -> "... the closing auction's price as a row of its own",
+    // behind the hours of that date, because its trading can have gone on, and then the setting makes orders late
+    // ("If the market trades longer on a single day", docs/pages/streaming.md).
+    const std::string longer = ". If the market trades longer on 2025-03-07, give the run that day's hours: "
+                               "[20250307,\"0930-<close>\"] in the native config's session_corrections";
+    const std::string print = ". If the feed sends the closing auction's price as a row of its own, set closing_prints "
+                              "in the native config, \"last\" for one at the last close of each trading day, \"all\" if "
+                              "it sends one in front of each break inside that day as well, such as noon or the end of "
+                              "a night";
+    CHECK(reason(at(15, 45), at(16, 0)) == closed(at(16, 0)) + longer + print);
+    // expectation corrected: no advice -> the hours of that date, for the same reason.
+    CHECK(reason(at(15, 0), at(18, 0)) == closed(at(18, 0)) + longer);
     const auto gap = [](const char* missing, const std::string& advice) {
         return std::string("native warmup has an in-session gap: the first missing bar opens at ") + missing +
                " (America/New_York). If the market was closed, add a day off to the run's session_holidays, or a "
@@ -392,8 +399,8 @@ void warmup_refusal_reasons() {
                                   "session_kind=extended. For a share in New York --market-profile "
                                   "us-shares-extended has them";
     CHECK(reason(at(15, 45) - kDayMs, at(8, 0), true) == closed(at(8, 0)) + whole_day);
-    CHECK(reason(at(15, 0), at(18, 0), true) == closed(at(18, 0)) + whole_day);
-    CHECK(reason(at(15, 45), at(16, 0), true) == closed(at(16, 0)) + print + whole_day);
+    CHECK(reason(at(15, 0), at(18, 0), true) == closed(at(18, 0)) + longer + whole_day);
+    CHECK(reason(at(15, 45), at(16, 0), true) == closed(at(16, 0)) + longer + print + whole_day);
     CHECK(reason(at(15, 45), saturday, true) == closed(saturday));
 
     // A correction excuses missing bars but does not reject a consecutive bar.
@@ -402,14 +409,15 @@ void warmup_refusal_reasons() {
     // With the short day in the session itself, 13:00 is outside trading hours.
     n.session_corrections.clear();
     n.session = "0930-1600:23456#20250307/0930-1300:23456#20250308/0930-1600:23456";
-    // expectation corrected: as above, with the setting behind it.
-    CHECK(reason(at(12, 45), at(13, 0)) == closed(at(13, 0)) + print);
+    // expectation corrected: as above, with the setting behind it, and now with the hours of that date ahead of it.
+    CHECK(reason(at(12, 45), at(13, 0)) == closed(at(13, 0)) + longer + print);
 
     // A feed that says so has them in its history, too. A bar can still be missing before one.
     n.optional_mask |= PF_NATIVE_SPEC_OPTIONAL_CLOSING_PRINTS;
     CHECK(reason(at(12, 45), at(13, 0)).empty());
     CHECK(reason(at(12, 30), at(13, 0)) == gap("2025-03-07 12:45", ""));
-    CHECK(reason(at(12, 45), at(13, 15)) == closed(at(13, 15)));
+    // expectation corrected: no advice -> the hours of that date, as above.
+    CHECK(reason(at(12, 45), at(13, 15)) == closed(at(13, 15)) + longer);
     n.optional_mask = complete_native().optional_mask;
 
     // The hours end within the bar of 13:45, and Monday, at UTC-4, opens behind it.
@@ -438,6 +446,60 @@ void warmup_refusal_reasons() {
         CHECK(lacks(reason(local(12, 19, 0), local(12, 19, 30)), "2025-01-12 19:15"));
         CHECK(lacks(reason(local(12, 21, 45), local(13, 8, 30)), "2025-01-12 22:00"));
         CHECK(lacks(reason(local(13, 21, 45), local(14, 8, 30)), "2025-01-13 22:00"));
+    }
+}
+
+// A bar beside the openings of the hours' bars: the refusal names it and where bars open there. "For a Hong Kong share
+// write `0930-1200A0900U1300-1600`" (docs/pages/upgrading-2.0.md): TradingView counts its bars of an hour from the full
+// hour. If every bar of the history opens so, the refusal has these hours, and with them the history is taken. "A closing
+// print has to fit the feed's own bars" (docs/pages/streaming.md), and the refusal of one says so. The dates are made up.
+void a_warmup_beside_the_grid() {
+    auto n = complete_native();
+    n.input_tf = n.script_tf = "60";
+    const auto refusal = [&](const std::string& session, const std::vector<int>& opens) -> std::string {
+        n.session = session;
+        std::vector<pf_bar_t> bars;
+        for (const int hhmm : opens)
+            bars.push_back(bar(utc(2035, 2, 5) + (hhmm / 100 * 60 + hhmm % 100) * std::int64_t{60000}));
+        try {
+            require_native_warmup(n, bars);
+            return {};
+        } catch (const std::runtime_error& e) {
+            return e.what();
+        }
+    };
+    const auto beside = [](const std::string& at, const std::string& before, const std::string& behind) {
+        return "native warmup bar is not aligned to the configured calendar; warmup must contain chart bars at the input "
+               "timeframe, labelled at session-aware opening times: it opens at 2035-02-" + at +
+               " (UTC), and by the run's hours the bars around it open at 2035-02-" + before + " (UTC) and at 2035-02-" +
+               behind + " (UTC)";
+    };
+    const std::string unfit = ". A closing print has to fit the feed's own bars: leave it out, ";
+    for (const bool native : {true, false}) {
+        n.present = native;
+        const auto hours = [](const std::string& text) {
+            return ". Every bar of this history fits the hours " + text +
+                   ", which count their bars from the full hour: give the run these";
+        };
+        const std::vector<int> full{930, 1000, 1100, 1300, 1400, 1500};
+        CHECK(refusal("0930-1200,1300-1600", full) == beside("05 10:00", "05 09:30", "05 10:30")
+              + hours("0930-1200A0900U1300-1600"));
+        CHECK(refusal("0930-1200A0900U1300-1600", full).empty());
+        CHECK(refusal("0915-1530:23456", {915, 1000, 1100}) == beside("05 10:00", "05 09:15", "05 10:15")
+              + hours("0915-1530A0900:23456"));
+        // One bar opens at neither grid, or it lies outside the hours: a chart with early and late bars.
+        CHECK(refusal("0930-1200,1300-1600", {930, 1000, 1110}) == beside("05 10:00", "05 09:30", "05 10:30"));
+        CHECK(refusal("0930-1600", {1000, 1100, 1200, 1300, 1400, 1500, 1600, 1700})
+              == beside("05 10:00", "05 09:30", "05 10:30"));
+        // A night beside the day keeps the way in which its hours are written.
+        CHECK(refusal("0845-1345,1500-0500", {845, 900, 1000}) == beside("05 09:00", "05 08:45", "05 09:45"));
+        // The print at a close within the last bar.
+        CHECK(refusal("0930-1600", {1430, 1530, 1600}) == beside("05 16:00", "05 15:30", "06 09:30") + unfit
+              + "or send shorter bars");
+        n.optional_mask |= PF_NATIVE_SPEC_OPTIONAL_CLOSING_PRINTS;
+        CHECK(refusal("0930-1600", {1430, 1530, 1600}) == beside("05 16:00", "05 15:30", "06 09:30") + unfit
+              + "and the setting closing_prints as well, or send shorter bars");
+        n.optional_mask = complete_native().optional_mask;
     }
 }
 
@@ -654,6 +716,63 @@ void warmup_opens_where_the_calendar_does() {
     CHECK(throws_containing([&] { require_native_warmup(n, {bar(0)}); }, "calendar validation failed"));
 }
 
+// A script's days, weeks and months have the stamps of their source: where the night in front of the day opens, at the
+// opening by day, at midnight by the exchange's clock or by UTC, or at the close. A run over history takes them all, and
+// so does the warmup of a live run, also where the clocks change between two of them. It refuses a second bar of one
+// day and names a missing one by the opening of its trading.
+void warmup_takes_each_stamp_of_a_day() {
+    constexpr const char *zone = "Asia/Taipei", *night_first = "1500-0500,0845-1345:23456",
+                         *day_first = "0845-1345,1500-0500:23456";
+    using Stamps = std::vector<const char*>;
+    // From Thursday, 9 January 2025, to Tuesday, and the weeks from 6 January on. Monday's night is Friday's evening, and
+    // in the second file it hasn't traded, so that Monday's bar opens by day. In the third one, and in the second one of
+    // weeks, the market has it on Sunday's evening, whatever the hours say.
+    const std::vector<Stamps> days{{"2025-01-08 15:00", "2025-01-09 15:00", "2025-01-10 15:00", "2025-01-13 15:00"},
+                                   {"2025-01-08 15:00", "2025-01-09 15:00", "2025-01-13 08:45", "2025-01-13 15:00"},
+                                   {"2025-01-08 15:00", "2025-01-09 15:00", "2025-01-12 15:00", "2025-01-13 15:00"},
+                                   {"2025-01-09 08:45", "2025-01-10 08:45", "2025-01-13 08:45", "2025-01-14 08:45"},
+                                   {"2025-01-09 00:00", "2025-01-10 00:00", "2025-01-13 00:00", "2025-01-14 00:00"},
+                                   {"2025-01-09 08:00", "2025-01-10 08:00", "2025-01-13 08:00", "2025-01-14 08:00"},
+                                   {"2025-01-09 13:45", "2025-01-10 13:45", "2025-01-13 13:45", "2025-01-14 13:45"}},
+        weeks{{"2025-01-03 15:00", "2025-01-10 15:00", "2025-01-17 15:00"},
+              {"2025-01-05 15:00", "2025-01-12 15:00", "2025-01-19 15:00"},
+              {"2025-01-06 08:45", "2025-01-13 08:45", "2025-01-20 08:45"},
+              {"2025-01-06 00:00", "2025-01-13 00:00", "2025-01-20 00:00"},
+              {"2025-01-06 08:00", "2025-01-13 08:00", "2025-01-20 08:00"},
+              {"2025-01-10 13:45", "2025-01-17 13:45", "2025-01-24 13:45"}};
+    std::vector<Chart> charts{
+        // New York's clocks go back on 3 November 2024. Midnight in UTC is 20:00 there on the evening before, and 19:00
+        // from then on.
+        {"D", "America/New_York", "0930-1600", {"2024-11-01 00:00", "2024-11-04 00:00", "2024-11-05 00:00"}, true},
+        {"D", "America/New_York", "0400-2000", {"2024-10-31 20:00", "2024-11-03 19:00", "2024-11-04 19:00"}, true},
+        // 1 February and 1 March 2025 are Saturdays.
+        {"M", zone, night_first, {"2025-01-01 00:00", "2025-02-01 00:00", "2025-03-01 00:00"}, true},
+        // Sunday's evening in winter. In summer it is midnight in UTC.
+        {"D", "America/Chicago", "1900-0745,0830-1320:23456",
+         {"2024-01-03 19:00", "2024-01-04 19:00", "2024-01-07 19:00", "2024-01-08 19:00"}, true},
+        {"D", "America/Chicago", "1900-0745U0830-1320:23456",
+         {"2024-01-03 19:00", "2024-01-04 19:00", "2024-01-07 19:00", "2024-01-08 19:00"}, true}};
+    for (const char* hours : {night_first, day_first}) {
+        for (const auto& stamps : days) charts.push_back({"D", zone, hours, stamps, true});
+        for (const auto& stamps : weeks) charts.push_back({"W", zone, hours, stamps, true});
+    }
+    for (const auto& chart : charts)
+        if (!admits([&] { start(chart); })) {
+            std::cerr << "FAIL " << chart.timeframe << ' ' << chart.timezone << ' ' << chart.session << " from "
+                      << chart.opens.front() << '\n';
+            ++failures;
+        }
+
+    const auto refused = [&](Stamps stamps, const char* why) {
+        return throws_containing([&] { start({"D", zone, day_first, stamps, true}); }, why);
+    };
+    CHECK(refused({"2025-01-09 00:00", "2025-01-09 08:45"}, "overlap"));
+    // Friday's bar is missing, and its trading opens on Thursday.
+    for (const Stamps& stamps : {Stamps{"2025-01-09 08:45", "2025-01-13 08:45"},
+                                 Stamps{"2025-01-09 00:00", "2025-01-13 00:00"}})
+        CHECK(refused(stamps, "the first missing bar opens at 2025-01-09 15:00 (Asia/Taipei)"));
+}
+
 }  // namespace
 
 int main() {
@@ -663,11 +782,13 @@ int main() {
     native_history_gaps();
     warmup_takes_what_history_takes();
     warmup_refusal_reasons();
+    a_warmup_beside_the_grid();
     daily_dst_continuity();
     timezone_identity();
     native_identity_changes();
     closing_prints_setting();
     warmup_opens_where_the_calendar_does();
+    warmup_takes_each_stamp_of_a_day();
     if (failures) {
         std::cerr << "test_native_live_startup failures: " << failures << '\n';
         return 1;

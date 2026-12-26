@@ -63,7 +63,9 @@ void warn_of_open_dates(const BacktestEngine& host, const std::string& chart_tf,
                   " next one's first day");
         args += ",\"requested_tf\":";
         internal::canonical_json::append_json_string(args, chart_tf);
-        NativeExecutionConsumer::bound(host).record_live_run_warning(-1, "weekday_without_bars_counted", args + '}');
+        auto& run = NativeExecutionConsumer::bound(host);
+        run.withdraw_run_warning(-1, "untold_days_without_bars");  // of the same days
+        run.record_live_run_warning(-1, "weekday_without_bars_counted", args + '}');
     } catch (...) {
         NativeExecutionConsumer::mark_run_warnings_unavailable(const_cast<BacktestEngine&>(host));
     }

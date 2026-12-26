@@ -1347,8 +1347,8 @@ def check_abi(lib: ctypes.CDLL) -> None:
             {"reason": "abi_missing"}) from None
     if abi != EXPECTED_PF_ABI:
         raise StrategyLibraryError(
-            f"pineforge ABI mismatch: .so reports {abi}, harness expects "
-            f"{EXPECTED_PF_ABI}; rebuild.",
+            f"pineforge ABI mismatch: .so reports {abi}, harness expects {EXPECTED_PF_ABI}: the strategy's library was "
+            "built with another version of PineForge than this program. Compile the script again with this version",
             {"reason": "abi_mismatch", "abi": int(abi)})
 
 
@@ -1382,8 +1382,8 @@ class _CsvFile(io.RawIOBase):
     A pipe can be read only once: its row count stays 0 and its array grows.
     """
 
-    def __init__(self, file, sha256=None):
-        self.file, self.sha256 = file, sha256
+    def __init__(self, file, sha256=None, tf=""):
+        self.file, self.sha256, self.tf = file, sha256, tf  # tf: the timeframe of its rows, as the run was told
         self.again = file.seekable()
         self.first = True
         self.size = self.rows = 0
@@ -1488,7 +1488,7 @@ def _load_bars_bulk(source: _CsvFile):
     if source.read(len(_BAR_HEADER)) != _BAR_HEADER:
         return None
     body = range(len(_BAR_HEADER), source.size)
-    rows = _Records(BarC, source.rows)
+    rows = _TimedBars(source.rows, source.tf)
     hasher = _new_source_feed_hasher()
     batch = []
     cursor = 0
@@ -1510,7 +1510,7 @@ def _load_bars_bulk(source: _CsvFile):
             return None
         rows.add(slab)
         hasher.update(slab)
-    return rows.array(), rows.count, hasher.hexdigest()
+    return None if rows.units.wrong() else (rows.array(), rows.count, hasher.hexdigest())
 
 
 def _aux_timestamp(cell: str) -> int:
@@ -1525,7 +1525,7 @@ def _aux_timestamp(cell: str) -> int:
 
 _BAR_NAMES = ("open", "high", "low", "close", "volume", "timestamp", "time_close")
 _TIME_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
-_TIME_OF_DATE = re.compile(r"T([0-9]{2}):([0-9]{2}):([0-9]{2})(?:Z|([+-])([0-9]{2}):([0-9]{2}))")
+_TIME_OF_DATE = re.compile(r"[T ]([0-9]{2}):([0-9]{2}):([0-9]{2})(?:Z|([+-])([0-9]{2}):([0-9]{2}))")
 
 
 class _BadTime(ValueError):
@@ -1542,9 +1542,9 @@ def _time_reader(whole):
         nonlocal dated
         text = (cell or "").strip(" \t\r\n\v\f")
         date = _TIME_DATE.match(text) is not None
-        if date and len(text) == 10:
-            raise _BadTime("time is a date without a time, which does not say when the bar "
-                           "opened; export the file with UNIX timestamp")
+        why = _no_open_time(text)
+        if why:
+            raise _BadTime(f"time is {why}; export the file with UNIX timestamp")
         if dated is not None and dated != date:
             raise _BadTime("time is not a date with a time and an offset, as in the first row"
                            if dated else "time is not whole seconds, as in the first row")
@@ -1595,13 +1595,13 @@ def _price_columns(header, whole):
 def _load_bars_legacy(csv_path: Path, source: _CsvFile, *, auxiliary=False):
     """The original DictReader path; each row goes straight into the one array."""
     option = "--aux-security-feed" if auxiliary else "--ohlcv"
-    encoding = "utf-8-sig" if auxiliary else "utf-8"
+    encoding = "utf-8-sig"  # some programs write a byte order mark in front of the names
     timestamp = _aux_timestamp if auxiliary else int
     rows = _Records(BarC, source.rows)
     feed_hasher = _new_source_feed_hasher()
     try:
         with source.text(encoding) as f:
-            reader = _price_rows(f, lambda why: _bars_unreadable(f"{option}: {csv_path}{why}", "value"))
+            reader = _price_rows(f, lambda why: _bars_unreadable(f"{option}: {csv_path}{why}", "value"), tf=source.tf)
             columns, opened = _price_columns(reader.fieldnames or [], timestamp)
             for row in reader:
                 try:
@@ -1636,15 +1636,15 @@ def _load_bars_legacy(csv_path: Path, source: _CsvFile, *, auxiliary=False):
     return rows.array(), rows.count, feed_hasher.hexdigest()
 
 
-def load_bars(csv_path: Path, so_path: Path | None = None) -> tuple[ctypes.Array, int, str]:
+def load_bars(csv_path: Path, so_path: Path | None = None, tf: str = "") -> tuple[ctypes.Array, int, str]:
     """Load the source tape and return bars, count, and canonical hash. The library
     at so_path reads it. What it leaves goes the bounded packed path if it is canonical
-    ASCII, else it is replayed through the unchanged DictReader/conversion contract."""
+    ASCII, else it is replayed through the unchanged DictReader/conversion contract. tf: the timeframe, if told."""
     try:
         with _open_bars(csv_path) as file:
             # The library is only asked for its reader here. What is wrong with it is
             # said when the run loads it.
-            return _read_csv_file(csv_path, file, _reading_library(so_path))[1]
+            return _read_csv_file(csv_path, file, _reading_library(so_path), tf=tf)[1]
     except OSError as error:
         raise _bars_unreadable(
             f"--ohlcv: {csv_path}: {error.strerror or error}", "io") from None
@@ -1709,12 +1709,13 @@ def _map_bar_file(path, owner, *, feed=False, close_count=None):
             os.close(fd)
 
 
-def _scan_bar_maps(mm, close_map, *, feed, verify_bin):
+def _scan_bar_maps(mm, close_map, *, feed, verify_bin, own=False):
     """One bounded pass: canonical identity, optional digests, row checks/order.
 
     memoryview slices go straight to hashlib; no bytes/list/ctypes copy of the
     whole tape is made. The bar-aligned chunks stay below 128 KiB. Feed identity
     interleaves the exact bar and close bytes, including volume NaN signs.
+    own: one of the chart's own feeds. The last answer says whether a close doesn't fit there.
     """
     import pf_bars
 
@@ -1724,7 +1725,7 @@ def _scan_bar_maps(mm, close_map, *, feed, verify_bin):
     previous = previous_close = None
     # Feeds retain CSV precedence: every first-pass value/range check precedes
     # the first order/close defect, without retaining rows or rescanning them.
-    pending = None
+    pending, beside = None, False
     chunk_size = pf_bars.BUFFER_SIZE // 8 // pf_bars.BAR_RECORD.size * pf_bars.BAR_RECORD.size
     with memoryview(mm) as view, ExitStack() as views:
         closes = views.enter_context(memoryview(close_map)) if feed else None
@@ -1756,7 +1757,7 @@ def _scan_bar_maps(mm, close_map, *, feed, verify_bin):
                             if timestamp <= previous:
                                 pending = "feed_not_increasing"
                             elif previous_close <= previous or previous_close > timestamp:
-                                pending = "feed_close_time_invalid"
+                                beside, pending = True, None if own else "feed_close_time_invalid"
                         previous_close = close
                         with view[offset:offset + 48] as bar_bytes, closes[close_offset:close_offset + 8] as close_bytes:
                             source.update(bar_bytes)
@@ -1766,17 +1767,21 @@ def _scan_bar_maps(mm, close_map, *, feed, verify_bin):
         if pending is not None:
             raise pf_bars.BarsError("binary bars: invalid timestamp/close order", pending, feed=True)
         if previous_close <= previous:
-            raise pf_bars.BarsError("binary bars: close must be after open", "feed_close_time_invalid", feed=True)
-    return source.hexdigest(), plain.hexdigest() if plain else None, close_hash.hexdigest() if close_hash else None
+            beside = True
+            if not own:
+                raise pf_bars.BarsError("binary bars: close must be after open", "feed_close_time_invalid", feed=True)
+    return (source.hexdigest(), plain.hexdigest() if plain else None, close_hash.hexdigest() if close_hash else None,
+            beside)
 
 
-def load_bars_bin(path: Path, *, verify_bin="full", feed=False):
+def load_bars_bin(path: Path, *, verify_bin="full", feed=False, own=""):
     """Map a committed pf_bar_t/v1 generation; use as a context manager.
 
     full checks both digests; sidecar checks metadata only. Both modes scan
     values/order and compute the existing provenance identity in O(1) heap.
     A malformed zero-byte binary is refused empty; a legitimate zero-bar feed
     remains a header-only CSV (QC1a), never a zero-record mapping.
+    own: the timeframe of one of the chart's own feeds (_load_symbol_feed).
     """
     import pf_bars
 
@@ -1793,12 +1798,15 @@ def load_bars_bin(path: Path, *, verify_bin="full", feed=False):
         last_ts = pf_bars.CLOSE_RECORD.unpack_from(mm, 48 * (count - 1) + 40)[0]
         pf_bars.check_sidecar(metadata, count=count, first_ts=first_ts, last_ts=last_ts, feed=feed)
         close_map = _map_bar_file(pf_bars.close_path(path), owner, feed=True, close_count=count)[0] if feed else None
-        source, digest, close_digest = _scan_bar_maps(mm, close_map, feed=feed, verify_bin=verify_bin)
+        source, digest, close_digest, beside = _scan_bar_maps(mm, close_map, feed=feed, verify_bin=verify_bin,
+                                                              own=bool(own))
+        if beside and (why := pf_bars.other_timeframe(mm, own)):
+            raise pf_bars.BarsError(f"binary bars: {path}: {why}", "feed_close_time_invalid", feed=True)
         pf_bars.check_sidecar(metadata, count=count, first_ts=first_ts, last_ts=last_ts,
                               sha256=digest, close_sha256=close_digest, feed=feed)
-        owner.update(n=count, source_values_sha256=source,
-                     record={"bars": count, "source_values_sha256": source,
-                             "first_ts": first_ts, "last_ts": last_ts})
+        pf_bars.check_stamps(mm, metadata["tf"], f"binary bars: {path}", feed=feed)
+        owner.update(n=count, source_values_sha256=source, record={
+            "bars": count, "source_values_sha256": source, "first_ts": first_ts, "last_ts": last_ts})
         # Only construct exported buffers after every refusal check has passed.
         owner["bars"] = (BarC * count).from_buffer(mm)
         if feed:
@@ -2410,17 +2418,11 @@ def _currency_rates_record(one, other, times, rates):
             "effective_values_sha256": digest.hexdigest()}
 
 
-class _SyminfoRecord(dict):
-    """apply_syminfo's record of what it set, which also remembers whether the file names the
-    price step (a mintick, a tick table, or a pricescale with its minmove)."""
-    names_price_step = False
-
-
 # The texts and numbers of the chart's record that apply_syminfo checks one by one.
 _SYMINFO_CHECKED = frozenset((
     "qty_step", "mincontract", "series_origin_ms", "variable_tick_size", "country",
     "session_kind", "regular_hours", "extended_hours", "tickerid", "pro_name", "mintick",
-    "pointvalue", "timezone", "session"))
+    "pointvalue", "timezone", "session", "trades_at_zero"))
 
 
 def _other_fields(record, checked):
@@ -2489,7 +2491,7 @@ def _read_record(path, source):
             raise _syminfo_unreadable('syminfo.closing_prints must be true, false, "last" or "all", got '
                                       + json.dumps(said)[:80], "value_type")
         place["closing_prints"] = number
-    return doc, record
+    return doc, _with_at_zero(record)
 
 
 def _symbol_record(syminfo):
@@ -2721,9 +2723,7 @@ def apply_syminfo(lib, strat, syminfo_path):
         return getattr(lib, name)
 
     si = _symbol_record(syminfo_path)
-    applied = _SyminfoRecord()
-    applied.names_price_step = ("mintick" in si or si.get("variable_tick_size") is not None
-                                or {"pricescale", "minmove"} <= si.keys())
+    applied = {}
     calls = []
     lot_values = {}
     for key in ("qty_step", "mincontract"):
@@ -2835,8 +2835,8 @@ def apply_syminfo(lib, strat, syminfo_path):
     if isinstance(raw, dict) and meta is not None:
         submitted = []
         for key, value in raw.items():
-            if key in ("qty_step", "mincontract"):
-                continue  # only the validated lot declarations above set the grid
+            if key in ("qty_step", "mincontract", "trades_at_zero"):
+                continue  # the grid comes from the lot declarations above, and the engine gets no trades_at_zero
             try:
                 name, number = key.encode(), float(value)
             except (TypeError, ValueError, OverflowError):
@@ -2933,33 +2933,6 @@ def series_origin_echo(applied, first_bar_ms):
     return echo
 
 
-def _price_step_note(lib, named, bars, count):
-    """The report's price_step_not_given object, or None. Without a step from the symbol file the
-    engine counts in steps of 0.01 (SymInfo::mintick). When one of the first 1,000 chart bars has a
-    price between two of those, the screen says so once, with the first such price. A native module
-    sets its own step and is told nothing; only such a module has the export asked for here."""
-    if named or hasattr(lib, "strategy_metrics_only_capability_v1"):
-        return None
-    for index in range(min(count, 1000)):
-        bar = bars[index]
-        for price in (bar.open, bar.high, bar.low, bar.close):
-            if not math.isfinite(price) or round(price, 2) == price:
-                continue
-            shown, _, exponent = repr(price).partition("e")
-            if exponent:  # repr writes a number under 0.0001 with an exponent
-                sign, digits = ("-", shown[1:]) if shown.startswith("-") else ("", shown)
-                shown = sign + "0." + "0" * (-int(exponent) - 1) + digits.replace(".", "")
-            example = "0." + "0" * (len(shown.partition(".")[2]) - 1) + "1"
-            with suppress(OSError, ValueError):  # a closed screen does not end the run
-                sys.stderr.write(
-                    "No price step was given, so this run counts in steps of 0.01. The price "
-                    f"{shown} lies between two steps, and fills are rounded. Name the step in the "
-                    f'file for PINEFORGE_SYMINFO, for example {{"mintick": {example}}}.\n')
-                sys.stderr.flush()
-            return {"price_step": 0.01, "price": price, "time_ms": int(bar.timestamp)}
-    return None
-
-
 def _ignored_names_note(args):
     """The report's syminfo_metadata_ignored list, or None. A symbol's record can have an object with more
     numbers, syminfo_metadata. What stands in it and sets nothing there, such as a list of days off, is
@@ -2994,7 +2967,7 @@ def _ignored_names_note(args):
         if not isinstance(table, dict):
             table = {}
         if symbol:  # texts are facts of another symbol, too, but not the fields that the record itself has to name
-            told = {key for key, _ in _other_fields(table, {key for key, _ in _SYMBOL_FACT_KEYS})}
+            told = {key for key, _ in _other_fields(table, {key for key, _ in _SYMBOL_FACT_KEYS})} | {"trades_at_zero"}
         else:  # these four count in the record itself alone
             told = {key for key, value in table.items() if number(value)
                     } - {"mintick", "pointvalue", "qty_step", "mincontract"}
@@ -3015,15 +2988,12 @@ def _ignored_names_note(args):
     return every or None
 
 
-def _add_input_notes(diagnostics, ignored_names, price_step):
+def _add_input_notes(diagnostics, ignored_names):
     """Behind list_limits and before annualization, where pineforge-run writes them."""
-    if ignored_names is None and price_step is None:
+    if ignored_names is None:
         return
     annualization = diagnostics.pop("annualization", None)
-    if ignored_names is not None:
-        diagnostics["syminfo_metadata_ignored"] = ignored_names
-    if price_step is not None:
-        diagnostics["price_step_not_given"] = price_step
+    diagnostics["syminfo_metadata_ignored"] = ignored_names
     if annualization is not None:
         diagnostics["annualization"] = annualization
 
@@ -3044,7 +3014,7 @@ class _AuxSecurityFeed:
                 # One pass gives the bars, the digest of their values and that of the
                 # file. A file that the library's reader leaves to this program is read
                 # again from its start.
-                source, parsed = _read_csv_file(path, file, lib, auxiliary=True)
+                source, parsed = _read_csv_file(path, file, lib, auxiliary=True, tf=input_tf)
         except OSError as error:
             raise _request_invalid(f"--aux-security-feed: {path}: {error.strerror or error}",
                                    "arguments") from None
@@ -3188,21 +3158,26 @@ def _add_symbol_rows(rows, bars, closes, hasher):
     rows.clear()
 
 
-def _load_symbol_feed(path: Path, symbol: str, tf: str) -> dict:
+def _load_symbol_feed(path: Path, symbol: str, tf: str, own=False) -> dict:
     """One feed CSV -> ctypes bars and closes plus its record. Columns:
     timestamp (open, unix ms), open, high, low, close, optional volume (empty or
     NaN when the symbol publishes none) and optional time_close (unix ms); other
     columns are ignored. TradingView's file has `time` in place of timestamp
-    (`_price_columns`)."""
+    (`_price_columns`). own: one of the chart's own feeds. A run gets no closes for
+    these, so one that doesn't fit only brings the question whether the file holds
+    bars of another timeframe (pf_bars.other_timeframe)."""
     where = f"--symbol-feeds: feed {symbol}@{tf} ({path})"
+    beside = False  # whether a close doesn't fit
 
     def misplaced(line, ts, close, next_line=None, next_open=None):
         """The refusal of a row by its times and the next row's open, or None."""
+        nonlocal beside
         if next_open is not None and next_open <= ts:
             return SymbolFeedsError(f"{where} line {next_line}: timestamps must increase",
                                     "feed_not_increasing")
         if close <= ts or (next_open is not None and close > next_open):
-            return SymbolFeedsError(
+            beside = True
+            return None if own else SymbolFeedsError(
                 f"{where} line {line}: its close {close} is not after its open {ts} "
                 "and at or before the next bar's open (is the timeframe right?)",
                 "feed_close_time_invalid")
@@ -3217,7 +3192,7 @@ def _load_symbol_feed(path: Path, symbol: str, tf: str) -> dict:
             with suppress(OSError):  # the rows below meet the same error in their turn
                 source.count()
             bars, closes = _Records(BarC, source.rows), _Records(ctypes.c_int64, source.rows)
-            reader = _price_rows(source.text("utf-8-sig"), lambda why: SymbolFeedsError(where + why, "feed_not_utf8_csv"))
+            reader = _price_rows(source.text("utf-8-sig"), *_feed_refusals(where), tf)
             header = reader.fieldnames or []
             columns, opened = _price_columns(header, int)
             missing = [c for c in ("timestamp", "open", "high", "low", "close")
@@ -3270,6 +3245,11 @@ def _load_symbol_feed(path: Path, symbol: str, tf: str) -> dict:
     # A header-only feed is installed as the engine documents it: its requests
     # read na on every bar (a symbol with no bars in the window).
     n, bars, closes = bars.count, bars.array(), closes.array()
+    if beside:
+        import pf_bars
+
+        if why := pf_bars.other_timeframe(bars, tf):
+            raise SymbolFeedsError(f"{where}: {why}", "feed_close_time_invalid")
     record = {"bars": n, "source_values_sha256": hasher.hexdigest()}
     if n:
         record.update(first_ts=bars[0].timestamp, last_ts=bars[n - 1].timestamp)
@@ -3332,12 +3312,12 @@ def _symbol_facts(doc, symbol: str) -> list:
     except TypeError as error:
         raise SymbolFeedsError(f"--symbol-feeds: {symbol}: {error}", "session_date_invalid") from None
     checked = {key for key, _ in _SYMBOL_FACT_KEYS}
-    for table in (si, si.get("syminfo_metadata")):
+    for table in (_with_at_zero(si, f"--symbol-feeds: {symbol}: "), si.get("syminfo_metadata")):
         if isinstance(table, dict):
             # The chart's record can list its trading days one by one. For another symbol these names set nothing, and
             # thousands of them would hold the strategy up. So they stay here, and _ignored_names_note tells of them.
             facts.extend((key, value) for key, value in _other_fields(table, checked)
-                         if not key.startswith("symbol_calendar_"))
+                         if not key.startswith("symbol_calendar_") and key != "trades_at_zero")
     return facts
 
 
@@ -3461,13 +3441,14 @@ def _load_index_feeds(index_path, doc, verify_bin, pending, max_symbol_feeds, co
         loaded = []
         for tf, path in named.items():
             if count is None and path.suffix == ".bin":
-                feed = pending.enter_context(load_bars_bin(path, verify_bin=verify_bin, feed=True))
+                feed = pending.enter_context(load_bars_bin(path, verify_bin=verify_bin, feed=True,
+                                                           own=tf if key is None else ""))
                 feed["timeframe"] = tf
             else:  # a memory plan only counts the rows
-                feed = (count or _load_symbol_feed)(path, symbol, tf)
+                feed = count(path, symbol, tf) if count else _load_symbol_feed(path, symbol, tf, own=key is None)
             loaded.append(feed)
         if key is not None or loaded:
-            out.append({"symbol": key, "facts": facts, "feeds": loaded})
+            out.append({"symbol": key, "facts": facts, "feeds": loaded, "files": named, "syminfo": syminfo})
 
     for symbol, entry in symbols.items():
         _symbol_text(symbol, "a symbol")
@@ -3500,7 +3481,7 @@ def _run_symbol_feeds(args, binary_inputs):
         options["max_symbol_feeds"] = args.max_symbol_feeds
     symbols = load_symbol_feeds(args.symbol_feeds, **options)
     binary_inputs.callback(close_symbol_feeds, symbols)
-    return _tell_long_bars(symbols)
+    return _tell_long_bars(_judged_feeds(args, symbols))
 
 
 def _release_copied_feeds(symbols):
@@ -4756,7 +4737,7 @@ def _load_chart(args, binary_inputs):
     if args.ohlcv_bin is not None:
         chart = binary_inputs.enter_context(load_bars_bin(args.ohlcv_bin, verify_bin=args.verify_bin))
         return chart, chart["n"], chart["source_values_sha256"]
-    bars, n, source_values_sha256 = load_bars(args.ohlcv, args.so)
+    bars, n, source_values_sha256 = load_bars(args.ohlcv, args.so, args.input_tf)
     return {"bars": bars}, n, source_values_sha256
 
 
@@ -4794,7 +4775,7 @@ def _selected_run(args, inputs, overrides, input_tf, script_tf, bar_magnifier,
     _plan_memory(args, inputs, overrides, bar_magnifier, magnifier_samples)
     # 4. Preflight: the primary feed is read once and planned by the native planner.
     _advance(phases, "preflight")
-    chart, n, source_values_sha256 = _load_chart(args, binary_inputs)
+    chart, n, source_values_sha256 = _judged_chart(args, _load_chart(args, binary_inputs))
     source_bytes_sha256 = _sha256_file(_bars_at(args.ohlcv))
     if source_bytes_sha256 is None:
         raise _bars_unreadable(f"--ohlcv: {args.ohlcv}: the file cannot be read", "io")
@@ -4861,22 +4842,20 @@ def _selected_run(args, inputs, overrides, input_tf, script_tf, bar_magnifier,
         aux_feed = _AuxSecurityFeed(lib, args.aux_security_feed, args.aux_security_input_tf)
     bar_magnifier, vw_on = _magnifier_settings(lib, bar_magnifier, args.magnifier_volume_weighted)
     syminfo_applied: dict = {}
-    price_step_named = False  # by the --syminfo file
     if getattr(args, "report_sink_format", 1) == 2:
         args._sink_origin = _result_origin(args, source_values_sha256)
 
     def _make_state():
         """A fresh, fully configured strategy state (the ordinary run's setup without the
         legacy trade-start gate, which selected mode refuses); freed again if it fails."""
-        nonlocal syminfo_applied, price_step_named
+        nonlocal syminfo_applied
         st = _create_strategy_with_ta_lookback(lib, checked, args)
         sink = None
         try:
             _apply_memory_limit(lib, st, args)
             apply_settings(lib, st, inputs, overrides, checked)
             if args.syminfo:
-                r = apply_syminfo(lib, st, args.syminfo)
-                price_step_named = getattr(r, "names_price_step", False)
+                r = _apply_symbol(lib, st, args)
                 syminfo_applied = series_origin_echo(
                     dict(r) if isinstance(r, dict) else {},
                     chart["bars"][0].timestamp if fed_count else None)
@@ -4966,7 +4945,6 @@ def _selected_run(args, inputs, overrides, input_tf, script_tf, bar_magnifier,
                     f"--ohlcv: {args.ohlcv}: timestamp {ts} is out of the calendar's range",
                     "value") from None
         ignored_names = _ignored_names_note(args)
-        price_step = _price_step_note(lib, price_step_named, chart["bars"], fed_count)
         window = swr.build_report_window(request, plan, applied=True, feed=feed,
                                          calendar=calendar)
         applied_runtime = {
@@ -5020,7 +4998,7 @@ def _selected_run(args, inputs, overrides, input_tf, script_tf, bar_magnifier,
             window_anchor=True, initial_capital=engine_initial_capital, **replay_options)
         if sink is None:
             _validate_report_result(out)
-        _add_input_notes(out["diagnostics"], ignored_names, price_step)
+        _add_input_notes(out["diagnostics"], ignored_names)
         _add_scratch_arena_diagnostics(lib, out["diagnostics"], args)
         _add_cache_diagnostics(lib, state, out["diagnostics"])
         _add_run_warnings(lib, state, out["diagnostics"], output_files or binary_inputs, args, sink)
@@ -5429,7 +5407,7 @@ def _main(argv, binary_inputs) -> int:
     # flush); the report and every other output are unchanged. None without the flag.
     phases = _open_phases(args.run_phase_fd, always=False)
     _advance(phases, "preflight")
-    chart, n, source_feed_sha256 = _load_chart(args, binary_inputs)
+    chart, n, source_feed_sha256 = _judged_chart(args, _load_chart(args, binary_inputs))
     if n == 0:
         raise _bars_unreadable(f"--ohlcv: {args.ohlcv}: no bars", "empty")
     first_ts, last_ts = chart["bars"][0].timestamp, chart["bars"][n - 1].timestamp
@@ -5448,7 +5426,6 @@ def _main(argv, binary_inputs) -> int:
     # The metadata the last _make_state() applied (the body run's), for
     # applied_runtime["syminfo"]; {} when none.
     syminfo_applied: dict = {}
-    price_step_named = False  # by the --syminfo file
     # Request feeds, read once before the first state (None without
     # --symbol-feeds).
     symbol_feeds = None
@@ -5461,7 +5438,7 @@ def _main(argv, binary_inputs) -> int:
         """Fully configure a fresh handle outside the timed run_backtest_full call.
         Match the validation harness's setup and free a state whose
         configuration fails before propagating its failure."""
-        nonlocal syminfo_applied, price_step_named
+        nonlocal syminfo_applied
         st = _create_strategy_with_ta_lookback(lib, checked, args)
         sink = None
         try:
@@ -5469,8 +5446,7 @@ def _main(argv, binary_inputs) -> int:
             apply_settings(lib, st, inputs, overrides, checked)
             if args.syminfo:
                 r = (metrics.apply_syminfo(st) if metrics is not None
-                     else apply_syminfo(lib, st, args.syminfo))
-                price_step_named = getattr(r, "names_price_step", False)
+                     else _apply_symbol(lib, st, args))
                 syminfo_applied = series_origin_echo(
                     dict(r) if isinstance(r, dict) else {}, first_ts)
             if symbol_feeds:
@@ -5590,7 +5566,6 @@ def _main(argv, binary_inputs) -> int:
                     f"--ohlcv: {args.ohlcv}: timestamp {ts} is out of the calendar's range",
                     "value") from None
         ignored_names = _ignored_names_note(args)
-        price_step = _price_step_note(lib, price_step_named, chart["bars"], n)
         applied_runtime = {
             "input_tf":           input_tf.decode() if input_tf else "",
             "script_tf":          script_tf.decode() if script_tf else "",
@@ -5643,7 +5618,7 @@ def _main(argv, binary_inputs) -> int:
             metrics.add_annualization(out)
         if sink is None:
             _validate_report_result(out)
-        _add_input_notes(out["diagnostics"], ignored_names, price_step)
+        _add_input_notes(out["diagnostics"], ignored_names)
         _add_scratch_arena_diagnostics(lib, out["diagnostics"], args)
         _add_cache_diagnostics(lib, state, out["diagnostics"])
         _add_run_warnings(lib, state, out["diagnostics"], output_files or binary_inputs, args, sink)
@@ -5836,17 +5811,22 @@ def _add_cache_diagnostics(lib, state, diagnostics):
         diagnostics["allocation_bypass_count"] = bypasses.value
 
 
-# The warnings that a day or its hours are wrong or were not told, and that closes without a number of their own
-# close less than a C++ program asks for. The screen has them, too, in the engine's own words
+# The warnings that a day or its hours are wrong or were not told, that closes without a number of their own
+# close less than a C++ program asks for, that the account counts another currency 1 to 1, that it can't pay
+# for entries, that entries are smaller than the symbol's smallest quantity, and that the run counts prices in a
+# step that nobody told or that doesn't fit them. The screen has them, too, in the engine's own words
 # (docs/pages/report-schema.md). runner/batch_report.cpp has the same list.
 _DAY_WARNINGS = frozenset((
+    "account_currency_rate_missing",
     "bars_on_unlisted_day", "bars_on_unnamed_day", "bars_outside_named_hours", "bars_stamped_at_their_end",
-    "chart_bars_stamped_ahead", "closes_count_as_one", "closing_print_before_day_off", "days_cut_elsewhere",
-    "days_stamped_at_a_close",
-    "days_without_last_bar", "entry_served_by_earlier_close", "exchange_bars_stamped_at_a_close",
+    "bars_stamped_on_another_date", "chart_bars_stamped_ahead", "closes_count_as_one",
+    "closing_print_before_day_off", "dates_named_by_day_session", "days_cut_elsewhere",
+    "days_stamped_at_a_close", "days_without_last_bar", "entries_below_smallest_quantity",
+    "entries_not_paid_for", "entry_served_by_earlier_close", "exchange_bars_stamped_at_a_close",
     "listed_days_begin_late", "no_bars_outside_regular_hours", "other_symbol_beside_daily_bars",
     "other_symbol_beside_unlisted_day", "other_symbol_stamped_early", "other_symbol_stamped_late",
-    "weekday_without_bars_counted", "whole_session_on_day_off"))
+    "price_step_not_given", "price_step_too_coarse",
+    "untold_days_without_bars", "weekday_without_bars_counted", "whole_session_on_day_off"))
 
 
 def _say_day_warnings(warnings):
@@ -5854,9 +5834,12 @@ def _say_day_warnings(warnings):
         code, args = warning["code"], warning["args"]
         if code not in _DAY_WARNINGS or not isinstance(args.get("hint"), str):
             continue
+        # The report tells of every entry that wasn't paid for. The screen does only where most of them weren't.
+        if code == "entries_not_paid_for" and args["entries"] <= args["of_entries"] // 2:
+            continue
         facts = ", ".join(
             f"{name}: {json.dumps(value)[1:-1] if isinstance(value, str) else value}"
-            for name, value in args.items() if name != "hint" and type(value) in (str, int))
+            for name, value in args.items() if name != "hint" and type(value) in (str, int, float))
         with suppress(OSError, ValueError):  # a closed screen does not end the run
             sys.stderr.write(f"warning: {code}: {args['hint']}" + (f" ({facts})" if facts else "") + "\n")
             sys.stderr.flush()
@@ -5880,6 +5863,11 @@ def _add_run_warnings(lib, state, diagnostics, resources, args, sink):
     if warnings:
         diagnostics["warnings"] = warnings
         _say_day_warnings(warnings)
+        # Where many prices lie between two steps, the first of them has its old place in the report, too.
+        for warning in warnings:
+            found = warning["args"].get("found", {}) if warning["code"].startswith("price_step_") else {}
+            if "price" in found:
+                diagnostics[warning["code"]] = {key: found[key] for key in ("price_step", "price", "time_ms")}
 
 
 _CONVERTER_WARNING = {"code": (str,), "line": (int,), "column": (int,), "message": (str,),
@@ -5923,7 +5911,7 @@ def _add_notes(diagnostics, bars, count, args, days):
     market = getattr(args, "_market", None)
     of_profile = (_days_off_missing(market, args.syminfo.get("session"), bars[count - 1].timestamp),
                   _sister_fits(args, days, diagnostics.get("warnings", ()))) if count and market else ()
-    for note in filter(None, of_profile):
+    for note in filter(None, (*getattr(args, "_feed_notes", ()), *of_profile)):
         notes.append(note)
         with suppress(OSError, ValueError):  # a closed screen does not end the run
             sys.stderr.write(f"warning: {note}\n")
@@ -9689,7 +9677,7 @@ class _MetricsOnlyRun:
     def apply_syminfo(self, state):
         if self.syminfo is None:
             snapshot = _MetricsSyminfoSnapshot(self.lib)
-            self.syminfo_applied = apply_syminfo(snapshot, state, self.args.syminfo)
+            self.syminfo_applied = _apply_symbol(snapshot, state, self.args)
             self.syminfo = snapshot
         else:
             for function, values in self.syminfo.calls:
@@ -10103,14 +10091,50 @@ def _reading_library(so_path):
         return None
 
 
-def _price_rows(stream, refusal):
-    """The rows of a price file, which hides none of them behind an open quotation mark (pf_bars.price_rows)."""
+def _no_open_time(text):
+    """Why a cell of a `time` column gives no open time, if it holds a day alone, with its hyphens or without them, or a
+    number of eight digits that is no time either (pf_bars.eight_digits). Else nothing."""
+    if len(text) == 10 and _TIME_DATE.match(text):
+        eight = "date"
+    elif len(text) == 8 and text.isascii() and text.isdigit():
+        import pf_bars
+
+        eight = pf_bars.eight_digits(int(text))
+    else:
+        return None
+    return ("a date without a time, which does not say when the bar opened" if eight == "date"
+            else eight and "no date, and no whole minute either")
+
+
+def _price_rows(stream, refusal, time_refusal=None, tf=""):
+    """The rows of a price file, which hides none of them behind an open quotation mark and has its times in
+    milliseconds (pf_bars.price_rows)."""
     import pf_bars
 
-    return pf_bars.price_rows(stream, refusal)
+    return pf_bars.price_rows(stream, refusal, time_refusal, tf)
 
 
-def _read_csv_file(csv_path, file, library, *, auxiliary=False):
+def _feed_refusals(where):
+    """For _price_rows: the error of another symbol's file that csv can't take, and that of times in another unit."""
+    return [lambda why, reason=reason: SymbolFeedsError(where + why, reason)
+            for reason in ("feed_not_utf8_csv", "feed_time_out_of_range")]
+
+
+class _TimedBars(_Records):
+    """The bars of a price file, with an eye on the unit of their times (pf_bars.StampUnits)."""
+
+    def __init__(self, room, tf):
+        import pf_bars
+
+        super().__init__(BarC, room)
+        self.units, self._times = pf_bars.StampUnits(tf), pf_bars.record_times
+
+    def add(self, data):
+        super().add(data)
+        self.units.add(self._times(data))
+
+
+def _read_csv_file(csv_path, file, library, *, auxiliary=False, tf=""):
     """An open CSV file of bars: its source, and (bars, count, digest of the values). The
     library's own reader comes first, and this program's when that one leaves the file."""
     import pf_bars
@@ -10118,13 +10142,13 @@ def _read_csv_file(csv_path, file, library, *, auxiliary=False):
     memory = _PROCESS_MEMORY
     source = _CsvFile(file, hashlib.sha256() if auxiliary else None)
     found = pf_bars.read_csv_bars(
-        library, file, _aux_timestamp if auxiliary else int, marked=auxiliary, whole=source.sha256,
-        room=memory.csv_rows.get(os.fspath(csv_path), 0) if memory is not None else 0)
+        library, file, _aux_timestamp if auxiliary else int, whole=source.sha256,
+        room=memory.csv_rows.get(os.fspath(csv_path), 0) if memory is not None else 0, tf=tf)
     if found is not None:
         records, digest = found
         count, source.size = len(records) // ctypes.sizeof(BarC), file.tell()
         return source, ((BarC * count).from_buffer(records), count, digest)
-    source = _CsvFile(file, hashlib.sha256() if auxiliary else None)
+    source = _CsvFile(file, hashlib.sha256() if auxiliary else None, tf)
     source.count()
     return source, (_load_bars_bulk(source)
                     or _load_bars_legacy(csv_path, source, auxiliary=auxiliary))
@@ -11636,7 +11660,7 @@ def _memory_probe(lib, args, inputs, overrides, volume_weighted, groups=()):
         _apply_memory_limit(lib, state, args)
         apply_settings(lib, state, inputs, overrides, checked)
         if args.syminfo:
-            apply_syminfo(lib, state, args.syminfo)
+            _apply_symbol(lib, state, args)
         if groups:
             install_symbol_feeds(lib, state, groups)
         if args.chart_tz and hasattr(lib, "strategy_set_chart_timezone"):
@@ -12206,6 +12230,74 @@ def _tell_long_bars(symbols):
                   f"as {length} long and can show a {name} late. Put the time at which each bar closes "
                   "into a column time_close, in Unix milliseconds.", file=sys.stderr)
     return symbols
+
+
+def _with_at_zero(record, whose=""):
+    """A symbol's record with trades_at_zero as a number (pf_bars.read_trades_at_zero). The checks of price files go by
+    it, and the engine gets no such number. whose: what stands in front of a refusal."""
+    import pf_bars
+
+    pf_bars.read_trades_at_zero(record, lambda why: _syminfo_unreadable(whose + why, "value_type"))
+    return record
+
+
+def _says_at_zero(doc):
+    """Whether a symbol's record says that its market can trade at 0 or below."""
+    import pf_bars
+
+    record = doc.get("syminfo", doc) if isinstance(doc, dict) else None
+    return isinstance(record, dict) and pf_bars.read_trades_at_zero(record, ValueError)
+
+
+def _chart_at_zero(args):
+    """The same for the chart's market."""
+    syminfo = getattr(args, "syminfo", None)
+    return bool(syminfo) and _says_at_zero(_symbol_record(syminfo))
+
+
+def _judged_chart(args, loaded):
+    """What _load_chart has loaded, unless a row of it can't be right (pf_bars.OddRows)."""
+    import pf_bars
+
+    odd, binary = pf_bars.OddRows(loaded[0]["bars"]), args.ohlcv_bin is not None
+    if odd:
+        where = f"binary bars: {args.ohlcv_bin}" if binary else f"--ohlcv: {args.ohlcv}"
+        odd.judge(_bars_at(args.ohlcv), lambda why: _bars_unreadable(where + why, "value"), whose="chart",
+                  binary=binary, at_zero=lambda: _chart_at_zero(args))
+    return loaded
+
+
+def _judged_feeds(args, symbols):
+    """The same symbols, unless a row of a file can't be right (pf_bars.OddRows). What only stands out goes into the
+    report (_add_notes). The exchange's own days come first, and their market is the chart's."""
+    import pf_bars
+
+    args._feed_notes = []
+    for one in sorted(symbols or (), key=lambda one: one["symbol"] is not None):
+        own = one["symbol"] is None
+        name = "own_feeds" if own else one["symbol"]
+        for feed, path in zip(one["feeds"], one["files"].values()):
+            odd, binary, tf = pf_bars.OddRows(feed["bars"]), path.suffix == ".bin", feed["timeframe"]
+            if not odd:
+                continue
+            where = f"binary bars: {path}" if binary else f"--symbol-feeds: feed {name}@{tf} ({path})"
+            args._feed_notes += odd.judge(
+                path, lambda why: SymbolFeedsError(where + why, "feed_value_invalid"), whose="own" if own else "other",
+                name=f"{name} {tf}", binary=binary,
+                at_zero=lambda: _chart_at_zero(args) if own else _says_at_zero(one["syminfo"]))
+    return symbols
+
+
+def _apply_symbol(lib, strat, args):
+    """apply_syminfo for this run's symbol. Where the days off of its market profile count, the engine is told
+    up to which day they go, too. It doesn't know the profile, and up to that day it warns of none. That is no fact
+    of the symbol, so the record doesn't have it: the report says it of the profile."""
+    applied = apply_syminfo(lib, strat, args.syminfo)
+    market = getattr(args, "_market", None)
+    if market and market["days_off"] == "profile" and hasattr(lib, "strategy_set_syminfo_metadata"):
+        until = (market["days_off_until"] or "0").replace("-", "")
+        lib.strategy_set_syminfo_metadata(strat, b"days_off_until", float(until))
+    return applied
 
 
 if __name__ == "__main__":

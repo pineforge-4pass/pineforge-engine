@@ -84,9 +84,11 @@ void price_steps() {
     const double threshold[] = {100};
     const double ticks[] = {0.01, 0.05};
     bands.set_price_tick_table(threshold, ticks, 1);
-    history(bands, except_tick);
-    bands.set_price_tick_table(nullptr, nullptr, 0);
+    // expectation corrected: except_tick -> all, because a script counts in one step at every price
+    // (test_order_one_tick.cpp), and with a table alone that is 0.01.
     history(bands, all);
+    bands.set_syminfo_mintick(0.05);
+    history(bands, except_tick);
 }
 
 void live() {

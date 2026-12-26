@@ -602,7 +602,7 @@ def native_argv(tmp_path, module, *, start=0, count=97, script_tf="1", empty=Fal
             "--window-end-ms", str(end), "--preroll-bars", str(min(start, 3)),
             "--fed-start-ms", str(sinks.bars.T0),
             "--request-feed-inventory", str(feed_inventory),
-            "--overrides", '{"initial_capital":"10000"}']
+            "--overrides", '{"initial_capital":"10000"}', *sinks.bars.price_step(tmp_path)]
     if empty:
         argv += ["--inputs", '{"Mode":"empty"}']
     return argv

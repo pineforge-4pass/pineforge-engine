@@ -26,8 +26,8 @@ import run_json  # docker/ is on sys.path in the engine test env
 ROOT = Path(__file__).resolve().parents[1]
 ST = 7
 TAPE = ("timestamp,open,high,low,close,volume\n"
-        "1744032600000,9.06,9.1,9.0,9.05,100\n"
-        "1744033500000,9.05,9.2,9.0,9.18,120\n")
+        "1744032600000,10,12,9,11,100\n"
+        "1744033500000,11,13,10,12,120\n")
 FIXED_TEXT = "the run did not complete and the engine reported no error"
 
 

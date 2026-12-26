@@ -339,6 +339,9 @@ void a_request_of_a_symbol_in_a_third_currency() {
         host.on_request = convert;
         CHECK((turned ? hand_in(host, "EUR", "JPY", {{kStart, 128.0}})
                       : hand_in(host, "JPY", "EUR", {{kStart, 0.0078125}})) == 0);
+        // The account's own money needs its pair, too, or the run warns of that
+        // (account_currency_rate_missing).
+        CHECK(hand_in(host, "USD", "EUR", {{kStart, 0.5}}) == 0);
         seen.clear();
         completes(host, 2);
         CHECK(same(seen, want));

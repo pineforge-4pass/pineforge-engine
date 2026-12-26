@@ -90,6 +90,8 @@ See the [full changelog](../../CHANGELOG.md).
 ### Orders the engine can refuse
 
 - If the size is within the script limit but cannot be counted in steps, the engine refuses the order and continues the run.
+- A size above 0 that comes to less than the symbol's smallest quantity opens nothing. The run counts such entries and plain
+  orders in one warning, `entries_below_smallest_quantity` (@ref report_schema).
 - With a margin of 0 on one side only, equity above zero and a minimum move that is an even number, every order that opens
   on the side at 0 is refused. An order that would turn the position onto it is refused, too, and the old position stays.
   Give that side a margin above 0 as well, or set both sides to 0.
@@ -97,7 +99,8 @@ See the [full changelog](../../CHANGELOG.md).
   A rate of `na` uses the symbol's rate or 100%.
 - With negative equity an unaffordable `strategy.order` leaves the old order in place.
 - An entry or a plain order that the account can't pay is refused whole, at its call and once more when it trades at market, at an opening or as a stop; 1.16.0 could open it behind a gap and lose a part to a margin call.
-  Leave room for a gap when a size takes nearly all of the equity.
+  Leave room for a gap when a size takes nearly all of the equity. The run counts such orders in one warning, `entries_not_paid_for`
+  (@ref report_schema).
 - An order that adds to a position is refused when the margin left doesn't cover it, and so is an entry or a plain order that makes
   a position smaller when what is left can't be funded. Use a close when a reduction must go through.
 - A fill refused for lack of funds ends the order's cancel group without trading any units.

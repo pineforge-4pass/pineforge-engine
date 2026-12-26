@@ -242,6 +242,27 @@ come from `pricescale` and `minmove` together or from a table of price steps. A
 C++ program that hands `run()` a whole `SymInfo` supplies all five facts.
 When all five facts are supplied, this warning is absent.
 
+`account_currency_rate_missing` appears once at site -1 when a historical or live
+Pine run has an account in another currency than the chart's symbol and no rate
+between the two, so that the account counts 1 to 1. Its arguments are
+`account_currency`, `symbol_currency` and `hint`. A rate of 1 and a rate that
+begins later are rates, too.
+
+`entries_not_paid_for` appears once at site -1 when the account couldn't pay for an entry
+or a plain order and refused it whole, at its call or at its fill. Its arguments are the
+integers `entries`, how many there were, and `of_entries`, how many had asked for their
+money; of the first one refused the integer `time_ms`, the opening time of its chart bar,
+`needed`, the money that it needed, and `available`, the money that was free for it; and
+`hint`. An order that loses only a part of its units or that another limit stops isn't
+refused so. A live run goes on counting, so a later read can give higher numbers. A native
+program gets it for its own requests.
+
+`entries_below_smallest_quantity` appears once at site -1 when the size of an entry or a
+plain order of a script came to less than the symbol's smallest quantity, so that it opened
+nothing. Its arguments are the integer `entries`, how many there were; of the first one the
+integer `time_ms`, the opening time of its chart bar, `quantity`, what its size came to, and
+`smallest_quantity`; and `hint`. A size of 0 isn't counted. A live run goes on counting here, too.
+
 `request_ended_next_day` names a `request.security` site whose bar was still open
 after the chart's last bar of a day, so that its value came with the first bar of
 the next day. Its arguments are the integer `days`, on how many days that happened,
@@ -260,6 +281,20 @@ a chart of weeks or months, or one of which the run makes a week or a month, can
 day off or of the day behind it, and where such a chart, joined from shorter bars in a run
 that was told no day off, has a bar that opens on a weekday without any. `requested_tf` is the
 chart's timeframe then, or that of the requested week or month.
+
+`untold_days_without_bars` appears once per run, at site -1, when no bar came by day on a date that
+the hours name and nobody has spoken about, and something that the script asks for can be wrong for
+want of it. Over history that is so where the evening in front of the date has trades, for `time()`
+and `time_close()` of a week or a month that begins with it, and where it lies right in front of the
+first bar. A live run also names the other ones of its history if the script asks for more than a
+day, since it can't know the next one, or else the first one that comes live. On `forex` and `cfd`,
+where each date of the hours counts, it comes only for a date in front of the first bar with which a
+requested week, month or year begins
+(@ref report_schema). Its arguments are the integer `days`, the first of them, `first_day`
+(`yyyy-mm-dd`), and `hint`. Name such a day off with #strategy_add_syminfo_session_holiday. A host
+that knows up to which day its list of days off is whole says so with `days_off_until` (`yyyymmdd`)
+in #strategy_set_syminfo_metadata, and no run warns of a date up to there. It doesn't come beside
+`weekday_without_bars_counted`.
 
 `whole_session_on_day_off` appears once per run, at site -1, when a date in the list of days off
 has a bar in every slot of its usual hours, or a daily bar with which a week or a month ends. The
@@ -313,6 +348,13 @@ without another symbol, and on any hours, where the prices of an auxiliary feed
 (#strategy_set_aux_security_feed) show that the run's own bars, shorter than a day, are stamped where
 each of them ends. The run takes a stamp for the opening, so its times are a bar late and its
 requests show prices from behind its close. Its arguments are `hint` and `session` then.
+
+`bars_stamped_on_another_date` appears once per historical or live run, at site -1, when the script
+asks for the weekday, the date or the clock of a chart bar, the chart's bars were handed in as days,
+weeks or months, and by the exchange's clock more than half of them are stamped on another date than
+the one on which they open, as a New York share's are at midnight in UTC. The answers are those of the
+stamp then. Its arguments are `first_day` (`yyyy-mm-dd`), the trading day of the first such bar, and
+`hint`, what to do.
 
 `days_cut_elsewhere` appears once per historical or live run, at site -1, when a request for days,
 weeks or months reads the exchange's own bars (#strategy_set_native_security_feed), the midnight of
@@ -418,9 +460,12 @@ are `first_bar` and `first_day` (`yyyy-mm-dd`), where the bars and the list begi
 
 `bars_in_no_chart_bar` appears once per live run, at site -1, when a bar or a trade comes for a
 bar of the chart that has been calculated at the end of its date's own hours
-(#strategy_add_syminfo_session_correction). It is in no bar of the chart then (@ref streaming),
-while a run over history has it in that one. Its arguments are `first_day` (`yyyy-mm-dd`) and
-`first_time` (`hh:mm`), the first of them by the clock of the exchange, and `hint`.
+(#strategy_add_syminfo_session_correction), or when a bar of a Saturday or a Sunday comes for a
+week or a month that was over with its last weekday, because the hours name no days, or when the
+feed's first bar comes behind a close where the hours go on for a while (@ref mtf). It is in no
+bar of the chart then (@ref streaming), while a run over history has it in that one. Its arguments are `first_day` (`yyyy-mm-dd`) and
+`first_time` (`hh:mm`), the first of them by the clock of the exchange, and `hint`. In the last case
+`first_close` is there as well, that bar's closing price.
 
 `closing_print_missing` appears once per live run, at site -1, when a closing print that the feed has
 announced with `closing_prints` didn't come (#strategy_set_syminfo_metadata). The next bar or trade
@@ -433,6 +478,20 @@ hours would open that day at the same moment, as round the clock. The run takes 
 opening of the next trading day, of its week and its month, too (@ref report_schema). Its arguments
 are `first_day` (`yyyy-mm-dd`) and `first_time` (`hh:mm`), the first such close by the clock of the
 exchange, and `hint`.
+
+`dates_named_by_day_session` appears once per historical or live run, at site -1, when a day off or
+a date with hours of its own is told (#strategy_add_syminfo_session_holiday,
+#strategy_add_syminfo_session_correction) and the text of the hours has the night behind the day
+session, as in `0845-1345,1500-0500`. Such a date is that of the day session, and up to 2.0.2 it was
+the one on which that night ends (@ref report_schema). Its arguments are `hint` and `session`.
+
+`days_without_last_bar` appears once per historical or live run, at site -1, when the script reads
+`session.islastbar` and the bars of a day stop ahead of its end, on a date that nobody named. No bar of
+that day has the flag (@ref report_schema). Its arguments are `first_day` (`yyyy-mm-dd`) and `first_time`
+(`hh:mm`), the opening of the last bar of the first such day by the clock of the exchange, and `hint`.
+Over history, that of a live run too, it also has `days`, how many such days there are, and `of_days`,
+how many days are over. A live run that meets the first one behind its start names it with the next day's
+first bar, without these two.
 
 `live_input_at_a_close` appears once per live run, at site -1, when a bar of the chart's own
 timeframe is stamped where trading ends, or a trade comes in the minute that begins there, and
@@ -456,7 +515,9 @@ For `request.security` and `request.security_lower_tf`, set `security_range_star
 with #strategy_set_syminfo_metadata before the run.
 The start defaults to `series_origin_ms`, then to the first loaded chart bar: for a week or a month to its opening, even if the bar carries a later day.
 The engine takes the UTC date of that timestamp and starts requested history at
-midnight.
+midnight. In a [range](@ref selected_windows_walk_forward) the first loaded bar is the first warm-up bar or, without
+one, the first whole bar behind the start. If the start cuts no chart bar, the days, weeks and months that begin with it
+or later count as whole, also where the first bar comes days later.
 `series_origin_ms` still starts chart calculations at the stated time. A script that asks for the chart's last bars alone, through `calc_bars_count` in its requests of the chart's own bars, starts with the first of them where that is later. Those requests then have no bar before it either, so an average inside one is missing at first; a request of another symbol, another timeframe or Heikin-Ashi candles keeps its earlier bars. The same number in the declaration alone changes nothing. A `calc_bars_count` of zero or less in a `request.security` stops the run before its first bar. `series_end_ms` names [the last chart bar](@ref lifecycle_historical_calendar_tail): requests that are built from the chart's rows end with it, and bars of their own are read whole. A request with a `calc_bars_count` has no bar that opens at that time or later, and its number counts back from there. A script that asks for the chart's last bars alone then ends with the last one that opens before that time.
 
 For example, a Monday 22:00 UTC start includes the hours since Monday 00:00.
@@ -486,8 +547,8 @@ The selected-window path is **PUBLIC for walk-forward use** through the
 A walk-forward driver such as the HPO native layer may submit successive
 non-overlapping windows over one chart, for example `[T0, T1)` followed by
 `[T1, T2)`. Each window is one independent request. The CLI creates a fresh
-strategy state for its request in `_make_state` (`docker/run_json.py:4868`)
-inside `_selected_run` (`docker/run_json.py:4763`).
+strategy state for its request in `_make_state` (`docker/run_json.py:4872`)
+inside `_selected_run` (`docker/run_json.py:4767`).
 
 ### Public request and capability surface
 
@@ -495,18 +556,18 @@ These are the selected-window options declared by the CLI:
 
 | Option | Contract | Declaration |
 | --- | --- | --- |
-| `--report-policy selected-window/v1` | Opt into the selected-window report policy. | `add_argument` (`docker/run_json.py:5315`) |
-| `--window-start-ms` | Start T in Unix milliseconds. A bar cut by T counts as warm-up. | `add_argument` (`docker/run_json.py:5318`) |
-| `--window-end-ms` | End E in Unix milliseconds; T < E. The bar that opens last before E is whole. | `add_argument` (`docker/run_json.py:5320`) |
-| `--preroll-bars` | Requested warm-up N in script bars, zero or more. | `add_argument` (`docker/run_json.py:5322`) |
-| `--fed-start-ms` | Frozen start F of the supplied primary feed; F <= T. | `add_argument` (`docker/run_json.py:5324`) |
-| `--capabilities-json` | With `--so LIB`, report runtime support without reading OHLCV or running a strategy. | `add_argument` (`docker/run_json.py:5326`) |
-| `--validate-window-only` | Validate and plan the request; return `report_window` with `applied: false`, without executing a strategy. | `add_argument` (`docker/run_json.py:5329`) |
-| `--run-phase-fd` | Inherited AF_UNIX SOCK_STREAM descriptor N >= 3 for phase transport v1. | `add_argument` (`docker/run_json.py:5332`) |
-| `--request-feed-inventory` | Accepted and not read: a range works with every request. | `add_argument` (`docker/run_json.py:5335`) |
-| `--report-shape` | This build offers `full/v1` for selected-window requests. | `add_argument` (`docker/run_json.py:5338`) |
-| `--curve-point-budget` | Refused by this build, which does not offer a compact shape. | `add_argument` (`docker/run_json.py:5340`) |
-| `--results-digest` | Refused by this build, which does not offer a results digest. | `add_argument` (`docker/run_json.py:5343`) |
+| `--report-policy selected-window/v1` | Opt into the selected-window report policy. | `add_argument` (`docker/run_json.py:5319`) |
+| `--window-start-ms` | Start T in Unix milliseconds. A bar cut by T counts as warm-up. | `add_argument` (`docker/run_json.py:5322`) |
+| `--window-end-ms` | End E in Unix milliseconds; T < E. The bar that opens last before E is whole. | `add_argument` (`docker/run_json.py:5324`) |
+| `--preroll-bars` | Requested warm-up N in script bars, zero or more. | `add_argument` (`docker/run_json.py:5326`) |
+| `--fed-start-ms` | Frozen start F of the supplied primary feed; F <= T. | `add_argument` (`docker/run_json.py:5328`) |
+| `--capabilities-json` | With `--so LIB`, report runtime support without reading OHLCV or running a strategy. | `add_argument` (`docker/run_json.py:5330`) |
+| `--validate-window-only` | Validate and plan the request; return `report_window` with `applied: false`, without executing a strategy. | `add_argument` (`docker/run_json.py:5333`) |
+| `--run-phase-fd` | Inherited AF_UNIX SOCK_STREAM descriptor N >= 3 for phase transport v1. | `add_argument` (`docker/run_json.py:5336`) |
+| `--request-feed-inventory` | Accepted and not read: a range works with every request. | `add_argument` (`docker/run_json.py:5339`) |
+| `--report-shape` | This build offers `full/v1` for selected-window requests. | `add_argument` (`docker/run_json.py:5342`) |
+| `--curve-point-budget` | Refused by this build, which does not offer a compact shape. | `add_argument` (`docker/run_json.py:5344`) |
+| `--results-digest` | Refused by this build, which does not offer a results digest. | `add_argument` (`docker/run_json.py:5347`) |
 
 An execution request supplies the policy, all four window arguments and
 explicit `--input-tf` and `--script-tf` values, as checked by
@@ -577,8 +638,8 @@ variables, the C functions and the errors.
 
 Before relying on the CLI path, probe the library with
 `docker/run_json.py --so LIB --capabilities-json`. The probe is
-`_capabilities_main` (`docker/run_json.py:4734`); its support decision is
-`_runtime_supports_selected_window` (`docker/run_json.py:4705`), which checks
+`_capabilities_main` (`docker/run_json.py:4738`); its support decision is
+`_runtime_supports_selected_window` (`docker/run_json.py:4709`), which checks
 the selected-window ABI, execution observer, phase transport and planner.
 The capability record is built by
 `capabilities_record` (`docker/selected_window_report.py:764`).
@@ -590,7 +651,7 @@ understands. This tree declares `["1.3"]` on a supported runtime and `[]`
 otherwise; see the [capability table](../../docker/README.md#selected-window-contract-revision)
 for revision history. The revision is declared in the probe, not in each
 report. The probe also sets `selected_window_bars_bin_version`
-(`docker/run_json.py:4749`) to 1 when a range takes a binary chart, and to 0
+(`docker/run_json.py:4753`) to 1 when a range takes a binary chart, and to 0
 otherwise.
 
 ### Options that 2.0.0 removed {#removed_options}
@@ -694,7 +755,7 @@ does not establish execution success. Request or execution failures have a
 nonzero harness status and the typed `code` / `args` failure line described in
 @ref run_failure_codes. If stdout cannot take a whole report, the harness
 returns 1 with the reason on stderr and no second JSON document, as enforced by
-`_write_report` (`docker/run_json.py:4651`).
+`_write_report` (`docker/run_json.py:4655`).
 
 **Functions and flags are append-only.** No published function or flag above
 is removed or renamed within a major version; new ones are added. The C layout rules above

@@ -275,6 +275,10 @@ bar of the chart (*The end of a chart's bar in a live run* in
 [Native engine](@ref native_engine)). The run warning `bars_in_no_chart_bar` names the
 first such bar (@ref report_schema).
 
+Two dates can be told the same hours, such as a Friday `0800-1800` and the Monday behind
+it `0700F3-1900F3,0700-1900`, which begins on that Friday. The later date has them: its
+day opens there, on Friday at 7:00, and the day before is over.
+
 A chart can have a few bars behind the close of a day that ends early, while the
 usual hours still run. As recorded on TradingView, such a bar belongs to no day:
 `time("D")`, `time_close("D")` and `time_tradingday` are `na` there, and
@@ -309,18 +313,21 @@ that one stands for the chart bar: a `"D"` inside a `"60"` ends at the early clo
 every chart, and a `"15"` there reads only bars from before it.
 
 A bar stamped at the close itself is the print there if no other bar follows it before
-the next session, as at the usual close (@ref mtf), and if the day before ended with one
-or the feed has announced such prints (@ref streaming). Otherwise it is trading behind
-the close like any other. The print belongs to the day that ends, on every chart, and to
-its week and its month. A bar of whole hours holds it like every other bar of its hours,
-such as the `"60"` bar of 12:30. One of `"30"`, `"45"` or `"90"` has it only where the
-chart's own bar does. A live run can't know whether another bar comes, and takes this
-one.
+the next session, and if the day before ended with one or the feed has announced such
+prints (@ref streaming). Otherwise it is trading behind the close like any other. At the
+usual close a bar that comes a good while later changes nothing (@ref mtf). The print
+belongs to the day that ends, on every chart, to its week and its month, and to each
+requested bar within the day that this close cuts short, whatever its length: the `"45"`,
+the `"60"` and the `"90"` bar of 12:30 hold the print of 13:00 and come with it, as at the
+usual close. The `"30"` bar of 12:30 is full at 13:00, and the print opens the next one. A
+live run can't know whether another bar comes, and takes this one.
 
 All of this holds whether the date has hours of its own or the list of all trading days
 (`symbol_calendar_days`, see @ref live_surface) names the close. In a live run both say that
-no bar is missing outside the date's trading. Only hours of its own also cut the chart's bar
-there. With the list alone it follows the usual hours. A date that the hours leave out, such
+no bar is missing outside the date's trading, and that a longer bar of the chart is over at
+this close: it is calculated there, and what still comes for it is in no bar of the chart. Only
+hours of its own also cut the chart's bar in its times. With the list alone these follow the
+usual hours. A date that the hours leave out, such
 as a Saturday beside `0900-1500:23456`, has no usual hours. What comes behind the close that
 the run gives it lies outside the hours, as behind the usual close of any other day.
 

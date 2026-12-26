@@ -21,6 +21,8 @@ namespace sc = pineforge::detail::selected_capacity;
 constexpr std::size_t kChunkBytes = 65536;
 static_assert(kChunkBytes == sa::kStreamChunkBytes);
 const std::string kHeader = "timestamp,open,high,low,close,volume\n";
+// A row has a cell for each name of its header, and this one has a name for the text behind kPrefix.
+const std::string kNoteHeader = "timestamp,open,high,low,close,volume,note\n";
 const std::string kPrefix = "0,21,23,19,22,102,";
 const std::string kSource = kHeader + "-60000,11,13,9,12,101\n"
     "0,21,23,19,22,102\n60000,31,33,29,32,103\n900000,41,43,39,42,104\n";
@@ -170,14 +172,16 @@ void known_answers_and_hash_sensitivity() {
 }
 
 void multichunk_extent_and_hashes() {
+    // expectation corrected: both sums -> those of the text with a name for its last column, because the reader refuses
+    // a text behind the last one (src/row_cells.hpp). sha256sum gives them for the same bytes.
     const char* hashes[] = {
-        "057b05a72f16ffe48df9370ce28f5e1f8a0c651584f1fb937d2c82ceca110b4e",
-        "98d58b1aa40aeb4f20d22f97d5ec95ad3d093c5b13b8906cff384c1e9b22da20"};
+        "363a68b0402b1a41cd2f9421aba3e005e15c89c7e426e56d5537301ae1219ab0",
+        "77046808e4cf6cc6d5136e81be3576c12e9df10f9c44cbe2a1c02a0d1613169c"};
     for (std::size_t extra = 0; extra != 2; ++extra) {
         const auto total = 2 * kChunkBytes + extra;
-        const auto pad = total - kHeader.size() - kPrefix.size() - 1;
-        const std::string text = kHeader + kPrefix + std::string(pad, 'a') + '\n';
-        const auto record = text.size() - kHeader.size();
+        const auto pad = total - kNoteHeader.size() - kPrefix.size() - 1;
+        const std::string text = kNoteHeader + kPrefix + std::string(pad, 'a') + '\n';
+        const auto record = text.size() - kNoteHeader.size();
         check_fixture(text, hashes[extra], record, 1);
         for (const auto offset : {std::size_t{100}, kChunkBytes + 34464, total - 1}) {
             Memory m{text};
@@ -209,12 +213,11 @@ void record_tokenization_controls() {
     for (char c : kSource) crlf += c == '\n' ? "\r\n" : std::string(1, c);
     check_fixture(crlf, "a81b2ef0bf02b90c2392dc26f98d11f8101b9a2eabcb06c9fe863e894dc43688",
                   kHeader.size() + 1, 0);
-    const std::string header = "timestamp,open,high,low,close,volume,note\n";
     std::string quoted = "\"";
     for (int i = 0; i < 6; ++i) quoted += "aaaaaaaa\r\n";
     quoted += "x\ny\rz\"\"w\"";
     const auto first = kPrefix + quoted + '\n';
-    const auto text = header + first + "60000,31,33,29,32,103,x\n";
+    const auto text = kNoteHeader + first + "60000,31,33,29,32,103,x\n";
     assert(first.size() == 89 && text.size() == 155);
     Memory m{text};
     auto good = parse(m, "", first.size(), false);
@@ -222,31 +225,32 @@ void record_tokenization_controls() {
     m = Memory{text};
     auto bad = parse(m, "", first.size() - 1, false);
     assert(bad.custody == sa::CustodyReason::RecordTooLong && bad.row == 1);
-    assert(bad.delivered == header.size() + first.size() - 1);
+    assert(bad.delivered == kNoteHeader.size() + first.size() - 1);
     const std::string unclosed = kPrefix + '"' + [] {
         std::string s;
         for (int i = 0; i < 2048; ++i) s += "x\n";
         return s;
     }();
     for (const auto cap : {unclosed.size(), unclosed.size() - 1, std::size_t{64}}) {
-        m = Memory{header + unclosed};
+        m = Memory{kNoteHeader + unclosed};
         const auto result = parse(m, "", cap, false);
         // Expectation corrected: End -> FormatError, because selected_capacity_csv_reader.hpp says that a mark which is
         // opened and never closed "is a Syntax refusal [...] if a further row [...] stands behind it".
         if (cap == unclosed.size()) assert(result.status == sc::CsvStatus::FormatError);
         else {
             assert(result.custody == sa::CustodyReason::RecordTooLong && result.row == 1);
-            assert(result.delivered == header.size() + cap && !result.complete);
+            assert(result.delivered == kNoteHeader.size() + cap && !result.complete);
         }
     }
+    // expectation corrected: both sums, as in multichunk_extent_and_hashes.
     const char* hashes[] = {
-        "d1863761e9b70a7b5efd5f093c4f27333df645992e9df0bbcda13f6168536411",
-        "04ce4d8719d5bd4d8f2d150eab604c4b321c26eef3c558ad893cae4391f3828b"};
+        "48f423ee3e7bf9a8dc862962698fcbff129bb3ce0fed747cdb87aa6fe1a0c0ef",
+        "15c89d308339b53bcf89ce657be01bfabe15c6ffbf8f7aac42ffb3bea60a48ce"};
     for (std::size_t variant = 0; variant != 2; ++variant) {
-        const auto pad = kChunkBytes - kHeader.size() - kPrefix.size() - 1;
+        const auto pad = kChunkBytes - kNoteHeader.size() - kPrefix.size() - 1;
         const std::string first_record = kPrefix + std::string(pad, 'a')
             + (variant == 0 ? "\r\n" : "\r");
-        const std::string input = kHeader + first_record + "60000,31,33,29,32,103\n";
+        const std::string input = kNoteHeader + first_record + "60000,31,33,29,32,103,x\n";
         assert(input[kChunkBytes - 1] == '\r');
         check_fixture(input, hashes[variant], first_record.size(), 1);
         m = Memory{input};
@@ -265,7 +269,7 @@ void exhaustive_tracker_differential() {
             std::string suffix(length, 'a');
             auto remaining = code;
             for (auto& c : suffix) { c = alphabet[remaining % 5]; remaining /= 5; }
-            Memory m{kHeader + kPrefix + suffix};
+            Memory m{kNoteHeader + kPrefix + suffix};
             const auto result = parse(m, "", 1048576, false);
             assert(result.custody == sa::CustodyReason::None);
             if (result.status == sc::CsvStatus::End)
@@ -393,14 +397,15 @@ void actual_fd_preflight_and_growth() {
     ::close(writer);
     for (std::size_t extra = 0; extra != 2; ++extra) {
         const auto total = 2 * kChunkBytes + extra;
-        const std::string text = kHeader + kPrefix
-            + std::string(total - kHeader.size() - kPrefix.size() - 1, 'a') + '\n';
+        const std::string text = kNoteHeader + kPrefix
+            + std::string(total - kNoteHeader.size() - kPrefix.size() - 1, 'a') + '\n';
         FixtureFile large(text);
         spec.fd = large.fd;
         spec.bytes = text.size();
+        // expectation corrected: both sums, as in multichunk_extent_and_hashes.
         spec.sha256 = extra == 0
-            ? "057b05a72f16ffe48df9370ce28f5e1f8a0c651584f1fb937d2c82ceca110b4e"
-            : "98d58b1aa40aeb4f20d22f97d5ec95ad3d093c5b13b8906cff384c1e9b22da20";
+            ? "363a68b0402b1a41cd2f9421aba3e005e15c89c7e426e56d5537301ae1219ab0"
+            : "77046808e4cf6cc6d5136e81be3576c12e9df10f9c44cbe2a1c02a0d1613169c";
         assert(sa::preflight_file(spec.fd, spec, sa::Seam{}, &initial) == sa::CustodyReason::None);
         struct Growth {
             int writer;
@@ -421,7 +426,7 @@ void actual_fd_preflight_and_growth() {
         sa::Seam seam;
         seam.ctx = &growth;
         seam.pread = &Growth::read;
-        sa::FdStreambuf buffer(spec, text.size() - kHeader.size(), initial, seam);
+        sa::FdStreambuf buffer(spec, text.size() - kNoteHeader.size(), initial, seam);
         std::istream input(&buffer);
         sc::CsvReader reader(input);
         assert(reader.read_header().status == sc::CsvStatus::Ok);
@@ -678,17 +683,17 @@ void source_callback_and_retry_controls() {
     assert(outcome.exit == 70 && outcome.reason == "helper:bad_alloc");
     assert(outcome.forwarded_bytes == 0 && context.forwarded.empty());
     for (const bool crlf : {true, false}) {
-        const auto pad = kChunkBytes - kHeader.size() - kPrefix.size() - 1;
+        const auto pad = kChunkBytes - kNoteHeader.size() - kPrefix.size() - 1;
         const std::string first = kPrefix + std::string(pad, 'a') + (crlf ? "\r\n" : "\r");
-        const std::string input = kHeader + first + "60000,31,33,29,32,103\n";
+        const std::string input = kNoteHeader + first + "60000,31,33,29,32,103,x\n";
         for (const auto cap : {first.size(), first.size() - 1}) {
             context = Context{Memory{input}, forward[1], result_pipe[1]};
             d.max_record_bytes = cap;
             outcome = sa::execute_stage_source(d, context.seam());
             assert(outcome.exit == (cap == first.size() ? 0 : 31));
             assert(outcome.streams[0].bytes_read
-                   == (cap == first.size() ? input.size() : kHeader.size() + cap));
-            assert(context.forwarded == (cap == first.size() ? input : kHeader));
+                   == (cap == first.size() ? input.size() : kNoteHeader.size() + cap));
+            assert(context.forwarded == (cap == first.size() ? input : kNoteHeader));
         }
     }
     for (int fd : {producer[0], producer[1], forward[0], forward[1], result_pipe[0], result_pipe[1]})

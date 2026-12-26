@@ -273,38 +273,37 @@ bool evening_days_without_named_days() {
     return ok;
 }
 
-// Whether these bars are in the market, all but those from `from` up to `until`.
-bool in_market_but(const char* row, const char* hours, const std::vector<Bar>& bars, std::int64_t from,
-                   std::int64_t until) {
+bool all_in_market(const char* row, const char* hours, const std::vector<Bar>& bars) {
     FlagScript script(hours);
     if (!run_aligned(row, script, bars)) return false;
     for (const Seen& got : script.seen) {
-        const bool market = got.timestamp < from || got.timestamp >= until;
-        if (got.market == market) continue;
-        std::fprintf(stderr, "ROW %s FAIL: timestamp=%lld expected market=%d, actual=%d\n", row,
-                     static_cast<long long>(got.timestamp), market, got.market);
+        if (got.market) continue;
+        std::fprintf(stderr, "ROW %s FAIL: timestamp=%lld expected market=1, actual=0\n", row,
+                     static_cast<long long>(got.timestamp));
         return false;
     }
     std::printf("ROW %s PASS\n", row);
     return true;
 }
 
-// A market that trades Monday's night on Friday's evening can have such hours, too. By them that evening is a
-// Saturday's, on which nothing trades, and the bars don't show whose it is. So it is out of the market.
+// A market that trades Monday's night on Friday's evening can have such hours, too. The bars show that this evening
+// trades and none behind it, so it is Monday's. Expectation corrected: out of the market -> in it, because the words
+// go by the day that everybody else reads.
 bool friday_evening_joined_by_u() {
     std::vector<Bar> bars;
     append_overnight_break_day(bars, 3);
     append_slots(bars, stamp(4, 1900), stamp(5, 745));
     append_slots(bars, stamp(7, 830), stamp(7, 1320));
-    return in_market_but("friday_evening_joined_by_u", kJoinedNightNoDays, bars, stamp(4, 1900), stamp(7, 830));
+    return all_in_market("friday_evening_joined_by_u", kJoinedNightNoDays, bars);
 }
 
-// With a comma a Saturday with bars is in the market, and so is its evening up to Sunday morning. A Sunday isn't.
+// A Saturday and a Sunday trade if bars lie in their day part. Expectation corrected for the Sunday: out of the
+// market -> in it, for the same reason.
 bool weekend_with_a_comma() {
     std::vector<Bar> bars;
     for (const int day : {3, 4, 5}) append_overnight_break_day(bars, day);
     append_slots(bars, stamp(7, 830), stamp(7, 1320));
-    return in_market_but("weekend_with_a_comma", kSplitNightNoDays, bars, stamp(6, 830), stamp(7, 830));
+    return all_in_market("weekend_with_a_comma", kSplitNightNoDays, bars);
 }
 
 class DailyScript final : public source::PineStrategyHost {

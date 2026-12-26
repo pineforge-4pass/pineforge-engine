@@ -59,18 +59,19 @@ PF_SAVED_NOT(PineExecutionAdapter, pine_view_host_, "a view of the script");
 PF_SAVED_NOT(PineExecutionAdapter, pine_view_, "a view of the script");
 PF_SAVED_NOT(PineExecutionAdapter, staged_values_, "the settings");
 
-PF_SAVED(PineStrategyHost::SessionFlags, market, first, last, first_regular, last_regular);
+PF_SAVED(PineStrategyHost::SessionFlags, market, early, late, first, last, first_regular, last_regular, begins);
 PF_SAVED(PineStrategyHost::ChartFlags, bar, before, unread, flags);
-PF_SAVED(PineStrategyHost::ChartClock, extended, warned_outside_hours, beside_from, picked_days, unnamed_day,
-         unnamed_goes_on, moved_row);
+PF_SAVED(PineStrategyHost::ChartClock, warned_outside_hours, read_last_bar, asked_for_date, picked_days,
+         asked_days, unnamed_day, unnamed_goes_on, asked_months, moved_row, rows);
 PF_SAVED_BY_HAND(PineStrategyHost::ChartClock, request); // with the callers of the requests
-PF_SAVED_NONE(PineStrategyHost::ChartClock, "answers of the calendar that are kept to spare a question", symbol, flags,
-              flag_day, none_first, late_rows, no_openings, no_early_close);
+PF_SAVED_NONE(PineStrategyHost::ChartClock, "answers of the calendar that are kept to spare a question", symbol, words,
+              late_rows, no_openings, no_early_close);
 PF_SAVED_NONE(PineStrategyHost::ChartClock, "worked out from the chart's timeframe", frame, period);
 PF_SAVED_NONE(PineStrategyHost::ChartClock, "worked out from the daily bars", open_days, own_bars_asked);
 PF_SAVED_NONE(PineStrategyHost::ChartClock, "from the start: a live run has no finer feed", from_nights, feed_days,
               feed_stamps);
 PF_SAVED_NONE(PineStrategyHost::ChartClock, "a live run reads no bar of another symbol", shut_at_night);
+PF_SAVED_NONE(PineStrategyHost::ChartClock, "from the start, where the run opens its files", files);
 
 PF_SAVED_BY_HAND(PineStrategyHost::RequestSites<source::PineSecurityEvalState>, rows_);
 PF_SAVED_NOT(PineStrategyHost::RequestSites<source::PineSecurityEvalState>, places_, "from the start: where a row lies");
@@ -144,7 +145,13 @@ PF_SAVED(internal::EarlyOpenings, holidays, unit, width_ms, evenings, weekends, 
 PF_SAVED_NOT(internal::EarlyOpenings, dated, "worked out from the settings and bars_of");
 PF_SAVED_NOT(internal::EarlyOpenings, hours, "from the settings");
 PF_SAVED_NOT(internal::EarlyOpenings, days, "from the settings");
+PF_SAVED_NOT(internal::EarlyOpenings, days_on_file, "from the start, where the run opens its files");
 PF_SAVED_NOT(internal::EarlyOpenings, answers, "answers of the calendar that are kept to spare a question");
+PF_SAVED(internal::RowsOfRun::Stretch, first, second, last);
+PF_SAVED(internal::RowsOfRun, live, until, alone);
+PF_SAVED_NONE(internal::RowsOfRun, "a view of the history, which whoever loads has", history, count, width_ms, prints,
+              nights, beside, looked_at);
+PF_SAVED_NOT(internal::RowsOfRun, mark, "a number of its own in each run");
 // The trading days that only the live bars have shown. Whoever counts days asks for them.
 PF_SAVED(source::multi_day_detail::HeldDay, ordinal, value);
 PF_SAVED(source::multi_day_detail::LiveDays, extra_);
@@ -152,7 +159,7 @@ PF_SAVED(source::multi_day_detail::SessionReader, origin_, next_origin_);
 PF_SAVED(TimeframeChangeState::LiveCloses, newest, close, until, day_before, first, outside, prints,
          mondays_on_friday);
 PF_SAVED(TimeframeChangeState, live_reader, live_days, text_periods, next_text_period, openings, live_closes,
-         pending_clamp);
+         newest_row, pending_clamp);
 PF_SAVED_NOT(TimeframeChangeState, kind_, "from the start: what kind of state this is");
 PF_SAVED_NOT(TimeframeChangeState, owner, "from the start");
 PF_SAVED_NOT(TimeframeChangeState, run, "from the start");

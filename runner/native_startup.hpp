@@ -3,9 +3,11 @@
 
 #include "json.hpp"
 
+#include <pineforge/pineforge.h>  // ahead of engine.hpp, which would leave out the functions of a strategy
+#include <pineforge/engine.hpp>   // SymInfo
 #include <pineforge/native_calendar.hpp>
 #include <pineforge/native_run_spec.hpp>
-#include <pineforge/pineforge.h>
+#include <pineforge/timeframe.hpp>
 
 #include <cstdint>
 #include <exception>
@@ -73,11 +75,36 @@ struct WarmupFile {
 WarmupFile read_warmup(const std::string& path, std::size_t limit,
                        std::optional<std::size_t> rows = std::nullopt);
 std::vector<pf_bar_t> history(const std::string& csv);
-// What a refusal of a bar at a close says behind its own words: the setting for a feed that sends such prints.
-std::string closing_prints_advice(bool in_native_config);
+// How a user gives a date hours of its own, on the command line or in a native configuration. The refusal of a bar behind
+// the close of a day that can have gone on says it with them (native_calendar::longer_day_text).
+using DayHoursSetting = std::string (*)(const std::string& date, const std::string& hours);
+DayHoursSetting day_hours_setting(bool in_native_config);
+// What a refusal of a bar at a close says behind its own words: the setting for a feed that sends such prints. Behind
+// that of a `longer` day it is for the price of an auction alone.
+std::string closing_prints_advice(bool in_native_config, bool longer = false);
 // Behind the refusal of a bar ahead of the hours of its date or behind them: how to run a chart that has such bars.
 // Nothing for any other bar.
 std::string early_and_late_advice(const std::string& session, const std::string& timezone, std::int64_t timestamp);
+// Where the rows of a feed open. It can stamp its days, weeks and months elsewhere, as at a midnight or at a close, and
+// each of them stands for a trading day then (src/trading_day_of_row.hpp). Shorter rows open at their stamps, and so do
+// all rows beside a native configuration, for it asks for the openings themselves.
+class RowOpenings {
+  public:
+    RowOpenings() = default;
+    // `listed` are all trading days, if the run knows them. The warmup shows how the feed stamps its rows.
+    RowOpenings(const NativeConfigValues& spec, const std::vector<pf_bar_t>& warmup,
+                pineforge::SessionDates listed = {});
+    // A row out of place (RowOpening) opens at its stamp, so that it is refused.
+    std::int64_t of(std::int64_t stamp) const;
+    // Whether the date of this stamp is no trading day. of() gives the opening of the day beside it then.
+    bool on_no_day(std::int64_t stamp) const;
+
+  private:
+    std::optional<pineforge::internal::RowStamps> stamps_;
+    bool elsewhere_ = false;  // whether rows of the warmup aren't in place
+    pineforge::SymInfo symbol_;
+    pineforge::SessionDates listed_;
+};
 // With `advises` the refusal has that advice. Whoever chose a market profile has told the hours of the chart, and a
 // native configuration has no such options.
 void require_native_warmup(const NativeConfigValues& spec, const std::vector<pf_bar_t>& bars, bool advises = false);
@@ -101,6 +128,9 @@ struct IdentityPiece {
 // tells that something has changed, and not what. A later version compares these sums with those of its own start:
 // what goes into a part, and the way it is written, has to stay as it is.
 std::string identity_parts(const Json& document, const std::vector<IdentityPiece>& bound);
+// The names of those that are other ones in `now` than in `noted`. Empty where the ledger has noted none, as one of
+// 2.0.2 and before.
+std::string other_identity_parts(const std::string& noted, const std::string& now);
 
 // The document and its sum from the whole text of both files.
 std::string identity_document(const LegacyIdentityFields& fields, const std::string& warmup,

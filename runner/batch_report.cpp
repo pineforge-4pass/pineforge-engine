@@ -242,29 +242,40 @@ Value run_warnings(const Run& run, const string& directory, vector<Column>& list
     }
     return result;
 }
-// The warnings that a day or its hours are wrong or were not told, and that closes without a number of their own
-// close less than a C++ program asks for. The screen has them, too, in the engine's own words
+// The warnings that a day or its hours are wrong or were not told, that closes without a number of their own
+// close less than a C++ program asks for, that the account counts another currency 1 to 1, that it can't pay
+// for entries, that entries are smaller than the symbol's smallest quantity, and that the run counts prices in a
+// step that nobody told or that doesn't fit them. The screen has them, too, in the engine's own words
 // (docs/pages/report-schema.md). docker/run_json.py has the same list.
 void say_day_warnings(const Value& warnings) {
     for (const auto& warning : warnings.items) {
         const auto& code = warning.at("code").value;
         const auto& args = warning.at("args");
-        if ((code != "bars_on_unlisted_day" && code != "bars_on_unnamed_day" && code != "bars_outside_named_hours"
-             && code != "bars_stamped_at_their_end" && code != "chart_bars_stamped_ahead"
+        if ((code != "account_currency_rate_missing"
+             && code != "bars_on_unlisted_day" && code != "bars_on_unnamed_day" && code != "bars_outside_named_hours"
+             && code != "bars_stamped_at_their_end" && code != "bars_stamped_on_another_date"
+             && code != "chart_bars_stamped_ahead"
              && code != "closes_count_as_one" && code != "closing_print_before_day_off"
-             && code != "days_cut_elsewhere" && code != "days_stamped_at_a_close"
-             && code != "days_without_last_bar" && code != "entry_served_by_earlier_close"
+             && code != "dates_named_by_day_session" && code != "days_cut_elsewhere"
+             && code != "days_stamped_at_a_close" && code != "days_without_last_bar"
+             && code != "entries_below_smallest_quantity" && code != "entries_not_paid_for"
+             && code != "entry_served_by_earlier_close"
              && code != "exchange_bars_stamped_at_a_close" && code != "listed_days_begin_late"
              && code != "no_bars_outside_regular_hours"
              && code != "other_symbol_beside_daily_bars" && code != "other_symbol_beside_unlisted_day"
              && code != "other_symbol_stamped_early" && code != "other_symbol_stamped_late"
+             && code != "price_step_not_given" && code != "price_step_too_coarse"
+             && code != "untold_days_without_bars"
              && code != "weekday_without_bars_counted" && code != "whole_session_on_day_off")
             || args.get("hint").kind != Value::Kind::String) continue;
+        // The report tells of every entry that wasn't paid for. The screen does only where most of them weren't.
+        if (code == "entries_not_paid_for"
+            && args.at("entries").integer() <= args.at("of_entries").integer() / 2) continue;
         string facts;
         for (std::size_t i = 0; i < args.items.size(); ++i) {
             const auto& fact = args.items[i];
             const bool words = fact.kind == Value::Kind::String;
-            if (args.keys[i] == "hint" || (!words && !fact.integral())) continue;
+            if (args.keys[i] == "hint" || (!words && fact.kind != Value::Kind::Number)) continue;
             const auto shown = fact.dump();
             facts += (facts.empty() ? " (" : ", ") + args.keys[i] + ": "
                 + (words ? shown.substr(1, shown.size() - 2) : shown);
@@ -307,7 +318,6 @@ Value diagnostics(const Options& o, const Inputs& inputs, const Run& run, const 
         {"bar_magnifier_enabled",bool(r.bar_magnifier_enabled)}});
     if (auto limits = list_limits(o, run); !limits.null()) d["list_limits"] = std::move(limits);
     if (!inputs.ignored_names.null()) d["syminfo_metadata_ignored"] = inputs.ignored_names;
-    if (!inputs.price_step.null()) d["price_step_not_given"] = inputs.price_step;
     annualization(d, run, rows, o.selected);
     if (auto fn = PF_BATCH_OPTION(run.lib, pf_report_scratch_arena_stats); fn && o.metrics.empty()) {
         std::uint64_t high{}, capacity{};
@@ -328,6 +338,14 @@ Value diagnostics(const Options& o, const Inputs& inputs, const Run& run, const 
     }
     if (auto warnings = run_warnings(run, directory, rows.report.warnings); !warnings.items.empty()) {
         say_day_warnings(warnings);
+        // Where many prices lie between two steps, the first of them has its old place in the report, too.
+        for (const auto& warning : warnings.items) {
+            const auto& code = warning.at("code").value;
+            if (code != "price_step_not_given" && code != "price_step_too_coarse") continue;
+            if (const auto& found = warning.at("args").at("found"); found.has("price"))
+                d[code] = object({{"price_step",found.at("price_step")},{"price",found.at("price")},
+                                  {"time_ms",found.at("time_ms")}});
+        }
         d["warnings"] = std::move(warnings);
     }
     if (auto told = converter_warnings(o.converter_warnings); !told.items.empty())
@@ -337,16 +355,17 @@ Value diagnostics(const Options& o, const Inputs& inputs, const Run& run, const 
                                    [](const pf_bar_t& bar) { return std::isnan(bar.volume); }))
         d["notes"] = array({"the chart's file has no volume; volume is na on every bar. "
                             "TradingView writes it only when the volume is shown on the chart."});
+    // The screen has these, too.
+    const auto note = [&](const string& words) {
+        if (words.empty()) return;
+        if (!d.has("notes")) d["notes"] = array();
+        d["notes"].items.emplace_back(words);
+        try {
+            write_all(2, "warning: " + words + "\n");
+        } catch (const std::runtime_error&) {} // a closed screen does not end the run
+    };
+    for (const auto& words : inputs.notes) note(words);
     if (chart.count && !inputs.market.null()) {
-        // The screen has these, too.
-        const auto note = [&](const string& words) {
-            if (words.empty()) return;
-            if (!d.has("notes")) d["notes"] = array();
-            d["notes"].items.emplace_back(words);
-            try {
-                write_all(2, "warning: " + words + "\n");
-            } catch (const std::runtime_error&) {} // a closed screen does not end the run
-        };
         note(runner::days_off_missing(o.market, inputs.market.at("days_off").value,
             inputs.market.at("days_off_until").value, inputs.info.get("session").value,
             chart.data()[chart.count - 1].timestamp));

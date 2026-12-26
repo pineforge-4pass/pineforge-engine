@@ -29,10 +29,24 @@ struct Cursor {
     std::uint64_t tick_seq = 0;
     bool seen_tick = false;
     std::int64_t bar_timestamp = -1;
-    std::optional<pf_bar_t> chart_bar; // the finer input bars that the strategy doesn't have yet, as one
-    std::string recorded_hash;         // in a replay the state's hash after this input, else empty
     // The last `time` event: nothing traded before it, so no bar is missing there.
     std::int64_t quiet_until = native_calendar::kNothingSaid;
+    // Whether this market can trade at 0 or below. The start of the run works it out (take_history), and no price of
+    // the feed changes it.
+    bool at_zero = false;
+    // Where it can't, a bar or a trade with such a price is time without a trade: some feeds write a quiet time as
+    // noughts or as -1. 1.16.0 refused these prices. 2.0.0 took them, so stops filled at 0 and the orders went out.
+    // How many there were, and the times of the first and the last.
+    std::uint64_t zeros = 0;
+    std::int64_t first_zero = 0, last_zero = 0;
+
+    // Whether a bar or a trade with this lowest price is such a one. Then it is counted, too.
+    bool no_trade(std::int64_t at, double lowest) {
+        if (at_zero || lowest > 0) return false;
+        if (!zeros++) first_zero = at;
+        last_zero = at;
+        return true;
+    }
 };
 
 // What a state is taken from and put back into.

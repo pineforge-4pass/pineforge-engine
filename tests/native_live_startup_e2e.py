@@ -193,8 +193,12 @@ def old_layout_refusal_proof(probe, declared=2):
         assert result.returncode == 1, (
             'a mismatched engine layout stamp must end the run with status 1',
             result.returncode, result.stdout, result.stderr)
+        # expectation corrected: the two numbers alone -> what to do as well, because runner/README.md
+        # ("The saved state") promises it.
         refusal = ('pineforge-live: strategy engine layout mismatch: '
-                   f'module={declared} runtime={engine_layout_stamp()}')
+                   f'module={declared} runtime={engine_layout_stamp()}: the strategy\'s library was built with '
+                   'another version of PineForge than this program. Compile the script again with this version '
+                   'and give the run a new --ledger')
         assert refusal in result.stderr.decode('utf-8', 'replace').splitlines(), (
             'the refusal line is missing', result.stderr)
         assert result.stdout == b'', ('a refused module must produce no output', result.stdout)
@@ -507,8 +511,8 @@ with tempfile.TemporaryDirectory(prefix='pineforge-native-startup-') as raw:
         if asked:
             assert ("closing_prints true in the native config doesn't say enough on these hours: trading ends at 12:00 "
                     "and at 16:00 (America/New_York), and 16:00 is the day's last close. Set it to \"last\" if the "
-                    "feed sends a print at 16:00 alone, or to \"all\" if it sends one at each of these times"
-                    ) in p.stderr, p.stderr
+                    "feed sends a print at 16:00 alone, or to \"all\" if it sends one at each of these times, and "
+                    "leave closing_prints out if it sends none") in p.stderr, p.stderr
 
     # The example of docs/pages/native-engine.md, "Runner JSON and command". The
     # order of the warmup bar fills at the open of the next bar, 102, and the

@@ -352,8 +352,11 @@ void Run::leave(const Machine::PriceLeg& leg) {
     host_.leaving(NativePathPhase::None);
 }
 
+// The first trade of a bar has met all that waited for this bar. So the first leg of those limits ends
+// here, and from the bar's first state on each of them trades at its own level.
 void Run::leave_opening(double price) {
     leave({price, machine_.mark(price), Passage::Jump});
+    machine_.met_print(met_print_);
 }
 
 // At a quiet single trade the trails see its price like every other.

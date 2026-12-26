@@ -16,6 +16,8 @@ foreach(_pf_market_profile IN LISTS _pf_market_profile_files)
     configure_file("${_pf_market_profile}"
         "${CMAKE_BINARY_DIR}/${_pf_market_profiles}/${_pf_market_profile_name}" COPYONLY)
 endforeach()
+# An installation has the profiles, and the licences of the open lists that some of their days come from.
+set(_pf_market_profile_installed FILES_MATCHING PATTERN "*.json" PATTERN "*-LICENSE" PATTERN "*-NOTICE")
 if(PINEFORGE_BUILD_BATCH_RUNNER)
     add_executable(pineforge-run
         batch_main.cpp batch_json.cpp batch_run.cpp batch_bars.cpp batch_feeds.cpp
@@ -120,7 +122,7 @@ if(PINEFORGE_BUILD_BATCH_RUNNER)
                             $<TARGET_FILE:run_json_stdout_strategy>)
                 endforeach()
                 # The same strategy, because it can stop itself and read another symbol.
-                foreach(case close hours counted failed lists daily_bars bar_ends short_list closes)
+                foreach(case close hours counted failed lists daily_bars bar_ends short_list closes money)
                     add_test(NAME test_batch_day_warnings_${case}
                         COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_batch_day_warnings.py
                             ${case} $<TARGET_FILE:pineforge-run> $<TARGET_FILE:batch_process_memory_strategy>)
@@ -215,7 +217,7 @@ if(PINEFORGE_BUILD_BATCH_RUNNER)
                 target_link_options(batch_price_step_strategy PRIVATE
                     "-Wl,--whole-archive" "$<TARGET_FILE:pineforge>" "-Wl,--no-whole-archive")
                 target_compile_options(batch_price_step_strategy PRIVATE -ffp-contract=off)
-                foreach(case odd small later named two default)
+                foreach(case finer coarser table named two)
                     add_test(NAME test_batch_price_step_${case}
                         COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_batch_price_step.py
                             ${case} $<TARGET_FILE:pineforge-run> $<TARGET_FILE:batch_price_step_strategy>)
@@ -306,7 +308,7 @@ if(PINEFORGE_BUILD_BATCH_RUNNER)
         DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT batch)
     # The market profiles, and what stands beside them.
     install(DIRECTORY ${PROJECT_SOURCE_DIR}/share/pineforge
-        DESTINATION share COMPONENT batch FILES_MATCHING PATTERN "*.json")
+        DESTINATION share COMPONENT batch ${_pf_market_profile_installed})
     # The image stages the batch host once, before per-request strategy compilation.
     add_custom_target(pineforge-run-image
         COMMAND ${CMAKE_COMMAND} --install "${PROJECT_BINARY_DIR}" --component batch
@@ -352,7 +354,7 @@ target_include_directories(pineforge-live PRIVATE
 target_link_libraries(pineforge-live PRIVATE pineforge_live_startup ${CMAKE_DL_LIBS})
 target_compile_options(pineforge-live PRIVATE -Wall -Wextra -Wpedantic -Werror=switch -ffp-contract=off)
 install(TARGETS pineforge-live RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
-install(DIRECTORY ${PROJECT_SOURCE_DIR}/share/pineforge DESTINATION share FILES_MATCHING PATTERN "*.json")
+install(DIRECTORY ${PROJECT_SOURCE_DIR}/share/pineforge DESTINATION share ${_pf_market_profile_installed})
 # examples/strategy.cpp derives from pineforge::source::PineStrategyHost, so
 # it is the one example that a kernel-only build cannot compile.
 if(PINEFORGE_BUILD_SOURCE_LAYER)
@@ -1587,6 +1589,19 @@ if(PINEFORGE_BUILD_TESTS AND PINEFORGE_BUILD_SOURCE_LAYER)
         ${PROJECT_SOURCE_DIR}/tests/test_native_live_units_below_zero.py
         $<TARGET_FILE:pineforge-live> $<TARGET_FILE:native_live_units_below_zero>)
 endif()
+# 1.16.0 refused a price of 0 in the feed. 2.0.0 took it, and a stop filled at 0. Now it is time without a trade.
+if(PINEFORGE_BUILD_TESTS AND PINEFORGE_BUILD_SOURCE_LAYER)
+    add_library(native_live_price_of_zero_strategy MODULE
+        ${PROJECT_SOURCE_DIR}/tests/native_live_price_of_zero_strategy.cpp)
+    target_link_libraries(native_live_price_of_zero_strategy PRIVATE PineForge::pineforge)
+    target_compile_options(native_live_price_of_zero_strategy PRIVATE
+        -fvisibility=hidden -ffp-contract=off -UNDEBUG)
+    set_target_properties(native_live_price_of_zero_strategy PROPERTIES PREFIX "")
+    add_test(NAME native_live_price_of_zero_refused_by_1_16_0_taken_by_2_0_0 COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/test_native_live_price_of_zero.py
+        $<TARGET_FILE:pineforge-live> $<TARGET_FILE:native_live_price_of_zero_strategy>
+        $<TARGET_FILE:native_live_replay_native_strategy>)
+endif()
 # A run that was stopped goes on from the state beside its ledger.
 if(PINEFORGE_BUILD_TESTS AND PINEFORGE_BUILD_SOURCE_LAYER)
     add_library(native_live_saved_run_strategy MODULE
@@ -1594,8 +1609,9 @@ if(PINEFORGE_BUILD_TESTS AND PINEFORGE_BUILD_SOURCE_LAYER)
     target_link_libraries(native_live_saved_run_strategy PRIVATE PineForge::pineforge)
     target_compile_options(native_live_saved_run_strategy PRIVATE -fvisibility=hidden -ffp-contract=off -UNDEBUG)
     set_target_properties(native_live_saved_run_strategy PROPERTIES PREFIX "")
-    set(_pf_saved_run_cases first market exits ticks order_events ratios started quiet finer older killed
-        not_written damaged foreign listed changed forgotten requests requests_killed requests_changed warnings)
+    set(_pf_saved_run_cases first market exits ticks order_events ratios started quiet finer weekend named_late older
+        killed not_written damaged foreign listed changed forgotten requests requests_killed requests_changed warnings
+        unpaid noted many_open)
     # A checker takes more memory than the limit of a run leaves.
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT PINEFORGE_ENABLE_SANITIZERS
        AND NOT PINEFORGE_ENABLE_COVERAGE AND NOT PINEFORGE_LIVE_TSAN)
@@ -1750,7 +1766,10 @@ if(TARGET pineforge-run AND TARGET pineforge-live AND PINEFORGE_BUILD_TESTS AND 
     target_compile_options(native_live_several_days_strategy PRIVATE -ffp-contract=off)
     foreach(case bars_new_york bars_hong_kong bars_chicago bars_taipei bars_all_days
             other_charts_new_york other_charts_hong_kong other_charts_chicago other_charts_taipei other_charts_all_days
-            days_off trading_days named_late restart quiet_times closing_prints requests begins_inside)
+            closes_late_60 closes_late_240 closes_late_D
+            days_off trading_days named_late profile_learns_days_off restart quiet_times closing_prints requests
+            begins_inside early_and_late no_multiple break_inside_an_hour time_before_a_print prints_round_the_clock
+            before_a_weekend weekend_date)
         add_test(NAME native_live_several_days_${case}
             COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_native_live_several_days.py
                 ${case} $<TARGET_FILE:pineforge-run> $<TARGET_FILE:pineforge-live>

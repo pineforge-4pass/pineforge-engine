@@ -2,6 +2,7 @@
 #pragma once
 #include "strategy_library.hpp"
 #include "market_facts.hpp"
+#include "odd_rows.hpp"
 #include "sha256.hpp"
 #include <pineforge/pineforge.h>
 #include <pineforge/report_sink.h>
@@ -230,6 +231,8 @@ struct Bars {
     string digest, raw_digest;
     int count = 0;
     std::size_t offset = 0;
+    OddRows odd;  // what stands out in its rows
+    bool binary = false;
     pf_bar_t* data() {
         auto* p = static_cast<pf_bar_t*>(rows.get());
         return offset ? p + offset : p;
@@ -240,6 +243,16 @@ struct Bars {
     }
     const int64_t* ends() const { return static_cast<const int64_t*>(closes.get()); }
 };
+// Several columns of a CSV file can answer to one name. The last one is read, so all have to say the same in every row.
+class Twins {
+    struct Name { string name; vector<std::size_t> places; };
+    vector<Name> names_;
+public:
+    void add(string name, vector<std::size_t> places);  // all columns that answer to it
+    bool empty() const { return names_.empty(); }
+    // Why this row is refused, to stand behind the file's name. Empty: it isn't.
+    string part(const vector<string_view>& row, int64_t line) const;
+};
 // Named columns of a CSV file, one value for each row. An empty cell is an absent value, NaN.
 struct Columns {
     string where, time;  // how a refusal begins; the column with the times, if one is read
@@ -247,6 +260,7 @@ struct Columns {
     vector<int64_t> times;
     vector<vector<double>> values;
     vector<std::size_t> places;
+    Twins twins;
     void find(const vector<string_view>& header, std::size_t rows);
     void add(const vector<string_view>& row, int64_t line);
 };
@@ -269,8 +283,8 @@ struct Inputs {
     Bars aux_security_finer;
     vector<Recorded> recorded;
     Bars magnifier_chart;
-    // For the report: what note_ignored_names and note_price_step have said, else null.
-    Value ignored_names, price_step;
+    Value ignored_names; // For the report: what note_ignored_names has said, or null.
+    vector<string> notes; // for the report and the screen: what stands out in the files beside the chart
     std::map<string, std::uint64_t> csv_rows; // of each CSV file, once they are counted
     std::size_t rows_of(const string& path) const {
         const auto at = csv_rows.find(path);
@@ -281,12 +295,21 @@ struct Inputs {
     Value script;
 };
 // expected: the rows of a CSV file if they are counted, else 0. The array for the bars gets that much room.
+// frame: the timeframe of a feed with close times. told: that of a chart, or of a feed without them, as the run was
+// told, to see whether the file has seconds in the place of milliseconds. own: the feed is one of the exchange's own
+// for the chart, and a run doesn't ask when its bars close.
 Bars load_bars(const string& path, bool binary, bool verify, std::size_t expected,
-               const string& frame = {}, bool raw_hash = false, Columns* extras = nullptr);
+               const string& frame = {}, bool raw_hash = false, Columns* extras = nullptr, const string& told = {},
+               bool own = false);
 // Whether each bar of another symbol has the close that it gets where its file gives none.
 bool lasts_as_its_frame(const Bars& bars, const string& frame);
-Bars load_aux_security_bars(const string& path, std::size_t expected, bool finer = false);
+Bars load_aux_security_bars(const string& path, std::size_t expected, const string& told, bool finer = false);
 Bars load_magnifier_chart(const string& path, std::size_t expected);
+// Whose prices a file holds: the chart's, those of the exchange's own days, or another symbol's.
+enum class Whose { Chart, OwnDays, Another };
+// What the odd rows of a file mean: a refusal, or words for the report, one for each kind. `name` is what these words
+// call the file, and `at_zero` whether the symbol's facts say that it trades at 0.
+vector<string> judge_rows(const Bars& bars, Whose whose, const string& path, const string& name, bool at_zero);
 Recorded load_recorded(const string& key, const string& path, std::size_t expected);
 string bar_digest(const Bars& bars, bool auxiliary);
 string timeframe(string frame);
@@ -299,6 +322,7 @@ void diagnostic(const string& message);
 inline void handoff(const Bars&, bool) {}
 #endif
 void resolve_chart(Options&, Inputs&);
+void judge_chart(const Options&, Inputs&);  // refuses it for a row that no chart can have
 void load_feeds(const Options&, Inputs&);
 void load_info(const Options&, Inputs&);
 // What the symbol's record says about its days, for the plan of a range: each list as
@@ -313,7 +337,6 @@ struct MarketDays {
 MarketDays market_days(const Value& info);
 Value install_feeds(const Library&, pf_strategy_t, const Inputs&);
 void note_ignored_names(Inputs&);
-void note_price_step(const Library&, Inputs&);
 
 // Disk-backed columns allow validation, replay joins and native cleanup before
 // the first report byte is committed, without retaining the curve in a DOM.

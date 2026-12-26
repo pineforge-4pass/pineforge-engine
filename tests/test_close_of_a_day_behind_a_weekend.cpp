@@ -14,8 +14,8 @@
 // date before its own. So Monday's day opens on Friday at 15:00, and it closes on Monday at 13:45. On a
 // chart of days Monday's bar shows that close, whatever its stamp is. time_close("2D") shows it on both
 // bars of a pair of days that ends with a Monday, also asked from the chart bar before or behind, and
-// time_close shows it inside a requested "2D". The pairs are counted from 1 January on. A day in front
-// of its night, as in 0900-1500,1800-0230, closes with that night. A requested bar that ends with a Monday
+// time_close shows it inside a requested "2D". The pairs are counted from 1 January on. It is the same with
+// the night behind the day part in the text, as in 0900-1500,1800-0230. A requested bar that ends with a Monday
 // comes with its bar, also where no later one is known: in a live run and at the end of the data. So does
 // a week that ends with the day of 25 hours on which the clocks go back, and so does each of them if the
 // script asks for it only while it runs. The prices are made up.
@@ -52,17 +52,19 @@ Stamp pair_end(Stamp date) {
 
 struct Market {
     const char* hours;
-    bool night_first;   // the night opens the day of the next trading date, else it ends the day before it
-    int opens, closes;  // in minutes from the midnight of the date on which it does so
+    int opens, closes;  // in minutes from the midnight of the trading date before and of its own one
 
-    Stamp opening(Stamp date) const { return local(night_first ? before(date) : date, opens); }
-    Stamp closing(Stamp date) const { return local(night_first ? date : date + 1, closes); }
+    Stamp opening(Stamp date) const { return local(before(date), opens); }
+    Stamp closing(Stamp date) const { return local(date, closes); }
 };
 constexpr Market markets[]{
-    {"1500-0500,0845-1345:23456", true, 15 * 60, 13 * 60 + 45},
-    {"1500-0500,0845-1345", true, 15 * 60, 13 * 60 + 45},
-    {"1725-2300,0845-1345:23456", true, 17 * 60 + 25, 13 * 60 + 45},
-    {"0900-1500,1800-0230:23456", false, 9 * 60, 2 * 60 + 30},
+    {"1500-0500,0845-1345:23456", 15 * 60, 13 * 60 + 45},
+    {"1500-0500,0845-1345", 15 * 60, 13 * 60 + 45},
+    {"1725-2300,0845-1345:23456", 17 * 60 + 25, 13 * 60 + 45},
+    // expectation corrected: a day from 09:00 to 02:30 behind it -> from 18:00 on the date before to 15:00, because
+    // "a part over midnight ends on its trading date, wherever it stands in the text" (docs/pages/native-engine.md,
+    // "Session strings"). So it is asked all that the others are.
+    {"0900-1500,1800-0230:23456", 18 * 60, 15 * 60},
 };
 
 enum class Stamped { at_the_opening, at_midnight, at_midnight_utc };
@@ -128,14 +130,12 @@ bool check(const Market& market, Stamped stamped, bool live) {
                   << reader.reads.size() << " and '" << reader.last_error() << "'\n";
         return false;
     }
-    // Of a day in front of its night only the close of the day itself.
-    const std::size_t compared = market.night_first ? std::size(names) : 3;
     for (std::size_t i = 0; i < rows.size(); ++i) {
         const Stamp date = dates[i], end = pair_end(date);
         if (date < first_read) continue;
         const Stamp shown[]{date, date, before(date), end, pair_end(before(date)), pair_end(next(date)),
                             end == date ? date : before(date)};
-        for (std::size_t n = 0; n < compared; ++n) {
+        for (std::size_t n = 0; n < std::size(names); ++n) {
             const Stamp want = market.closing(shown[n]), got = reader.reads[i][n];
             if (got == want) continue;
             ok = false;
@@ -250,15 +250,12 @@ bool check_ending(const Ending& ending, bool live) {
 
 int main() {
     std::vector<Ending> endings{with_a_long_day()};
-    // A Monday that closes with the night behind it can count for the next month.
-    for (const Market& market : markets)
-        if (market.night_first) endings.push_back(with_a_monday(market));
+    for (const Market& market : markets) endings.push_back(with_a_monday(market));
     bool ok = true;
     for (const Ending& ending : endings)
         for (const bool live : {false, true}) ok &= check_ending(ending, live);
     for (const Market& market : markets)
         for (const Stamped stamped : {Stamped::at_the_opening, Stamped::at_midnight, Stamped::at_midnight_utc}) {
-            if (!market.night_first && stamped != Stamped::at_the_opening) continue;
             ok &= check(market, stamped, false);
             // At midnight of the exchange Friday's night still trades, and a stream would ask for a bar there.
             if (stamped != Stamped::at_midnight) ok &= check(market, stamped, true);

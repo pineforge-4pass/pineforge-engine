@@ -56,6 +56,16 @@ def history(runner, library, work):
             assert [sizes(report) for report in reports] == [SIZES, SIZES], (symbol, rates, reports)
             one, other = (report["applied_runtime"]["syminfo"] for report in reports)
             assert one == other and len(one["currency_rates"]) == 1, (one, other)
+    # Without a rate the account counts 1 to 1, 10000 / 100 = 100 units. The report says so, and the screen as well.
+    facts.write_text(json.dumps({"currency": "USD"}))
+    for program in programs:
+        report, screen = refused(program, 0, PINEFORGE_TEST_RECEIPT=RECEIPT)
+        assert sizes(report) == [100, 100], report["trades"]
+        code = "account_currency_rate_missing"
+        found = [each["args"] for each in report["diagnostics"]["warnings"] if each["code"] == code]
+        assert len(found) == 1 and "it counts 1 to 1" in found[0]["hint"], report["diagnostics"]
+        assert [line for line in screen.splitlines() if line.startswith("warning: ")] == [
+            f"warning: {code}: {found[0]['hint']} (account_currency: EUR, symbol_currency: USD)"], screen
     for rates, said in ((dict(USD_EUR, rates=[2]), "syminfo.currency_rates must be a list of pairs"),
                         (pair("USD", "USD", 1), "the engine refused syminfo.currency_rates from USD to USD")):
         facts.write_text(json.dumps({"currency_rates": [rates]}))

@@ -96,6 +96,14 @@ static int64_t counted_bar_seconds(const TimeframeAggregator& aggregator, int ch
     return chart_seconds > 0 ? chart_seconds : input;
 }
 
+// The instant that answers for the chart bar of an input at `at`: its first trading. A closing print can open one in a
+// break that goes on behind it, and answers for itself.
+static int64_t counting_open(const native_calendar::NativeInterval& chart, int64_t at, const std::string& timezone,
+                             const std::string& session) {
+    return at < chart.eligible_open_ms && TradingCalendarScope::closing_print(at, timezone, session)
+        ? at : chart.eligible_open_ms;
+}
+
 bool BacktestEngine::counts_for_request(const TimeframeAggregator& aggregator, int64_t at) const {
     using Hours = TradingCalendarScope;
     if (aggregator.takes_whole_days() || Hours::every_bar_counts()) return true;
@@ -105,8 +113,8 @@ bool BacktestEngine::counts_for_request(const TimeframeAggregator& aggregator, i
         // The opening of a chart bar answers for all of its inputs.
         const auto chart = seconds > aggregator.input_seconds()
             ? NativeExecutionConsumer::bound(*this).script_calendar_interval(at) : std::nullopt;
-        return Hours::takes_bar(aggregator, chart ? chart->eligible_open_ms : at, seconds, timezone, session,
-                                aggregator.holds_every_date());
+        const auto open = chart ? counting_open(*chart, at, timezone, session) : at;
+        return Hours::takes_bar(aggregator, open, seconds, timezone, session, aggregator.holds_every_date());
     }
     // One of a day or longer asks for the hours themselves. A date that trades behind them alone has a chart
     // bar of its own, and it counts, also for several days and beside early and late trading. So does one that
@@ -194,7 +202,7 @@ AggregatedBar BacktestEngine::aggregate_request_input(TimeframeAggregator& aggre
                 open = *caller_close - width;
             } else if (const auto chart = NativeExecutionConsumer::bound(*this)
                                               .script_calendar_interval(bar.timestamp)) {
-                open = chart->eligible_open_ms;
+                open = counting_open(*chart, bar.timestamp, timezone, session);
                 if (next && aggregator.calendar_period() == CalendarPeriod::DAY
                     && chart->open_ms <= std::numeric_limits<int64_t>::max() - width)
                     caller_close = calling ? calling->end_ms : chart->open_ms + width;
@@ -206,6 +214,15 @@ AggregatedBar BacktestEngine::aggregate_request_input(TimeframeAggregator& aggre
                                                      aggregator.holds_every_date()))
             return {aggregator.current(), false, 0};
         held_until = open ? TradingCalendarScope::chart_open_until(*open, timezone, session) : bar.timestamp;
+    }
+    // Behind a closing print nothing comes before the hours open again. Where the count of the bars goes on over a
+    // break, each keeps its full length, and the chart bar that holds the print in front of it reaches that far.
+    if (within_day && !calling && next && *next - aggregator.input_seconds() * 1000 > bar.timestamp
+        && script_tf_seconds_ > 0 && script_tf_seconds_ < kSecPerDay) {
+        const auto print = TradingCalendarScope::ended_by_print(bar.timestamp, timezone, session);
+        const auto chart = print && print->in_day ? consumer.script_calendar_interval(bar.timestamp) : std::nullopt;
+        if (chart) caller_close = std::max(caller_close.value_or(bar.timestamp),
+                                           chart->open_ms + int64_t{1000} * script_tf_seconds_);
     }
     // Where the chart bar ends that holds this input. A finer input stands for all of it.
     const auto chart_end = [&] {
@@ -265,10 +282,15 @@ AggregatedBar BacktestEngine::aggregate_request_input(TimeframeAggregator& aggre
             return internal::requested_period(aggregator, listed_days, ms, *requested, timezone, session, periods);
         };
         const auto period = requested ? requested_at(at) : std::nullopt;
-        // Behind the close a bar within the day ends by its width, and then comes one of its own.
+        // Behind the close a bar within the day ends by its width, and then comes one of its own. The first bar of a
+        // day can count from ahead of its opening, as the "180" of 0930-1200A0900 does, which is full at 12:00.
         const auto in_period = [&](int64_t ms) {
-            return ms < day->second || !requested->is_fixed()
-                || ms - period->open < native_calendar::fixed_bucket_ms(*requested);
+            if (ms < day->second || !requested->is_fixed()) return true;
+            const auto width = native_calendar::fixed_bucket_ms(*requested);
+            if (ms - period->open >= width) return false;
+            internal::BarGrid cells;
+            dated_period(dates, *day, at, *requested, timezone, session, &cells);
+            return !cells.width || ms - (cells.origin + (at - cells.origin) / width * width) < width;
         };
         if (period && in_period(bar.timestamp)) {
             // While the next bar opens before the end of the period and of the
@@ -363,6 +385,13 @@ AggregatedBar BacktestEngine::aggregate_request_input(TimeframeAggregator& aggre
         if (!several_days && step > 0 && *next - step > bar.timestamp) {
             auto end = chart_end();
             if (slot_close) end = std::max(end, *slot_close);
+            // The print at the close of a listed day is the last input of a chart bar that has opened before it, and
+            // of a calling bar of a day or longer.
+            if (within_day && at != bar.timestamp) {
+                const auto chart = calling ? std::nullopt : consumer.script_calendar_interval(bar.timestamp);
+                if (chart && chart->open_ms < bar.timestamp) end = std::max(end, chart->next_period_open_ms);
+                if (calling && !calling->timeframe.is_fixed()) end = std::max(end, *next);
+            }
             ahead = aggregator.close_ahead(bar.timestamp, end);
         }
         aggregator.set_early_close_completes(!ahead);

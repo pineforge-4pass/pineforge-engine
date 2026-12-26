@@ -10,6 +10,7 @@
 #include "report_scratch.hpp"
 #include "report_sink_writer.hpp"
 #include "setting_edits.hpp"
+#include "trading_day.hpp"
 
 #include <pineforge/detail/scratch_defaults.hpp>
 #include <pineforge/detail/scratch_file.hpp>
@@ -295,7 +296,8 @@ detail::MemoryParts NativeExecutionConsumer::memory_parts(
         heap_bytes(info.session_holidays), heap_bytes(info.tick_table.thresholds),
         heap_bytes(info.tick_table.ticks));
     for (const auto& day : info.session_corrections) calendar = plus(calendar, heap_bytes(day.second));
-    feed = plus(feed, times(calendar, 2)); // the setting and the run's own
+    // The setting, the run's own and what stands beside the trading days that are kept (internal::kept_days_bytes).
+    feed = plus(feed, times(calendar, 2 + internal::most_kept_symbols));
     if (spec) {
         feed = plus(feed, feed_heap_bytes(spec->instrument_feeds), heap_bytes(spec->subscriptions));
         for (const auto& one : spec->subscriptions) feed = plus(feed, heap_bytes(one.authoritative_bars));
@@ -316,9 +318,12 @@ detail::MemoryParts NativeExecutionConsumer::memory_parts(
     // What every run opens at its begin and holds to its end: the heads of its journal and of the driver's
     // windows, the queue of a program's orders with the five pools of its machine, which a script's run has
     // too, and two memories of the chart's trading days: by its hours, and as if they were open on every day.
+    // Beside them stand the days that the list of all trading days keeps, those of as many symbols as it can.
+    const auto hours = spec ? spec->session.size() : 0;
     fixed = plus(fixed, native_order::WorkingRequestCore::head_bytes(), window_heads_bytes(),
         sizeof(NativeOrderLink), 5 * sizeof(order_machine::storage::Pool),
-        2 * native_calendar::day_memory_bytes(std::max(spec ? spec->session.size() : 0, kSessionChars)));
+        2 * native_calendar::day_memory_bytes(std::max(hours, kSessionChars)),
+        internal::most_kept_symbols * internal::kept_days_bytes(std::max(hours, info.session.size())));
     // The names of a trace that the run finds in memory.
     if (engine.trace_enabled()) {
         const auto traced = traced_names(cache_policy_config_.name_cache_bytes);

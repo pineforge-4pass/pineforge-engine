@@ -1982,7 +1982,8 @@ void stop_before_first_calculation() {
     expect(batch.calls.back().bar.volume == 5, "batch volume at the closing read");
 }
 
-// "A limit reached on the jump is booked at the jump's end; a limit that a continuous leg runs through is booked at its own level."
+// "A limit that waits for a new bar fills at its own level at the bar's first state, or at the open if the bar opens beyond it."
+// (docs/pages/streaming.md)
 void limit_before_first_calculation() {
     EveryTick s([](Strategy& host, int i) {
         if (i == 1) host.strategy_entry("bid", true, 46, none, 1);
@@ -1996,7 +1997,8 @@ void limit_before_first_calculation() {
     s.read(50, stamp);
     expect(s.calls.size() == 3 && s.calls.back().position == 1 && s.actions() == 1,
            "the running read missed the low");
-    s.action(0, 2, stamp, true, true, "bid", 44);
+    // expectation corrected: 44 -> 46, because the trade that opens the bar ends the first leg of a limit that waited for it
+    s.action(0, 2, stamp, true, true, "bid", 46);
     s.seal(2);
     expect(s.actions() == 1, "the seal repeated the low");
     s.finish();
@@ -2594,6 +2596,32 @@ void waiting_bid() {
     s.read(95, stamp);
     expect(s.actions() == 1, "missing waiting bid");
     s.action(0, 2, stamp, true, true, "bid", 99);
+    s.finish();
+}
+
+// As on TradingView in a live run: three bids and an offer go out at a bar's first calculation, and
+// at the next look the bar has been two ticks above its opening and seven below it. The farther end
+// comes first as a jump, so each bid pays that end. The way back is continuous, so the offer at the
+// opening pays its own level. The prices are made up.
+void bids_and_offer_at_the_opening() {
+    EveryTick s([](Strategy& host, int i) {
+        if (i != 2) return;
+        host.strategy_order("at", true, 1, 100);
+        host.strategy_order("one below", true, 1, 99);
+        host.strategy_order("two below", true, 1, 98);
+        host.strategy_order("offer", false, 1, 100);
+    });
+    s.begin();
+    s.read(100, s.trade(2, 100));
+    s.trade(2, 102);
+    const auto stamp = s.trade(2, 93);
+    s.read(93, stamp);
+    expect(s.actions() == 4, "expected three bids and the offer at one look");
+    // rule 13: of the bids the harder one goes first
+    s.action(0, 2, stamp, true, true, "two below", 93);
+    s.action(1, 2, stamp, true, true, "one below", 93);
+    s.action(2, 2, stamp, true, true, "at", 93);
+    s.action(3, 2, stamp, false, true, "offer", 100);
     s.finish();
 }
 
@@ -3594,6 +3622,7 @@ int main() {
     run("stop cancels offer", stop_cancels_offer);
     run("separate legs", separate_legs);
     run("waiting bid", waiting_bid);
+    run("bids and offer at the opening", bids_and_offer_at_the_opening);
     run("bid at birth", bid_at_birth);
     for (const auto& row : live_exits) {
         for (bool long_side : {true, false}) {

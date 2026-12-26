@@ -16,7 +16,11 @@
 // inside the request is that end.
 //
 // Behind a weekend a market with a night apart from the day opens Monday on Friday's evening. That day lasts longer
-// than 24 hours, and no chart may have its price before Monday.
+// than 24 hours, and no chart may have its price before Monday. So it is behind a day off: its night counts for the
+// next date, and the file has one bar for the two, stamped on the evening in front of the day off. Other markets trade
+// by day on it, too, and the exchange joins that with the next date. Nobody has told the run of it. But the file goes
+// on without a bar at the next opening, so this one is over with the date ahead of the bar that follows. A share trades
+// within one date, and there a date without a bar joins nothing.
 //
 // All other days keep what they have: a close that the file gives, days stamped at midnight, and those of a symbol
 // whose hours nobody has told.
@@ -34,18 +38,30 @@ constexpr int monday = 20'059, first_date = monday - 14, last_date = monday + 11
 constexpr int thanksgiving = monday - 4, day_behind = monday - 3;  // off, and a short one
 constexpr bool weekday(int day) { return (day + 3) % 7 < 5; }
 
+// What the market does on Thanksgiving: it trades as always, rests, or has one bar for it and the day behind it. And
+// whether the run is told of that date, and that the day behind it is short.
+enum class Off { never, told, untold, joined };
 struct Market {
     const char *name, *zone, *hours;
     // In minutes from the date's midnight in UTC, the opening from that of the trading date before if a night is apart.
     int opens, closes, closes_early;
-    bool night_apart, days_off;
+    bool night_apart;
+    Off off;
     const char* regular_hours = "";  // of days that begin with early trading
 };
 constexpr Market markets[]{
-    {"a share", "America/New_York", "0930-1600", 870, 1260, 1080, false, true},
-    {"a share with early and late trading", "America/New_York", "0400-2000", 870, 1260, 0, false, false, "0930-1600"},
-    {"a future that opens on the evening before", "America/Chicago", "1700-1600", -60, 1320, 0, false, false},
-    {"a future with a night apart", "Asia/Taipei", "1500-0500,0845-1345", 420, 345, 0, true, false},
+    {"a share", "America/New_York", "0930-1600", 870, 1260, 1080, false, Off::told},
+    {"a share with early and late trading", "America/New_York", "0400-2000", 870, 1260, 0, false, Off::never,
+     "0930-1600"},
+    {"a future that opens on the evening before", "America/Chicago", "1700-1600", -60, 1320, 0, false, Off::never},
+    {"a future with a night apart", "Asia/Taipei", "1500-0500,0845-1345", 420, 345, 0, true, Off::never},
+    {"a share with a day off that nobody told", "America/New_York", "0930-1600", 870, 1260, 1260, false, Off::untold},
+    {"a future with a night apart and such a day off", "Asia/Taipei", "1500-0500,0845-1345", 420, 345, 345, true,
+     Off::untold},
+    {"the same with the weekday of each night", "Asia/Taipei", "1500F-0500,0845-1345:3456|1500F3-0500F2,0845-1345:2",
+     420, 345, 345, true, Off::untold},
+    {"a future whose day off is joined with the next date", "America/Chicago", "1700-1600", -60, 1320, 1320, false,
+     Off::joined},
 };
 constexpr const Market& share = markets[0];
 
@@ -79,10 +95,12 @@ std::vector<Day> days_of(const Scene& scene) {
     std::vector<Day> days;
     int before = first_date - 3;
     for (int date = first_date; date <= last_date; ++date) {
-        if (!weekday(date) || (market.days_off && date == thanksgiving)) continue;
-        const bool early = market.days_off && date == day_behind;
+        if (!weekday(date) || (market.off != Off::never && date == thanksgiving)) continue;
+        const bool early = market.off != Off::never && date == day_behind;
+        const int opens_on = market.night_apart ? before
+            : market.off == Off::joined && date == day_behind ? thanksgiving : date;
         Day day;
-        day.opens = (market.night_apart ? before : date) * whole_day + market.opens * minute;
+        day.opens = opens_on * whole_day + market.opens * minute;
         day.closes = date * whole_day + (early ? market.closes_early : market.closes) * minute;
         const double number = static_cast<double>(days.size() + 1);
         const Stamp stamp = scene.file == File::at_midnight ? date * whole_day : day.opens;
@@ -191,7 +209,7 @@ bool check(const Scene& scene) {
             fact("session_kind", "extended");
             fact("regular_hours", scene.market.regular_hours);
         }
-        if (!scene.market.days_off) return;
+        if (scene.market.off != Off::told) return;
         fact("session_holidays", "20241128");
         if (scene.short_day_told) fact("session_corrections", "20241129=0930-1300");
     };

@@ -49,7 +49,7 @@
 # AS failures alone retain ordinary compile exit 3, without inferred cause.
 # No positive compile guard: the original g++/binder path, arguments and
 # environment is used after any supplied zero-only settings are validated.
-# Details: docker/README.md, "Opt-in compile guards".
+# Details: the Docker README, "Opt-in compile guards".
 #
 # Optional env vars (runtime args — applied to run_backtest_full):
 #   PINEFORGE_INPUT_TF           Chart bar timeframe ('1','5','15','60','D',...).
@@ -68,7 +68,7 @@
 #                        market whose step grows with the price), pointvalue, timezone,
 #                        session, session_holidays (days off) and session_corrections (days
 #                        with other hours; give both lists or neither), and those that
-#                        docker/README.md adds under "Instrument metadata"; other keys are
+#                        the Docker README adds under "Instrument metadata"; other keys are
 #                        ignored. mincontract absent or null: no lot grid. Any other
 #                        mincontract that is not a positive finite number fails the run
 #                        (exit 4, one {"engine":"pineforge","error":...} line on stdout).

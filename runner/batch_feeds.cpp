@@ -2,7 +2,7 @@
 #include "batch.hpp"
 #include "currency_rates.hpp"
 #include "symbol_file.hpp"
-#include <pineforge/native_calendar.hpp>
+#include "../src/trading_day.hpp"
 #include <pineforge/session_time.hpp>
 #include <pineforge/source/pine_ticker_id.hpp>
 #include <filesystem>
@@ -129,8 +129,9 @@ Value facts(const Value& doc) {
     Value::Places places;
     // The chart's record can list its trading days one by one. For another symbol these names set nothing, and
     // thousands of them would hold the strategy up. So they stay here, and note_ignored_names() tells of them.
+    // Whether a market trades at 0 is asked of its file alone.
     const auto add = [&](const string& key, const Value& v) {
-        if (key.rfind("symbol_calendar_", 0) != 0) out.insert(key, v, false, places);
+        if (key.rfind("symbol_calendar_", 0) != 0 && key != "trades_at_zero") out.insert(key, v, false, places);
     };
     other_fields(info, checked, add);
     other_fields(info.get("syminfo_metadata"), checked, add);
@@ -148,12 +149,23 @@ void load_info(const Options& o, Inputs& in) {
     in.market = std::move(profile.told);
     in.sister = std::move(profile.sister);
 }
+void judge_chart(const Options& o, Inputs& in) {
+    if (in.chart.odd.zero.count && in.info.null()) load_info(o, in);
+    judge_rows(in.chart, Whose::Chart, o.chart, {}, read_trades_at_zero(in.info));
+}
+// The same for a file beside the chart, whose words go into the report.
+static void judge_feed(Inputs& in, const Feed& feed, Whose whose, const string& path, const string& name,
+                       bool at_zero) {
+    for (auto& words : judge_rows(feed.bars, whose, path, name + ' ' + feed.frame, at_zero))
+        in.notes.push_back(std::move(words));
+}
 
 static void load_feed(const Options& o, const Inputs& in, const string& frame, const fs::path& file,
                       vector<Feed>& feeds, Value& records, std::unique_ptr<Columns> extras = {}) {
     const bool binary = file.extension() == ".bin";
     if (binary && extras) extras->find({}, 0); // refuses them: a binary file holds bars alone
-    auto b = load_bars(file.string(), binary, o.verify, in.rows_of(file.string()), frame, false, extras.get());
+    auto b = load_bars(file.string(), binary, o.verify, in.rows_of(file.string()), frame, false, extras.get(), {},
+                       &feeds == &in.own_feeds);
     auto record = object({{"bars",b.count},{"source_values_sha256",b.digest}});
     if (b.count) {
         record["first_ts"] = b.data()[0].timestamp;
@@ -181,8 +193,11 @@ static void load_own_feeds(const Options& o, const Value& table, Inputs& in) {
                 throw feed_error("own_feeds: two feeds at timeframe " + frame, "duplicate_timeframe");
             files.emplace_back(frame, relative_to_index(o, table.at(name)));
         }
-        for (const auto& [frame, file] : files)
+        const bool at_zero = read_trades_at_zero(in.info);
+        for (const auto& [frame, file] : files) {
             load_feed(o, in, frame, file, in.own_feeds, records);
+            judge_feed(in, in.own_feeds.back(), Whose::OwnDays, file.string(), "own_feeds", at_zero);
+        }
     } catch (const FeedInputError& error) {
         throw feed_error("own_feeds: " + string(error.what()), error.reason);
     }
@@ -225,14 +240,12 @@ static bool lasts_all_day(const string& hours) {
 // How many of these days aren't stamped when the hours of their symbol open. The hours end the others in the engine
 // (closes_by_hours).
 static int days_beside_hours(const Bars& days, const string& hours, const string& zone) {
-    const auto calendar = zone.empty() ? std::nullopt : native_calendar::parse_session(hours, zone);
-    if (!calendar) return days.count;
-    const auto one_day = *native_calendar::parse_timeframe("1D");
+    if (zone.empty()) return days.count;
     int beside = 0;
     for (int i = 0; i < days.count; ++i) {
         const auto stamp = days.data()[i].timestamp;
-        const auto day = native_calendar::interval_containing(*calendar, one_day, stamp);
-        beside += !day || day->eligible_open_ms != stamp;
+        const auto day = internal::trading_day_at(stamp, zone, hours);
+        beside += !day || day->opens != stamp;
     }
     return beside;
 }
@@ -302,7 +315,10 @@ void load_feeds(const Options& o, Inputs& in) {
             check(field == "feeds" || field == "syminfo" || field == "extras", "unknown feed field");
         auto& instrument = in.instruments.emplace_back();
         instrument.key = key;
-        instrument.facts = facts(entry.get("syminfo"));
+        auto record = entry.get("syminfo");
+        const bool at_zero = read_trades_at_zero(record.has("syminfo") ? record["syminfo"] : record,
+                                                 "--symbol-feeds: " + key + ": ");
+        instrument.facts = facts(record);
         const auto& feeds = entry.get("feeds");
         check(!entry.has("feeds") || feeds.kind == Value::Kind::Object, "invalid feed table");
         count_feeds(feeds);
@@ -322,6 +338,7 @@ void load_feeds(const Options& o, Inputs& in) {
                     for (const auto& column : names) extras->names.push_back(column.value);
                 }
                 load_feed(o, in, frame, file, instrument.feeds, rows, std::move(extras));
+                judge_feed(in, instrument.feeds.back(), Whose::Another, file.string(), key, at_zero);
             }
         } catch (const FeedInputError& error) {
             throw feed_error(key + ": " + error.what(), error.reason);
@@ -557,7 +574,7 @@ static Value metadata(const Library& lib, pf_strategy_t state, const Inputs& in)
     }
     other_fields(si, {"qty_step", "mincontract", "series_origin_ms", "variable_tick_size", "country",
                       "session_kind", "regular_hours", "extended_hours", canonical_key, "pro_name",
-                      "mintick", "pointvalue", "timezone", "session"},
+                      "mintick", "pointvalue", "timezone", "session", "trades_at_zero"},
                  [&](const string& key, const Value& v) {
         const bool text = v.kind == Value::Kind::String;
         if (text ? !strings : !meta) {
@@ -602,7 +619,7 @@ static Value metadata(const Library& lib, pf_strategy_t state, const Inputs& in)
     Value submitted = array();
     if (meta) for (std::size_t i = 0; i < numbers.keys.size(); ++i) {
         const auto& key = numbers.keys[i];
-        if (key == "qty_step" || key == "mincontract") continue;
+        if (key == "qty_step" || key == "mincontract" || key == "trades_at_zero") continue;
         double d;
         try { d = as_number(numbers.items[i]); }
         catch (const std::runtime_error&) { continue; }
@@ -611,6 +628,11 @@ static Value metadata(const Library& lib, pf_strategy_t state, const Inputs& in)
         submitted.items.push_back(array({key, echo}));
     }
     if (!submitted.items.empty()) applied["syminfo_metadata"] = std::move(submitted);
+    // No fact of the symbol, so it isn't in `applied`: the report says it of the profile.
+    if (meta && in.market.get("days_off").value == "profile") {
+        const int until = runner::day_number(in.market.get("days_off_until").value);
+        calls.emplace_back([=] { meta(state,"days_off_until",until); });
+    }
     vector<CurrencyPair> pairs;
     if (const auto& rates = si.get("currency_rates"); !rates.null()) {
         try { pairs = currency_pairs(rates); }
@@ -684,7 +706,7 @@ void note_ignored_names(Inputs& in) {
     const auto look = [&](const Value& info, const string& symbol) {
         const auto& table = info.get("syminfo_metadata");
         // Texts are facts of another symbol, too, but not the fields that the record itself has to name.
-        std::set<string> facts;
+        std::set<string> facts{"trades_at_zero"};
         if (!symbol.empty())
             other_fields(table, checked_facts(), [&](const string& key, const Value&) { facts.insert(key); });
         const auto sets = [&](const string& key, const Value& v) {
@@ -720,36 +742,6 @@ void note_ignored_names(Inputs& in) {
     for (std::size_t i = 0; i < symbols.keys.size(); ++i)
         if (const auto& info = symbols.items[i].get("syminfo"); !info.null()) look(unwrap(info), symbols.keys[i]);
     if (!all.items.empty()) in.ignored_names = std::move(all);
-}
-
-// Without a step from the symbol file the engine counts in steps of 0.01 (SymInfo::mintick). When
-// one of the first 1,000 chart bars has a price between two of those, the screen and the report say
-// so, with the first such price. A native module sets its own step and is told nothing; only such a
-// module has the export asked for here.
-void note_price_step(const Library& lib, Inputs& in) {
-    if (lib.optional<std::int32_t (*)()>("strategy_metrics_only_capability_v1")) return;
-    if (in.info.has("mintick") || !in.info.get("variable_tick_size").null() ||
-        (in.info.has("pricescale") && in.info.has("minmove"))) return;
-    const auto* bars = in.chart.data();
-    for (int i = 0; i < std::min(in.chart.count, 1000); ++i) {
-        for (const double price : {bars[i].open, bars[i].high, bars[i].low, bars[i].close}) {
-            char spelled[400];
-            double two = 0; // the price rounded to two decimals
-            auto end = std::to_chars(spelled, spelled + sizeof spelled, price, std::chars_format::fixed, 2).ptr;
-            std::from_chars(spelled, end, two);
-            if (!std::isfinite(price) || two == price) continue;
-            end = std::to_chars(spelled, spelled + sizeof spelled, price, std::chars_format::fixed).ptr;
-            const string shown(spelled, end);
-            const auto decimals = shown.size() - shown.find('.') - 1;
-            try {
-                write_all(2, "No price step was given, so this run counts in steps of 0.01. The price " + shown +
-                             " lies between two steps, and fills are rounded. Name the step in the file for "
-                             "PINEFORGE_SYMINFO, for example {\"mintick\": 0." + string(decimals - 1, '0') + "1}.\n");
-            } catch (const std::runtime_error&) {} // a closed screen does not end the run
-            in.price_step = object({{"price_step",0.01},{"price",price},{"time_ms",bars[i].timestamp}});
-            return;
-        }
-    }
 }
 
 Value install_feeds(const Library& lib, pf_strategy_t state, const Inputs& in) {

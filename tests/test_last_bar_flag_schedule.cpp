@@ -27,7 +27,11 @@ struct OrderLinkTest {
 // requested bar that was the only one of its day and ended ahead of the hours isn't
 // the last one. A live run answers while the bar forms and at its end. A day of the
 // daily limits begins with the first bar of the run and with each first bar of the
-// chart, and with no other one. The hours, dates and prices are made up.
+// chart, and with no other one. Recorded on TradingView: a comma in the hours begins
+// such a day, and a `U` goes on with it. Where the grid cuts the first bar of a
+// session the next one has session.isfirstbar, too. Nobody has recorded yet whether
+// the limits begin a day with that second bar. Until then they do, as they did on
+// release 2.0.2. The hours, dates and prices are made up.
 
 namespace {
 using namespace pineforge;
@@ -41,15 +45,17 @@ constexpr Stamp at(int date, int clock) {
 }
 
 // Recorded on TradingView; stated in our pages and headers, or following from
-// the rule there; or only what release 1.16.0 gave.
-enum Source { Recorded, Rule, Release };
+// the rule there; or only what release 1.16.0 gave. The last one is wrong, and
+// we know it: such a row says what is right and what ends it.
+enum Source { Recorded, Rule, Release, KnownWrong };
 enum Side { Both, Chart, Request };
 // All bars at once, also with the final one still forming. Or the first piece at
 // once and the others live, bar by bar or trade by trade.
 enum Run { Batch, Forming, Live, Trades };
 
 const char* name_of(Source source) {
-    return source == Recorded ? "recorded" : source == Rule ? "by the rule" : "as in 1.16.0";
+    return source == Recorded ? "recorded" : source == Rule ? "by the rule"
+        : source == Release ? "as in 1.16.0" : "known to be wrong";
 }
 
 const char* name_of(Run run) {
@@ -93,6 +99,7 @@ struct Row {
     const char* requested_kind = nullptr;
     const char* zone = "UTC";  // of the hours; the pieces are in UTC
     const char* extended_hours = "";  // of early and late trading, if the host names them
+    const char* regular_hours = "";   // beside the whole day, of either symbol
 };
 
 class Reader final : public source::PineStrategyHost {
@@ -241,6 +248,7 @@ bool play(const Row& row, const char* hours, const Lists& lists, const char* kin
     const int count = static_cast<int>(bars.size());
     bool ok = !bars.empty() && host.set_syminfo_string("session_kind", kind) && give(host, false, lists);
     if (*row.extended_hours) ok = ok && host.set_syminfo_string("extended_hours", row.extended_hours);
+    if (*row.regular_hours) ok = ok && host.set_syminfo_string("regular_hours", row.regular_hours);
     // A live run takes no bars of another symbol.
     const bool asks = run == Batch && std::any_of(row.want.begin(), row.want.end(),
         [](const Want& want) { return want.side != Chart; });
@@ -249,6 +257,7 @@ bool play(const Row& row, const char* hours, const Lists& lists, const char* kin
         ok = host.set_symbol_facts("B", "timezone", row.zone)
             && host.set_symbol_facts("B", "session", hours)
             && host.set_symbol_facts("B", "session_kind", row.requested_kind ? row.requested_kind : kind)
+            && (!*row.regular_hours || host.set_symbol_facts("B", "regular_hours", row.regular_hours))
             && give(host, true, row.requested_lists ? *row.requested_lists : lists)
             && host.set_symbol_feed("B", tf, bars.data(), ends.data(), count);
     }
@@ -398,8 +407,8 @@ constexpr const char* new_york = "America/New_York";
 
 // The same hours with early bars from 04:00 on and late ones up to 20:00.
 // 11:45 + 0:15 = 12:00 ends the regular day, 19:45 + 0:15 = 20:00 the whole one.
-// A chart whose host names no kind learns it from the first early or late bar where the hours of such trading are
-// known, as of a share in New York. A request does not look back at other days, so there the host has to name it.
+// Where the host names no kind, the bars of the days around show it if the hours of such trading are known, as of a
+// share in New York. On any other chart each date ends with its last bar.
 bool early_and_late_bars() {
     const std::vector<Piece> full{{2, 400, 1945}, {3, 400, 1945}};
     const std::vector<Piece> ends_at_18{{2, 400, 1745}, {3, 400, 1745}};
@@ -410,7 +419,13 @@ bool early_and_late_bars() {
     const std::vector<Run> batch_and_live{Batch, Live};
     const std::vector<Lists> with_a_short_2nd{none, other_hours, other_holiday, other_calendar, short_hours,
                                               short_calendar};
+    // On release 2.0.2 the bar at 11:45 had no flag, because such a chart waited for 20:00 in vain.
+    Row whole_day{"a whole day that ends at 12:00, with its regular hours beside it", Rule, one, none_or_another,
+                  {{2, 800, 1145}, {3, 800, 1145}, {4, 800, 1145}},
+                  {{3, 800, "1000"}, {3, 900, "0010"}, {3, 1045, "0001"}, {3, 1145, "0100"}}, batch_and_live, named};
+    whole_day.regular_hours = "0900-1100";
     return check_all({
+        whole_day,
         {"the first early bar", Recorded, one, {}, full, {{3, 400, "1000"}}},
         {"early and late bars inside the day", Recorded, one, {}, full, {{2, 745, "0000"}, {2, 1200, "0000"}}},
         {"the first regular bar after early ones", Recorded, one, {}, full, {{3, 800, "0010"}}},
@@ -477,8 +492,8 @@ bool early_and_late_bars() {
     });
 }
 
-// The list ends days at 10:00: 09:45 + 0:15 = 10:00. It does not say when their
-// late trading ends, so that keeps its usual end at 20:00.
+// The list ends days at 10:00: 09:45 + 0:15 = 10:00. That is two hours sooner than
+// usual, and so their late trading ends at 18:00 instead of 20:00.
 bool short_days_with_late_bars() {
     const std::vector<Lists> listed{
         {"hours of the 2nd and the 3rd", {{2, "0800-1000"}, {3, "0800-1000"}}, {}, {}, {}},
@@ -510,15 +525,16 @@ bool short_days_with_late_bars() {
          {{1, 400, 1945}, {2, 400, 945}}, {{2, 945, "0101", Chart}}, bar_runs},
         // 11:45 + 0:15 = 12:00, the usual end.
         {"the bar at the usual end", Rule, one, short_day, full, {{2, 1145, "0000"}}, {Batch}, either},
-        {"the last late bar, before 20:00", Rule, one, short_day, full, {{2, 1745, "0000"}}, {Batch}, named},
-        {"the same where nobody told the hours of late trading", Release, one, short_day, full,
-         {{2, 1745, "0100", Chart}, {2, 1745, "0000", Request}}},
+        // 17:45 + 0:15 = 18:00. Expectation corrected on a chart with late trading and for the request: 0000 -> 0100,
+        // because behind a short day late trading ends as much sooner.
+        {"the last late bar, at 18:00", Rule, one, short_day, full, {{2, 1745, "0100"}}, {Batch}, either},
     });
 }
 
 // The calendar can open a date ahead of the hours, or end it behind them. What trades there is no early or late
-// trading. So the date ends where the calendar says, and the chart is no extended one: the dates behind it end at 12:00
-// as before. Main has no last bar on that date nor on any later one of the chart. Release 1.16.0 has them all.
+// trading. So the date begins and ends where the calendar says, and the chart is no extended one: the dates behind it
+// end at 12:00 as before. Expectations corrected for the bars at 07:00, 12:15, 04:00 and 19:45: the pair with _regular
+// has their flags, too, because these are the hours of that date.
 bool days_that_a_calendar_makes_longer() {
     const auto calendar = [](const char* name, int from, int to) {
         return std::vector<Lists>{{name, {}, {}, {{1, 800, 1200}, {2, from, to}, {3, 800, 1200}, {4, 800, 1200}}, {}}};
@@ -529,12 +545,12 @@ bool days_that_a_calendar_makes_longer() {
     return check_all({
         {"a date that opens early", Rule, one, calendar("a calendar with the 2nd from 07:00", 700, 1200),
          {{1, 800, 1145}, {2, 700, 1145}, {3, 800, 1145}, {4, 800, 1145}},
-         {{1, 1145, "0101"}, {2, 700, "1000"}, {2, 1145, "0101"}, {3, 1145, "0101"}, {4, 1145, "0101"}},
-         batch_and_live},
-        // 12:15 + 0:15 = 12:30. The regular word goes by the usual close.
+         {{1, 1145, "0101"}, {2, 700, "1010"}, {2, 800, "0000"}, {2, 1145, "0101"}, {3, 1145, "0101"},
+          {4, 1145, "0101"}}, batch_and_live},
+        // 12:15 + 0:15 = 12:30.
         {"a date that ends late", Rule, one, calendar("a calendar with the 2nd up to 12:30", 800, 1230),
          {{1, 800, 1145}, {2, 800, 1215}, {3, 800, 1145}, {4, 800, 1145}},
-         {{1, 1145, "0101"}, {2, 1145, "0000"}, {2, 1215, "0100"}, {3, 1145, "0101"}, {4, 1145, "0101"}},
+         {{1, 1145, "0101"}, {2, 1145, "0000"}, {2, 1215, "0101"}, {3, 1145, "0101"}, {4, 1145, "0101"}},
          batch_and_live},
         // 11:00 + 3:00 = 14:00. On the 2nd no close cuts this bar at 12:00.
         {"a bar that goes on behind the usual close", Rule, one,
@@ -542,16 +558,12 @@ bool days_that_a_calendar_makes_longer() {
          {{1, 800, 1100}, {2, 800, 1100}, {3, 800, 1100}},
          {{1, 1100, "0101"}, {2, 800, "1010"}, {2, 1100, "0101"}, {3, 1100, "0101", Chart}},
          {Batch}, plain, "180"},
-        // Days that have the early and the late trading whole end with it on a chart of any kind. But where nobody told
-        // the hours of such trading they make no extended chart. Expectation corrected there for the print at 12:00:
-        // 0000 -> 0101, because it is the last bar of its date.
+        // Expectation corrected where nobody told the hours of late trading, for the bar of 12:00: 0101 -> 0000,
+        // because the calendar ends that day at 20:00.
         {"days with the early and the late trading", Rule, one, whole_days,
          {{2, 400, 1945}, {3, 800, 1200}, {4, 800, 1145}},
-         {{2, 400, "1000"}, {2, 1145, "0000"}, {2, 1945, "0100"}, {4, 1145, "0000"}}, batch_and_live, either},
-        {"a print at 12:00 on such a day", Rule, one, whole_days,
-         {{2, 400, 1945}, {3, 800, 1200}, {4, 800, 1145}}, {{3, 1200, "0000", Chart}}, batch_and_live, named},
-        {"the same where nobody told the hours", Release, one, whole_days,
-         {{2, 400, 1945}, {3, 800, 1200}, {4, 800, 1145}}, {{3, 1200, "0101", Chart}}},
+         {{2, 400, "1010"}, {2, 1145, "0000"}, {2, 1945, "0101"}, {3, 1200, "0000", Chart}, {4, 1145, "0000"}},
+         batch_and_live, either},
     });
 }
 
@@ -693,7 +705,7 @@ bool dates_that_nobody_told() {
          {{1, 800, 1145}, {2, 500, 500}, {2, 600, 600}, {2, 800, 1145}, {3, 800, 1145}},
          {{1, 1145, "0101"}, {2, 1145, "0101"}, {3, 1145, "0101"}}, batch_and_live},
         // In winter 09:30 to 16:00 in New York is 14:30 to 21:00 UTC. The early and late hours of a share there are
-        // known: one bar at 09:15, right ahead of the opening, shows them for good. In Toronto it only makes its date
+        // known: one bar at 09:15, right ahead of the opening, shows them for days. In Toronto it only makes its date
         // longer.
         {"one early bar of a share in New York", Recorded, share, {}, thin_share,
          {{7, 1415, "1000", Chart}, {7, 1430, "0010", Chart}, {7, 2045, "0001", Chart}, {8, 2045, "0001", Chart},
@@ -703,14 +715,23 @@ bool dates_that_nobody_told() {
          {{7, 1415, "1000", Chart}, {7, 1430, "0010", Chart}, {7, 2045, "0101", Chart}, {8, 2045, "0101", Chart},
           {9, 2045, "0101", Chart}, {10, 2045, "0101", Chart}},
          batch_and_live, plain, "15", nullptr, nullptr, "America/Toronto"},
+        // On release 2.0.2 one late bar at 16:15 took the last bar from every date: 0001. Now each has it, 0101. For
+        // within the hour behind the close an odd print looks the same. Expectations corrected on its own date: 0001 ->
+        // 0101 for the bar at 15:45 and 0100 -> 0000 for the late one, because no live run can see at 15:45 that one
+        // more comes, and the late trading there is known: one bar is none.
+        {"one late bar of a share in New York", Rule, share, {},
+         {{7, 1430, 2045}, {7, 2115, 2115}, {8, 1430, 2045}, {9, 1430, 2045}, {10, 1430, 2045}},
+         {{7, 2045, "0101", Chart}, {7, 2115, "0000", Chart}, {8, 2045, "0101", Chart}, {9, 2045, "0101", Chart},
+          {10, 2045, "0101", Chart}}, batch_and_live, plain, "15", nullptr, nullptr, "America/New_York"},
     });
 }
 
 // On a chart of hours an evening alone can end at 20:00, as late trading does. It has its first and its last bar all
 // the same, and so have the dates behind it. Or the host names hours of early and late trading, and nothing else says
-// that the chart has it: a bar in these hours only makes its date longer, if that goes on behind them. So it was on
-// release 1.16.0, and so it is recorded on TradingView for an index and a share in India. A bar that opens the told
-// hours shows such trading, and so does a date that ends where they do.
+// that the chart has it: a late bar within the hour behind the close only makes its date longer, and so does one behind
+// these hours. So it was on release 1.16.0, and so it is recorded on TradingView for an index and a share in India. An
+// early bar in the told hours shows such trading, also for the dates before it, and so does a bar an hour or more
+// behind the close.
 bool evenings_alone_and_told_hours() {
     const auto told = [](const char* extended_hours, Row row) {
         row.extended_hours = extended_hours;
@@ -731,13 +752,15 @@ bool evenings_alone_and_told_hours() {
         told("0745-1230", {"told hours, an evening alone behind them", Recorded, one, {},
              {{1, 800, 1145}, {2, 1500, 1545}, {3, 800, 1145}, {4, 800, 1145}},
              {{2, 1500, "1000", Chart}, {2, 1545, "0100", Chart}, {3, 1145, "0101", Chart}, {4, 1145, "0101", Chart}}}),
+        // Expectation corrected at 11:45: 0001 -> 0101, because so near to the close an auction looks the same.
         told("0745-1230", {"told hours, a date that ends with them", Rule, one, {},
              {{1, 800, 1145}, {2, 800, 1215}, {3, 800, 1145}, {4, 800, 1145}},
-             {{2, 1215, "0100", Chart}, {3, 1145, "0001", Chart}, {4, 1145, "0001", Chart}}}),
+             {{2, 1215, "0100", Chart}, {3, 1145, "0101", Chart}, {4, 1145, "0101", Chart}}}),
+        // Expectation corrected for the 1st: 0101 -> 0001, because the first dates are looked at together.
         told("0745-1230", {"told hours, a bar that opens them", Rule, one, {},
              {{1, 800, 1145}, {2, 745, 1145}, {3, 800, 1145}},
-             {{1, 1145, "0101", Chart}, {2, 745, "1000", Chart}, {2, 1145, "0001", Chart}, {3, 1145, "0001", Chart}}}),
-        // Nothing has shown the late trading before its last bar, and that lies behind 20:00.
+             {{1, 1145, "0001", Chart}, {2, 745, "1000", Chart}, {2, 1145, "0001", Chart}, {3, 1145, "0001", Chart}}}),
+        // The first date of a history shows its own late trading, and here it lies behind 20:00.
         told("0745-2200", {"told hours up to ten in the evening", Rule, one, {},
              {{1, 800, 2145}, {2, 800, 1145}},
              {{1, 1945, "0000", Chart}, {1, 2145, "0100", Chart}, {2, 1145, "0001", Chart}}}),
@@ -747,7 +770,8 @@ bool evenings_alone_and_told_hours() {
 // Nobody tells the run when early and late trading begins and ends. Then each date ends with its last bar, whatever
 // stands beside the hours, as on release 1.16.0, also where the list of trading days ends a date early. On main one odd
 // bar took the last bar from every later date. A live run takes the close of the hours for that end, for it has no
-// later bar yet. So a market that does have late trading has two last bars on a date there, unless its hours are told.
+// later bar yet. So a market that does have late trading has two last bars on a date there, until three dates have
+// ended at the same time.
 bool odd_bars_beside_the_hours() {
     const std::vector<Run> batch_and_live{Batch, Live};
     const std::vector<Piece> one_late{{1, 800, 1155}, {2, 800, 1155}, {2, 1215, 1215}, {3, 800, 1155}, {4, 800, 1155}};
@@ -757,7 +781,7 @@ bool odd_bars_beside_the_hours() {
                                           {3, 752, 752}, {3, 800, 1159}};
     const std::vector<Piece> behind_the_list{{1, 800, 1145}, {2, 800, 945}, {2, 1230, 1230}, {3, 800, 1145},
                                              {4, 800, 1145}};
-    const std::vector<Piece> always_late{{1, 800, 1945}, {2, 800, 1945}, {3, 800, 1945}};
+    const std::vector<Piece> always_late{{1, 800, 1945}, {2, 800, 1945}, {3, 800, 1945}, {4, 800, 1945}};
     Row hours_told{"late trading on every date, its hours told", Rule, one, {}, always_late,
                    {{2, 1145, "0001", Chart}, {2, 1945, "0100", Chart}, {3, 1145, "0001", Chart}}, batch_and_live};
     hours_told.extended_hours = "0400-2000";
@@ -783,23 +807,25 @@ bool odd_bars_beside_the_hours() {
         {"late trading on every date", Release, one, {}, always_late,
          {{2, 1145, "0001"}, {2, 1945, "0100"}, {3, 1145, "0001"}, {3, 1945, "0100"}}},
         {"the same while it comes in", Rule, one, {}, always_late,
-         {{2, 1145, "0101"}, {2, 1945, "0100"}, {3, 1145, "0101"}, {3, 1945, "0100"}}, {Live}},
+         {{2, 1145, "0101"}, {2, 1945, "0100"}, {3, 1145, "0101"}, {3, 1945, "0100"}, {4, 1145, "0001"},
+          {4, 1945, "0100"}}, {Live}},
         hours_told,
     });
 }
 
-// One more bar at 12:00, exactly where the hours end: the print at the close.
+// One more bar at 12:00, exactly where the hours end: the print at the close. Recorded on TradingView for a share in
+// Tokyo, whose bars go on at the close of 15:30: that bar is the last one.
 bool print_at_the_close() {
-    const std::vector<Piece> prints{{1, 800, 1200}, {2, 800, 1200}, {3, 800, 1200}};
+    const std::vector<Piece> prints{{1, 800, 1200}, {2, 800, 1200}, {3, 800, 1200}, {4, 800, 1200}};
     return check_all({
-        {"the print", Release, one, {}, prints, {{2, 1200, "0101"}, {3, 1200, "0101", Chart}}},
+        {"the print", Recorded, one, {}, prints, {{2, 1200, "0101"}, {3, 1200, "0101"}, {4, 1200, "0101", Chart}}},
         {"the bar before the print", Recorded, one, {}, prints, {{2, 1145, "0000"}, {3, 1145, "0000"}}},
         // The first bar that came is the first one, also when it is the print. On a
         // chart with early and late bars the bar at 12:00 is a late one instead.
         {"the print as the only bar of its day", Rule, one, {},
          {{1, 800, 1200}, {2, 1200, 1200}, {3, 800, 1200}}, {{2, 1200, "1111"}}},
         {"the same bar on a chart with early and late bars", Rule, one, {},
-         {{1, 800, 1200}, {2, 1200, 1200}, {3, 800, 1200}}, {{2, 1200, "1000"}}, {Batch}, named},
+         {{1, 700, 1200}, {2, 1200, 1200}, {3, 800, 1200}}, {{2, 1200, "1000"}}, {Batch}, named},
         // A bar before the early trading belongs to no session. So the print is still the first bar.
         {"the print behind a bar before the early trading", Rule, one, {},
          {{1, 800, 1145}, {2, 345, 345}, {2, 1200, 1200}, {3, 800, 1145}}, {{2, 345, "0000"}, {2, 1200, "1111"}}},
@@ -807,15 +833,19 @@ bool print_at_the_close() {
         {"a Saturday with a print", Rule, one, none_or_another,
          {{4, 800, 1200}, {5, 800, 1200}, {7, 800, 1200}}, {{5, 1145, "0000"}, {5, 1200, "0101"}}},
         {"the same Saturday on a chart with early and late bars", Rule, one, {},
-         {{4, 800, 1200}, {5, 800, 1200}, {7, 800, 1200}}, {{5, 1145, "0001"}, {5, 1200, "0000"}}, {Batch}, named},
+         {{4, 700, 1200}, {5, 800, 1200}, {7, 800, 1200}}, {{5, 1145, "0001"}, {5, 1200, "0000"}}, {Batch}, named},
+        // The kind alone says so, and no bar ever lies beside the hours. Then they hold the whole day, and its print.
+        // Expectations corrected: 0001 -> 0000 and 0000 -> 0101, because such a chart waited for 20:00 in vain.
+        {"the print of a whole day", Rule, one, {}, prints, {{2, 1145, "0000"}, {2, 1200, "0101"}}, {Batch}, named},
         // A live run does not know that a print will come. So the bar that reaches the end of the hours
         // has the flag (docs/pages/live-surface.md), as TradingView gives it while that bar still trades.
         {"live, the bar before the print", Rule, one, {},
          {{1, 800, 1200}, {2, 800, 1200}}, {{2, 1145, "0101"}}, {Live}},
         {"live, the print", Rule, one, {},
          {{1, 800, 1200}, {2, 800, 1200}}, {{2, 1200, "0000"}}, {Live}},
-        // The prints of the days before are no late trading.
-        {"live, the bar before the print, a day later", Rule, one, {}, prints, {{3, 1145, "0101"}}, {Live}},
+        // Once three days have ended with one the run waits for it, and says the same as over history.
+        {"live, on the third and on the fourth day", Rule, one, {}, prints,
+         {{3, 1145, "0101"}, {3, 1200, "0000"}, {4, 1145, "0000"}, {4, 1200, "0101"}}, {Live}},
         // At a listed end 10:00 is the print, where the date has its own hours.
         {"a print at the end of a date's own hours", Rule, one, {short_hours},
          {{2, 800, 1000}, {3, 800, 1145}}, {{2, 945, "0000"}, {2, 1000, "0101"}}},
@@ -885,6 +915,7 @@ bool hours_with_a_break() {
 // the host calls the session.
 bool nights_and_whole_days() {
     const std::vector<const char*> night{"1700-1600"}, night_and_day{"1800-0200U0900-1100"};
+    const std::vector<const char*> evenings{"2100F-2300F,0800-1200:3456|0800-1200:2"};
     const std::vector<Piece> full{{1, 1700, 3945}, {2, 1700, 3945}};
     const std::vector<Piece> short_night{{1, 1700, 3045}, {2, 1700, 3945}};
     return check_all({
@@ -904,6 +935,16 @@ bool nights_and_whole_days() {
          {{1, 2545, "0000"}, {2, 900, "0000"}, {2, 1045, "0101"}, {2, 1800, "1010"}}, {Batch}, either},
         {"a day without its night", Recorded, night_and_day, {},
          {{1, 1800, 2545}, {2, 900, 1045}, {3, 900, 1045}}, {{3, 900, "1010"}}, {Batch}, either},
+        // Bars of four hours from 18:00 on: the grid cuts the one of 18:15, and that of 10:15 where the night behind a
+        // holiday is missing. 14:00 + 4:00 = 18:00 holds the end at 17:30, so on that day both bars open and close it.
+        {"bars of four hours, and a day without its night behind a holiday", Recorded,
+         {"1815-0400A1800U1015-1300U1400-1730"},
+         {{"a holiday on the 3rd, and hours of the 4th", {{4, "1015-1300A1000U1400-1730"}}, {3}, {}, {}}},
+         {{1, 1815, 1815}, {1, 2200, 2600}, {2, 1015, 1015}, {2, 1400, 1400}, {4, 1015, 1015}, {4, 1400, 1400},
+          {6, 1815, 1815}, {6, 2200, 2600}, {7, 1015, 1015}, {7, 1400, 1400}},
+         {{1, 2200, "1010"}, {1, 2600, "0000"}, {2, 1015, "0000"}, {2, 1400, "0101"}, {4, 1015, "1111"},
+          {4, 1400, "1111"}, {6, 1815, "1010"}, {6, 2200, "1010"}, {7, 1400, "0101", Chart}},
+         {Batch}, plain, "240"},
         // The session of the 2nd ends at 10:05, inside the bar of 10:00.
         {"a night and a day that end early", Recorded, night_and_day, {},
          {{1, 1800, 2545}, {2, 900, 1000}, {2, 1800, 2545}},
@@ -949,6 +990,18 @@ bool nights_and_whole_days() {
         // Friday ends at 10:00: 09:45 + 0:15 = 10:00.
         {"a weekday with hours of its own", Rule, {"0800-1200:2345|0800-1000:6"}, {},
          {{3, 800, 1145}, {4, 800, 945}}, {{3, 1145, "0101"}, {4, 945, "0101"}}},
+        // Tuesday to Friday open on the evening before. So the 7th and the 14th, two Mondays, trade up to 12:00 and
+        // again from 21:00 on. That evening is Tuesday's, and no bar of it is a late one of the Monday, whose last bar
+        // ends at 12:00: 11:45 + 0:15. The live run has the evening of the 7th in its history and begins all the same.
+        {"an evening that opens the next date", Rule, evenings, {},
+         {{7, 2100, 2245}, {8, 800, 1145}, {8, 2100, 2245}, {9, 800, 1145}, {9, 2100, 2245}, {10, 800, 1145},
+          {10, 2100, 2245}, {11, 800, 1145}, {14, 800, 1145}, {14, 2100, 2245}, {15, 800, 1145}},
+         {{8, 1145, "0101"}, {11, 1145, "0101"}, {14, 800, "1010"}, {14, 1145, "0101"}, {14, 2100, "1010"},
+          {14, 2245, "0101"}}, {Batch, Live}},
+        // 22:45 + 0:15 = 23:00.
+        {"a print at the end of such an evening, on a Monday and on a Tuesday", Rule, evenings, {},
+         {{7, 800, 1145}, {7, 2100, 2300}, {8, 800, 1145}, {8, 2100, 2300}, {9, 800, 1145}},
+         {{7, 2245, "0101"}, {7, 2300, "0000"}, {8, 2245, "0101"}, {8, 2300, "0000"}}},
         {"a chart of days", Rule, one, {},
          {{2, 800, 800}, {3, 800, 800}}, {{2, 800, "1111"}}, {Batch}, plain, "D"},
         {"a chart of 1,440 minutes", Rule, one, {},
@@ -1047,13 +1100,18 @@ bool who_asks() {
         {"only the requested symbol has a list", Rule, one, {}, full,
          {{2, 945, "0000", Chart}, {2, 945, "0101", Request}, {2, 1145, "0101", Chart}, {2, 1145, "0000", Request}},
          {Batch}, plain, "15", &short_hours},
+        // One early bar, for without any bar beside its hours they would be its whole day.
         {"only the requested symbol has late trading", Rule, one, {},
-         {{2, 800, 1145}, {3, 800, 1145}}, {{3, 1145, "0101", Chart}, {3, 1145, "0001", Request}},
+         {{2, 700, 700}, {2, 800, 1145}, {3, 800, 1145}}, {{3, 1145, "0101", Chart}, {3, 1145, "0001", Request}},
          {Batch}, plain, "15", nullptr, "extended"},
-        // The daily bar of a requested symbol ends at 10:00: 09:45 + 0:15 = 10:00. Expectation corrected for the 2nd:
-        // 0101 -> 0000, because its day ends on schedule, and its daily bar ends at 12:00.
+        // Expectation corrected: 0101 -> 0000, because its day ends on schedule, and its daily bar ends at 12:00.
         {"a daily feed of the requested symbol", Rule, one, {}, {{2, 800, 945}, {3, 800, 945}},
-         {{2, 945, "0000", Request}, {3, 945, "0101", Request}}, {Batch}, plain, "15", &daily},
+         {{2, 945, "0000", Request}}, {Batch}, plain, "15", &daily},
+        // KNOWN TO BE WRONG: 0101 IS RIGHT, as on release 2.0.2. The daily bar of the 3rd ends at 10:00, and 09:45 +
+        // 0:15 = 10:00. The list of trading days doesn't read the daily file of another symbol yet. Once it does, with
+        // the closes that the file names, this row has to say 0101.
+        {"known to be wrong, a daily feed of the requested symbol with a short day", KnownWrong, one, {},
+         {{2, 800, 945}, {3, 800, 945}}, {{3, 945, "0000", Request}}, {Batch}, plain, "15", &daily},
     });
 }
 

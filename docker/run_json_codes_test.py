@@ -619,11 +619,13 @@ def test_a_non_utf8_option_is_run_request_invalid(harness, flag, value, option):
     assert lib.calls == []
 
 
+# expectation corrected: 2**62 and the year 10000 -> -2**62 and the year 0, because a time behind 2099 is none in
+# milliseconds and is refused where the file is read.
 @pytest.mark.parametrize("rows,stamp", [
-    (f"1,2,0.5,1.5,10,{2**62}\n", 2**62),
+    (f"1,2,0.5,1.5,10,{-2**62}\n", -2**62),
     (f"1,2,0.5,1.5,10,1000\n1,2,0.5,1.5,10,{-2**62}\n", -2**62),
-    ("1,2,0.5,1.5,10,253402300800000\n", 253402300800000),
-], ids=["first", "last", "year-10000"])
+    ("1,2,0.5,1.5,10,-62135596800001\n", -62135596800001),
+], ids=["first", "last", "year-0"])
 def test_a_tape_timestamp_outside_the_calendar_is_chart_bars_unreadable(harness, tmp_path,
                                                                          rows, stamp):
     path = tmp_path / "bars.csv"
@@ -655,15 +657,16 @@ def test_the_engine_refusal_of_a_tape_outside_the_calendar_keeps_its_line(harnes
 
 
 def test_the_calendar_bounds_themselves_still_run(harness, tmp_path):
+    # expectation corrected: 9999-12-31 -> 2099-12-31, because a time behind it is none in milliseconds.
     path = tmp_path / "bars.csv"
     path.write_text("open,high,low,close,volume,timestamp\n"
-                    "1,2,0.5,1.5,10,-62135596800000\n1,2,0.5,1.5,10,253402300799999\n")
+                    "1,2,0.5,1.5,10,-62135596800000\n1,2,0.5,1.5,10,4102444799999\n")
     status, out = harness(fake_lib(), ohlcv=path)
     assert status == 0
     # The C library pads year 1 to four digits or not (macOS: 0001, glibc: 1).
     first, last = report_of(out)["input"]["first_time"], report_of(out)["input"]["last_time"]
     assert first in ("0001-01-01 00:00 UTC", "1-01-01 00:00 UTC")
-    assert last == "9999-12-31 23:59 UTC"
+    assert last == "2099-12-31 23:59 UTC"
 
 
 @pytest.mark.parametrize("argv,option", [
@@ -717,7 +720,9 @@ def test_help_is_not_a_failure(monkeypatch):
     ("open,high,low,volume,timestamp\n1,2,0.5,10,1000\n", "columns", ": no column close"),
     ("open,high,low,close,volume,timestamp\n1,2,0.5,x,10,1000\n", "value",
      " line 2: not a number"),
-    ("open,high,low,close,volume,timestamp\n1,2,0.5,1.5,10\n", "value", " line 2: not a number"),
+    # expectation corrected: "not a number" -> both lengths, because src/row_cells.hpp names what is wrong with the row.
+    ("open,high,low,close,volume,timestamp\n1,2,0.5,1.5,10\n", "value",
+     " line 2 has 5 cells and the header has 6 names: the file ends in the middle of a row, or a comma is missing"),
     (b"open,high,low,close,volume,timestamp\n1,2,0.5,1.5,10,1000\xff\n", "value",
      ": not a UTF-8 CSV ("),
     ("open,high,low,close,volume,timestamp\n", "empty", ": no bars"),
@@ -788,7 +793,7 @@ TIME_SECONDS = TIME_HEADER + "1710053940,1,2,0.5,1.5,3,,x\n1710054000,1.5,2.5,1,
     TIME_DATES.replace("01:59:00-05:00", "06:59:00Z").replace("03:00:00-04:00", "12:30:00+05:30"),
     "\ufeff" + TIME_SECONDS,
     "time,open,Open,HIGH,low,close,Volume,VOLUME\n"
-    "1710053940,1,9,2,0.5,1.5,9,3\n1710054000,1.5,9,2.5,1,2,9,4\n",
+    "1710053940,1,9,2,0.5,1.5,3,3\n1710054000,1.5,9,2.5,1,2,4,4\n",
 ], ids=["seconds", "offsets", "utc-and-ahead", "mark", "our-names-first"])
 def test_a_price_file_with_a_time_column_gives_our_bars_and_sum(tmp_path, text):
     ours, theirs = tmp_path / "ours.csv", tmp_path / "theirs.csv"
@@ -870,7 +875,9 @@ def test_harness_abi_constants_follow_the_header():
      "strategy .so predates pf_abi_version (ABI v1); rebuild it against the current "
      "pineforge runtime (pf_report_t grew)."),
     (None, {"pf_abi_version": 3}, CORE, {"reason": "abi_mismatch", "abi": 3},
-     "pineforge ABI mismatch: .so reports 3, harness expects 10; rebuild."),
+     # expectation corrected: "rebuild." -> what to do in full, because docs/pages/abi-stability.md promises it
+     "pineforge ABI mismatch: .so reports 3, harness expects 10: the strategy's library was built with another "
+     "version of PineForge than this program. Compile the script again with this version"),
     (None, {}, tuple(n for n in CORE if n != "run_backtest_full"),
      {"reason": "symbol_missing", "missing": "run_backtest_full"},
      "the strategy library has no run_backtest_full"),

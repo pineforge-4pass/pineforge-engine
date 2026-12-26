@@ -37,10 +37,13 @@ SCRIPTS = {"first": ("", "bars"), "market": ("market", "bars"), "exits": ("exits
            "ticks": ("exits", "ticks"), "order_events": ("exits", "bars", "--order-events"),
            "ratios": ("exits", "bars", "--ratio-interval", "7"),
            "finer": ("market", "bars", "--input-tf", "15"),
+           "weekend": ("", "bars", "--input-tf", "60", "--session", "0900-1700"),
+           "named_late": ("", "bars", "--input-tf", "60", "--session", "0900-1700"),
            "requests": ("requests", "bars"), "requests_killed": ("requests", "bars"),
            "requests_changed": ("requests", "bars"),
            "warnings": ("", "ticks", "--session", "0900-1700:23456",
-                        "--syminfo", "session_corrections=20250113=0900-1230")}
+                        "--syminfo", "session_corrections=20250113=0900-1230"),
+           "unpaid": ("unpaid", "bars"), "noted": ("unpaid", "bars"), "many_open": ("many", "bars")}
 NOT_SAVED = "pineforge-live: notice: the state of this run is not saved, "
 NOT_USED = "pineforge-live: notice: the saved state is not used, and every input is played again: "
 
@@ -136,8 +139,9 @@ class Runner:
         (self.work / f"{ledger}.state").write_bytes(state)
 
     def report(self, ledger):
-        return subprocess.run([self.program, "report", "--ledger", self.work / ledger],
-                              capture_output=True, check=True).stdout
+        result = subprocess.run([self.program, "report", "--ledger", self.work / ledger], capture_output=True)
+        assert result.returncode == 0, (ledger, result.returncode, result.stderr)
+        return result.stdout
 
     def stops(self, ledger):
         """Three inputs: behind the first and the third the run holds a position, if it ever does,
@@ -250,6 +254,37 @@ def finer(runner):
     said, _ = runner.run("a")
     assert NOT_SAVED not in said, said
     goes_on(runner, (41, 43, 151), inputs_in_a_bar=4)
+
+
+def weekend(runner):
+    """A chart of weeks from bars of an hour. The hours name no days, so a week is over with Friday's last bar, and the
+    Saturday that trades behind it is in none, which the run says. Run B stops between the two, and once more inside
+    that Saturday."""
+    said, _ = runner.run("a")
+    assert NOT_SAVED not in said and "bars_in_no_chart_bar: the hours name no days" in said, said
+    saturday = next(place for place, event in enumerate(runner.feed)
+                    if time.gmtime(event["bar"]["ts_open"] // 1000).tm_wday == 5)
+    goes_on(runner, (saturday, saturday + 3), inputs_in_a_bar=40)
+
+
+def named_late(runner):
+    """A chart of days from bars of an hour. On one day trading ends at noon, and nobody has told run B, which stops at
+    the next bar with its state saved. That state looks ahead by the old list. So the start that knows the early close
+    passes it over and plays every input again: the last one ends the day now and is recorded anew. Behind it the run
+    goes on from its new state, or without any. Its ledger is the one of run A, which knew the day from the start."""
+    early = ("--syminfo", "session_corrections=20250213=0900-1200")
+    runner.run("a", *early)
+    said, _ = runner.run("b", code=1)
+    assert "the first missing bar opens at 2025-02-13 12:00" in said and NOT_SAVED not in said, said
+    assert runner.state("b"), "NOT COMPARED: no state"
+    said, _ = runner.run("b", "--max-events", "2", *early)
+    assert said.count(NOT_USED) == 1 and "Inputs recorded anew: 1\n" in said, said
+    shutil.copy(runner.work / "b", runner.work / "c")
+    for ledger in ("b", "c"):
+        said, _ = runner.run(ledger, *early)
+        assert NOT_USED not in said and "anew" not in said, said
+        assert ("notice: loaded the state" in said) == (ledger == "b"), said
+        same_end(runner, ledger)
 
 
 def first_state(runner, further):
@@ -460,9 +495,13 @@ def warnings(runner):
     begins = "pineforge-live: warning: "
     facts = begins + ("symbol_facts_by_default: give them in the --syminfo file, or before the run with the "
                       "strategy_set_syminfo functions (currency: USD, mintick: 0.01, pointvalue: 1, timezone: UTC)")
-    late = begins + ("bars_in_no_chart_bar: its chart bar had been calculated at the end of the hours that "
-                     "session_corrections gives this date, so it is in none; a run over history has it in that "
-                     "bar; if it is the closing print, announce such prints before the run with closing_prints "
+    # expectation corrected: "the end of the hours that session_corrections gives this date" -> "the close that
+    # session_corrections or the list of all trading days gives this date", because "that is so behind the hours that
+    # `session_corrections` gives a date, and behind the close that the list of all trading days gives it"
+    # (docs/pages/report-schema.md).
+    late = begins + ("bars_in_no_chart_bar: its chart bar had been calculated at the close that session_corrections "
+                     "or the list of all trading days gives this date, so it is in none; a run over history has it in "
+                     "that bar; if it is the closing print, announce such prints before the run with closing_prints "
                      "(first_day: 2025-01-13, first_time: 12:40)")
 
     def told(ledger, *options):
@@ -482,25 +521,101 @@ def warnings(runner):
     assert said == [[], []], said
 
 
+def unpaid(runner):
+    """Every bar asks for an entry that the account can't pay. The engine counts them all, and the screen says it once,
+    with the number behind the history. A new start says it once with the number by then, and both runs end alike."""
+    def counts(said):
+        return [re.search(r"entries: (\d+)", line)[1] for line in said.splitlines()
+                if line.startswith("pineforge-live: warning: entries_not_paid_for: ")]
+
+    runner.orders = None  # nothing trades here
+    said, _ = runner.run("a")
+    assert counts(said) == [str(WARMUP)], said
+    in_parts = [counts(said) for _, _, said, _ in in_pieces(runner, "b", (10, 50))]
+    assert in_parts == [[str(WARMUP + begin)] for begin in (0, 10, 50)], in_parts
+    same_end(runner, "b")
+
+
+def noted(runner):
+    """The ledger keeps what the run has warned of, and `status` shows it: each warning once, with its count as it
+    stands. So it is behind a first start, behind one from the saved state and behind one without it. A start from the
+    saved state doesn't read the inputs in front of that again, so it takes over an entry that it doesn't meet itself,
+    and says it. One without it plays every input again, and what it doesn't meet then is true no more. A run that
+    warns of nothing shows no such list."""
+    def kept(ledger):
+        result = subprocess.run([runner.program, "status", "--ledger", runner.work / ledger], capture_output=True,
+                                text=True)
+        assert result.returncode == 0, (ledger, result.returncode, result.stderr)
+        return json.loads(result.stdout).get("warnings")
+
+    earlier = {"args": {"count": 2, "hint": "of an earlier start"}, "code": "met_before"}
+    line = "pineforge-live: warning: met_before: of an earlier start (count: 2)\n"
+    taken = 0
+    for more, start in ((10, "the first one"), (40, "one from the saved state"), (50, "one without it")):
+        from_state = start == "one from the saved state"
+        if from_state:
+            with contextlib.closing(sqlite3.connect(runner.work / "a")) as store, store:
+                store.execute("UPDATE metadata SET run_warnings=?", (json.dumps([*kept("a"), earlier]),))
+        elif start == "one without it":
+            (runner.work / "a.state").unlink()
+        said, _ = runner.run("a", "--max-events", str(more))
+        taken += more
+        entries = kept("a")
+        assert entries, (start, "the status shows no warnings")
+        assert (earlier in entries, line in said) == (from_state, from_state), (start, entries, said)
+        on_screen = re.findall("^pineforge-live: warning: ([a-z_]+): ", said, re.MULTILINE)
+        assert sorted(entry["code"] for entry in entries) == sorted(on_screen), (start, entries, said)
+        # Every bar asks for an entry that the account can't pay.
+        counts = [entry["args"]["entries"] for entry in entries if entry["code"] == "entries_not_paid_for"]
+        assert counts == [WARMUP + taken], (start, counts)
+    runner.environment["TEST_ORDERS"] = ""
+    given = [word for fact in ("currency=USD", "mintick=0.01", "pointvalue=1") for word in ("--syminfo", fact)]
+    runner.run("b", "--session", "24x7", "--timezone", "UTC", *given, "--max-events", "1")
+    assert kept("b") is None, kept("b")
+
+
+def many_open(runner):
+    """Each bar asks for 25 entries, and nothing closes them. The ledger's row of an input names every open position, so
+    it is longer than 1 MiB here. The report has them all, and a run without its saved state starts again."""
+    runner.run("a")
+    shortest = min(len(payload) for cursor, payload in runner.rows("a")["report_snapshots"] if cursor)
+    assert shortest > 1 << 20, f"NOT COMPARED: a row of {shortest} bytes"
+    # The entries of a bar fill at the next open, so those of the last bar still wait.
+    filled = 25 * (WARMUP + len(runner.feed) - 1)
+    assert runner.report("a").count(b'"open_at_end":1') == filled
+    runner.run("b", "--max-events", "6")
+    (runner.work / "b.state").unlink()
+    said, calculations = runner.run("b")
+    assert "loaded the state" not in said and calculations >= WARMUP + len(runner.feed), (calculations, said)
+    same_end(runner, "b")
+
+
 CASES = {**dict.fromkeys(SCRIPTS, stopped), "ratios": ratios, "limited": limited, "started": started,
-         "quiet": quiet, "finer": finer, "older": older, "killed": killed, "not_written": not_written,
-         "damaged": damaged, "foreign": foreign, "listed": listed, "changed": changed, "forgotten": forgotten,
-         "pipe": history_from_a_pipe,
-         "requests_killed": killed, "requests_changed": requests_changed, "warnings": warnings}
+         "quiet": quiet, "finer": finer, "weekend": weekend, "named_late": named_late, "older": older,
+         "killed": killed, "not_written": not_written, "damaged": damaged, "foreign": foreign, "listed": listed,
+         "changed": changed, "forgotten": forgotten, "pipe": history_from_a_pipe,
+         "requests_killed": killed, "requests_changed": requests_changed, "warnings": warnings,
+         "unpaid": unpaid, "noted": noted, "many_open": many_open}
 
 
 def main(program, library, case="first"):
     orders, mode, *options = SCRIPTS.get(case, SCRIPTS["market"])
-    bars, warmup = history(WARMUP + (1200 if case == "older" else 100)), WARMUP
+    longer_chart = {"weekend": "W", "named_late": "D"}.get(case)
+    live_bars = 1144 if longer_chart else {"older": 1200, "many_open": 10}.get(case, 100)
+    bars, warmup = history(WARMUP + live_bars), WARMUP
     if case == "finer":
         bars, warmup = quarters(bars)[:-1], 4 * WARMUP + 2
-    elif case == "warnings":
-        # Eight hours of each weekday. The feed begins with the second Monday.
+    elif case == "warnings" or longer_chart:
+        # Eight hours of each weekday. The feed begins with the second Monday, or with the fifth one. Then its first
+        # week has a Saturday as well, or the Thursday of its second one ends at noon.
         times = ((bar, time.gmtime(bar["ts_open"] // 1000)) for bar in bars)
-        bars, warmup = [bar for bar, at in times if at.tm_wday < 5 and 9 <= at.tm_hour < 17], 40
+        bars, warmup = [bar for bar, at in times if 9 <= at.tm_hour < 17 and (
+            at.tm_wday < 5 or (case == "weekend" and (at.tm_mon, at.tm_mday) == (2, 8))) and not (
+            case == "named_late" and (at.tm_mon, at.tm_mday) == (2, 13) and at.tm_hour >= 12)], 40
+        warmup *= 4 if longer_chart else 1
     with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR", Path.cwd())) as folder:
-        CASES[case](Runner(os.path.abspath(program), os.path.abspath(library), Path(folder), bars, warmup,
-                           mode, ["--symbol", "TEST:SAVED", "--script-tf", "60", *options], orders))
+        CASES[case](Runner(os.path.abspath(program), os.path.abspath(library), Path(folder), bars, warmup, mode,
+                           ["--symbol", "TEST:SAVED", "--script-tf", longer_chart or "60", *options], orders))
     print(f"PASS {case}", flush=True)
 
 

@@ -1,0 +1,4 @@
+list(APPEND TEST_SOURCES test_trading_day_of_row)
+pineforge_add_unit_test(test_trading_day_of_row)
+list(APPEND TEST_SOURCES test_bar_of_date)
+pineforge_add_unit_test(test_bar_of_date)

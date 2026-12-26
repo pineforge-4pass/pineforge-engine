@@ -71,11 +71,17 @@ need to know the script host's layout.
 | Consumer and library from different majors, or from different 0.x minors. | **No guarantee.** Check `pf_abi_version()` and rebuild. |
 | A generated strategy or native host is compiled with headers from one release and linked with the archive from another. | **Not supported.** The host's private layout can change between releases. Rebuild the C++ object with the headers that match the archive. |
 
+Our programs name both numbers in a refusal at the ABI mismatch check. They say that
+the strategy's library was built with another version of PineForge than the program,
+and to compile the script again with this version.
+
 `pineforge-live` (`runner/main.cpp`) opens the module, checks the C ABI,
 and requires `strategy_stream_api_version()` to return 1.
 Before creating a strategy, it compares the module's optional layout stamp
 with `PF_STREAM_ENGINE_LAYOUT_VERSION`.
-A different nonzero stamp is refused. If the stamp is absent or zero, the
+A different nonzero stamp is refused with the same words, behind
+`strategy engine layout mismatch`. A ledger belongs to one library, so the
+refusal asks for a new `--ledger`, too. If the stamp is absent or zero, the
 runner uses the module's C report function.
 A matching stamp lets the runner read the engine base and its execution
 consumer directly. Build the module and runner from the same release for
@@ -216,7 +222,7 @@ name.
 
 The source host's `strategy_convert_to_account`, `strategy_convert_to_symbol`,
 `request_currency_rate` and `request_bar_in_currency` share the
-`currency_conversion` lookup (`src/source/pine_strategy_host.cpp:8037`). For two
+`currency_conversion` lookup (`src/source/pine_strategy_host.cpp:8112`). For two
 different currencies it reads the pair as the call names it, else the pair
 turned round, whose rate it divides by, at the chart bar's open, and inside
 `request.security` at the open of the requested bar. For the close of a week or a
@@ -726,6 +732,10 @@ the chart's bars tell whether it has early and late trading only where nobody di
 `bar_magnifier_enabled_` moves by one byte. No size and no other measured offset moves, and the C
 structures and setter signatures are unchanged. Rebuild native hosts and the live runner's modules
 against the headers of the version that runs them.
+
+Stream layout 40 follows it, and no release has 39 alone. `NativeExecutionConsumer` also keeps the live
+row that waits for what trades behind its close (@ref mtf), and behind which closes such rows have
+come. It is 72 bytes larger, and no measured offset moves.
 
 Stream layout 26 also introduced the unfilled order cap.
 `NativeRunSpec` gains `max_unfilled_orders`, a 64-bit word after

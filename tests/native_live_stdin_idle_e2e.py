@@ -33,7 +33,8 @@ def main():
     runner, oracle, library = sys.argv[1:]
     with tempfile.TemporaryDirectory(prefix="pineforge-stdin-idle-") as temporary:
         root = Path(temporary)
-        split, count = 65536, 24
+        # The last bar opens in 2091: a time behind the year 2099 is refused as one in microseconds.
+        split, count = 24576, 24
         bars = []
         for index in range(split + count):
             opening = round(100 + 15 * math.sin(index / 4), 2)

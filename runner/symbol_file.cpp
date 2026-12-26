@@ -5,6 +5,7 @@
 #include "currency_rates.hpp"
 #include "json.hpp"
 #include "market_facts.hpp"
+#include "../src/trading_day.hpp"
 #include <pineforge/native_calendar.hpp>
 #include <pineforge/session_time.hpp>
 #include <cerrno>
@@ -45,6 +46,24 @@ double as_number(const Value& v) {
     return d;
 }
 
+bool read_trades_at_zero(Value& record, const string& whose) {
+    bool yes = false;
+    for (std::size_t i = 0; i < record.keys.size(); ++i) {
+        auto& said = record.items[i];
+        if (record.keys[i] == "syminfo_metadata") yes = read_trades_at_zero(said, whose) || yes;
+        const bool text = said.kind == Value::Kind::String;
+        if (record.keys[i] != "trades_at_zero" || said.null() || (text && said.value.empty())) continue;
+        double number = -1;
+        try { number = as_number(text ? Value(runner::number_of("trades_at_zero",said.value)) : said); }
+        catch (const std::runtime_error&) {}
+        if (number != 0 && number != 1)
+            bad_info(whose + "syminfo.trades_at_zero must be true or false, got " + said.dump().substr(0,80));
+        said = number;
+        yes = yes || number == 1;
+    }
+    return yes;
+}
+
 namespace {
 constexpr auto profile_folder = "share/pineforge/market-profiles";
 
@@ -82,6 +101,7 @@ Value record_in(const Value& doc, const string& from, bool* last_print = nullptr
         throw Failure(from + ": the syminfo is not a JSON object", "syminfo_unreadable",
                       object({{"reason","not_object"}}));
     const bool last = read_closing_prints(record);
+    read_trades_at_zero(record);
     if (last_print) *last_print = last;
     return record;
 }
@@ -426,11 +446,9 @@ string differences(const Value& old, const Value& now, const string& end = behin
 
 // The trading day of a time, as the lists of days write one. Behind all days where nothing tells it.
 string trading_day(const string& session, const string& timezone, const std::optional<int64_t>& ms) {
-    const auto hours = native_calendar::parse_session(session.empty() ? "24x7" : session,
-                                                      timezone.empty() ? "UTC" : timezone, native_calendar::as_written);
-    const auto day = hours && ms ? native_calendar::session_day_ordinal(*hours,*ms) : std::nullopt;
+    const auto day = ms ? internal::trading_day_at(*ms,timezone.empty() ? "UTC" : timezone,session) : std::nullopt;
     if (!day) return behind_all_days;
-    const auto date = native_calendar::native_civil_date(*day);
+    const auto date = native_calendar::native_civil_date(day->date);
     return std::to_string(date.year * 10000 + date.month * 100 + date.day);
 }
 
@@ -540,6 +558,12 @@ string days_off_missing(const string& profile, const string& days_off, const str
         || !std::strftime(day,sizeof day,"%Y-%m-%d",&calendar) || until >= day) return {};
     return "the days off of the market profile " + profile + " end with " + until + ", and the last bar is of " + day
         + ". Behind that day each weekday counts as a trading day. Give a whole list of your own in session_holidays.";
+}
+
+int day_number(const string& day) {
+    string digits;
+    for (const char c : day) if (c != '-') digits += c;
+    return parse_session_date(digits);
 }
 
 std::optional<int> print_market_profiles(int argc, char** argv, const char* program) {

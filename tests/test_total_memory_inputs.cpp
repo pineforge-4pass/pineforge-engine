@@ -2,6 +2,7 @@
 #define PINEFORGE_TEST_ALLOCATION_BYTES
 #include "global_allocation_replacement.hpp"
 #include "../src/native_execution_consumer.hpp"
+#include "../src/trading_day.hpp"
 #include <pineforge/source/pine_strategy_host.hpp>
 #include <pineforge/pineforge.h>
 #include "native_calc_timing_fixture.hpp"
@@ -433,14 +434,22 @@ Reading run_pair(Input which, int n, Store store) {
     return {limited.sample.bytes, memory->peak(store)};
 }
 
+// The list of all trading days is asked by the date. So the date of each of its rows stays in memory, also with a limit
+// (on_list in src/trading_day.cpp). They are worked out once for a list and don't grow with the rows of the run, and
+// its memory plan counts them.
+constexpr std::size_t date_bytes = sizeof(std::int64_t);
+
+// `kept`: so many bytes stay in memory of each row that is handed in.
 template<class Host>
-bool growth(const char* name, Input which, int n, Store store) try {
+bool growth(const char* name, Input which, int n, Store store, std::size_t kept = 0) try {
     const auto a = run_pair<Host>(which, n, store);
     const auto b = run_pair<Host>(which, 2 * n, store);
     // Allow one lazily allocated scratch page at a different block boundary.
     constexpr std::size_t allowance = 4096;
-    require(std::max(a.bytes, b.bytes) - std::min(a.bytes, b.bytes) <= allowance,
-            "live bytes N/2N=" + std::to_string(a.bytes) + "/" + std::to_string(b.bytes));
+    const auto due = a.bytes + n * kept;
+    require(std::max(due, b.bytes) - std::min(due, b.bytes) <= allowance,
+            "live bytes N/2N=" + std::to_string(a.bytes) + "/" + std::to_string(b.bytes) + ", due with 2N " +
+            std::to_string(due));
     require(a.peak && b.peak, "NOT COMPARED store peak N/2N=" + std::to_string(a.peak) +
             "/" + std::to_string(b.peak) + " expected both >0");
     if (which == Input::days) compare_day_errors(n);
@@ -448,6 +457,18 @@ bool growth(const char* name, Input which, int n, Store store) try {
 } catch (const std::exception& error) {
     heap::recording = false;
     std::cerr << "FAIL " << name << ": " << error.what() << '\n';
+    return false;
+}
+
+// A thread keeps the days of the last few symbols that were asked for. Each run takes a place for its own, and a place
+// stays once it is made. So the bytes of the first runs say nothing of their rows, and nobody compares them.
+bool first_runs() try {
+    for (std::size_t runs = 0; runs < internal::most_kept_symbols; runs += 2)
+        (void)run_pair<Calendar>(Input::feeds, 4096, Store::calendar);
+    return true;
+} catch (const std::exception& error) {
+    heap::recording = false;
+    std::cerr << "FAIL first runs: " << error.what() << '\n';
     return false;
 }
 
@@ -468,8 +489,9 @@ bool days_before_limit() try {
 } // namespace
 
 int main() {
-    bool ok = growth<Calendar>("feeds", Input::feeds, 4096, Store::calendar);
-    ok &= growth<Calendar>("days", Input::days, 4096, Store::days);
+    bool ok = first_runs();
+    ok &= growth<Calendar>("feeds", Input::feeds, 4096, Store::calendar);
+    ok &= growth<Calendar>("days", Input::days, 4096, Store::days, date_bytes);
     ok &= days_before_limit();
     // No sub-bar store: the driver log is the existing consumer of this walk.
     ok &= growth<Native>("subbars", Input::subbars, 8192, Store::events);

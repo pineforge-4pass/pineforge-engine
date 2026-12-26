@@ -1881,10 +1881,10 @@ PF_API void strategy_set_syminfo_pointvalue(pf_strategy_t s, double pointvalue);
  *  the invalid write does not replace the offset or clear the calendar.
  *  For each i from 0 to N - 1, set `symbol_calendar_open:<i>` and `symbol_calendar_close:<i>` in epoch
  *  ms. The Pine host installs the ascending, nonoverlapping intervals at run begin.
- *  `closing_prints` set to 1 says that the feed of a live run sends one more bar, or trades,
- *  stamped at the last close of each trading day. Set to 2 it says that the feed sends one in front
- *  of each break inside the day as well, such as noon or the end of a night. A feed that trades on
- *  behind an early close must not set it.
+ *  `closing_prints` set to 1 says that the feed of a live run sends one more bar, or trades, stamped at the
+ *  last close of each trading day. Set to 2 it says that the feed sends one in front of each break inside the
+ *  day as well, such as noon or the end of a night. A feed that trades on behind an early close must not set it.
+ *  `days_off_until`, as yyyymmdd, says that all days off up to that one are named, so no run warns of one there.
  *  Instrument facts written during a run wait for the next one. Terminal
  *  report quotes belong to the report being sealed. */
 PF_API void strategy_set_syminfo_metadata(pf_strategy_t s, const char* key,
@@ -2487,8 +2487,8 @@ PF_API int strategy_set_aux_security_feed_borrowed_v1(
 /* Layout 35 takes unused members out of BacktestEngine and NativeExecutionConsumer. */
 /* Layout 36 makes NativeStrategyHost of a StrategyHandle and nine parts with fields of their own; there is no class below it. */
 /* Layout 37 keeps in the consumer the rows that a joined chart reads where others lie outside the hours. */
-/* No release has layout 38. Layout 39 also keeps in the engine whether somebody has set the session's kind, regular or extended. */
-#define PF_STREAM_ENGINE_LAYOUT_VERSION 39u
+/* No release has layout 38 or 39. Layout 39 also keeps in the engine whether somebody has set the session's kind, regular or extended. Layout 40 keeps in the consumer the live row that waits for what trades behind its close. */
+#define PF_STREAM_ENGINE_LAYOUT_VERSION 40u
 
 /** Optional module declaration that its strategy handles point directly to
  *  a NativeStrategyHost with the returned #PF_STREAM_ENGINE_LAYOUT_VERSION.

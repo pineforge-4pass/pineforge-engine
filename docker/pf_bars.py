@@ -18,9 +18,9 @@ import re
 import stat
 import struct
 import sys
-from contextlib import ExitStack, closing
-from datetime import datetime, timezone
-from itertools import chain, filterfalse
+from contextlib import ExitStack, closing, suppress
+from datetime import datetime, timedelta, timezone
+from itertools import chain, filterfalse, islice
 from pathlib import Path
 
 
@@ -175,8 +175,8 @@ def _csv_rows(path, tf, feed):
     """First-pass checks only; input I/O must not become an output-io refusal."""
     where, no_csv = f"csv2bin: {path}", "feed_not_utf8_csv" if feed else "value"
     try:
-        with path.open(newline="", encoding="utf-8-sig" if feed else "utf-8") as stream:
-            reader = price_rows(stream, lambda why: BarsError(where + why, no_csv, feed=feed))
+        with path.open(newline="", encoding="utf-8-sig") as stream:
+            reader = price_rows(stream, *_refusals(where, feed), tf)
             if feed:
                 columns = reader.fieldnames or []
                 missing = [k for k in ("timestamp", "open", "high", "low", "close")
@@ -388,7 +388,132 @@ _WHOLE_CELLS = re.compile(rf'(?:(?:"{_MARKED}{_GOOD_END}|"[^"\r\n]*(?:""[^"\r\n]
                           r'[,\r\n])*')
 
 
-def price_rows(stream, refusal):
+class StampUnits:
+    """The times of a price file, and whether they are in another unit than milliseconds since 1970.
+
+    Some exchanges write microseconds, and many programs seconds. A run that took them would have its bars thousands
+    of years ahead or in January 1970, and a request would find no price for the chart's bars. So the file is refused.
+    src/stamp_units.hpp has the same rules and the same words for the C++ programs."""
+
+    END = 4_102_444_800_000  # 1 January 2100: no bar opens from here on, so such a time is one in micro- or nanoseconds
+    NEAR = END // 1000  # seven weeks before or behind 1 January 1970, where all times of our days lie in seconds
+    USUAL = frozenset(minutes * 60 for minutes in (1, 2, 3, 5, 10, 15, 30, 45, 60, 120, 180, 240, 1440))
+
+    def __init__(self, tf=""):
+        """tf: the timeframe as the program was told, or nothing."""
+        try:
+            self._width = bar_close_ms(0, canonical_timeframe(tf)) // 1000 if tf else 0
+        except (BarsError, TypeError):  # what is wrong with it is said elsewhere
+            self._width = 0
+        self.first = self.last = None
+        self._nearest = math.inf  # the shortest way from one row to the next
+        self._beside_1970 = True  # whether every row lies there
+        self._no_time = False  # whether one of them is no time in milliseconds by itself
+
+    def add(self, stamps, ends=None):
+        """The times of the next rows, and the earliest and the latest of them where the reader knows these two. Nobody
+        has looked yet whether the rows are in order. The first and the last one stand for the two otherwise: if they
+        aren't, the file is refused for its order. Beside 1970 every row is asked."""
+        first, before, self.last = int(stamps[0]), self.last, int(stamps[-1])
+        if self.first is None:
+            self.first = first
+        rows = ends or (first, self.last)
+        if self._beside_1970 and abs(first) <= self.NEAR:
+            rows = [*(() if before is None else (before,)), *map(int, stamps)]
+            self._beside_1970 = max(map(abs, rows)) <= self.NEAR
+            self._nearest = min(chain((self._nearest,), (later - row for row, later in zip(rows, rows[1:]))))
+        else:
+            self._beside_1970 = False
+        self._no_time = self._no_time or any(map(self.no_time, rows))
+
+    def seconds(self):
+        """Whether all of them are seconds. They lie beside 1970 then, and the bars stand a thousandth of their
+        timeframe apart, or of any usual one if nobody has told it. Both have to hold, because made-up bars often begin
+        at 0 or at 1,000. From one day to the next it can be 23 hours, where the clock changes, or five days, with a
+        weekend and a day off."""
+        if self.last is None or not self._beside_1970:
+            return False
+        day, width = 86_400, self._width
+        if not width:
+            return self._nearest in self.USUAL
+        if width < day:
+            return self._nearest == width
+        return day * 5 // 6 <= self._nearest <= width + width // 28 + 4 * day
+
+    def wrong(self):
+        """Whether the file is refused."""
+        return self._no_time or self.seconds()
+
+    @classmethod
+    def no_time(cls, stamp):
+        """Whether a number is no time in milliseconds, whatever the other rows have."""
+        return stamp >= cls.END or eight_digits(stamp) is not None
+
+    @classmethod
+    def text(cls, stamp):
+        """The refusal of such a time, to stand behind the file's name and the place of its row."""
+        if eight := eight_digits(stamp):
+            return f": timestamp {stamp} is " + (
+                "a date without a time, which does not say when the bar opened; write that time in milliseconds"
+                if eight == "date" else
+                "no date, and a price file has milliseconds; write each time in milliseconds since 1970")
+        nano = stamp // 1000 >= cls.END
+        unit, way_out = (("seconds", "multiply all times by 1000") if stamp < cls.END
+                         else ("nanoseconds" if nano else "microseconds",
+                               f"divide all times like this one by {1_000_000 if nano else 1000}"))
+        return f": timestamp {stamp} looks like {unit}, and a price file has milliseconds; {way_out}"
+
+
+def eight_digits(number):
+    """What a number of eight digits says in a column of times: "date", "no date", or None for a time.
+
+    Many files of days write a day as 20251201, and that is a date without a time, as 2025-12-01 is. But seconds have
+    eight digits, too, from April 1970 to March 1973, and daily histories reach back there. Such a bar opens on a whole
+    five minutes, so its number ends in 00, which is no day of a month. A number that is neither a date nor a whole
+    minute is no time at all. Made-up bars can also stand on whole seconds, in milliseconds. src/stamp_units.hpp has
+    the same rule for the C++ programs."""
+    if not 10_000_000 <= number <= 99_999_999:
+        return None
+    year, month, day = number // 10_000, number // 100 % 100, number % 100
+    if 1900 <= year <= 2100 and 1 <= month <= 12 and 1 <= day <= calendar.monthrange(year, month)[1]:
+        return "date"
+    return "no date" if number % 60 and number % 1000 else None
+
+
+def record_times(records):
+    """The times of some BAR_RECORDs, without a copy."""
+    return memoryview(records).cast("q")[5::6]
+
+
+def _to_milliseconds(records):
+    """Turn the times of these BAR_RECORDs, whole seconds behind 1970, into milliseconds. A long number holds all of
+    them side by side, and one multiplication does it. Row by row it takes ten times as long."""
+    with record_times(records) as times:
+        both = int.from_bytes(times.tobytes(), "little") * 1000
+        times[:] = memoryview(both.to_bytes(8 * len(times), "little")).cast("q")
+
+
+def check_stamps(records, tf, where, *, feed=False):
+    """The same question of a binary file, whose bars are counted from 1. No view of its map is left behind."""
+    units = StampUnits(tf)
+    with memoryview(records) as view, view.cast("q") as words, words[5::6] as stamps:
+        # Its rows are in order, so the first and the last one tell of all, but for seconds.
+        units.add(stamps if abs(stamps[0]) <= units.NEAR else (stamps[0], stamps[-1]))
+        if not units.wrong():
+            return
+        row = 0 if units.seconds() else next(at for at, stamp in enumerate(stamps) if units.no_time(stamp))
+        stamp = stamps[row]
+    raise BarsError(f"{where} bar {row + 1}{units.text(stamp)}",
+                    "feed_time_out_of_range" if feed else "value", feed=feed)
+
+
+def _refusals(where, feed):
+    """For price_rows: the error of a file that csv can't take, and that of times in another unit."""
+    return [lambda why, reason=reason: BarsError(where + why, reason, feed=feed)
+            for reason in (("feed_not_utf8_csv", "feed_time_out_of_range") if feed else ("value", "value"))]
+
+
+def price_rows(stream, refusal, time_refusal=None, tf=""):
     """csv.DictReader over the text of a price file. Where a mark is missing behind an opened one, csv takes the
     rows that follow for one cell: all of them, or those up to the next cell in marks, whose first mark closes this
     one. They would be gone without a word. So such a file is refused: refusal(why) makes the error, and `why`
@@ -396,20 +521,111 @@ def price_rows(stream, refusal):
     good file only a comma or a line end stands there, or spaces in front of them.
 
     If an open mark stands in the last row and hides no cell of a named column either, nothing is lost, and the
-    file is read as csv reads it. src/open_quote.hpp has the same rules and words for the C++ programs."""
+    file is read as csv reads it. src/open_quote.hpp has the same rules and words for the C++ programs.
+
+    Several columns can answer to one of our names, as two joined tables give them. The last one is read. So a file
+    is refused, too, at the first row in which they differ. src/twin_columns.hpp has the words for the C++ programs.
+
+    It is refused at the first row of another length than the header (RowCells), and where `timestamp` holds other than
+    milliseconds (StampUnits). time_refusal: as `refusal`, where such a file has a reason of its own. tf: the
+    timeframe, if the program was told one."""
     rows = csv.DictReader(())
-    rows.reader = _PriceRows(stream, refusal)
+    rows.reader = _PriceRows(stream, refusal, StampUnits(tf), time_refusal or refusal)
     return rows
+
+
+_BLANKS = " \t\r\n\v\f"
+
+
+class RowCells:
+    """Whether each row of a price file has a cell for every name of its header.
+
+    A download that broke off ends in the middle of a row, and half a number would be the last close. A comma too
+    many, as in 1,234.50, moves each cell behind it into the next column. So the file is refused at the first such row.
+    Two kinds of files are read all the same: one that has the volume in no row, where that is the header's last name,
+    and one with empty cells behind the last name, as spreadsheets write them. src/row_cells.hpp has the same rule and
+    the same words for the C++ programs."""
+
+    def __init__(self, header, volume=None):
+        """volume: the place of the column that is read as the volume."""
+        self.cells = len(header)
+        self.names = max((at for at, name in enumerate(header, 1) if name.strip(_BLANKS)), default=0)
+        self._volume_last = volume is not None and volume == self.names - 1
+        self._whole = False  # whether a row had a cell for each name
+        self._without_volume = None  # the first such row
+
+    def wrong(self, line, row):
+        """The line and the length of the row for which the file is refused, if this row shows it: its own, or those of
+        an earlier one without the volume that this one has."""
+        if len(row) < self.names:
+            if not self._volume_last or self._whole or len(row) != self.names - 1:
+                return line, len(row)
+            self._without_volume = self._without_volume or (line, len(row))
+            return None
+        if any(cell.strip(_BLANKS) for cell in row[self.cells:]):
+            return line, len(row)
+        self._whole = True
+        return self._without_volume
+
+    def text(self, line, cells, last):
+        """The refusal, to stand behind the file's name. last: only line ends stand behind this row."""
+        why = ("a column has no name, or there is a comma too many, as in 1,234.50" if cells >= self.names
+               else "the file ends in the middle of a row, or a comma is missing" if last else "a comma is missing")
+        return (f" line {line} has {cells} cell{'s' * (cells != 1)} and the header has {self.names} "
+                f"name{'s' * (self.names != 1)}: {why}")
+
+    def fit(self, lines):
+        """Whether each of these lines is a row with a cell for every name and none beyond the header, as far as that
+        shows without the rows around it. False sends a file to price_rows, which has the rule and the words."""
+        for line in lines:
+            cells = line.count(",") + 1 if '"' not in line else len(next(csv.reader((line,)), ()))
+            if not self.names <= cells <= self.cells and line.strip("\r\n"):
+                return False
+        return True
+
+
+def full_rows(stream):
+    """RowCells.fit for a whole file, whose first line is the header."""
+    header = next(csv.reader((next(stream, ""),)), ())
+    return RowCells(header).fit(stream)
+
+
+def _places(header):
+    """The columns of this header that answer to each of our names, by their places. A file with `time` and no
+    `timestamp` is TradingView's. There other capitals answer as well, but the name itself goes before them."""
+    titles = [title if at else title.removeprefix("\ufeff") for at, title in enumerate(header)]
+    theirs = "timestamp" not in header and "time" in titles
+    if not theirs:
+        titles = header
+    found = {}
+    for name in (*_CSV_COLUMNS[:5], "time" if theirs else "timestamp", "time_close"):
+        places = [at for at, title in enumerate(titles) if title == name]
+        if theirs and not places:
+            places = [at for at, title in enumerate(titles) if title.lower() == name]
+        if places:
+            found[name] = places
+    return found
+
+
+def _same_cells(one, two):
+    """Whether two cells say the same: one text, or one number. An empty volume is no number."""
+    one, two = one.strip() or "nan", two.strip() or "nan"
+    try:
+        return one == two or float(one) == float(two) or math.isnan(float(one)) and math.isnan(float(two))
+    except ValueError:
+        return False
 
 
 class _PriceRows:
     """csv.reader as price_rows needs it."""
 
-    def __init__(self, stream, refusal):
-        self._stream, self._refusal = stream, refusal
+    def __init__(self, stream, refusal, units, time_refusal):
+        self._stream, self._refusal, self._units, self._time_refusal = stream, refusal, units, time_refusal
         self._lines = []  # of the row that csv reads; append() returns None, so each line goes on to csv
         self._csv = csv.reader(chain(filterfalse(self._lines.append, stream), self._end()))
-        self._ended, self._names, self.line_num = False, None, 0
+        self._ended, self._names, self._twins, self.line_num = False, None, {}, 0
+        self._cells = None  # what counts the cells of the rows, in a file with all columns that a run needs
+        self._time, self._first_line = None, 0  # the place of `timestamp`, and the line of the first row
 
     def _end(self):
         self._ended = True  # csv asks for a line behind the last one
@@ -419,6 +635,10 @@ class _PriceRows:
         self._lines.clear()
         try:
             row = next(self._csv)
+        except StopIteration:
+            if self._units.seconds():
+                raise self._other_unit(self._first_line, self._units.first) from None
+            raise
         except csv.Error:
             # csv takes no cell of more than 131,072 characters, and one that hides rows can have more.
             mark, end = self._hiding_mark()
@@ -432,14 +652,54 @@ class _PriceRows:
                 raise self._refused(mark, end) from None
             raise
         self.line_num = self._csv.line_num
-        if self._names is None:
+        header = self._names is None
+        if header:
             self._names = len(row)
         # With its lines at an end csv gives a row only if the last cell is open. No other row of one line hides any.
         if self._ended or len(self._lines) > 1:
             mark, end = self._hiding_mark()
             if mark and (end or self._loses(row, *mark)):
                 raise self._refused(mark, end)
+        if header:
+            places = _places(row)
+            self._twins = {name: columns for name, columns in places.items() if len(columns) > 1}
+            if len(places.keys() - {"volume", "time_close"}) == 5:
+                self._cells = RowCells(row, places.get("volume", (None,))[-1])
+            # The last of equal names is read. TradingView's `time` has rules of its own.
+            self._time = len(row) - 1 - row[::-1].index("timestamp") if "timestamp" in row else None
+        elif row:
+            if self._cells:
+                if wrong := self._cells.wrong(self.line_num, row):
+                    last = wrong[0] == self.line_num and not any(line.strip("\r\n") for line in self._stream)
+                    raise self._refusal(self._cells.text(*wrong, last))
+                del row[self._cells.cells:]  # nothing stands in them
+            if self._twins:
+                self._compare(row)
+            if self._time is not None:
+                self._look_at_the_time(row)
         return row
+
+    def _look_at_the_time(self, row):
+        try:
+            stamp = int(row[self._time])
+        except (IndexError, ValueError):
+            return  # whoever reads the row has the words for it
+        if not -(2**63) <= stamp < 2**63:
+            return
+        if self._units.no_time(stamp):
+            raise self._other_unit(self.line_num, stamp)
+        self._first_line = self._first_line or self.line_num
+        self._units.add((stamp,))
+
+    def _other_unit(self, line, stamp):
+        return self._time_refusal(f" line {line}{self._units.text(stamp)}")
+
+    def _compare(self, row):
+        for name, (first, *others) in self._twins.items():
+            for other in others:
+                if not _same_cells(*(row[at] if at < len(row) else "" for at in (first, other))):
+                    raise self._refusal(f" line {self.line_num}: columns {first + 1} and {other + 1} are both read as "
+                                        f"{name}, and they differ here; take one of them out or rename it")
 
     def _loses(self, row, index, at):
         """Whether a cell of a named column or a further row stands behind this open mark."""
@@ -496,19 +756,21 @@ class _CsvPieceC(ctypes.Structure):
                 ("last_time", ctypes.c_int64)]
 
 
-def read_csv_bars(library, file, timestamp, *, marked=False, whole=None, room=0,
-                  first_ms=None, last_ms=None):
+def read_csv_bars(library, file, timestamp, *, whole=None, room=0, first_ms=None, last_ms=None, tf=""):
     """Bars from an open CSV file: a bytearray with their records, and the digest of all rows' values.
 
     pf_bar_csv_read_v1 of the strategy library reads the rows, in pieces of a fixed size. A row that
     it doesn't know goes to csv, and its time to `timestamp`, the program's own function for that.
     None means that the program has to read the file by its own rules, and it stands at its start
     again: the library has no such function, the file is a pipe, a column is missing or there twice,
-    the library doesn't know the very first row, a row is refused, or there is no row at all.
+    the library doesn't know the very first row, a row is refused or has another length than the
+    header (RowCells), the times are in another unit than milliseconds (StampUnits), or there is no
+    row at all. TradingView's file, with `time` in seconds, is read as long as the library knows
+    every row.
 
-    marked: a byte order mark can stand at the start. whole: a hasher that gets the file's bytes.
-    room: the number of rows where it is known, so that the array has that size from the start.
-    first_ms, last_ms: only bars from the one to the other stay. The digests cover all of them.
+    whole: a hasher that gets the file's bytes. room: the number of rows where it is known, so that
+    the array has that size from the start. first_ms, last_ms: only bars from the one to the other
+    stay. The digests cover all of them. tf: the timeframe, if the program was told one.
     """
     read = getattr(library, "pf_bar_csv_read_v1", None)
     if read is None or sys.byteorder != "little" or not file.seekable():
@@ -516,7 +778,7 @@ def read_csv_bars(library, file, timestamp, *, marked=False, whole=None, room=0,
     read.argtypes, read.restype = [ctypes.POINTER(_CsvPieceC)], ctypes.c_int
     file.seek(0)
     try:
-        bars = _read_csv_pieces(read, file, timestamp, marked, whole, room, first_ms, last_ms)
+        bars = _read_csv_pieces(read, file, timestamp, whole, room, first_ms, last_ms, StampUnits(tf))
     except (TypeError, ValueError, csv.Error, struct.error):
         bars = None  # the program's own reader meets the same row and has the words for it
     if bars is None:
@@ -524,7 +786,7 @@ def read_csv_bars(library, file, timestamp, *, marked=False, whole=None, room=0,
     return bars
 
 
-def _read_csv_pieces(read, file, timestamp, marked, whole, room, first_ms, last_ms):
+def _read_csv_pieces(read, file, timestamp, whole, room, first_ms, last_ms, units):
     text, rows = bytearray(_CSV_PIECE), bytearray(_CSV_PIECE_ROWS * BAR_RECORD.size)
     text_at, rows_at = (ctypes.addressof(ctypes.c_char.from_buffer(data)) for data in (text, rows))
     text_view, rows_view = memoryview(text), memoryview(rows)
@@ -538,6 +800,7 @@ def _read_csv_pieces(read, file, timestamp, marked, whole, room, first_ms, last_
     def add(data, first, last):
         nonlocal used
         values.update(data)
+        units.add(record_times(data), (first, last))
         if last < first_ms or first > last_ms:
             return
         if first < first_ms or last > last_ms:
@@ -549,26 +812,40 @@ def _read_csv_pieces(read, file, timestamp, marked, whole, room, first_ms, last_
             kept.extend(data)
         used += len(data)
 
-    names, size, more = None, 0, True
+    names, seconds, size, more = None, False, 0, True
     while more:
         got = file.readinto(text_view[size:])
         if whole is not None:
             whole.update(text_view[size:size + got])
         size, at, more = size + got, 0, got > 0
         if names is None:
-            names, at = _csv_header(text, size, marked)
+            names, at, seconds = _csv_header(text, size)
             if names is None:
                 return None
             piece.column[:] = [*map(names.index, _CSV_COLUMNS), -1]
+            cells, commas = RowCells(names), len(names) - 1
+            # The library takes no row that ends before the last of these columns, and doesn't look behind it.
+            to_the_end = max(piece.column) == commas
         piece.text_ends, result = not more, None
         while result != _CSV_READ:
             piece.text, piece.text_size = text_at + at, size - at
             result = read(ctypes.byref(piece))
+            taken = text[at:at + piece.text_used]
             at += piece.text_used
             if piece.rows:
-                add(rows_view[:piece.rows * BAR_RECORD.size], piece.first_time, piece.last_time)
+                if not (to_the_end and taken.count(b",") == piece.rows * commas
+                        or cells.fit(taken.decode("ascii").splitlines())):
+                    return None
+                data, first, last = rows_view[:piece.rows * BAR_RECORD.size], piece.first_time, piece.last_time
+                if seconds:
+                    # Outside of March 1973 to the year 5138 the program's own reader judges them.
+                    if first < 100_000_000 or last >= 100_000_000_000:
+                        return None
+                    first, last = first * 1000, last * 1000
+                    _to_milliseconds(data)
+                add(data, first, last)
                 known = True
-            if result == _CSV_UNKNOWN_ROW and known:
+            if result == _CSV_UNKNOWN_ROW and known and not seconds:
                 end = _csv_lines_end(text, at, size, more)
                 records, times = zip(*_csv_unknown_rows(text[at:end], names, timestamp))
                 add(b"".join(records), min(times), max(times))
@@ -579,21 +856,28 @@ def _read_csv_pieces(read, file, timestamp, marked, whole, room, first_ms, last_
             return None  # a row that is longer than a piece
         text_view[:size - at] = bytes(text_view[at:size])
         size -= at
-    if not known:
+    if not known or units.wrong():
         return None
     del kept[used:]
     return kept, values.hexdigest()
 
 
-def _csv_header(text, size, marked):
-    """The names in the first line, and where the next one starts. None for a line without the columns."""
-    start = 3 if marked and text.startswith(b"\xef\xbb\xbf") else 0
+def _csv_header(text, size):
+    """The names in the first line, where the next one starts, and whether the times are seconds, as in TradingView's
+    file. The columns that are read have our names then. None for a line without them, or with one of them twice:
+    price_rows compares those. Some programs write a byte order mark in front of the names."""
+    start = 3 if text.startswith(b"\xef\xbb\xbf") else 0
     ends = [at for at in (text.find(b"\n", start, size), text.find(b"\r", start, size)) if at >= 0]
     if ends:
         names = next(csv.reader([text[start:min(ends)].decode("ascii")], strict=True), [])
-        if all(names.count(name) == 1 for name in _CSV_COLUMNS):
-            return names, min(ends) + 1
-    return None, 0
+        places = _places(names)
+        seconds = "time" in places
+        places["timestamp"] = places.get("time" if seconds else "timestamp", ())
+        if all(len(places.get(name, ())) == 1 for name in _CSV_COLUMNS) and len(places.get("time_close", ())) < 2:
+            for name in _CSV_COLUMNS:
+                names[places[name][0]] = name
+            return names, min(ends) + 1, seconds
+    return None, 0, False
 
 
 def _csv_lines_end(text, at, size, more):
@@ -612,5 +896,167 @@ def _csv_unknown_rows(text, names, timestamp):
     the end is an error here, because its cell goes on in the lines behind."""
     lines = (line.decode("utf-8") for line in text.splitlines(keepends=True))
     for row in csv.DictReader(lines, names, strict=True):
+        if None in row or None in row.values():
+            raise ValueError("a row of another length than the header")  # price_rows judges it
         time = timestamp(row["timestamp"])
         yield BAR_RECORD.pack(*(float(row[name]) for name in _CSV_COLUMNS[:5]), time), time
+
+
+# --- Rows of a price file that stand out -------------------------------------
+
+_ODD_PIECE = 4096 * BAR_RECORD.size
+_LEAVE_ZERO_OUT = ("If nothing traded then, leave the row out; if this market really trades at 0, say "
+                   "`trades_at_zero`: true in its facts")
+_WIDEN_ROW = (". TradingView's own data has such rows: widen high and low so that they hold open and close, or take "
+              "the row out")
+
+
+class OddRows:
+    """The rows among some BAR_RECORDs that stand out. src/odd_rows.hpp has the same kinds and the same words for the
+    C++ programs.
+
+    zero: a price of exactly 0. Some price files write a time without a trade as a row of noughts, and a run would
+    trade at that price. A market that trades below 0, such as a spread, can stand at 0, too. So in its file it is a
+    price. crossed: a low above the high. No right file has such a row. outside: an open or a close that lies outside
+    of the high and the low. TradingView's own data has such rows. How an order fills inside of such a bar isn't known,
+    so a chart can't have one. A request only shows the four prices. A row with a price of 0 can be one of the other two
+    as well.
+
+    Each is None, or how many there are, the place of the first one from 0 on, its four prices and its time."""
+
+    def __init__(self, records):
+        self.zero = self.crossed = self.outside = None
+        self.below_zero = False
+        if not len(records):
+            return
+        with memoryview(records) as view, view.cast("B") as raw:
+            for begin in range(0, len(raw), _ODD_PIECE):
+                with raw[begin:begin + _ODD_PIECE] as piece:
+                    if not _in_order(piece):
+                        for place, row in enumerate(BAR_RECORD.iter_unpack(piece), begin // BAR_RECORD.size):
+                            self._look(place, row[:4], row[5])
+
+    def _look(self, place, prices, stamp):
+        opened, high, low, close = prices
+        self.below_zero = self.below_zero or min(prices) < 0
+        for kind, found in (("zero", 0 in prices), ("crossed", low > high),
+                            ("outside", low <= high and (low > min(opened, close) or max(opened, close) > high))):
+            if found:
+                count, *first = getattr(self, kind) or (0, place, prices, stamp)
+                setattr(self, kind, (count + 1, *first))
+
+    def __bool__(self):
+        return bool(self.zero or self.crossed or self.outside)
+
+    def judge(self, path, refusal, *, whose, name="", at_zero=bool, binary=False, ahead=int):
+        """What these rows mean: an error, or words for the report, one for each kind. whose: "chart", "own" for the
+        exchange's own days, or "other" for another symbol's file. refusal(why): the error, and `why` goes behind the
+        file's name. name: what the words call the file. at_zero(): whether the symbol's facts say that it trades at 0.
+        ahead(): how many rows of the file stand in front of these. path: the file, which is read again for the line of
+        such a row. The bars of a binary file are counted, and so are those of a pipe."""
+        def row(kind):
+            _, place, _, stamp = kind
+            place += ahead()
+            line = None if binary else _line_of_bar(path, place)
+            moment = datetime(1970, 1, 1) + timedelta(milliseconds=max(stamp, -10**13))
+            return ((f"bar {place + 1}" if line is None else f"line {line}")
+                    + (f" ({moment:%Y-%m-%d %H:%M} UTC)" if moment.year > 1900 else f" ({stamp})"))
+
+        def rows(kind):
+            return f"{kind[0]} row{'s' * (kind[0] != 1)} of its file"
+
+        words = []
+        if self.zero and not self.below_zero and not at_zero():
+            if whose != "other":
+                raise refusal(f" {row(self.zero)} has a price of 0. {_LEAVE_ZERO_OUT}")
+            words.append(f"{name}: {rows(self.zero)} {'has' if self.zero[0] == 1 else 'have'} a price of 0, the first "
+                         f"on {row(self.zero)}, and the run takes it for a price. {_LEAVE_ZERO_OUT}.")
+        if self.crossed:
+            raise refusal(f" {row(self.crossed)}: {_odd_price(*self.crossed[2])}")
+        if self.outside:
+            which = f"{row(self.outside)}: {_odd_price(*self.outside[2])}"
+            if whose == "chart":
+                raise refusal(f" {which}{_WIDEN_ROW}")
+            words.append(f"{name}: in {rows(self.outside)} the open or the close lies outside of the high and the low, "
+                         f"first on {which}. The run takes these prices as they are.")
+        return words
+
+
+def _in_order(piece):
+    """Whether 0 < low <= open, close <= high holds in each of these rows. The bits of prices above 0, read as whole
+    numbers, are in the order of the prices. So each column is one long number here, and one subtraction compares two
+    of them: a bit set ahead of each row's part is gone where the second price is the larger one. That takes a third
+    of the time of a look at every row, and a file can have ten million of them."""
+    ones = int.from_bytes(b"\1\0\0\0\0\0\0\0" * (len(piece) // BAR_RECORD.size), "little")
+    marks = ones << 63
+    with piece.cast("d") as numbers:
+        opened, high, low, close = (int.from_bytes(numbers[at::6].tobytes(), "little") for at in range(4))
+    return not (opened | high | low | close) & marks and all(
+        (more + marks - less) & marks == marks
+        for more, less in ((low, ones), (opened, low), (close, low), (high, opened), (high, close)))
+
+
+def _odd_price(opened, high, low, close):
+    """Which price of a crossed row, or of one of the kind `outside`, lies where."""
+    if low > high:
+        return f"the low {low!r} lies above the high {high!r}"
+    name, price = ("close", close) if low <= opened <= high else ("open", opened)
+    return f"the {name} {price!r} lies " + (f"below the low {low!r}" if price < low else f"above the high {high!r}")
+
+
+def _line_of_bar(path, place):
+    """On which line of a CSV file this bar stands. None for a pipe, which can be read only once."""
+    if Path(path).is_file():
+        with open(path, newline="", encoding="utf-8-sig") as stream, suppress(csv.Error, UnicodeDecodeError):
+            rows = csv.reader(stream)
+            return next(islice((rows.line_num for row in rows if row), place + 1, None), None)  # the names come first
+    return None
+
+
+def read_trades_at_zero(record, refusal):
+    """Whether a symbol's record says that its market can trade at 0 or below. trades_at_zero becomes 1 or 0 in it, and
+    in its table syminfo_metadata as well. refusal(why) makes the error for any other word. runner/symbol_file.cpp has
+    the same rule for the C++ programs."""
+    yes = False
+    for place in (record, record.get("syminfo_metadata")):
+        said = place.get("trades_at_zero") if isinstance(place, dict) else None
+        if said is None or said == "":
+            continue
+        try:
+            number = float({"true": 1, "yes": 1, "false": 0, "no": 0}.get(said, said))
+        except (TypeError, ValueError, OverflowError):  # a list, another word, a number that no double holds
+            number = -1
+        if number not in (0, 1):
+            raise refusal("syminfo.trades_at_zero must be true or false, got " + json.dumps(said)[:80])
+        place["trades_at_zero"] = number
+        yes = yes or number == 1
+    return yes
+
+
+# --- The exchange's own bars of a chart -------------------------------------
+
+def other_timeframe(records, tf):
+    """What is wrong with a file of the exchange's own bars of a chart if they are of another timeframe, such as hours
+    handed in as days. An empty text if they are right.
+
+    A run gets no closes for these bars. Where their file gives none either, a bar counts as long as its timeframe
+    (bar_close_ms). That is too long for a week behind a day off, for a month that begins on its first trading day, and
+    for a day that opens in the morning behind one that opened in the evening. So the readers ask this only where a
+    close doesn't fit. Bars of a shorter timeframe open at most half of this one apart. Bars of the right one mostly
+    open one timeframe apart, and a good deal less where a break at noon cuts them. So the border lies at two thirds,
+    and the middle one of all distances counts: a day off changes few of them. refuse_other_timeframe in
+    runner/batch_bars.cpp has the same rule and words for the C++ programs."""
+    # From one opening to the next; the first ten thousand tell enough. No view of a map is left behind.
+    with memoryview(records) as view, view.cast("B") as raw, raw.cast("q") as words, words[5:6 * 10_001:6] as stamps:
+        opens = stamps.tolist()
+    apart = sorted(later - opened for opened, later in zip(opens, opens[1:]))
+    if len(apart) < 3:  # two have no middle one
+        return ""
+    middle = apart[len(apart) // 2]
+    if 3 * middle >= 2 * bar_close_ms(0, tf):
+        return ""
+    unit, name = next((unit, name) for unit, name in (
+        (86_400_000, "day"), (3_600_000, "hour"), (60_000, "minute"), (1000, "second"), (1, "millisecond"))
+        if middle % unit == 0)
+    return (f"its bars open {middle // unit} {name}{'s' * (middle != unit)} apart, so they are not bars of {tf}. "
+            "Give it the name of its own timeframe")

@@ -117,6 +117,8 @@ class Files:
     def __init__(self, folder):
         self.folder = folder
         (folder / "sitecustomize.py").write_text(TELL_THE_PEAK)
+        self.symbol = folder / "symbol.json"  # a run without the bars' step says so on the screen
+        self.symbol.write_text('{"mintick": 0.25}')
 
     def bars(self, number, minutes, count, kind):
         """Bars of the chart, or of other symbol `number`, as CSV or in the binary form."""
@@ -149,7 +151,8 @@ class Files:
         all in one file when they are shared, and of an auxiliary feed for the chart's own
         requests. The kind "count" names the numbers of bars in place of all files."""
         options = [*self.strategy(len(others), **inputs),
-                   "--input-tf", str(minutes), "--script-tf", target or str(minutes)]
+                   "--input-tf", str(minutes), "--script-tf", target or str(minutes),
+                   "--syminfo", str(self.symbol)]
         if kind == "count":
             options += ["--chart-bars", str(chart)]
         else:

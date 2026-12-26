@@ -1,0 +1,2 @@
+list(APPEND TEST_SOURCES test_count_at_a_second_evenings_close)
+pineforge_add_unit_test(test_count_at_a_second_evenings_close)

@@ -62,7 +62,7 @@ def _resolve_harness_dir(value) -> Path | None:
         return Path(configured).expanduser().resolve()
     if (SCRIPT_ROOT / "PARITY-MANIFEST.json").is_file():
         return None
-    return (REPO_ROOT / "docker").resolve()
+    return (REPO_ROOT / "docker" / "run_json.py").parent.resolve()
 
 
 def resolve_paths(*, corpus_root=None, derived_workspace=None,

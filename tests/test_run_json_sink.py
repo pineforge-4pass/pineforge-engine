@@ -636,7 +636,7 @@ def test_native_frozen_producer_bytes(tmp_path, fixture, outputs, binary, bench,
         pytest.skip("SKIP lab module not supplied: " + fixture + "; CTest wires the native targets")
     assert Path(module).is_file(), module
     source = bars.csv_file(tmp_path, count=97)
-    argv = ["--ohlcv", source, "--input-tf", "1", "--script-tf", "1"]
+    argv = ["--ohlcv", source, "--input-tf", "1", "--script-tf", "1", *bars.price_step(tmp_path)]
     if binary:
         import pf_bars
         target = tmp_path / "chart.bin"

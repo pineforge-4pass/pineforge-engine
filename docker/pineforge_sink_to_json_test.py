@@ -965,9 +965,10 @@ def test_list_limits_and_their_fingerprint_survive_conversion(tmp_path):
     assert not [line for line in diagnostics(result) if line["event"] == "metadata_drop"]
 
 
-def test_the_price_step_note_survives_conversion(tmp_path):
+@pytest.mark.parametrize("key", ["price_step_not_given", "price_step_too_coarse"])
+def test_the_price_step_note_survives_conversion(tmp_path, key):
     sink, metadata, expected = synthetic(tmp_path)
-    expected["diagnostics"]["price_step_not_given"] = {
+    expected["diagnostics"][key] = {
         "price_step": 0.01, "price": 1.08435, "time_ms": 1_736_121_600_000}
     metadata.write_bytes(report_bytes(projection(expected)))
     result = invoke(sink, metadata)

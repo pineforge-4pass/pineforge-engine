@@ -142,16 +142,24 @@ def run(case, runner, module, work):
                 assert runtime["symbol_feeds"]["symbols"]["SYN:OTHER"]["facts"] == {
                     **texts, **numbers, **table}, (host, runtime)
     elif case == "many_fields":
-        # A record can have thousands of fields, such as a market's trading days one by one.
-        def limit():
-            # In seconds of a processor. To look for each of 100,000 names among all others takes far longer.
-            resource.setrlimit(resource.RLIMIT_CPU, (20, 20))
+        # A record can have thousands of fields, such as a market's trading days one by one. To look for each name
+        # among all others takes a hundred times as long for ten times as many. A build that checks each access to
+        # memory needs far longer than others for both, so one run says how long the other one may take.
+        def seconds():
+            of = resource.getrusage(resource.RUSAGE_CHILDREN)
+            return of.ru_utime + of.ru_stime
 
-        given = {"type": "stock", **{f"note:{number}": number for number in range(100_000)}, "sector": "Paper"}
-        info = work / "syminfo.json"
-        info.write_text(json.dumps(given))
-        runtime = json.loads(invoke([*command, "--syminfo", info], limit=limit))["applied_runtime"]
-        assert runtime["syminfo"] == given, f"{len(runtime['syminfo'])} of {len(given)} fields, or another value"
+        def took(count, most):
+            given = {"type": "stock", **{f"note:{number}": number for number in range(count)}, "sector": "Paper"}
+            info = work / "syminfo.json"
+            info.write_text(json.dumps(given))
+            before = seconds()
+            runtime = json.loads(invoke([*command, "--syminfo", info], limit=lambda: resource.setrlimit(
+                resource.RLIMIT_CPU, (most, most))))["applied_runtime"]
+            assert runtime["syminfo"] == given, f"{len(runtime['syminfo'])} of {count} fields, or another value"
+            return seconds() - before
+
+        took(100_000, max(20, int(30 * took(10_000, 60)) + 1))
     elif case == "ignored_names":
         # syminfo_metadata takes numbers, and for another symbol texts, too. Both programs name what sets nothing there.
         own = {"mintick": 0.25, "pointvalue": 20, "session_holidays": [20250113], "type": "stock"}
