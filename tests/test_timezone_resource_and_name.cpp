@@ -262,11 +262,9 @@ void zone_without_memory_row() {
 #endif
 
 #if defined(__GLIBC__)
-// libc needs a file descriptor, too, and says no more about it. The guard's error names it.
-void zone_without_descriptor_row() {
-    const CallersZone callers;
-    CHECK(::setenv("TZ", "Asia/Tokyo", 1) == 0);
-    ::tzset();
+// The system's number for the error with which `read` ends while no file descriptor is free, or 0 if it goes on.
+template <class Read>
+int error_without_descriptor(const Read& read) {
     const int lowest = ::open("/", O_RDONLY | O_CLOEXEC); // the next one that the system would give
     struct rlimit before{};
     CHECK(lowest >= 0 && ::close(lowest) == 0 && ::getrlimit(RLIMIT_NOFILE, &before) == 0);
@@ -275,14 +273,24 @@ void zone_without_descriptor_row() {
     CHECK(::setrlimit(RLIMIT_NOFILE, &none) == 0);
     int error = 0;
     try {
-        const int hour = hour_at_epoch("America/New_York");
-        std::fprintf(stderr, "America/New_York without a file descriptor: the guard goes on, and its hour at the "
-                             "epoch is %d\n", hour);
+        read();
     } catch (const std::system_error& failure) {
         error = failure.code().value();
     }
     CHECK(::setrlimit(RLIMIT_NOFILE, &before) == 0);
-    CHECK(error == EMFILE);
+    return error;
+}
+
+// libc needs a file descriptor, too, and says no more about it. The guard's error names it.
+void zone_without_descriptor_row() {
+    const CallersZone callers;
+    CHECK(::setenv("TZ", "Asia/Tokyo", 1) == 0);
+    ::tzset();
+    CHECK(error_without_descriptor([] {
+        const int hour = hour_at_epoch("America/New_York");
+        std::fprintf(stderr, "America/New_York without a file descriptor: the guard goes on, and its hour at the "
+                             "epoch is %d\n", hour);
+    }) == EMFILE);
     CHECK(hour_at_epoch("America/New_York") == 19);
     CHECK(hour_at_epoch("Asia/Tokyo") == 9);
 }
@@ -618,6 +626,10 @@ public:
     int bars_seen = 0;
     std::size_t* first_bar_allocation = nullptr;
 
+    // From when on a script's daily limits count, on the exchange clock.
+    std::int64_t read_risk_day(std::int64_t timestamp_ms) const {
+        return pineforge::compat::pine::IntradayCap::session_day_key(timestamp_ms, "24x7", "America/Denver");
+    }
     std::int64_t read_chart_hour(std::int64_t timestamp_ms) const {
         return fixture_chart_time(timestamp_ms).hour;
     }
@@ -648,6 +660,20 @@ const pineforge::Bar zoned_bars[] = {
     {103, 105, 102, 104, 1, first_bar + 180000},
 };
 
+#if defined(__GLIBC__)
+// The hours of a symbol are read together with the file of its zone. A thread can know the zone's clock by then. If no
+// file descriptor is free, that is a failure. An unknown zone has no trading days, and this isn't one.
+void hours_without_descriptor_row() {
+    const char* const zone = "America/Denver";
+    CHECK(pineforge::local_hour(first_bar, zone) == 18);
+    const auto day_opens = [zone] {
+        return pineforge::compat::pine::IntradayCap::session_day_key(first_bar, "0930-1600", zone);
+    };
+    CHECK(error_without_descriptor([&] { (void)day_opens(); }) == EMFILE);
+    CHECK(day_opens() == first_bar - 510 * 60'000);  // at 9:30 on the same day
+}
+#endif
+
 #if defined(__linux__)
 void timezone_system_error_host_rows() {
     ZonedHost host;
@@ -665,7 +691,9 @@ void timezone_system_error_host_rows() {
         Read read;
         std::int64_t expected;
     } rows[] = {
-        // 01:00 UTC is 20:00 of 1 January 2025 in New York.
+        // 01:00 UTC is 18:00 of 1 January 2025 in Denver. That day began at midnight.
+        {"risk_day", &ZonedHost::read_risk_day, first_bar - 18 * 60 * 60'000},
+        // In New York it is 20:00.
         {"chart_time", &ZonedHost::read_chart_hour, 20},
     };
     const auto real = libc_setenv();
@@ -1036,6 +1064,7 @@ int main() {
     zone_set_without_tzset_row();
 #if defined(__GLIBC__)
     zone_without_descriptor_row();
+    hours_without_descriptor_row();
 #endif
 #if ZONE_MEMORY_ROWS
     run_with_one_refusal_row();

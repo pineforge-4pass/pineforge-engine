@@ -421,11 +421,18 @@ private:
             + local.tm_hour * 60 + local.tm_min;
     }
     std::int64_t local_date(std::int64_t ms) const { return date_of_minute(minute_of(ms)); }
-    // Any other text that is read can end the loan of a calendar, so it is asked for anew each time.
-    const SessionCalendar* text() const { return native_calendar::kept_calendar(session_, tz_); }
+    // Any other text that is read can end the loan of a calendar, so it is asked for anew each time. To read one takes
+    // the file of the zone. Where that can't be opened for want of memory or of a file descriptor, the look at the zone
+    // throws. Taken for an unknown zone it would have no days, and the run would go on and say nothing.
+    const SessionCalendar* read(const std::string& hours) const {
+        const auto* const calendar = native_calendar::kept_calendar(hours, tz_);
+        return calendar || !native_calendar::timezone_lookup_accepted(tz_)
+            ? calendar : native_calendar::kept_calendar(hours, tz_);
+    }
+    const SessionCalendar* text() const { return read(session_); }
     const SessionCalendar* own_text(const std::string& hours, std::int64_t date) const {
         (void)text();  // whoever asks for a day can hold the symbol's own hours, so their loan must not end here
-        return native_calendar::kept_calendar(native_calendar::hours_of_date(hours, date), tz_);
+        return read(native_calendar::hours_of_date(hours, date));
     }
     // The entry of a date. A weekday that no entry names takes the one of the last date before it.
     static const SessionCalendar& entry_of(const SessionCalendar& calendar, std::int64_t date) {
