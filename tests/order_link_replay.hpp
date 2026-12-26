@@ -237,7 +237,7 @@ struct Reader {
             call.buy = order_words::side_of(w[4]) == order_words::Side::Buy;
         } else {
             call.buy = order_words::side_of(w[2]) == order_words::Side::Buy;
-            call.qty = number<double>(w[3]);
+            if (w[3] != "default") call.qty = number<double>(w[3]); // the call leaves its size out
         }
         if (!short_order && (exit || w[fields - 1] != "mkt"))
             set_prices(call, w[fields - 1]);
