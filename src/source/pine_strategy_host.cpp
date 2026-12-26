@@ -901,9 +901,6 @@ void source::PineStrategyHost::prepare_native_begin(const NativeBeginArgs& args)
             if (stamps == internal::RowStamps::last_close ? !second_feed
                                                           : all_day && stamps == internal::RowStamps::own_close)
                 origin = consumer.opening_for_requests(syminfo_, origin);
-            pf_selected_window_config_v1 window{};
-            if (NativeExecutionConsumer::selected_window_pending(*this, &window))
-                origin = std::min(origin, window.start_ms);
             set_request_data_start(origin);
         } else {
             security_data_start_ms_ = std::numeric_limits<int64_t>::min();
@@ -4987,8 +4984,7 @@ void source::PineStrategyHost::scheduler_prepare_security_sequence(
     const double stated = get_syminfo_metadata("security_range_start_ms");
     if (stated >= -0x1p63 && stated < 0x1p63) start = std::llround(stated);
     if (!start && security_range_start_ms_ > 0) start = security_range_start_ms_;
-    pf_selected_window_config_v1 window{};
-    const bool chosen = start || NativeExecutionConsumer::selected_window_admitted(*this, &window);
+    const bool chosen = start.has_value();
     // The chart can begin before its first finer input. Without a second feed the bars count from
     // the first one that the run plays.
     if (!start) {
@@ -5144,6 +5140,12 @@ void source::PineStrategyHost::scheduler_prepare_security_sequence(
         try {
             set_request_data_start(std::min(
                 security_data_start_ms_, requested_open_ms(timeframe, start.value_or(row), nullptr, true)));
+            // A range has every row since its start, also where the first one comes days later. But it leaves out a
+            // chart bar that the start cuts, and then it begins with its first row, as a file does.
+            pf_selected_window_config_v1 window{};
+            if (NativeExecutionConsumer::selected_window_admitted(*this, &window)
+                && requested_open_ms(timeframe, window.start_ms, nullptr, true) >= window.start_ms)
+                security_data_start_ms_ = std::min(security_data_start_ms_, window.start_ms);
         } catch (const std::system_error& error) {
             if (error.code() != std::errc::value_too_large) throw;
         }
