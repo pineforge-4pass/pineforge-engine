@@ -306,8 +306,10 @@ AggregatedBar BacktestEngine::aggregate_request_input(TimeframeAggregator& aggre
         held_until = open ? TradingCalendarScope::chart_open_until(*open, timezone, session) : bar.timestamp;
     }
     // Behind a closing print nothing comes before the hours open again. Where the count of the bars goes on over a
-    // break, each keeps its full length, and the chart bar that holds the print in front of it reaches that far.
-    if (within_day && !calling && next && *next - aggregator.input_seconds() * 1000 > bar.timestamp
+    // break, each keeps its full length, and the chart bar that holds the print in front of it reaches that far. A
+    // request of the chart's own length joins no bars. Each comes as it is, and none waits for a print.
+    if (within_day && !calling && next && aggregator.is_active()
+        && *next - aggregator.input_seconds() * 1000 > bar.timestamp
         && script_tf_seconds_ > 0 && script_tf_seconds_ < kSecPerDay) {
         const auto print = TradingCalendarScope::ended_by_print(bar.timestamp, timezone, session);
         const auto chart = print && print->in_day ? consumer.script_calendar_interval(bar.timestamp) : std::nullopt;

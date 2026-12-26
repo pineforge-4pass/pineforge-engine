@@ -26,7 +26,8 @@
 // off that trades, also beside the exchange's daily bars. On a date that the
 // hours leave out, such as a Saturday that trades, the bars of one window are alike
 // from the second one on. On a chart of days weeks and months, or several of them, are
-// looked up for their first bar alone. The hours, dates
+// looked up for their first bar alone. A request of the chart's own length takes
+// each bar as it is and looks nothing up for it. The hours, dates
 // and prices are made up.
 
 namespace {
@@ -39,13 +40,14 @@ constexpr std::size_t bars_a_day = 24;       // of 15 minutes, from 09:00 to 15:
 
 // The chart has bars of 15 minutes. The finer ones have 5: the chart is built
 // from them, or they lie beside it.
-enum Shape { Change, FinerInput, FinerFeed, LongerChange, Openings, Closes, Average };
+enum Shape { Change, FinerInput, FinerFeed, OwnLength, LongerChange, Openings, Closes, Average };
 
 const char* name_of(Shape shape) {
     switch (shape) {
         case Change: return "timeframe.change";
         case FinerInput: return "finer input";
         case FinerFeed: return "finer feed";
+        case OwnLength: return "a request of the chart's own length";
         case LongerChange: return "timeframe.change of a day, a week and a month";
         case Openings: return "time of days, weeks and months";
         case Closes: return "time_close of days, weeks and months";
@@ -80,6 +82,7 @@ private:
     void configure_security_evaluators() override {
         security_eval_states_.clear();
         if (shape_ == FinerInput || shape_ == FinerFeed) register_security_eval(0, "D", input_tf_, false, false);
+        if (shape_ == OwnLength) register_security_eval(0, chart_, input_tf_, false, false);
     }
     void evaluate_security(int, const Bar&, bool complete) override { days += complete; }
     void on_source_bar(const Bar& bar) override {
@@ -593,7 +596,7 @@ int main() {
         ok = over_midnight(Average, "1700-1700", {{-420, 1020}}, most, lists) && ok;
     for (const bool of_request : {false, true})
         for (const bool all_days : {false, true}) ok = prints_beside_listed_dates(all_days, of_request) && ok;
-    for (const auto shape : {Change, FinerInput, FinerFeed, LongerChange, Openings, Closes, Average}) {
+    for (const auto shape : {Change, FinerInput, FinerFeed, OwnLength, LongerChange, Openings, Closes, Average}) {
         const auto plain = count(shape, false), listed = count(shape, true);
         if (plain && listed && *plain <= most && *listed <= *plain) continue;
         ok = false;
