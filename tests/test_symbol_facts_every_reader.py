@@ -43,6 +43,7 @@ NAMES = ("mincontract,pricescale,minmove,margin_long,closing_prints,pro_name,sec
 SAME = [
     ("each kind of fact", FULL, EXPECTED),
     ("each closing print", {"closing_prints": "all"}, {"number closing_prints": 2}),
+    ("the last closing print of a day", {"closing_prints": "last"}, {"number closing_prints": 1}),
     ("inside the member syminfo", {"syminfo": {"type": "stock", "mintick": 0.25}, "profile": {"name": "Made up"}},
      {"type": "stock", "mintick": 0.25}),
     ("numbers in the table syminfo_metadata", {"mintick": 0.25, "syminfo_metadata": {
@@ -68,8 +69,10 @@ REFUSED = [
     ("a day without its hours", {"session_corrections": [[20300110]]}, "expected [yyyymmdd, session]"),
     ("rates without a list", {"currency_rates": {}}, "syminfo.currency_rates must be a list of pairs"),
     ("steps that end with a price", {"variable_tick_size": "0.01 10"}, None),  # the words are not the same
+    # expectation corrected: with the word "last", because each of the three knows it now (runner/README.md, "Warmup and
+    # feeds").
     ("a word for closing prints", {"closing_prints": "sometimes"},
-     'syminfo.closing_prints must be true, false or "all", got "sometimes"'),
+     'syminfo.closing_prints must be true, false, "last" or "all", got "sometimes"'),
     ("no object", [1], "the syminfo is not a JSON object"),
 ]
 

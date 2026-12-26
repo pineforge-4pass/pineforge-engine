@@ -315,15 +315,21 @@ void closing_prints_setting() {
     CHECK(native_run_spec(all).closing_prints);
     CHECK(native_run_spec(all).prints_at_breaks);
     CHECK(named(all) != named(yes));
+    // The word for a feed that sends none there. The run is that of true, and its ledger is, too.
+    const auto last = parse_native_config(with("\"last\""));
+    CHECK(native_run_spec(last).closing_prints);
+    CHECK(!native_run_spec(last).prints_at_breaks);
+    CHECK(named(last) == named(yes));
     // The numbers that the facts of a script's symbol have for the three.
     CHECK(named(parse_native_config(with("0"))) == named(no));
     CHECK(named(parse_native_config(with("1"))) == named(yes));
     CHECK(named(parse_native_config(with("2"))) == named(all));
     // expectation corrected: "true or false" -> with the word "all", because the file has it now, and 1 is taken
     // instead of refused, because a user can write the word or its number in every place (runner/README.md).
+    // expectation corrected: with the word "last", because the file has it now (the same page).
     for (const char* wrong : {"3", "null", "\"true\""})
         CHECK(throws_containing([&] { parse_native_config(with(wrong)); },
-                                "closing_prints must be true, false or \"all\""));
+                                "closing_prints must be true, false, \"last\" or \"all\""));
 }
 
 constexpr std::int64_t kDayMs = 86400000;
@@ -363,8 +369,9 @@ void warmup_refusal_reasons() {
     // expectation corrected: the text as before -> with the setting for such a feed behind it, because
     // a bar at the close itself is refused by naming it (runner/README.md, "Pine strategies use
     // chart-timeframe input"). The setting has a word for each kind of such a feed (the same page).
-    const std::string print = ". If the feed sends closing prints, set closing_prints in the native config, true for "
-                              "one at the last close of each trading day, \"all\" if it sends one in front of each "
+    // expectation corrected: true -> "last", because that word is an answer on hours with a break, too (the same page).
+    const std::string print = ". If the feed sends closing prints, set closing_prints in the native config, \"last\" "
+                              "for one at the last close of each trading day, \"all\" if it sends one in front of each "
                               "break inside that day as well, such as noon or the end of a night";
     CHECK(reason(at(15, 45), at(16, 0)) == closed(at(16, 0)) + print);
     CHECK(reason(at(15, 0), at(18, 0)) == closed(at(18, 0)));

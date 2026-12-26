@@ -327,9 +327,11 @@ def minute_refusals(root, runner, library):
     # The setting has a word for each kind of such a feed (runner/README.md, the same place).
     # expectation corrected: with how to run a chart with early and late bars behind it, because the bar at the
     # close can be the first late one just as well (the same place).
-    setting = (". If the feed sends closing prints, set --syminfo closing_prints=1 for one at the last close of each "
-               "trading day, closing_prints=all if it sends one in front of each break inside that day as well, such "
-               "as noon or the end of a night. If the chart has early and late bars, give the run its whole day: "
+    # expectation corrected: closing_prints=1 -> last, because that word is an answer on hours with a break, too
+    # (the same place).
+    setting = (". If the feed sends closing prints, set --syminfo closing_prints=last for one at the last close of "
+               "each trading day, closing_prints=all if it sends one in front of each break inside that day as well, "
+               "such as noon or the end of a night. If the chart has early and late bars, give the run its whole day: "
                "all of its hours in --session, the regular ones in --syminfo regular_hours, and --syminfo "
                "session_kind=extended. For a share in New York --market-profile us-shares-extended has them")
     warmup, feed = root / "minute.csv", root / "minute.jsonl"
@@ -616,11 +618,12 @@ def monday_opens_on_sunday(root, runner, oracle, library):
 
 
 def chart_bars_that_hours_cut(root, runner, library):
-    """closing_prints=1, or true, says that the feed sends one more bar at the last close of each trading day
+    """closing_prints=last says that the feed sends one more bar at the last close of each trading day alone
     (docs/pages/streaming.md). The chart bar that this close cuts short waits for it. The one that noon cuts short comes
     with its own last finer bar. A print at noon all the same comes behind it: it is in no chart bar, and the runner
     names it. closing_prints=all, or 2, says that the feed sends one at noon as well: that chart bar waits, too. A
-    chart bar in which the hours open again behind a print goes on: a day behind noon, a week or a month behind a day."""
+    chart bar in which the hours open again behind a print goes on: a day behind noon, a week or a month behind a day.
+    On these hours a start with 1 or true is asked which of the two it is, so the runs here say last."""
     monday, known = 1736121600000, 16  # 6 January 2025, and the chart bars of the two days in the warmup
 
     def rows(day, first, last):
@@ -645,10 +648,10 @@ def chart_bars_that_hours_cut(root, runner, library):
     write_csv(warmup, [bar for day in (0, 1) for bar in (*rows(day, 570, 705), *rows(day, 780, 945))])
     morning, print_at_noon = rows(2, 570, 705), rows(2, 720, 720)
     for word, name, live, wanted, named in (
-            ("1", "noon", morning, 4, False),
-            ("1", "print-at-noon", [*morning, *print_at_noon, *rows(2, 780, 810)], 5, True),
-            ("true", "close", [*morning, *rows(2, 780, 930)], 7, False),
-            ("1", "print-at-the-close", [*morning, *rows(2, 780, 945)], 8, False),
+            ("last", "noon", morning, 4, False),
+            ("last", "print-at-noon", [*morning, *print_at_noon, *rows(2, 780, 810)], 5, True),
+            ("last", "close", [*morning, *rows(2, 780, 930)], 7, False),
+            ("last", "print-at-the-close", [*morning, *rows(2, 780, 945)], 8, False),
             ("all", "noon", morning, 3, False), ("all", "print-at-noon", [*morning, *print_at_noon], 4, False),
             ("2", "print-at-noon", [*morning, *print_at_noon], 4, False)):
         ledger, result = run(word, name, live)
@@ -659,7 +662,7 @@ def chart_bars_that_hours_cut(root, runner, library):
     # A history with a print at noon shows that the feed sends them there. The refusal names the word for it.
     write_csv(warmup, [bar for day in (0, 1) for bar in (*rows(day, 570, 705), *rows(day, 720, 720),
                                                          *rows(day, 780, 945))])
-    _, result = run("1", "print-in-the-history", morning)
+    _, result = run("last", "print-in-the-history", morning)
     require_refusal(result, "pineforge-live: the history's bar of 2025-01-06 12:00 (UTC) is a closing print in front of "
                             "a break inside the trading day, but closing_prints says that prints come at the last close "
                             "of each trading day alone. If the feed sends one there, too, set --syminfo "
@@ -676,17 +679,17 @@ def chart_bars_that_hours_cut(root, runner, library):
     # A listed day can close at noon. The print there is that of its last close, also in the history.
     write_csv(warmup, [*rows(0, 570, 720), *rows(1, 570, 705), *rows(1, 780, 945)])
     short = dict(config, syminfo=[*config["syminfo"], ["session_corrections", "20250106=0930-1200"]])
-    chart_bars("a short day", 4 + 8 + 4, "1", "short-day", morning, short)
+    chart_bars("a short day", 4 + 8 + 4, "last", "short-day", morning, short)
 
     # Five weeks, from Monday, 27 January, to Friday, 28 February. The last bar of each chart comes with the last print.
     weekdays = [day for day in range(21, 54) if day % 7 < 5]
-    for chart, word, wanted in (("D", "all", 25), ("W", "1", 5), ("W", "all", 5), ("M", "1", 2), ("M", "all", 2)):
+    for chart, word, wanted in (("D", "all", 25), ("W", "last", 5), ("W", "all", 5), ("M", "last", 2), ("M", "all", 2)):
         days = [[*rows(day, 570, 720 if word == "all" else 705), *rows(day, 780, 945)] for day in weekdays]
         write_csv(warmup, [bar for day in days[:8] for bar in day])
         chart_bars(f"chart {chart}, {word}", wanted, word, f"chart-{chart}", [bar for day in days[8:] for bar in day],
                    dict(config, script_tf=chart))
-    print("chart bars that noon and the day's close cut short: closing_prints=1 waits at the close alone, all at both, "
-          "a history with a print at noon needs all, and a day, a week or a month goes on behind a print PASS",
+    print("chart bars that noon and the day's close cut short: closing_prints=last waits at the close alone, all at "
+          "both, a history with a print at noon needs all, and a day, a week or a month goes on behind a print PASS",
           flush=True)
 
 

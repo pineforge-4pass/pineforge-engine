@@ -81,6 +81,8 @@ def native_config(path, **clock):
         body['execution']['limit_fill_penetration_ticks'] = limit_penetration_raw
     elif limit_penetration is not None:
         body['execution']['limit_fill_penetration_ticks'] = limit_penetration
+    if 'closing_prints' in clock:
+        body['execution']['closing_prints'] = clock.pop('closing_prints')
     path.write_text(json.dumps(body))
 
 
@@ -493,6 +495,20 @@ with tempfile.TemporaryDirectory(prefix='pineforge-native-startup-') as raw:
     p, health = hours_run('hours-gap', (1, 3), success=False)
     assert 'the first missing bar opens at 2025-01-06 11:30' in p.stderr, p.stderr
     assert not health['readiness']['no_unhealed_input_gap']
+
+    # On hours with a break true leaves open whether the feed sends a closing print there, too, and the start asks
+    # (runner/README.md, "Warmup and feeds").
+    for word, asked in ((True, True), ('last', False), ('all', False)):
+        prints_cfg, ledger = root / 'prints.json', root / f'prints-{word}.sqlite3'
+        native_config(prints_cfg, input_tf='60', script_tf='60', timezone='America/New_York',
+                      session='0930-1200,1300-1600:23456', closing_prints=word)
+        p = invoke(base_cmd(stub, hours_warmup, ledger, prints_cfg), success=not asked)
+        assert ledger_bound(ledger) != asked, word
+        if asked:
+            assert ("closing_prints true in the native config doesn't say enough on these hours: trading ends at 12:00 "
+                    "and at 16:00 (America/New_York), and 16:00 is the day's last close. Set it to \"last\" if the "
+                    "feed sends a print at 16:00 alone, or to \"all\" if it sends one at each of these times"
+                    ) in p.stderr, p.stderr
 
     # The example of docs/pages/native-engine.md, "Runner JSON and command". The
     # order of the warmup bar fills at the open of the next bar, 102, and the
