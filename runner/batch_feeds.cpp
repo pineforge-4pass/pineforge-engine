@@ -609,6 +609,11 @@ static Value metadata(const Library& lib, pf_strategy_t state, const Inputs& in)
         submitted.items.push_back(array({key, echo}));
     }
     if (!submitted.items.empty()) applied["syminfo_metadata"] = std::move(submitted);
+    // No fact of the symbol, so it isn't in `applied`: the report says it of the profile.
+    if (meta && in.market.get("days_off").value == "profile") {
+        const int until = runner::day_number(in.market.get("days_off_until").value);
+        calls.emplace_back([=] { meta(state,"days_off_until",until); });
+    }
     vector<CurrencyPair> pairs;
     if (const auto& rates = si.get("currency_rates"); !rates.null()) {
         try { pairs = currency_pairs(rates); }

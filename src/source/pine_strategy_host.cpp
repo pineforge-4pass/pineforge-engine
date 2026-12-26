@@ -17,6 +17,7 @@
 #include "../report_replay.hpp"
 #include "../report_value_invalid.hpp"
 #include "../session_grid_policy.hpp"
+#include "../shown_by_rows.hpp"
 #include "../strategy_module_symbol.hpp"
 #include "../timezone.hpp"
 #include "../trading_day_of_row.hpp"
@@ -2895,6 +2896,7 @@ source::PineRuntimeSecurityCursor source::PineStrategyHost::make_runtime_securit
     warn_of_open_end(timeframe, lookahead);
     warn_of_late_list(timeframe);
     if (calendar_period_for(timeframe) != CalendarPeriod::NONE) warn_of_unlisted_days();
+    warn_of_untold_days(timeframe);
     // A calling month has its nominal width, as timeframe.in_seconds gives it.
     const int chart_seconds = tf_to_seconds(cursor.chart_timeframe);
     const bool beside_chart = !inside && reads_feed_beside_chart(timeframe, false);
@@ -4070,8 +4072,9 @@ void warn_of_counted_weekdays(const BacktestEngine& host, const std::string& tim
         std::string args = "{\"days\":" + std::to_string(without.count) + ",\"first_day\":\"" + date_text(without.first)
             + "\",\"hint\":\"" + hint + "\",\"requested_tf\":";
         internal::canonical_json::append_json_string(args, timeframe);
-        NativeExecutionConsumer::bound(host).record_live_run_warning(
-            -1, "weekday_without_bars_counted", args + '}');
+        auto& run = NativeExecutionConsumer::bound(host);
+        run.withdraw_run_warning(-1, "untold_days_without_bars");  // of the same days
+        run.record_live_run_warning(-1, "weekday_without_bars_counted", args + '}');
     } catch (...) {
         NativeExecutionConsumer::mark_run_warnings_unavailable(const_cast<BacktestEngine&>(host));
     }
@@ -5096,6 +5099,8 @@ void source::PineStrategyHost::scheduler_prepare_security_sequence(
     if ((native_aggregates_input_bars() && calendar_period_for(script_tf_) != CalendarPeriod::NONE)
         || std::any_of(security_eval_states_.begin(), security_eval_states_.end(), asks_for_days))
         warn_of_unlisted_days();
+    if (native_aggregates_input_bars()) warn_of_untold_days(script_tf_);
+    for (const auto& state : security_eval_states_) warn_of_untold_days(state.tf);
     const bool told_days_off = !syminfo_.session_holidays.empty() && symbol_calendar_.empty();
     const bool makes_requests = runtime_contexts().history_enabled();
     if (row_period == CalendarPeriod::NONE && told_days_off
@@ -5756,6 +5761,97 @@ void source::PineStrategyHost::warn_of_unlisted_days() const noexcept {
             + ", but there are prices of that day. It counts as a day off then, so a day, a week, a month or another"
               " bar of several days can come out wrong, also with a price that is still to come. If the market was open"
               " that day, put it on the list. If it was shut, name it in session_holidays.\"}");
+    } catch (...) {
+        NativeExecutionConsumer::mark_run_warnings_unavailable(const_cast<PineStrategyHost&>(*this));
+    }
+}
+
+void source::PineStrategyHost::look_for_untold_days(const std::string& timeframe) const noexcept {
+    if (foreign_context_) return;
+    const int length = days_asked(timeframe);
+    chart_clock_.longest_asked = static_cast<std::uint16_t>(length);
+    try {
+        const auto rows = scheduler_.retained_input();
+        const auto &tz = syminfo_.timezone, &session = syminfo_.session;
+        if (rows.empty() || tz.empty() || session.empty() || !symbol_calendar_.empty()
+            || calendar_period_for(input_tf_) != CalendarPeriod::NONE) return;
+        const auto* const hours = native_calendar::kept_calendar(session, tz);
+        auto& run = NativeExecutionConsumer::bound(*this);
+        // An older warning tells of such days where the hours count several of them.
+        if (!hours || hours->all_day() || run.has_run_warning(-1, "weekday_without_bars_counted")) return;
+
+        using internal::TradingDay;
+        const auto lists = scoped_trading_days();
+        const auto behind = [&](std::int64_t date) { return internal::trading_day_behind(date, tz, session); };
+        // Whether the rows show that nobody traded by day then. The night in front of it doesn't matter.
+        const auto shut = [&](const TradingDay& before, const TradingDay& day, const std::optional<TradingDay>& next) {
+            const auto shown = internal::shown_by_rows(before, day, next ? *next : TradingDay{}, tz, session);
+            return shown.all_known && !shown.by_day.value_or(true);
+        };
+        // The day that the text of the hours alone gives a date, with the ones beside it.
+        const auto by_text = [&](std::int64_t date) {
+            const internal::TradingCalendarScope usual(nullptr, nullptr, nullptr);
+            auto day = internal::trading_day_of(date, tz, session);
+            return std::array{day ? internal::trading_day_before(date, tz, session) : std::nullopt, day,
+                              day ? internal::trading_day_behind(date, tz, session) : std::nullopt};
+        };
+        // A market profile speaks for all dates up to this one.
+        const double until = get_syminfo_metadata("days_off_until");
+        const auto profile = until > 0 && until < 1e8 ? static_cast<int>(until) : 0;
+        const auto spoken = profile
+            ? native_calendar::native_civil_days(profile / 10000, profile / 100 % 100, profile % 100)
+            : std::numeric_limits<std::int64_t>::min();
+        const auto oldest = rows.front().timestamp, newest = rows.back().timestamp;
+        auto day = internal::trading_day_at(oldest, tz, session);
+        if (day && day->closes <= oldest) day = behind(day->date);
+        if (!day) return;
+
+        int days = 0;
+        std::int64_t first = 0;
+        // Ahead of the first row, as far as the period begins there. With more dates than these the data simply begin.
+        if (length > 1) {
+            constexpr int most_days_off = 3;
+            const auto unit = calendar_period_for(timeframe);
+            const auto year = native_calendar::native_civil_date(day->date).year;
+            const auto begins = unit == CalendarPeriod::DAY ? native_calendar::native_civil_days(year, 1, 1)
+                : internal::joined_period(day->date, unit, std::min(tf_multiplier(timeframe), 1000)).first;
+            bool new_year = false;
+            for (auto before = internal::trading_day_before(day->date, tz, session);
+                 before && before->by == TradingDay::By::hours && before->date >= begins && before->date > spoken
+                 && days <= most_days_off;
+                 before = internal::trading_day_before(before->date, tz, session)) {
+                ++days;
+                first = before->date;
+                const auto date = native_calendar::native_civil_date(first);
+                new_year = new_year || (date.month == 1 && date.day == 1);
+            }
+            // Most files begin in the middle of a week without a day off, so there it takes New Year's Day.
+            if (days > most_days_off || (unit == CalendarPeriod::WEEK && !new_year)) days = 0;
+        }
+        const bool ahead = days > 0;
+        const auto note = [&](std::int64_t date) {
+            if (date > spoken && !days++) first = date;
+        };
+        // Where nobody has said anything the list itself passes over a date that only has an evening in front of it.
+        const bool told = internal::TradingCalendarScope::run_lists_days(tz, session) || has_native_daily_feed();
+        for (auto now = behind(day->date); now && now->opens <= newest;) {
+            for (auto date = day->date + 1; !told && date < now->date; ++date)
+                if (const auto [before, usual, after] = by_text(date); before && usual && shut(*before, *usual, after))
+                    note(date);
+            auto next = behind(now->date);
+            if (now->by == TradingDay::By::hours && shut(*day, *now, next)) note(now->date);
+            day = std::move(now);
+            now = std::move(next);
+        }
+        if (!days) return;
+        run.withdraw_run_warning(-1, "untold_days_without_bars");
+        run.record_live_run_warning(-1, "untold_days_without_bars", "{\"days\":" + std::to_string(days)
+            + ",\"first_day\":\"" + date_text(first) + "\",\"hint\":\"no bar came by day on a date that the hours name,"
+              " and nobody has named it as a day off, so the run counts it as a trading day: a day, a week, a month or a"
+              " bar of several days can be wrong around it. If the market was closed then, name it in session_holidays,"
+              " or take a market profile that has its days off"
+            + (ahead ? ". The first of these dates lies ahead of your data, so the first week, month or year that holds"
+                       " it counts as begun before them: name it if it was a day off" : "") + "\"}");
     } catch (...) {
         NativeExecutionConsumer::mark_run_warnings_unavailable(const_cast<PineStrategyHost&>(*this));
     }
@@ -6647,6 +6743,7 @@ int64_t source::PineStrategyHost::pine_time_offset(int64_t bar_open_ms, int bars
                                                    int timeframe_bars_back,
                                                    bool close) const {
     internal::require_timeframe(timeframe);
+    if (asked_session.empty() && tz.empty()) warn_of_untold_days(timeframe);
     if (is_na(bar_open_ms) || is_na(bars_back) || is_na(timeframe_bars_back))
         return na<int64_t>();
     const auto& tf = clock_frame(timeframe);
@@ -7831,6 +7928,7 @@ bool source::PineStrategyHost::tf_change(std::int64_t prev_ms, std::int64_t curr
                                          const std::string& tf, const std::string& tz,
                                          const std::string& session) const {
     internal::require_timeframe(tf);
+    warn_of_untold_days(tf);
     // Several requested bars can arrive on one chart bar, with or without a day list.
     if (is_na(prev_ms) || on_first_bar()) return false;
     if (lacks_own_days()) {
@@ -8678,6 +8776,8 @@ static bool names_charts_period(const std::string& tf, const std::string& sessio
 std::int64_t source::PineStrategyHost::pine_time(
         std::int64_t bar_ms, const std::string& tf, const std::string& session, const std::string& tz,
         const std::string& chart_tf, const std::string& sym_tz, const std::string& sym_session) const {
+    // A call with hours or a timezone of its own counts by those, and nobody's days off touch them.
+    if (session.empty() && tz.empty()) warn_of_untold_days(tf);
     if (const auto hours = internal::hours_beside_zone(session, tz, sym_session))
         return time_by_openings(instant_in_session(bar_ms, tf, chart_tf, sym_tz, sym_session), tf, *hours, tz, chart_tf,
                                 sym_tz, sym_session);
@@ -8896,17 +8996,26 @@ std::int64_t source::PineStrategyHost::close_beside_file(
 std::int64_t source::PineStrategyHost::pine_time_close(
         std::int64_t bar_ms, const std::string& tf, const std::string& session, const std::string& tz,
         const std::string& chart_tf, const std::string& sym_tz, const std::string& sym_session) const {
+    if (session.empty() && tz.empty()) warn_of_untold_days(tf);
+    return time_close_by_openings(bar_ms, tf, session, tz, chart_tf, sym_tz, sym_session);
+}
+
+std::int64_t source::PineStrategyHost::time_close_by_openings(
+        std::int64_t bar_ms, const std::string& tf, const std::string& session, const std::string& tz,
+        const std::string& chart_tf, const std::string& sym_tz, const std::string& sym_session) const {
     if (const auto hours = internal::hours_beside_zone(session, tz, sym_session))
-        return pine_time_close(instant_in_session(bar_ms, tf, chart_tf, sym_tz, sym_session), tf, *hours, tz, chart_tf,
-                               sym_tz, sym_session);
+        return time_close_by_openings(instant_in_session(bar_ms, tf, chart_tf, sym_tz, sym_session), tf, *hours, tz,
+                                      chart_tf, sym_tz, sym_session);
     if (const auto own = own_period_asked(bar_ms, tf.empty() ? chart_tf : tf, session, sym_tz, sym_session))
-        return pine_time_close(*own, tf, session, tz, chart_tf, sym_tz, sym_session);
+        return time_close_by_openings(*own, tf, session, tz, chart_tf, sym_tz, sym_session);
     if (names_charts_period(tf, session, chart_tf))
-        return pine_time_close(bar_ms, "", session, tz, chart_tf, sym_tz, sym_session);
+        return time_close_by_openings(bar_ms, "", session, tz, chart_tf, sym_tz, sym_session);
     if (asks_for_window_time(tf, session, tz, sym_tz, sym_session))
         if (auto* const run = detail::timeframe_change_state(*this); run && !run->in_window_time) {
             const bool running = bar_ms == current_bar_.timestamp;
-            const auto ask = [&] { return pine_time_close(bar_ms, tf, session, tz, chart_tf, sym_tz, sym_session); };
+            const auto ask = [&] {
+                return time_close_by_openings(bar_ms, tf, session, tz, chart_tf, sym_tz, sym_session);
+            };
             const auto inside = [&] {
                 return counted_as_next(dated_instant(bar_ms, sym_tz, sym_session), sym_tz, sym_session);
             };
@@ -8916,12 +9025,12 @@ std::int64_t source::PineStrategyHost::pine_time_close(
         }
     if (lacks_own_days()) {
         const auto trading_days = scoped_trading_days();
-        return pine_time_close(bar_ms, tf, session, tz, chart_tf, sym_tz, sym_session);
+        return time_close_by_openings(bar_ms, tf, session, tz, chart_tf, sym_tz, sym_session);
     }
     const auto& text = tf.empty() ? chart_tf : tf;
     static const std::string whole_day = "1D";
     const auto day_close = [&] {
-        return pine_time_close(bar_ms, whole_day, session, tz, chart_tf, sym_tz, sym_session);
+        return time_close_by_openings(bar_ms, whole_day, session, tz, chart_tf, sym_tz, sym_session);
     };
     // Where U joins a night and a day, a trading date can last longer than 24 hours: a Monday's that opens on
     // Friday's evening, or one for which a day off before it trades. Recorded on TradingView on a chart of 15
@@ -8978,12 +9087,12 @@ std::int64_t source::PineStrategyHost::pine_time_close(
 std::int64_t source::PineStrategyHost::own_close(std::int64_t open, const std::string& timeframe) const {
     const auto &tz = syminfo_.timezone, &session = syminfo_.session;
     if (!within_day(timeframe)) {
-        const auto close = pine_time_close(open, timeframe, "", "", timeframe, tz, session);
+        const auto close = time_close_by_openings(open, timeframe, "", "", timeframe, tz, session);
         // The rows of 1440 minutes end with the day, also where time_close() shows a moment more. On a date
         // that lasts longer than a day they end with their minutes.
         const auto& day = clock_frame(timeframe);
         return day == timeframe ? close
-            : std::min({close, pine_time_close(open, day, "", "", timeframe, tz, session),
+            : std::min({close, time_close_by_openings(open, day, "", "", timeframe, tz, session),
                         open + std::int64_t{1000} * kSecPerDay});
     }
     if (lacks_own_days()) {
@@ -9143,6 +9252,7 @@ internal::TradingCalendarScope source::PineStrategyHost::scoped_trading_days(boo
 
 std::int64_t source::PineStrategyHost::stands_for(const void* host, std::int64_t stamp) {
     const auto& self = *static_cast<const PineStrategyHost*>(host);
+    self.warn_of_untold_days();  // ta.vwap begins anew with each day, and only here the host hears of it
     return self.day_instant(stamp, self.syminfo_.timezone, self.syminfo_.session);
 }
 
@@ -9670,6 +9780,7 @@ std::optional<std::int64_t> source::PineStrategyHost::due_after(
 }
 
 std::int64_t source::PineStrategyHost::pine_time_tradingday_calendar(std::int64_t bar_ms) const {
+    warn_of_untold_days();
     const auto days = scoped_trading_days();
     const auto& timeframe = clock_frame(session_timeframe());
     // Behind an early close a bar has no trading day, as it has no time("D"). Recorded

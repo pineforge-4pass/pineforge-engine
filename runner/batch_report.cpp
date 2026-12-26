@@ -263,6 +263,7 @@ void say_day_warnings(const Value& warnings) {
              && code != "no_bars_outside_regular_hours"
              && code != "other_symbol_beside_daily_bars" && code != "other_symbol_beside_unlisted_day"
              && code != "other_symbol_stamped_early" && code != "other_symbol_stamped_late"
+             && code != "untold_days_without_bars"
              && code != "weekday_without_bars_counted" && code != "whole_session_on_day_off")
             || args.get("hint").kind != Value::Kind::String) continue;
         // The report tells of every entry that wasn't paid for. The screen does only where most of them weren't.

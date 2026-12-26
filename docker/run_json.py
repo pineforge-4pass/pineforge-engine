@@ -4879,7 +4879,7 @@ def _selected_run(args, inputs, overrides, input_tf, script_tf, bar_magnifier,
             _apply_memory_limit(lib, st, args)
             apply_settings(lib, st, inputs, overrides, checked)
             if args.syminfo:
-                r = apply_syminfo(lib, st, args.syminfo)
+                r = _apply_symbol(lib, st, args)
                 price_step_named = getattr(r, "price_step", None)
                 syminfo_applied = series_origin_echo(
                     dict(r) if isinstance(r, dict) else {},
@@ -5473,7 +5473,7 @@ def _main(argv, binary_inputs) -> int:
             apply_settings(lib, st, inputs, overrides, checked)
             if args.syminfo:
                 r = (metrics.apply_syminfo(st) if metrics is not None
-                     else apply_syminfo(lib, st, args.syminfo))
+                     else _apply_symbol(lib, st, args))
                 price_step_named = getattr(r, "price_step", None)
                 syminfo_applied = series_origin_echo(
                     dict(r) if isinstance(r, dict) else {}, first_ts)
@@ -5853,7 +5853,7 @@ _DAY_WARNINGS = frozenset((
     "entries_not_paid_for", "entry_served_by_earlier_close", "exchange_bars_stamped_at_a_close",
     "listed_days_begin_late", "no_bars_outside_regular_hours", "other_symbol_beside_daily_bars",
     "other_symbol_beside_unlisted_day", "other_symbol_stamped_early", "other_symbol_stamped_late",
-    "weekday_without_bars_counted", "whole_session_on_day_off"))
+    "untold_days_without_bars", "weekday_without_bars_counted", "whole_session_on_day_off"))
 
 
 def _say_day_warnings(warnings):
@@ -9699,7 +9699,7 @@ class _MetricsOnlyRun:
     def apply_syminfo(self, state):
         if self.syminfo is None:
             snapshot = _MetricsSyminfoSnapshot(self.lib)
-            self.syminfo_applied = apply_syminfo(snapshot, state, self.args.syminfo)
+            self.syminfo_applied = _apply_symbol(snapshot, state, self.args)
             self.syminfo = snapshot
         else:
             for function, values in self.syminfo.calls:
@@ -11667,7 +11667,7 @@ def _memory_probe(lib, args, inputs, overrides, volume_weighted, groups=()):
         _apply_memory_limit(lib, state, args)
         apply_settings(lib, state, inputs, overrides, checked)
         if args.syminfo:
-            apply_syminfo(lib, state, args.syminfo)
+            _apply_symbol(lib, state, args)
         if groups:
             install_symbol_feeds(lib, state, groups)
         if args.chart_tz and hasattr(lib, "strategy_set_chart_timezone"):
@@ -12281,6 +12281,18 @@ def _price_step_words(price, step, named):
         right, also = "Name the step", ""
     return (f"{given} More than two thirds of the newest prices lie between two steps, such as {shown}, and "
             f"fills are rounded. {right} in the file for PINEFORGE_SYMINFO, {advice}.{also}\n")
+
+
+def _apply_symbol(lib, strat, args):
+    """apply_syminfo for this run's symbol. Where the days off of its market profile count, the engine is told
+    up to which day they go, too. It doesn't know the profile, and up to that day it warns of none. That is no fact
+    of the symbol, so the record doesn't have it: the report says it of the profile."""
+    applied = apply_syminfo(lib, strat, args.syminfo)
+    market = getattr(args, "_market", None)
+    if market and market["days_off"] == "profile" and hasattr(lib, "strategy_set_syminfo_metadata"):
+        until = (market["days_off_until"] or "0").replace("-", "")
+        lib.strategy_set_syminfo_metadata(strat, b"days_off_until", float(until))
+    return applied
 
 
 if __name__ == "__main__":

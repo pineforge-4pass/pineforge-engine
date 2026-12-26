@@ -678,6 +678,35 @@ price is off. `days` counts these chart bars, `first_day` is the first such
 weekday, and `requested_tf` is the chart's timeframe. A requested week or month opens there,
 too, which only its `time` shows, and the run doesn't warn of it.
 
+`untold_days_without_bars` appears once when no bar came by day on a date that the hours name, and
+nobody has said that it was a day off. The run counts such a date as a trading day all the same. So
+a day, a week, a month or a bar of several days that the script asks for can be wrong around it.
+Often only the `time` of a week is that begins with the date. But where the evening in front of a day
+off trades for the day behind it, a requested day, `2D` and `time_tradingday` are wrong there, too.
+If the market was closed, name the date in `session_holidays`, and all other days off with it: beside
+a named one every other weekday counts as a trading day. Or take a market profile that has its days
+off (@ref market_facts). If the market was open and nothing traded, give the date its usual hours in
+`session_corrections`.
+
+A date ahead of the first bar counts as well, if the longest month or year that the script asks for
+begins there and no more than three such dates are missing. Take data from 2 January on, on hours by
+day alone. Nobody has said that 1 January was a day off, so the first month and the first year count
+as begun before the data: a request for `M` stays `na` to the end of February and one for `12M` to the
+end of the next year, and `2D` puts other days together all year. With 1 January named all of them are
+right. Where more dates are missing the data begin in the middle of a month, and the run says nothing.
+Nor does it where a script asks for nothing longer than a week and the data begin in the middle of
+one, unless 1 January is among the dates that are missing there.
+
+The warning comes only where something counts by days: a request, `time()`, `time_close()` or
+`timeframe.change()` for a day or longer, `time_tradingday`, `ta.vwap`, or a chart of days or longer
+that the run joins from shorter bars. It never comes with the hours `24x7`, nor where the chart's own
+bars last a day or longer. It leaves out each date in one of the two lists above, in the list of all
+trading days, between the first and the last of the exchange's own daily bars, and up to the last day
+that the days off of the market profile cover. A day that ended early has bars and isn't meant.
+A live run says it of its history. `args` holds `days` (integer), how many such dates there are;
+`first_day` (string, `yyyy-mm-dd`), the first of them; and `hint` (string), what to do. Where the run
+tells of such days with `weekday_without_bars_counted`, this one doesn't come.
+
 `whole_session_on_day_off` appears once when `session_holidays` names a date on which the run's
 own bars, shorter than a day, fill every slot of the usual hours up to the close, and the script
 requests a day or longer, or makes requests while it runs. Such bars count for the next trading
@@ -838,8 +867,8 @@ the screen (stderr) that tell of a wrong or untold day: `weekday_without_bars_co
 `exchange_bars_stamped_at_a_close`,
 `listed_days_begin_late`, `bars_on_unlisted_day`, `bars_on_unnamed_day`,
 `no_bars_outside_regular_hours`, `other_symbol_beside_daily_bars`,
-`other_symbol_beside_unlisted_day`, `other_symbol_stamped_early`, `other_symbol_stamped_late`
-and `whole_session_on_day_off`.
+`other_symbol_beside_unlisted_day`, `other_symbol_stamped_early`, `other_symbol_stamped_late`,
+`untold_days_without_bars` and `whole_session_on_day_off`.
 The two about a C++ program's closes without a number, `closes_count_as_one` and
 `entry_served_by_earlier_close`, stand there, too, and so do
 `account_currency_rate_missing` and `entries_not_paid_for`. Each warning is one line with the code, the

@@ -4342,6 +4342,8 @@ public:
         std::function<void(const std::function<void(std::string_view)>& write)>;
     void record_live_run_warning(int site_id, const std::string& code,
                                  const RunWarningArguments& arguments);
+    // Whether the run has said that already.
+    bool has_run_warning(int site_id, const std::string& code) const;
     // Takes that warning back, if the run has it: another one tells the same and more.
     void withdraw_run_warning(int site_id, const std::string& code);
     // The last bar before the trading day of `stamp`: its opening, the end of its chart

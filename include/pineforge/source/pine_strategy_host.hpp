@@ -2760,6 +2760,29 @@ private:
     // Warns once where that list leaves out a trading day between two others, and the run's bars show it, or the
     // exchange's days beside bars of several days, weeks or months. Where nothing asks for days it isn't called.
     void warn_of_unlisted_days() const noexcept;
+    // Warns once of the dates that the run takes for trading days by the hours alone, although no row came on them by
+    // day and nobody has spoken about them. Called with every timeframe that the script asks for, so the look comes
+    // with the first day, week or month. A longer one than before looks once more at the dates ahead of the first row,
+    // and every other question costs no more than this test.
+    void warn_of_untold_days(const std::string& timeframe) const noexcept {
+        if (days_asked(timeframe) > chart_clock_.longest_asked) look_for_untold_days(timeframe);
+    }
+    void warn_of_untold_days() const noexcept {  // the script asks for a day
+        if (!chart_clock_.longest_asked) look_for_untold_days("D");
+    }
+    void look_for_untold_days(const std::string& timeframe) const noexcept;
+    // About how many days a timeframe has that counts by them, and 0 for one within the day. Several days are counted
+    // from the first of January on, so they stand for a year.
+    static int days_asked(const std::string& timeframe) noexcept {
+        int count = 0;
+        for (const char sign : timeframe) {
+            if (sign == 'D') return count > 1 ? 366 : 1;
+            if (sign == 'W' || sign == 'M') return std::max(count, 1) * (sign == 'W' ? 7 : 31);
+            if (sign < '0' || sign > '9') break;
+            count = std::min(10 * count + (sign - '0'), 1000);
+        }
+        return 0;
+    }
     // Warns once where the run was told that the chart has early and late trading and its file shows none: on twenty
     // days or more no bar opens outside the regular hours. Where nobody knows these hours it says nothing.
     void warn_of_regular_bars_alone() const noexcept;
@@ -3258,6 +3281,8 @@ protected:
         enum class LateRows : std::uint8_t { not_asked, none, some } late_rows = LateRows::not_asked;
         // The chart's hours and dates have no use for early_openings().
         bool no_openings = false;
+        // About how many days the longest timeframe has that the script asked for (days_asked). 0 for none so far.
+        std::uint16_t longest_asked = 0;
         // The run's files of days and nothing else (lend_days_on_file). A scope lends these where it has no others.
         internal::EarlyOpenings files;
         // Whether the rows show a market that is shut at night, where nobody gave its hours (midnight_is_late).
@@ -3409,6 +3434,10 @@ protected:
                                  const std::string& session, const std::string& tz,
                                  const std::string& chart_tf, const std::string& sym_tz,
                                  const std::string& sym_session) const;
+    // The same where the engine itself asks, as for the day that cuts a bar of minutes. The script hasn't asked then.
+    std::int64_t time_close_by_openings(std::int64_t bar_ms, const std::string& tf, const std::string& session,
+                                        const std::string& tz, const std::string& chart_tf,
+                                        const std::string& sym_tz, const std::string& sym_session) const;
     // As above: the forms without the symbol's session stay the namespace's.
     std::int64_t pine_time(std::int64_t bar_ms, const std::string& tf, const std::string& session,
                            const std::string& tz, const std::string& chart_tf,

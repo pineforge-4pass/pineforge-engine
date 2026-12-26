@@ -541,6 +541,12 @@ string days_off_missing(const string& profile, const string& days_off, const str
         + ". Behind that day each weekday counts as a trading day. Give a whole list of your own in session_holidays.";
 }
 
+int day_number(const string& day) {
+    string digits;
+    for (const char c : day) if (c != '-') digits += c;
+    return parse_session_date(digits);
+}
+
 std::optional<int> print_market_profiles(int argc, char** argv, const char* program) {
     const string option = argc > 1 ? argv[1] : "";
     const bool show = option == "--show-market-profile";

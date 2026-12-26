@@ -202,7 +202,7 @@ When a run has ended well, its warnings of a wrong or untold day
 `exchange_bars_stamped_at_a_close`, `listed_days_begin_late`,
 `no_bars_outside_regular_hours`, `other_symbol_beside_daily_bars`,
 `other_symbol_beside_unlisted_day`, `other_symbol_stamped_early`,
-`other_symbol_stamped_late`, `weekday_without_bars_counted` and
+`other_symbol_stamped_late`, `untold_days_without_bars`, `weekday_without_bars_counted` and
 `whole_session_on_day_off`), those of a C++ program's closes without a number (`closes_count_as_one` and
 `entry_served_by_earlier_close`), that of an account without a rate from the symbol's currency
 (`account_currency_rate_missing`), that of an account that can't pay for more than half of the entries

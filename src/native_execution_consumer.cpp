@@ -440,6 +440,11 @@ public:
         size_ += extra;
         return true;
     }
+    bool has(int site, std::string_view code) const {
+        for (std::size_t i = 0; i < records_.size(); ++i)
+            if (!compare(records_[i], site, code)) return true;
+        return false;
+    }
     void withdraw(int site, std::string_view code) {
         const bool alone = records_.size() < 2; // without a comma
         records_.erase_if([&](const Record& row) {
@@ -21143,6 +21148,10 @@ void NativeExecutionConsumer::record_live_run_warning(
     auto& warnings = requests_.instance_->windows->warnings;
     if (!warnings.add(site_id, code, arguments)) return;
     warnings.finish();
+}
+
+bool NativeExecutionConsumer::has_run_warning(int site_id, const std::string& code) const {
+    return requests_.instance_->windows->warnings.has(site_id, code);
 }
 
 void NativeExecutionConsumer::withdraw_run_warning(int site_id, const std::string& code) {

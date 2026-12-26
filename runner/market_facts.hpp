@@ -60,6 +60,9 @@ std::string other_facts(const FactPairs& facts, const LedgerNote& ledger);
 // list of the user's own, and nothing for hours round the clock.
 std::string days_off_missing(const std::string& profile, const std::string& days_off, const std::string& until,
                              const std::string& session, std::int64_t last_bar_ms);
+// 20300329 for "2030-03-29", 0 for what is no date. The engine takes the last day that the profile's days off cover as
+// such a number, days_off_until, where these count. It doesn't know the profile, and up to that day it warns of none.
+int day_number(const std::string& day);
 
 // --list-market-profiles and --show-market-profile NAME as a program's only options: prints, and gives the exit code.
 std::optional<int> print_market_profiles(int argc, char** argv, const char* program);

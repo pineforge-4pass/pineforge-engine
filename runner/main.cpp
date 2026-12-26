@@ -1113,10 +1113,10 @@ class Strategy {
         const auto ticker = pineforge::source::ticker_id_ticker(c.symbol);
         if (set_string(state, "ticker", ticker.c_str()) != 0)
             throw std::runtime_error("strategy rejected ticker");
-        const auto set_number = [&](const std::string& key, double value) {
-            symbol<decltype(&strategy_set_syminfo_metadata)>("strategy_set_syminfo_metadata")(
-                state, key.c_str(), value);
+        const auto set_number = [&](const std::string& key, double v) {
+            symbol<decltype(&strategy_set_syminfo_metadata)>("strategy_set_syminfo_metadata")(state, key.c_str(), v);
         };
+        if (c.days_off == "profile") set_number("days_off_until", pineforge::runner::day_number(c.days_off_until));
         for (const auto &[key, value] : c.syminfo) {
             if (const auto kind = c.as_in_file.find(key); kind != c.as_in_file.end()) {
                 // As a backtest gives the strategy the same file, which takes no answer for these.

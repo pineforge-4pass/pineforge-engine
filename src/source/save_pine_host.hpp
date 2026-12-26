@@ -61,8 +61,8 @@ PF_SAVED_NOT(PineExecutionAdapter, staged_values_, "the settings");
 
 PF_SAVED(PineStrategyHost::SessionFlags, market, early, late, first, last, first_regular, last_regular, begins);
 PF_SAVED(PineStrategyHost::ChartFlags, bar, before, unread, flags);
-PF_SAVED(PineStrategyHost::ChartClock, warned_outside_hours, read_last_bar, asked_for_date, picked_days, unnamed_day,
-         unnamed_goes_on, moved_row, rows);
+PF_SAVED(PineStrategyHost::ChartClock, warned_outside_hours, read_last_bar, asked_for_date, picked_days,
+         longest_asked, unnamed_day, unnamed_goes_on, moved_row, rows);
 PF_SAVED_BY_HAND(PineStrategyHost::ChartClock, request); // with the callers of the requests
 PF_SAVED_NONE(PineStrategyHost::ChartClock, "answers of the calendar that are kept to spare a question", symbol, words,
               late_rows, no_openings, no_early_close);

@@ -289,7 +289,9 @@ too: with one date named every other weekday counts as a trading day. An empty l
 there are none. The list of names says which profiles have no days off, and a run with one of
 them says it, too: in the report and on the screen, and `pineforge-live` with a warning at its
 start. When a profile's days off end ahead of the last bar, you read that in the same places,
-and a live run that comes to their end says it then.
+and a live run that comes to their end says it then. Where a script asks for days, weeks or months,
+a run also names the first date without a bar that nobody has told, with a profile or without one
+(`untold_days_without_bars`, @ref report_schema).
 
 The report names the profile, its day and the sum of its file, the names that you have
 set over it, whose days off counted, and of each date with hours of its own whether it is the

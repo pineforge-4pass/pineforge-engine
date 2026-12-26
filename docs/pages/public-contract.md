@@ -282,6 +282,14 @@ day off or of the day behind it, and where such a chart, joined from shorter bar
 that was told no day off, has a bar that opens on a weekday without any. `requested_tf` is the
 chart's timeframe then, or that of the requested week or month.
 
+`untold_days_without_bars` appears once per run, at site -1, when the script asks for days, weeks
+or months, or the run joins such a chart from shorter bars, and no bar came by day on a date that
+the hours name and nobody has spoken about. The run counts it as a trading day. Its arguments are
+the integer `days`, the first of them, `first_day` (`yyyy-mm-dd`), and `hint`. Name such a day off
+with #strategy_add_syminfo_session_holiday. A host that knows up to which day its list of days off
+is whole says so with `days_off_until` (`yyyymmdd`) in #strategy_set_syminfo_metadata, and no run
+warns of a date up to there. It doesn't come beside `weekday_without_bars_counted`.
+
 `whole_session_on_day_off` appears once per run, at site -1, when a date in the list of days off
 has a bar in every slot of its usual hours, or a daily bar with which a week or a month ends. The
 run counts these bars for the next trading day. Its arguments are the integer `days`, the earliest
