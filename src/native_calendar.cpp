@@ -996,8 +996,9 @@ void take_own_hours(const SessionCalendar& cal, const OwnDates& own, int64_t ope
     const auto* mine = row != own.rows.end() && row->home == open_day ? &*row++ : nullptr;
     auto end = day.next_origin_ms;
     for (; row != own.rows.end() && row->home <= open_day + 1 + OwnDates::most_days_back; ++row) {
-        const auto opens = row->from <= open_day ? resolve_civil_minutes(tz, row->opens) : std::nullopt;
-        if (!opens) continue;
+        // While the next date waits for a late opening of its own, a later one can open.
+        const auto opens = row->from <= open_day + 1 ? resolve_civil_minutes(tz, row->opens) : std::nullopt;
+        if (!opens || (row->from > open_day && end <= *opens)) continue;
         end = row->home == open_day + 1 ? *opens : std::min(end, *opens);
         day.moved = true;
     }
