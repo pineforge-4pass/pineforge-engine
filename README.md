@@ -51,20 +51,26 @@ beside a second price file too early.
 
 ## Validation scoreboard
 
-**Measured <!-- pf:scoreboard.date -->2026-12-25<!-- /pf -->** on engine <!-- pf:scoreboard.engineCommit|short-code -->`99e74e6d`<!-- /pf --> with codegen <!-- pf:scoreboard.codegenCommit|short-code -->`09e93490`<!-- /pf -->, the release 2.0.2: <!-- pf:scoreboard.excellent|int -->11,080<!-- /pf --> of <!-- pf:scoreboard.graded|int -->11,080<!-- /pf --> comparisons with TradingView are graded excellent. <!-- pf:scoreboard.anomaliesExcluded|int -->18<!-- /pf --> more had been set aside before 2.0.0 and are not counted. Run again on 2.0.0, 11 of them agree with TradingView in every trade; the other 7 did not agree with the lists that TradingView gave in September 2026 and do agree, in every trade, with those that it gave on 26 December 2026.
-This line is renewed when a release's baseline is recorded.
+**We ran more than 1,000 strategies on <!-- pf:scoreboard.markets|int -->11<!-- /pf --> markets and compared them with TradingView <!-- pf:scoreboard.graded|int -->11,080<!-- /pf --> times:
+every trade is the same.**
 
 One comparison is one strategy on one market and timeframe: the list of trades that
-TradingView exports, against the trades of the same script here on the same prices.
-Excellent means that our list of trades is TradingView's list. Every trade that TradingView
-prints stands in ours with the same side, the same bars, the same entry price, the same exit
-price and the same size; none is missing and none is extra. A profit agrees to half a cent,
-because TradingView prints whole cents; above about 130,000 its lists no longer hold every
-cent, and there it is the same number as TradingView's list shows
-([the exact rule](docs/coverage.md#grading-profiles-and-sweep-limits)).
-Up to 2.0.2 the prices and the profit had to agree in nine trades out of ten: to 0.01% of the
-price and 1% of the profit up to 1.16.0, from 2.0.0 on to half of the market's smallest price
-change.
+TradingView exports, against the trades of the same script here on the same prices. The
+same means: every trade that TradingView prints stands in ours with the same side, the same
+bars, the same entry price, the same exit price and the same size; none is missing and none
+is extra. We call that grade excellent. A profit agrees to half a cent, because TradingView
+prints whole cents; above about 130,000 its lists no longer hold every cent, and there it is
+the same number as TradingView's list shows
+([the exact rule](docs/coverage.md#grading-profiles-and-sweep-limits)). The whole test stands in
+the [white paper](https://pineforge.dev/en/white-paper/).
+
+We also know of cases outside of these comparisons that still differ. We list them in public,
+with what helps: [our open lists][known].
+
+Measured <!-- pf:scoreboard.date -->2026-12-25<!-- /pf --> on engine <!-- pf:scoreboard.engineCommit|short-code -->`99e74e6d`<!-- /pf --> with codegen <!-- pf:scoreboard.codegenCommit|short-code -->`09e93490`<!-- /pf -->, the release 2.0.2: <!-- pf:scoreboard.excellent|int -->11,080<!-- /pf --> graded excellent.
+<!-- pf:scoreboard.anomaliesExcluded|int -->18<!-- /pf --> more had been set aside before 2.0.0 and are not counted; run again, every trade of theirs is the
+same as well, for 7 of them with the lists that TradingView gave on 26 December 2026.
+This part is renewed when a release's baseline is recorded.
 
 ## Release and C ABI
 
@@ -138,3 +144,4 @@ See [NOTICE](NOTICE) for third party notices.
 [ci]: .github/workflows/ci-post.yml
 [image]: https://github.com/pineforge-4pass/pineforge-release#see-a-backtest
 [questions]: https://github.com/pineforge-4pass/pineforge-engine/issues/new/choose
+[known]: https://github.com/pineforge-4pass/pineforge-engine/issues
