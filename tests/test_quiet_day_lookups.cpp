@@ -18,8 +18,8 @@
 // for a daily request that is built from finer bars, and for the finer bars that a
 // chart of days or weeks shares out among its own. A night apart from its day
 // part is looked up once, too. So is a day that opens at the close of the one before,
-// where the first bar behind a weekend's close could be the print there: ta.vwap asks
-// that once a day, beside listed dates, too. Where a day has only two bars, nothing is worked
+// where the first bar behind a weekend's close could be the print there: ta.vwap and a
+// request for a day ask that once a day, beside listed dates, too. Where a day has only two bars, nothing is worked
 // out for a third one, and ta.vwap reads the date that the first one found. A symbol
 // that lists a holiday and a short day in each month needs no more lookups than one
 // that lists none, and the bars of the short day are alike, too. So are those of a day
@@ -193,13 +193,13 @@ bool over_midnight(Shape shape, const char* hours, const std::vector<std::pair<i
 }
 
 // Asks on each bar whether it is the print at the close of the day before: once so that the run keeps the answer for
-// the bars behind it, and once anew.
+// the bars behind it, as ta.vwap does or as the bar of a request does, and once anew.
 class Prints final : public source::PineStrategyHost {
 public:
     std::vector<Stamp> kept, anew;
     std::vector<std::uint64_t> asked;  // the lookups of the first question
 
-    Prints() {
+    explicit Prints(bool of_request) : of_request_(of_request) {
         set_syminfo_timezone("UTC");
         set_syminfo_session("1700-1700");
     }
@@ -209,10 +209,18 @@ private:
         using Days = internal::TradingCalendarScope;
         const auto &zone = syminfo_.timezone, &hours = syminfo_.session;
         const auto before = tz_util::ZoneRestoreScope::calendar_lookups_for_test;
-        kept.push_back(Days::within_ended_day(bar.timestamp, zone, hours));
+        // A request for a longer bar asks for its opening and for the row at hand in turn.
+        if (!began_) began_ = bar.timestamp;
+        if (of_request_) (void)Days::instant_in_day(began_, zone, hours);
+        kept.push_back(of_request_ ? Days::instant_in_day(bar.timestamp, zone, hours)
+                                   : Days::within_ended_day(bar.timestamp, zone, hours));
         asked.push_back(tz_util::ZoneRestoreScope::calendar_lookups_for_test - before);
-        anew.push_back(Days::instant_in_day(bar.timestamp, zone, hours));
+        const auto ended = Days::ended_by_print(bar.timestamp, zone, hours);
+        anew.push_back(ended && !ended->in_day ? ended->close - 1 : bar.timestamp);
     }
+
+    const bool of_request_;
+    Stamp began_ = 0;
 };
 
 // Three weeks on 1700-1700, where each day opens at the close of the one before. Two Wednesdays are off: on the evening
@@ -220,7 +228,7 @@ private:
 // 15th ends at 13:00, and Saturday the 16th trades up to noon. The symbol lists these dates, or all its trading days.
 // Each bar has the answer that it gets anew. A day beside such a date and a short one are looked up where the answer
 // can change, and not for each bar: bars of five minutes need no more lookups than bars of 15.
-bool prints_beside_listed_dates(bool all_days) {
+bool prints_beside_listed_dates(bool all_days, bool of_request) {
     struct Span {
         int date, from, until;  // days behind Monday the 4th, and minutes from the midnight that begins this day
     };
@@ -229,7 +237,8 @@ bool prints_beside_listed_dates(bool all_days) {
                                  {4, opens, closes}, {7, opens, closes}, {8, opens, closes}, {10, opens, closes},
                                  {11, opens, 780}, {12, opens, 720}, {14, opens, closes}, {15, opens, closes},
                                  {17, opens, closes}, {18, opens, closes}, {21, opens, closes}};
-    const std::string name = all_days ? "prints beside a list of all trading days" : "prints beside listed dates";
+    const auto name = std::string(all_days ? "prints beside a list of all trading days" : "prints beside listed dates")
+        + (of_request ? ", asked for a request" : "");
     const auto at = [](int date, int time) { return monday + date * day_ms + time * minute; };
     // The 12th in front of a day off, the 14th between it and the short day, and the 15th itself.
     constexpr int beside[]{8, 10, 11};
@@ -245,7 +254,7 @@ bool prints_beside_listed_dates(bool all_days) {
             add(day.date, day.from, day.until);
             if (day.date == 4 || day.date == 15 || day.date == 18) add(day.date, closes, closes + step);  // the print
         }
-        Prints host;
+        Prints host(of_request);
         bool ok = true;
         if (all_days) {
             internal::TradingSessions::Values listed;
@@ -582,7 +591,8 @@ int main() {
         ok = over_midnight(shape, "1900-0745,0830-1320:23456", {{-300, 465}, {510, 800}}, most) && ok;
     for (const bool lists : {false, true})
         ok = over_midnight(Average, "1700-1700", {{-420, 1020}}, most, lists) && ok;
-    for (const bool all_days : {false, true}) ok = prints_beside_listed_dates(all_days) && ok;
+    for (const bool of_request : {false, true})
+        for (const bool all_days : {false, true}) ok = prints_beside_listed_dates(all_days, of_request) && ok;
     for (const auto shape : {Change, FinerInput, FinerFeed, LongerChange, Openings, Closes, Average}) {
         const auto plain = count(shape, false), listed = count(shape, true);
         if (plain && listed && *plain <= most && *listed <= *plain) continue;

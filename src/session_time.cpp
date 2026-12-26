@@ -10045,28 +10045,21 @@ bool internal::TradingCalendarScope::closing_print(
 
 int64_t internal::TradingCalendarScope::instant_in_day(
         int64_t ms, const std::string& tz, const std::string& session) {
-    const auto ended = ended_by_print(ms, tz, session);
-    return ended && !ended->in_day ? ended->close - 1 : ms;
-}
-
-int64_t internal::TradingCalendarScope::within_ended_day(
-        int64_t ms, const std::string& tz, const std::string& session) {
-    // Nobody tells of a print outside a run, nor for other hours than the symbol's (ended_by_print).
-    const auto* const clock = trading_calendar;
-    if (!clock || !clock->print_at_) return ms;
-    auto* const known = clock->days_meet_;
-    const auto can_be_one = [&] {
-        if (known) return known->meet && !known->inside.holds(ms);
-        const auto* const hours = native_calendar::kept_calendar(session, tz);
-        return hours && native_calendar::fills_the_day(*hours);
+    const auto asked = [&] {
+        const auto ended = ended_by_print(ms, tz, session);
+        return ended && !ended->in_day ? ended->close - 1 : ms;
     };
-    if (!can_be_one()) return ms;
-    if (!known || !lists_days(tz, session)) {
-        const auto at = instant_in_day(ms, tz, session);
+    const auto* const clock = trading_calendar;
+    auto* const known = clock && clock->print_at_ ? clock->days_meet_ : nullptr;
+    if (!known || !known->meet) return asked();
+    // No bar inside is that print, and by other hours than the symbol's none is (ended_by_print).
+    if (known->hold(ms) || !clock->matches(tz, session)) return ms;
+    if (!lists_days(tz, session)) {
+        const auto at = asked();
         // Where nothing is listed, no bar inside a trading day of the hours ends another one (ended_trading).
-        if (known && at == ms && clock->matches(tz, session))
+        if (at == ms)
             if (const auto day = usual_day(ms, tz, session); day && day->trades && ms < day->close)
-                known->inside = {day->from, day->close};
+                known->keep(day->from, day->close);
         return at;
     }
     // The question of ended_by_print. Trading on a day off has the close of the day before in front of it, so there
@@ -10077,11 +10070,20 @@ int64_t internal::TradingCalendarScope::within_ended_day(
         return !in_hours && !ended->in_day && clock->print_at_(clock->run_, ended->close, ms) ? ended->close - 1 : ms;
     // On any other bar the lists give the same answer up to the close of its day, which is that of a listed day if one
     // holds the bar, unless a listed date begins to count before (unchanged_until).
-    auto until = ms;
     if (const auto day = closing_day(ms, tz, session); day && TradingPeriod::on_list(ms, tz, session))
-        until = std::min({day->close, day->until, unchanged_until(ms, tz, session)});
-    known->inside = {ms, until};
+        known->keep(ms, std::min({day->close, day->until, unchanged_until(ms, tz, session)}));
     return ms;
+}
+
+int64_t internal::TradingCalendarScope::within_ended_day(
+        int64_t ms, const std::string& tz, const std::string& session) {
+    // Nobody tells of a print outside a run.
+    const auto* const clock = trading_calendar;
+    if (!clock || !clock->print_at_) return ms;
+    const auto* const known = clock->days_meet_;
+    const auto* const hours = known ? nullptr : native_calendar::kept_calendar(session, tz);
+    const bool meet = known ? known->meet : hours && native_calendar::fills_the_day(*hours);
+    return meet ? instant_in_day(ms, tz, session) : ms;
 }
 
 int64_t internal::TradingCalendarScope::counted_at(

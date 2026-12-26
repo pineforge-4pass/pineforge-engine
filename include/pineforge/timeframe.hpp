@@ -1560,13 +1560,24 @@ struct KeptDay {
     int64_t asked = 0;                // the instant whose date was asked for last
 };
 // What a run has found out about its hours once, for a question that nearly every bar asks: whether it is the
-// print at the close of the day before it (TradingCalendarScope::within_ended_day).
+// print at the close of the day before it (TradingCalendarScope::instant_in_day).
 struct DaysMeet {
     // Each day opens at the close of the one before, as in 1700-1700. On all other hours no bar is that print.
     bool meet = false;
-    // The trading day that was asked for last. None of its bars is that print. Where the run lists dates it begins
+    // The trading days that were asked for last: a request for several days or a week asks for the opening of its bar
+    // and for the row at hand in turn. None of their bars is that print. Where the run lists dates such a day begins
     // with the bar that asked and ends where one of them can change the answer.
-    KeptAnswers::Stretch inside{};
+    static constexpr unsigned most = 8;
+    KeptAnswers::Stretch days[most]{};
+    unsigned next = 0;
+    bool hold(int64_t ms) const {
+        for (const auto& day : days)
+            if (day.holds(ms)) return true;
+        return false;
+    }
+    void keep(int64_t from, int64_t until) {
+        if (from < until) days[next++ % most] = {from, until};
+    }
 };
 struct DaysOnFile;  // src/bar_of_date.hpp
 // What the bars tell about openings that the hours leave open. Each row is a
