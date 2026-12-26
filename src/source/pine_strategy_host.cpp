@@ -5480,10 +5480,12 @@ bool source::PineStrategyHost::same_symbol_sites_routable(
         if (multi_day_count(state.tf) != 0) return false;
         // The kernel's own requests do not begin their count of weeks or months anew in each year.
         if (!internal::counts_agree(state.tf)) return false;
-        // Nor do they leave a day out of a week or a month that is still to come.
+        // Nor do they leave a day out of a week or a month that is still to come. And a day on file can open in front of
+        // days off, on the last evening of the week before its own. They count it for that one, as its stamp has it.
         const auto* const days = calendar_period_for(state.tf) < CalendarPeriod::WEEK || official_bars(state.tf)
             ? nullptr : official_bars("D");
-        if (days && holds_later_day(state.tf, *days)) return false;
+        const bool told = !syminfo_.session_holidays.empty() || !syminfo_.session_corrections.empty();
+        if (days && (told || holds_later_day(state.tf, *days))) return false;
         if (!inputs.empty()) {
             // The aggregator still belongs to the previous run. The kernel
             // substitutes prices but cannot deliver earlier requested periods.
