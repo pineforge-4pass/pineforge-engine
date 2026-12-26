@@ -14812,10 +14812,18 @@ bool NativeExecutionConsumer::admit_stream_label(
     const auto opening_of = [&](std::int64_t stamp) -> internal::RowOpening {
         const auto& symbol = engine.syminfo_;
         if (!tolerant_realtime || !input_tf_.is_calendar() || symbol.session.empty()) return {stamp, true};
-        const internal::TradingCalendarScope dates(nullptr, days, &symbol);
-        const NativeDayPartitionScope by_hours(nullptr);
-        return internal::opening_of_row(stamp, row_stamps_.value_or(internal::RowStamps::plain), symbol.timezone,
-                                        symbol.session);
+        auto row = [&] {
+            const internal::TradingCalendarScope dates(nullptr, days, &symbol);
+            const NativeDayPartitionScope by_hours(nullptr);
+            return internal::opening_of_row(stamp, row_stamps_.value_or(internal::RowStamps::plain), symbol.timezone,
+                                            symbol.session);
+        }();
+        // A row at the usual opening of its date stays there, and a joined one is laid there. Behind a day off that the
+        // list of all trading days passes over, this calendar has opened the day sooner, and the row is its.
+        const auto held = row.in_place
+            ? native_calendar::interval_containing(calendar_, input_tf_, row.opens, calendar_memo_) : std::nullopt;
+        if (held && held->open_ms < row.opens && row.opens < held->last_traded_close_ms) row.opens = held->open_ms;
+        return row;
     };
     const auto follows_by_openings = [&] {
         const auto last = opening_of(last_accepted_input_->open_ms), row = opening_of(bar.timestamp);

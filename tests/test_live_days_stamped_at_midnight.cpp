@@ -7,6 +7,7 @@
 #include <iostream>
 #include <iterator>
 #include <string>
+#include <utility>
 #include <vector>
 
 // A stream takes daily bars that are stamped at midnight. With hours such as 1500-0500,0845-1345 Friday's
@@ -19,7 +20,11 @@
 // Where the clocks change, the exchange's midnight comes an hour sooner or later behind the last one, and midnight
 // in UTC moves into its evening or out of it. The stream takes these bars, too, also behind a day off that nobody has
 // named, and shows its script on each of them what the finished run on the same bars shows: Monday's bar has made no
-// trading day of the Sunday on which its stamp lies by the clock. The dates and the prices are made up.
+// trading day of the Sunday on which its stamp lies by the clock.
+//
+// A chart of weeks or of months joins such days. Behind a day off the night in front of it counts for the next trading
+// day, and the list of all trading days opens that day with it, a date or more ahead of the evening on which the hours
+// open it. No bar is missing in front of its row either. The dates and the prices are made up.
 
 namespace {
 using namespace pineforge;
@@ -162,6 +167,75 @@ bool as_finished(const Change& change) {
     }
     return ok;
 }
+
+// The days of two months on a chart of weeks or of months, beside the list of them. The exchange is eight hours ahead
+// of UTC, and each day opens in the evening of the trading date in front of it.
+constexpr const char *apart = "1500F-0500,0845-1345:3456|1500F3-0500F2,0845-1345:2",
+                     *joined = "1500F-0500U0845-1345:3456|1500F3-0500F2U0845-1345:2",
+                     *without_entries = "1500-0500,0845-1345:23456";
+struct Joined {
+    const char *name, *hours, *chart;
+    int off, behind;   // the dates off, up to the first one behind them, counted from the first Monday
+    bool by_utc;
+    int lost = -1;     // the row of this date doesn't come, though the list has it
+};
+
+struct Weeks final : source::PineStrategyHost {
+    std::vector<std::pair<double, double>> bars;  // of each chart bar the opening and the close
+
+    explicit Weeks(const char* hours) {
+        set_syminfo_timezone("Etc/GMT-8");
+        set_syminfo_session(hours);
+    }
+    void on_source_bar(const Bar& bar) override { bars.emplace_back(bar.open, bar.close); }
+};
+
+bool joins(const Joined& scene) {
+    constexpr int two_months = 61, six_days = 6;
+    const std::string chart = scene.chart;
+    const std::string name = "[" + chart + ", " + scene.name + ", " + scene.hours
+        + (scene.by_utc ? ", midnight in UTC]" : ", the exchange's midnight]");
+    std::vector<Bar> rows;
+    SessionDates::Values list;
+    std::vector<std::pair<double, double>> wanted;
+    std::size_t refused = 0;  // the row behind the one that is lost
+    Stamp front = on(first) - 3, held = -1;
+    for (int day = 0; day < two_months; ++day) {
+        const Stamp date = on(first) + day;
+        if (weekend(date) || (scene.off <= day && day < scene.behind)) continue;
+        list.emplace_back((front * 24 + 15 - 8) * hour, (date * 24 + 14 - 8) * hour - hour / 4);
+        front = date;
+        if (day == scene.lost) {
+            refused = rows.size();
+            continue;
+        }
+        const double price = 100 + static_cast<double>(rows.size());
+        rows.push_back({price, price, price, price, 1, (date * 24 - (scene.by_utc ? 0 : 8)) * hour});
+        const Stamp period = chart == "1M" ? native_calendar::native_civil_date(date).month : (date + 3) / 7;
+        if (period != held) wanted.emplace_back(price, price);
+        wanted.back().second = price;
+        held = period;
+    }
+    Weeks live(scene.hours);
+    std::size_t taken = 0;
+    if (live.set_symbol_calendar(list) && live.stream_begin(rows.data(), six_days, "1D", scene.chart))
+        for (taken = six_days; taken < rows.size() && live.stream_push_bar(rows[taken]);) ++taken;
+    const std::string error = live.last_error();
+    if (scene.lost >= 0) {
+        if (taken == refused && error.find("the first missing bar opens at") != std::string::npos) return true;
+        std::cerr << "FAIL " << name << " expected a stop at row " << refused << " that names the missing bar, got "
+                  << taken << " rows, '" << error << "'\n";
+        return false;
+    }
+    // The last bar goes on behind the data.
+    wanted.pop_back();
+    if (live.bars.size() > wanted.size()) live.bars.resize(wanted.size());
+    if (taken == rows.size() && live.bars == wanted) return true;
+    std::cerr << "FAIL " << name << " expected all " << rows.size() << " rows and " << wanted.size()
+              << " bars with the days of their own dates, got " << taken << " rows and " << live.bars.size() << " bars, '"
+              << error << "'\n";
+    return false;
+}
 }  // namespace
 
 int main() {
@@ -175,5 +249,14 @@ int main() {
     for (std::size_t i = 0; i < trading_then; ++i)
         for (const int day : {monday, wednesday, friday}) ok &= check(markets[i], day, false);
     for (const Change& change : changes) ok &= as_finished(change);
+    for (const char* const hours : {apart, joined, without_entries})
+        for (const char* const chart : {"1W", "1M"})
+            for (const bool by_utc : {false, true}) {
+                ok &= joins({"a Monday off", hours, chart, 14, 15, by_utc});
+                ok &= joins({"a Wednesday off", hours, chart, 16, 17, by_utc});
+                ok &= joins({"a Friday and a Monday off", hours, chart, 18, 22, by_utc});
+                ok &= joins({"a month's last days off", hours, chart, 24, 28, by_utc});
+                ok &= joins({"a Wednesday off, and Thursday is missing", hours, chart, 16, 17, by_utc, 17});
+            }
     return ok ? 0 : 1;
 }
