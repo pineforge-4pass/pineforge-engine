@@ -5372,13 +5372,22 @@ std::optional<int64_t> print_owed(const SessionCalendar& calendar, const SymInfo
 }
 
 bool trading_over(const SessionCalendar& calendar, const SymInfo& symbol, const NativeInterval& bar,
-                  int64_t told, SessionDayMemo& memo, const SessionDates* trading_days) {
+                  int64_t told, SessionDayMemo& memo, const SessionDates* trading_days, bool rows_of_days) {
     if (told >= bar.next_period_open_ms) return true;
     if (closes_left_out(calendar, bar) || closes_shown(calendar, bar, memo)) return told >= bar.last_traded_close_ms;
     if (in_extension(calendar, told, memo)) return false;
     const bool by_hours = bar.last_traded_close_ms > bar.eligible_open_ms && told >= bar.last_traded_close_ms;
+    // What trades in the evening beside a day off counts for the next date that trades. With rows of days it is in the
+    // row of that date, and `bar` has nothing of it if that date is in a later one.
+    const auto in_a_later_row = [&](int64_t ms) {
+        using Lists = internal::TradingCalendarScope;
+        const Lists dates(nullptr, nullptr, &symbol);
+        const auto day = Lists::corrected_day(ms, calendar.timezone(), calendar.literal());
+        return day && day->carried && day->bounds.close > bar.next_period_open_ms;
+    };
     const auto over = [&](const SessionDates* days) {
-        return next_trading(calendar, symbol, told, bar.next_period_open_ms, memo, days) >= bar.next_period_open_ms
+        const auto next = next_trading(calendar, symbol, told, bar.next_period_open_ms, memo, days);
+        return (next >= bar.next_period_open_ms || (rows_of_days && in_a_later_row(next)))
             && (by_hours || next_trading(calendar, symbol, bar.open_ms, told, memo, days) < told);
     };
     // Without a date that has other hours, or none, the usual ones say all of it.

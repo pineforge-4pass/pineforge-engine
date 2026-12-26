@@ -17765,8 +17765,9 @@ bool NativeExecutionConsumer::end_traded_bar(NativeStrategyHost& engine, int64_t
     // A closing print can be all that a chart's bar gets. Behind a break or a day off that bar can go on.
     const bool print_alone = script_.has_data && spec_ptr()->closing_prints && native_calendar::print_fills_bar(
         calendar_, engine.syminfo_, *bar, calendar_memo_, &engine.daily_stamp_calendar_);
-    if (!print_alone && !native_calendar::trading_over(calendar_, engine.syminfo_, *bar, told, calendar_memo_,
-                                                       &engine.daily_stamp_calendar_)) return true;
+    if (!print_alone && !native_calendar::trading_over(
+            calendar_, engine.syminfo_, *bar, told, calendar_memo_, &engine.daily_stamp_calendar_,
+            input_tf_.is_calendar())) return true;
     PumpScope pump(*this);
     processing_input_ = true;
     // The bar already shows every print that came before this time was told.
@@ -21317,47 +21318,43 @@ std::optional<native_calendar::BarBeforeClose> NativeExecutionConsumer::close_wi
     return std::nullopt;
 }
 
-std::optional<std::int64_t> NativeExecutionConsumer::day_off_behind_waiting_bar(
+std::optional<std::int64_t> NativeExecutionConsumer::day_off_before_waiting_bar(
         const NativeStrategyHost& engine) const {
-    if (!last_accepted_input_ || !script_period_.source || !input_tf_.is_calendar()) return std::nullopt;
+    if (!last_accepted_input_ || !aggregates_input() || !input_tf_.is_calendar()) return std::nullopt;
     using Lists = internal::TradingCalendarScope;
     const auto& symbol = engine.syminfo_;
-    const auto &tz = symbol.timezone, &session = symbol.session;
-    const auto* const days = &engine.daily_stamp_calendar_;
-    const auto by_lists = [&](auto ask) {
-        const Lists lists(nullptr, days, &symbol);
-        return ask();
+    const auto& days = engine.daily_stamp_calendar_;
+    const auto day_at = [&](std::int64_t ms) { return native_calendar::session_day_at(calendar_, ms, calendar_memo_); };
+    // By its name, or because no day of the list of all trading days ends in it.
+    const auto is_off = [&](const native_calendar::NativeSessionDay& day) {
+        const auto& [opens, closes] = day.spans.back();
+        const Lists lists(nullptr, &days, &symbol);
+        if (Lists::day_off(closes - 1, symbol.timezone, symbol.session)) return true;
+        const auto* const listed = std::upper_bound(days.begin(), days.end(), opens,
+            [](std::int64_t ms, const auto& one) { return ms < one.second; });
+        return listed != days.end() && listed->second > day.next_origin_ms;
     };
-    if (!by_lists([&] { return Lists::corrects_days(tz, session); })) return std::nullopt;
-    // What the row at `ms` will ask when it comes: whether it completes the chart's bar (consume_confirmed_input), and
-    // then whether that bar's trading is over with it (end_traded_bar). An evening beside a day off can trade.
-    const auto leaves_open = [&](std::int64_t ms, std::int64_t next_row) {
-        native_calendar::NativeInterval row, bar, next;
-        if (!read_input_interval(ms, row) || !read_script_interval(row.open_ms, bar)
-            || !read_script_interval(next_row, next) || next.open_ms == bar.open_ms
-            || row.next_period_open_ms >= bar.next_period_open_ms) return false;
-        bar = native_calendar::ended_by_list(calendar_, bar, active_bar_views_.trading_days);
-        bar = native_calendar::without_shut_evening(calendar_, script_tf_, input_tf_, bar, calendar_memo_);
-        return !native_calendar::trading_over(calendar_, symbol, bar, row.next_period_open_ms, calendar_memo_, days);
-    };
-    auto row_at = last_accepted_input_->open_ms;
-    std::optional<std::int64_t> off;  // when the first day off behind that row would open
-    auto day = native_calendar::session_day_at(calendar_, row_at, calendar_memo_);
-    for (int ahead = 0; day && ahead < 366; ++ahead) {
-        day = native_calendar::session_day_at(calendar_, day->next_origin_ms, calendar_memo_);
-        if (!day || day->spans.empty()) continue;
-        const auto opens = day->spans.front().first, last = day->spans.back().second - 1;
-        if (by_lists([&] { return Lists::day_off(last, tz, session); })) {
-            if (!off) off = opens;
+    // The first of the days off right ahead of `day`, and right ahead of the day that traded before it: a time in it.
+    std::optional<std::int64_t> off, before;
+    std::int64_t bar = 0;  // the chart's, with that last day in it
+    auto day = day_at(last_accepted_input_->open_ms);
+    for (int ahead = 0; day && ahead < 366; ++ahead, day = day_at(day->next_origin_ms)) {
+        // An evening without its day, such as Friday's in front of a Monday, counts for the next one.
+        if (day->spans.empty() || !native_calendar::closes_trading_day(symbol, days, day->spans.back().second)) continue;
+        const auto last = day->spans.back().second - 1;
+        if (is_off(*day)) {
+            if (!off) off = last;
             continue;
         }
-        if (off && leaves_open(row_at, opens)) {
+        native_calendar::NativeInterval chart;
+        if (!read_script_interval(last, chart)) return std::nullopt;
+        if (before && chart.open_ms != bar) {
             const Lists none(nullptr, nullptr, nullptr);  // its date by the hours alone
-            const auto date = native_calendar::session_day_at(calendar_, *off, calendar_memo_);
+            const auto date = day_at(*before);
             return date ? std::optional(date->ordinal) : std::nullopt;
         }
-        row_at = opens;
-        off.reset();
+        bar = chart.open_ms;
+        before = std::exchange(off, std::nullopt);
     }
     return std::nullopt;
 }

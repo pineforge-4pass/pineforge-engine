@@ -9725,6 +9725,22 @@ std::optional<bool> monday_on_friday(std::int64_t ms, const SymInfo& symbol, con
     return own && own->date < by_hours->ordinal ? std::nullopt : std::optional(true);
 }
 
+// Whether a feed of days stamps a Monday with Friday's evening, as the last weeks of its history show it. The first day
+// behind a day off has the evening of the last day that traded then.
+bool stamps_on_last_evening(source::PineScheduler::InputView rows, const SymInfo& symbol,
+                            const SessionDates& listed_days) {
+    const auto* const hours = native_calendar::kept_calendar(symbol.session, symbol.timezone);
+    constexpr std::size_t weeks = 30;  // rows
+    for (std::size_t back = 1; hours && back <= std::min(rows.size(), weeks); ++back) {
+        const auto ms = rows.end()[-static_cast<std::ptrdiff_t>(back)].timestamp;
+        // Of several entries each one says on which evening its dates open.
+        const auto day = hours->dated() ? native_calendar::session_day_at(*hours, ms) : std::nullopt;
+        if (day && !day->spans.empty() ? day->spans.front().first == ms && day->spans.back().second - ms > 2 * 86'400'000
+                                       : monday_on_friday(ms, symbol, listed_days).value_or(false)) return true;
+    }
+    return false;
+}
+
 }  // namespace
 
 std::int64_t source::PineScheduler::row_width(const PineStrategyHost& host) {
@@ -9760,6 +9776,7 @@ struct LiveStart {
     const NativeExecutionConsumer& run;
     const NativeStrategyHost& host;
     const std::string &timezone, &chart;
+    bool on_last_evening;  // whether the feed stamps a day with the evening of the last day that traded
 
     // This time by the clock of the exchange.
     std::string clock(std::int64_t ms) const {
@@ -9787,12 +9804,13 @@ constexpr Parting partings[]{
          return "\"close\":" + start.clock(closes) + ",\"until\":" + start.clock(until);
      }},
     {"several_days_wait_for_the_next_row",
-     "On a chart of several days the bar in front of a day off can end only with the next row of the feed. Then its"
-     " order goes out a trading day late; the trades are those of a backtest. Tell the run the time a few minutes behind"
-     " the usual close of each day off (strategy_stream_advance_time, in pineforge-live an event of the type time), and"
-     " the bar comes ahead of the next trading day.",
+     "On a chart of several days, weeks or months the bar that ends with the first day behind a day off comes only with"
+     " the next row of the feed, if the feed stamps that day with the evening of the last day that traded. Then its order"
+     " goes out a trading day late; the trades are those of a backtest. Behind each row of the feed tell the run the time a"
+     " few minutes after the close of its day, ahead of its evening (strategy_stream_advance_time, in pineforge-live an"
+     " event of the type time), and the bar comes in time.",
      [](const LiveStart& start) {
-         const auto off = start.run.day_off_behind_waiting_bar(start.host);
+         const auto off = start.on_last_evening ? start.run.day_off_before_waiting_bar(start.host) : std::nullopt;
          return off ? "\"timeframe\":\"" + start.chart + "\",\"day_off\":\"" + date_text(*off) + '"' : std::string();
      }},
 };
@@ -9804,9 +9822,11 @@ void source::PineStrategyHost::name_partings() noexcept {
         auto& run = detail::run_consumer(*this);
         // A saved run has named them at its own start, and its warnings come back with it.
         if (run.loads_saved_run()) return;
+        const bool on_last_evening = row_unit() != CalendarPeriod::NONE && !run.rows_moved_to_openings()
+            && stamps_on_last_evening(scheduler_.retained_input(), syminfo_, symbol_calendar_);
         std::string hint, cases;
         for (const auto& parting : partings) {
-            const auto facts = parting.facts({run, *this, syminfo_.timezone, script_tf_});
+            const auto facts = parting.facts({run, *this, syminfo_.timezone, script_tf_, on_last_evening});
             if (facts.empty()) continue;
             hint += (hint.empty() ? "" : " ") + std::string(parting.hint);
             cases += std::string(",\"") + parting.name + "\":{" + facts + '}';

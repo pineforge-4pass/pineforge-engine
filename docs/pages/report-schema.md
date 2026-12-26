@@ -1061,13 +1061,14 @@ and an object for each such case, under its name. There are two cases now:
   chart bar that has ended at the close, and `bars_in_no_chart_bar` names it then. A feed of single
   trades has no part in it (@ref streaming). The object holds `close` and `until` (strings, `hh:mm`),
   that close and the end of the hours behind it, by the clock of the exchange.
-- `several_days_wait_for_the_next_row`: on a chart of several days, such as `2D`, made of bars of days,
-  the bar that ends with the trading day in front of a day off comes only with the next bar of the feed.
-  Its order goes out a trading day late then, and the trades are those of a backtest. It is so where a
-  night lies apart from the day, as in `1500-0500,0845-1345`, and `session_holidays` names the day off.
-  Tell the run the time a few minutes behind the usual close of each day off, and the bar comes ahead of
-  the next trading day (@ref streaming). The object holds `timeframe` (string), that of the chart, and
-  `day_off` (string, `yyyy-mm-dd`), the first such day off behind the history.
+- `several_days_wait_for_the_next_row`: on a chart of several days, weeks or months, such as `2D`, made of
+  bars of days, the bar that ends with the first day behind a day off comes only with the next bar of the
+  feed, if the feed stamps that day with the evening of the last day that traded. Its order goes out a
+  trading day late then, and the trades are those of a backtest. It is so where a night lies apart from the
+  day, as in `1500-0500,0845-1345`, and the history shows how the feed stamps a day: a Monday with Friday's
+  evening. Behind each bar of the feed tell the run the time a few minutes after the close of its day,
+  ahead of its evening, and the bar comes in time (@ref streaming). The object holds `timeframe` (string),
+  that of the chart, and `day_off` (string, `yyyy-mm-dd`), the first such day off.
 
 A run that goes on with its saved state keeps what its first start has said.
 

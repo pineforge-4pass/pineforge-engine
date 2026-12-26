@@ -4479,10 +4479,10 @@ public:
     // The first close from the newest input on, within a week, behind which the hours go on and where nothing waits
     // (LateRows), for no row has shown that one comes there. None on rows of days or longer.
     std::optional<native_calendar::BarBeforeClose> close_without_late_rows(const NativeStrategyHost&) const;
-    // The first day off from the newest input on, within a year, behind the last row of a chart bar of several days that
-    // this row doesn't end: the bar waits for the next row then, or for a time that is told. On rows of days alone, for
-    // shorter ones always leave the end of a trading day open. The date, in days since 1970-01-01.
-    std::optional<std::int64_t> day_off_behind_waiting_bar(const NativeStrategyHost&) const;
+    // On rows of days: the first day off, within a year, in front of the last day of a chart bar. If the feed stamps that
+    // last day with the evening on which the day off would open, the bar doesn't end with its row: it waits for the next
+    // one, or for a time that is told. The date, in days since 1970-01-01.
+    std::optional<std::int64_t> day_off_before_waiting_bar(const NativeStrategyHost&) const;
     // Whether this begin only makes room for a saved run.
     bool loads_saved_run() const noexcept { return load_bars_ != nullptr; }
 };
