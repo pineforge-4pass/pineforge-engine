@@ -459,7 +459,8 @@ sets its own step and never has it.
 
 The host queries optional per-run diagnostics after report assembly and before
 strategy release for ordinary and selected runs. Cache counters require
-`pf_report_cache_stats`; warnings require `strategy_get_run_warnings`:
+`pf_report_cache_stats`; warnings require `strategy_get_run_warnings`. What the
+converter warns of is handed to the host with the run:
 
 | JSON pointer | JSON type | Presence and meaning |
 | --- | --- | --- |
@@ -467,6 +468,7 @@ strategy release for ordinary and selected runs. Cache counters require
 | `/diagnostics/cache_bypass_reason` | string | Present only with a positive bypass count; exactly `"alloc_failed"`. |
 | `/diagnostics/allocation_bypass_count` | integer | Present only when greater than zero: the admitted run's total optional command-slab and ledger-directory/page allocation bypasses, including released command owners. Repeated reads of a sticky bypass do not add events. |
 | `/diagnostics/warnings` | array of objects | Present only when the getter returns a nonempty valid warning list. Each element has `code` (string) and `args` (object), in engine order. For `request_timeframe_not_multiple`, `args` holds `input_tf` (feed timeframe string), `requested_tf` (requested timeframe string) and `sec_id` (integer site identity). |
+| `/diagnostics/converter_warnings` | array of objects | Present only when the container has converted a `strategy.pine` for this run and the converter warned of something in it. Each element has `code` (string), `line` and `column` (integers, counted from 1), `message` (string) and `hint` (string or null), as the converter gives them and in the order of the script. An element with `library` (string) has its place in a library that the script imports, and `library` names it. These come last. |
 | `/diagnostics/notes` | array of strings | Present only when there is something to say about the chart, in plain words. Today it has one sentence for a chart without a volume on any bar: volume is na there, and TradingView writes it only when the volume is shown on the chart. Another one comes when a market profile has no days off in it, or when they end ahead of the last bar. A third one names the market's other profile, where there are two: one for the regular hours alone, and one with the early and late bars, too. It stands beside the warning `bars_outside_named_hours` or `no_bars_outside_regular_hours`, and with the second profile on every chart of days or longer; not where you have named the hours yourself. The screen (stderr) says these two, too. |
 
 The timeframe warning covers same-symbol `request.security` sites only;
@@ -939,6 +941,17 @@ do not carry the key. Warnings are outside provenance, fingerprints, trade CSVs
 and sink records. This optional field is a minor report-schema addition;
 in 1.14.0 it left the C ABI and stream layout at 5 and did not change the
 sink wire or fingerprint versions.
+
+`/diagnostics/converter_warnings` comes from the converter, not from the engine. It has all that
+the converter warns of in a script that it does convert, the calls that only draw as well. The
+[converter's page on warnings](https://github.com/pineforge-4pass/pineforge-codegen-oss/blob/main/docs/warnings.md)
+says of each code what it means and what to do. The container writes the list into a file and names
+it with `--converter-warnings FILE`. `pineforge-run` and `docker/run_json.py` copy it into the report
+as it is. A report without the key doesn't say that the converter was content: a library that was
+built ahead of the run (`PINEFORGE_BUILD_ONLY`) and a `strategy.cpp` of your own come without the
+list. If the file holds no such list, the report has no key, the screen (stderr) says so, and the run
+goes on. Like the engine's warnings, these are outside provenance, fingerprints, trade CSVs and sink
+records.
 
 All three cache fields are absent at zero; a cache disabled by policy adds no event.
 Older modules without the getter omit all three fields. Admission starts a new

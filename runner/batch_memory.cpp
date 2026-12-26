@@ -637,6 +637,8 @@ ProcessMemory::ProcessMemory(const Options& o, const Inputs& in, const BarFiles&
     auto& rest = parts_[report];
     const auto told = size_of(o.info) + size_of(o.market.empty() ? string() : market_profile_file(o.market));
     rest.fixed = mib + 2 * file + json_copies * (settings + std::max(facts_bytes, told));
+    // The converter's list is there once as values, beside its own text and the growing text of the report.
+    rest.fixed = sum({rest.fixed, product(json_values + 4, size_of(o.converter_warnings))});
     rest.each[feeds] = file;
     rest.each[symbols] = json_copies * facts_bytes;
     // Only the named inputs have these rows. The chart and extra columns are copied

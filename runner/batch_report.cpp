@@ -274,6 +274,28 @@ void say_day_warnings(const Value& warnings) {
         } catch (const std::runtime_error&) {} // a closed screen does not end the run
     }
 }
+// What the converter warns of in the script, as the file has it. Whoever converted the script has shown it by then.
+// A file with something else in it ends no run: the screen says so, in the words of docker/run_json.py.
+Value converter_warnings(const string& path) {
+    if (path.empty()) return array();
+    try {
+        auto given = parse(read_file(path));
+        bool fits = given.kind == Value::Kind::Array;
+        for (const auto& warning : given.items) {
+            const auto text = [&](const char* name) { return warning.get(name).kind == Value::Kind::String; };
+            fits = fits && text("code") && warning.get("line").integral() && warning.get("column").integral()
+                && text("message") && (text("hint") || warning.get("hint").null());
+        }
+        check(fits, "not a list of the converter's warnings");
+        return given;
+    } catch (const std::runtime_error&) {
+        try {
+            write_all(2, "warning: the report lacks what the converter warns of: --converter-warnings " + path
+                         + " holds no such list\n");
+        } catch (const std::runtime_error&) {} // a closed screen does not end the run
+        return array();
+    }
+}
 Value diagnostics(const Options& o, const Inputs& inputs, const Run& run, const Rows& rows, const Value& samples,
                   const string& directory) {
     const auto& chart = inputs.chart;
@@ -307,6 +329,8 @@ Value diagnostics(const Options& o, const Inputs& inputs, const Run& run, const 
         say_day_warnings(warnings);
         d["warnings"] = std::move(warnings);
     }
+    if (auto told = converter_warnings(o.converter_warnings); !told.items.empty())
+        d["converter_warnings"] = std::move(told);
     // What the reader has to know about the chart, in plain words.
     if (chart.count && std::all_of(chart.data(), chart.data() + chart.count,
                                    [](const pf_bar_t& bar) { return std::isnan(bar.volume); }))

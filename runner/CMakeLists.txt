@@ -224,6 +224,13 @@ if(PINEFORGE_BUILD_BATCH_RUNNER)
                 add_test(NAME test_batch_price_step_native
                     COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_batch_price_step.py
                         native $<TARGET_FILE:pineforge-run> $<TARGET_FILE:report_rows_strategy>)
+                # What the converter warns of, on the screen of the container and in the report.
+                foreach(case scripts order many transpile_only build_only converters window files)
+                    add_test(NAME test_batch_converter_warnings_${case}
+                        COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_batch_converter_warnings.py
+                            ${case} $<TARGET_FILE:pineforge-run> $<TARGET_FILE:batch_price_step_strategy>
+                            $<TARGET_FILE:pineforge_window_plan>)
+                endforeach()
                 # The same run written as text and as blocks, in both programs.
                 add_library(result_file_strategy MODULE ${PROJECT_SOURCE_DIR}/tests/result_file_strategy.cpp)
                 target_link_libraries(result_file_strategy PRIVATE PineForge::pineforge)

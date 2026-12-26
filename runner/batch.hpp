@@ -127,6 +127,7 @@ struct SinkWriter {
 struct Options {
     string so, chart, cpp, info, index, input_tf, script_tf, zone, distribution = "endpoints";
     string market; // the name of a market profile
+    string converter_warnings; // the file with what the converter warns of in the script, for the report
     string aux_feed, aux_input_tf;
     string sink, replay_path, identity, directory;
     string trade_text;            // a file of its own for the names and comments of the trades

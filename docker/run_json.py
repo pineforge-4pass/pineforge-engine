@@ -5024,6 +5024,7 @@ def _selected_run(args, inputs, overrides, input_tf, script_tf, bar_magnifier,
         _add_scratch_arena_diagnostics(lib, out["diagnostics"], args)
         _add_cache_diagnostics(lib, state, out["diagnostics"])
         _add_run_warnings(lib, state, out["diagnostics"], output_files or binary_inputs, args, sink)
+        _add_converter_warnings(out["diagnostics"], args.converter_warnings)
         _add_notes(out["diagnostics"], chart["bars"], fed_count, args, applied_runtime["script_tf_seconds"] >= 86400)
         out["report_window"] = window
         out["report_shape"] = swr.report_shape_full(
@@ -5243,6 +5244,9 @@ def _main(argv, binary_inputs) -> int:
                     help="'true' if generated.cpp came from a .pine transpile this "
                          "run, 'false' if a user-supplied .cpp. Recorded in the "
                          "fingerprint as codegen.transpiled_from_pine.")
+    ap.add_argument("--converter-warnings", default="", metavar="FILE",
+                    help="JSON list of what the converter warns of in the script. It goes into "
+                         "the report as diagnostics.converter_warnings.")
     ap.add_argument("--syminfo", type=Path, default=None,
                     help="syminfo.json to apply via strategy_set_syminfo_*")
     ap.add_argument("--market-profile", default=None, metavar="NAME",
@@ -5643,6 +5647,7 @@ def _main(argv, binary_inputs) -> int:
         _add_scratch_arena_diagnostics(lib, out["diagnostics"], args)
         _add_cache_diagnostics(lib, state, out["diagnostics"])
         _add_run_warnings(lib, state, out["diagnostics"], output_files or binary_inputs, args, sink)
+        _add_converter_warnings(out["diagnostics"], args.converter_warnings)
         _add_notes(out["diagnostics"], chart["bars"], n, args, applied_runtime["script_tf_seconds"] >= 86400)
         if timing is not None:
             out["diagnostics"]["timing"] = timing
@@ -5874,6 +5879,35 @@ def _add_run_warnings(lib, state, diagnostics, resources, args, sink):
     if warnings:
         diagnostics["warnings"] = warnings
         _say_day_warnings(warnings)
+
+
+_CONVERTER_WARNING = {"code": (str,), "line": (int,), "column": (int,), "message": (str,),
+                      "hint": (str, type(None))}
+
+
+def _add_converter_warnings(diagnostics, path):
+    """What the converter warns of in the script, as the file has it. Whoever converted the script has
+    shown it by then. A file with something else in it ends no run: the screen says so, in the words of
+    runner/batch_report.cpp."""
+    if not path:
+        return
+    try:
+        with open(path, "rb") as file:
+            given = json.loads(file.read())
+        json.dumps(given, allow_nan=False)  # a number that no report can hold is refused here
+        fits = isinstance(given, list) and all(
+            isinstance(warning, dict)
+            and all(type(warning.get(name)) in kinds for name, kinds in _CONVERTER_WARNING.items())
+            for warning in given)
+    except (OSError, ValueError, RecursionError):
+        fits = False
+    if not fits:
+        with suppress(OSError, ValueError):  # a closed screen does not end the run
+            sys.stderr.write("warning: the report lacks what the converter warns of: "
+                             f"--converter-warnings {path} holds no such list\n")
+            sys.stderr.flush()
+    elif given:
+        diagnostics["converter_warnings"] = given
 
 
 def _add_notes(diagnostics, bars, count, args, days):
@@ -10646,6 +10680,8 @@ class _ProcessMemory:
             self.report = self.windows + 3 * _MEBIBYTE
         if self.has_sink:
             self.report += _REPORT_WRITER_BYTES
+        with suppress(OSError):  # the converter's list is there as text and as values
+            self.report += 20 * os.path.getsize(args.converter_warnings)
         self.count_command_files(args)
         arena = os.environ.get("PF_SCRATCH_ARENA_BYTES", "")
         self.arena = self.made_area = int(arena) if arena.isascii() and arena.isdecimal() else 0

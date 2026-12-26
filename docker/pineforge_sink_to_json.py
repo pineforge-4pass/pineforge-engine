@@ -527,6 +527,8 @@ _DIAGNOSTICS = {
     "bar_magnifier_enabled": _boolean,
     "list_limits": _LIST_LIMITS,
     "price_step_not_given": {"price_step": _number, "price": _number, "time_ms": _integer},
+    "converter_warnings": _Array({"code": _text, "line": _count, "column": _count, "message": _text,
+                                  "hint": _S, "library": _text}),
     "run_profile": lambda value: type(value) is str and value in ("unjailed", "jailed"),
     "scratch_arena_jailed": _boolean,
     "annualization": {"cagr": _text, "calmar": _text},

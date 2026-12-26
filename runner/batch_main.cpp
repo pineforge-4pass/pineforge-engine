@@ -487,6 +487,7 @@ Options options(int argc, char** argv, int output, bool supervised,
         else if (key == "--chart-tz") o.zone = arg();
         else if (key == "--generated-cpp") o.cpp = arg();
         else if (key == "--transpiled") o.transpiled = truth(arg());
+        else if (key == "--converter-warnings") o.converter_warnings = arg();
         else if (key == "--syminfo") o.info = arg();
         else if (key == "--market-profile") o.market = filled("error: --market-profile requires a name");
         else if (key == "--symbol-feeds") o.index = arg();

@@ -94,6 +94,11 @@ preserves unknown warning codes and their arguments. Older libraries and
 runs without warnings keep the earlier report shape and bytes. These warnings
 do not enter sink records or fingerprints.
 
+`diagnostics.converter_warnings` has what the converter warns of in the `strategy.pine` that the
+container has converted for the run: `code`, `line`, `column`, `message` and `hint` of each warning,
+in the order of the script. If there is none, the report has no such key
+([report schema](../docs/pages/report-schema.md)).
+
 `quantity_step_missing` appears once if the strategy defaults to a percent of
 equity or a cash amount after overrides and the run has no quantity step.
 `args.default_qty_type` is `"percent_of_equity"` or `"cash"`. Without a step,
@@ -199,6 +204,20 @@ When a run has ended well, its warnings of a wrong or untold day
 `whole_session_on_day_off`), and those of a C++ program's closes without a number (`closes_count_as_one` and
 `entry_served_by_earlier_close`), stand on the screen (stderr), too, one line each with the words of `args.hint`;
 `--diagnostic-max-bytes` counts them like every other message.
+
+What the converter warns of in `strategy.pine` stands on the screen as well, ahead of the run. A
+warning of something that can move a value or a trade, or that the run lacks, has a line with its
+code, its place and its advice. All the calls that only draw or alert share one line:
+
+```text
+[pineforge] 3 calls that only draw or alert have no effect in a backtest: plot, alert
+[pineforge] warning PF-W1520 at strategy.pine:3:8: syminfo.root is na unless the run declares a value for "root" in its symbol metadata.
+```
+
+If the same words hold for several places, one line names the first three of them. The screen gets
+20 lines at most, and no more than a quarter of what `PINEFORGE_DIAGNOSTIC_MAX_BYTES` allows. One more
+line then says how many warnings are left out. The report has them all, in
+`diagnostics.converter_warnings`. A warning never changes the exit code.
 
 For direct `run_json.py --report-sink-fd N` execution, these diagnostics stay
 in the small success JSON on stdout; native `pf-report-sink/v1` records go to
@@ -321,6 +340,10 @@ is authoritative.
 | `--report-policy`, window arguments | Nonempty `PINEFORGE_REPORT_POLICY`, followed by each nonempty `PINEFORGE_WINDOW_START_MS`, `PINEFORGE_WINDOW_END_MS`, `PINEFORGE_PREROLL_BARS`, `PINEFORGE_FED_START_MS` as `--window-start-ms`, `--window-end-ms`, `--preroll-bars`, `--fed-start-ms` |
 | `--request-feed-inventory` | The selected path produced a bound inventory |
 | `--memory-plan` | Last, when `PINEFORGE_MEMORY_PLAN` is `1`, `true`, `yes` or `on`. Without an `ohlcv.csv` an empty `--ohlcv` follows |
+
+A full run has one more, behind `--request-feed-inventory`: `--converter-warnings FILE`, if the
+converter warned of something in `strategy.pine`. No manifest has it. These warnings stand on the
+screen of phase 1, and the report of phase 2 has no `diagnostics.converter_warnings`.
 
 Run phase 2 in the manifest's `cwd`, the entrypoint's working directory.
 In particular, relative syminfo and symbol-feed index paths resolve there.
@@ -589,6 +612,8 @@ docker run --rm -e PINEFORGE_TRANSPILE_ONLY=1 \
   -v $(pwd)/strategy.pine:/in/strategy.pine:ro \
   pineforge > strategy.cpp
 ```
+
+What the converter warns of goes to the screen (stderr), so the file has the C++ alone.
 
 Optional env vars apply parameter overrides before the backtest runs:
 
