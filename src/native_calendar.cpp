@@ -5695,6 +5695,13 @@ bool trades_on_by_list(const SessionCalendar& calendar, const SymInfo& symbol, i
 bool trading_ends_at(const SessionCalendar& calendar, const SymInfo& symbol, int64_t ms, SessionDayMemo& memo,
                      const SessionDates* trading_days) {
     if (trades_on_by_list(calendar, symbol, ms, memo, trading_days)) return false;
+    // A later date can trade on a day off by hours of its own. No bar is due there, but they say when each part ends.
+    const auto by_own_hours = [&](int64_t at) {
+        const internal::TradingCalendarScope lists(nullptr, trading_days, &symbol);
+        const auto day = lists.corrected_day(at, symbol.timezone, symbol.session);
+        return day && day->carried && day->held.value_or(false);
+    };
+    if (memo.has_own_hours() && by_own_hours(ms - 1)) return !by_own_hours(ms);
     // It can close a day where the hours don't trade, as behind an evening alone.
     const auto* const listed = trading_days ? dated_session(*trading_days, ms - 1) : nullptr;
     const bool closes = listed && listed->second == ms && !dated_session(*trading_days, ms);
@@ -5795,14 +5802,19 @@ static bool goes_on_by_list(const SessionCalendar& calendar, const NativeInterva
 }
 
 bool trading_over(const SessionCalendar& calendar, const SymInfo& symbol, const NativeInterval& bar,
-                  const Timeframe& chart, int64_t told, SessionDayMemo& memo, const SessionDates* trading_days,
-                  bool rows_of_days) {
+                  const Timeframe& chart, int64_t last, int64_t told, SessionDayMemo& memo,
+                  const SessionDates* trading_days) {
     if (told >= bar.next_period_open_ms) return true;
     if (closes_left_out(calendar, bar) || closes_shown(calendar, bar, memo)) return told >= bar.last_traded_close_ms;
     const bool by_hours = bar.last_traded_close_ms > bar.eligible_open_ms && told >= bar.last_traded_close_ms;
-    // What trades in the evening beside a day off counts for the next date that trades. With rows of days it is in the
-    // row of that date, and `bar` has nothing of it if that date is in a later one.
-    const auto in_a_later_row = [&](int64_t ms) {
+    // What trades on a day off, or in the evening beside it, counts for the next date that trades. A bar of days has
+    // nothing of it if that date is in a later one. A bar within the day goes by the clock.
+    const auto in_a_later_bar = [&](int64_t ms) {
+        if (!chart.is_calendar()) return false;
+        // Behind nearly every live row the part of the hours that holds it goes on, and that is of one date.
+        const auto goes_on = [&](const auto& part) { return part.start_ms <= last && ms < part.end_ms; };
+        const auto* const hours = memo_session_day_containing(calendar, ms, memo.state(calendar));
+        if (hours && std::any_of(hours->spans.begin(), hours->spans.end(), goes_on)) return false;
         using Lists = internal::TradingCalendarScope;
         const Lists dates(nullptr, nullptr, &symbol);
         const auto day = Lists::corrected_day(ms, calendar.timezone(), calendar.literal());
@@ -5810,7 +5822,7 @@ bool trading_over(const SessionCalendar& calendar, const SymInfo& symbol, const 
     };
     const auto over = [&](const SessionDates* days) {
         const auto next = next_trading(calendar, symbol, told, bar.next_period_open_ms, memo, days);
-        if (next < bar.next_period_open_ms && !(rows_of_days && in_a_later_row(next))) return false;
+        if (next < bar.next_period_open_ms && !in_a_later_bar(next)) return false;
         if (by_hours) return true;
         const auto* const listed = listed_behind(days, bar.open_ms);  // the first day in the bar
         return (listed && listed->second <= told)

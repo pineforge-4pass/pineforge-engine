@@ -9164,7 +9164,13 @@ std::optional<int64_t> internal::TradingCalendarScope::early_open(
     // A date has the hours of its own with or without bars: they lead where
     // they name the earlier opening.
     const auto earliest = [&](int64_t open) { return filed ? std::min(open, filed->bounds.open) : open; };
-    const bool by_usual_hours = filed && filed->carried && !filed->held.value_or(false);
+    // The print at the end of a part of such hours is still theirs.
+    const auto ends_part = [&] {
+        const auto before = corrected_day(ms - 1, tz, session);
+        return before && before->date == filed->date && before->held.value_or(false);
+    };
+    const bool by_usual_hours = filed && filed->carried && !filed->held.value_or(false)
+        && !(filed->held && ends_part());
     auto own = by_usual_hours ? window_open(ms, tz, session, width_ms) : std::nullopt;
     if (own) own = earliest(*own);
     const auto* clock = trading_calendar;

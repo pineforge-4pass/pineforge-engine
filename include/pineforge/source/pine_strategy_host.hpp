@@ -3821,6 +3821,9 @@ private:
     void name_traded_day_off(std::int64_t ms) const noexcept;
     // A live row that opens at `ms` has begun.
     void note_live_close(std::int64_t ms) const;
+    // Where a date's own hours stop from `ms` up to `until`, if they begin days ahead of it, such as on a day off, and
+    // the feed of a live run sends a print at each break. The usual hours don't know that one.
+    std::optional<std::int64_t> own_part_ends(std::int64_t ms, std::int64_t until) const;
     // Whether the print at `close` has come to a live run, or can still come, and has a chart bar
     // of its own or, inside another request, lies behind the bar of that one. A requested day, week
     // or month goes on until that print is over. A `request` for the chart's own days doesn't, if

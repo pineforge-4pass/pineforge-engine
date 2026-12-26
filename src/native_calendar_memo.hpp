@@ -908,11 +908,12 @@ std::optional<BarBeforeClose> bar_before_close(const SessionCalendar& calendar, 
 // live run has been told. trading_ends_with knows the last input of the bar; here more can still come, such as an
 // evening beside a day off. What lies behind the end until the next bar opens is closed time. Trading on a listed day
 // off ends by the hours alone. The list of all `trading_days` can end it earlier than the hours do. It keeps a bar of
-// several days, a week or a month open for each of its days in there, also for one outside the hours. A run with
-// `rows_of_days` doesn't wait for an evening beside a day off if what trades there counts for a later bar.
+// several days, a week or a month open for each of its days in there, also for one outside the hours. What trades on a
+// day off or in the evening beside it doesn't keep the bar open if it counts for a later one. `last` is the opening of
+// the bar's last row.
 bool trading_over(const SessionCalendar& calendar, const SymInfo& symbol, const NativeInterval& bar,
-                  const Timeframe& chart, int64_t told, SessionDayMemo& memo, const SessionDates* trading_days,
-                  bool rows_of_days);
+                  const Timeframe& chart, int64_t last, int64_t told, SessionDayMemo& memo,
+                  const SessionDates* trading_days);
 // Whether a closing print at the opening of `bar`, a chart's, is all that this bar gets: trading ends there and
 // doesn't begin again inside the bar, as it can behind a break, or behind a day off where the hours go round the clock.
 bool print_fills_bar(const SessionCalendar& calendar, const SymInfo& symbol, const NativeInterval& bar,

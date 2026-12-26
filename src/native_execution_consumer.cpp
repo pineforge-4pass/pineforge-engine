@@ -17806,8 +17806,8 @@ bool NativeExecutionConsumer::end_traded_bar(NativeStrategyHost& engine, int64_t
     const bool print_alone = script_.has_data && spec_ptr()->closing_prints && native_calendar::print_fills_bar(
         calendar_, engine.syminfo_, *bar, calendar_memo_, &engine.daily_stamp_calendar_);
     if (!print_alone && !native_calendar::trading_over(
-            calendar_, engine.syminfo_, *bar, script_tf_, told, calendar_memo_, &engine.daily_stamp_calendar_,
-            input_tf_.is_calendar())) return true;
+            calendar_, engine.syminfo_, *bar, script_tf_, last, told, calendar_memo_, &engine.daily_stamp_calendar_))
+        return true;
     PumpScope pump(*this);
     processing_input_ = true;
     // The bar already shows every print that came before this time was told.

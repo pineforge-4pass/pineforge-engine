@@ -10115,9 +10115,20 @@ std::int64_t source::PineScheduler::row_before(const void* host, std::int64_t ms
     return live->newest < ms ? live->newest : live->first < ms ? live->first : live->day_before;
 }
 
+std::optional<std::int64_t> source::PineStrategyHost::own_part_ends(std::int64_t ms, std::int64_t until) const {
+    if (!scheduler_.retains_stream() || !sends_at_breaks(*this)) return std::nullopt;
+    const auto trading_days = scoped_trading_days();
+    const auto day = trading_days.corrected_day(ms, syminfo_.timezone, syminfo_.session);
+    return day && day->held.value_or(false) ? day->stops_before(until + 1, ms, syminfo_.timezone) : std::nullopt;
+}
+
 bool source::PineStrategyHost::print_follows(std::int64_t close, const TimeframeAggregator* request) const {
-    if (!scheduler_.retains_stream() || foreign_context_
-        || !internal::TradingCalendarScope::closing_print(close, syminfo_.timezone, syminfo_.session)) return false;
+    if (!scheduler_.retains_stream() || foreign_context_) return false;
+    // A bar shorter than the chart's ends with the last row of such a part, as over history. Any other one takes the
+    // print as well.
+    const bool shorter = request && request->target_seconds() < script_tf_seconds_;
+    if (!internal::TradingCalendarScope::closing_print(close, syminfo_.timezone, syminfo_.session)
+        && (shorter || !own_part_ends(close - 1, close))) return false;
     // Among rows that are the chart's own bars a print of the history is a chart bar by itself, also where the chart's
     // grid has it inside the bar before, as at 15:30 on hours that begin at 9:15.
     const auto chart = detail::run_consumer(*this).script_calendar_interval(close);
@@ -10137,15 +10148,17 @@ std::optional<std::int64_t> source::PineStrategyHost::print_behind(std::int64_t 
     const auto rows = scheduler_.retained_input();
     if (!rows.empty() && at < rows.back().timestamp) return std::nullopt;
     const auto trading_days = scoped_trading_days();
-    const auto day = Days::closing_day(at, syminfo_.timezone, syminfo_.session);
     const auto width = std::int64_t{1000} * internal::tf_to_clock_seconds(input_tf_);
-    if (!day || at >= day->close) return std::nullopt;
-    auto close = day->close;
-    if (sends_at_breaks(*this)) {
-        const auto ended = Days::ended_trading(at + width, syminfo_.timezone, syminfo_.session);
+    auto close = own_part_ends(at, at + width);
+    if (!close) {
+        const auto day = Days::closing_day(at, syminfo_.timezone, syminfo_.session);
+        if (!day || at >= day->close) return std::nullopt;
+        close = day->close;
+        const auto ended = sends_at_breaks(*this)
+            ? Days::ended_trading(at + width, syminfo_.timezone, syminfo_.session) : std::nullopt;
         if (ended && ended->in_day && at < ended->close) close = ended->close;
     }
-    return close - at <= width && print_follows(close, request) ? std::optional(close) : std::nullopt;
+    return *close - at <= width && print_follows(*close, request) ? close : std::nullopt;
 }
 
 bool source::PineStrategyHost::ends_with_print(std::int64_t close) const {
@@ -10158,6 +10171,7 @@ bool source::PineStrategyHost::ends_with_print(std::int64_t close) const {
     if (ended && ended->close == close && !ended->in_day && !(filed && filed->carried)
         && native_calendar::closes_trading_day(syminfo_, symbol_calendar_, close)) return true;
     if (!sends_at_breaks(*this)) return false;
+    if (own_part_ends(close - 1, close)) return true;
     const auto print = announced_print(*this, close, syminfo_);
     if (!print || print->in_day) return print.has_value();
     // The hours close a day with the night in front of a weekend. It goes on into Monday's, so the pause is a break.
@@ -10278,6 +10292,9 @@ std::optional<std::int64_t> source::PineStrategyHost::due_after(
     const auto slot = native_calendar::interval_containing(*hours, *input, at, memo);
     if (!slot) return std::nullopt;
     constexpr auto any_time = std::numeric_limits<std::int64_t>::max();
+    // Behind the print of such a part its own hours open again, whatever the usual ones have there.
+    if (own_part_ends(at - 1, at))
+        if (const auto opens = run.next_opening(at, any_time); opens != any_time) return opens;
     // A listed date can trade on after the usual hours.
     const auto behind = open_ms + native_calendar::fixed_bucket_ms(*input);
     if (!listed && behind > open_ms && behind < slot->next_input_open_ms

@@ -1709,7 +1709,11 @@ bool source::PineStrategyHost::request_ends_without_row(
     const auto* const hours = native_calendar::kept_calendar(syminfo_.session, syminfo_.timezone);
     if (!hours || !native_calendar::has_split_night(*hours) || held != aggregator.bucket_open_ms(opening)) return true;
     const auto over = trading_days.ended_trading(*known - 1, syminfo_.timezone, syminfo_.session);
-    return (over && !over->in_day) || !requested_close_ahead(aggregator, state.tf, *known - 1, *known);
+    if (over && !over->in_day) return true;
+    // Behind the print of such a part (own_part_ends) the usual hours can go on.
+    const auto row = NativeExecutionConsumer::bound(*this).accepted_completion_interval();
+    return (row && own_part_ends(row->open_ms - 1, row->open_ms))
+        || !requested_close_ahead(aggregator, state.tf, *known - 1, *known);
 }
 
 const Bar* source::PineStrategyHost::history_row_from(
