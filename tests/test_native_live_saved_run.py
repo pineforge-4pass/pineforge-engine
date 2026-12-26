@@ -43,7 +43,7 @@ SCRIPTS = {"first": ("", "bars"), "market": ("market", "bars"), "exits": ("exits
            "requests_changed": ("requests", "bars"),
            "warnings": ("", "ticks", "--session", "0900-1700:23456",
                         "--syminfo", "session_corrections=20250113=0900-1230"),
-           "unpaid": ("unpaid", "bars"), "many_open": ("many", "bars")}
+           "unpaid": ("unpaid", "bars"), "noted": ("unpaid", "bars"), "many_open": ("many", "bars")}
 NOT_SAVED = "pineforge-live: notice: the state of this run is not saved, "
 NOT_USED = "pineforge-live: notice: the saved state is not used, and every input is played again: "
 
@@ -532,6 +532,44 @@ def unpaid(runner):
     same_end(runner, "b")
 
 
+def noted(runner):
+    """The ledger keeps what the run has warned of, and `status` shows it: each warning once, with its count as it
+    stands. So it is behind a first start, behind one from the saved state and behind one without it. A start from the
+    saved state doesn't read the inputs in front of that again, so it takes over an entry that it doesn't meet itself,
+    and says it. One without it plays every input again, and what it doesn't meet then is true no more. A run that
+    warns of nothing shows no such list."""
+    def kept(ledger):
+        result = subprocess.run([runner.program, "status", "--ledger", runner.work / ledger], capture_output=True,
+                                text=True)
+        assert result.returncode == 0, (ledger, result.returncode, result.stderr)
+        return json.loads(result.stdout).get("warnings")
+
+    earlier = {"args": {"count": 2, "hint": "of an earlier start"}, "code": "met_before"}
+    line = "pineforge-live: warning: met_before: of an earlier start (count: 2)\n"
+    taken = 0
+    for more, start in ((10, "the first one"), (40, "one from the saved state"), (50, "one without it")):
+        from_state = start == "one from the saved state"
+        if from_state:
+            with contextlib.closing(sqlite3.connect(runner.work / "a")) as store, store:
+                store.execute("UPDATE metadata SET run_warnings=?", (json.dumps([*kept("a"), earlier]),))
+        elif start == "one without it":
+            (runner.work / "a.state").unlink()
+        said, _ = runner.run("a", "--max-events", str(more))
+        taken += more
+        entries = kept("a")
+        assert entries, (start, "the status shows no warnings")
+        assert (earlier in entries, line in said) == (from_state, from_state), (start, entries, said)
+        on_screen = re.findall("^pineforge-live: warning: ([a-z_]+): ", said, re.MULTILINE)
+        assert sorted(entry["code"] for entry in entries) == sorted(on_screen), (start, entries, said)
+        # Every bar asks for an entry that the account can't pay.
+        counts = [entry["args"]["entries"] for entry in entries if entry["code"] == "entries_not_paid_for"]
+        assert counts == [WARMUP + taken], (start, counts)
+    runner.environment["TEST_ORDERS"] = ""
+    given = [word for fact in ("currency=USD", "mintick=0.01", "pointvalue=1") for word in ("--syminfo", fact)]
+    runner.run("b", "--session", "24x7", "--timezone", "UTC", *given, "--max-events", "1")
+    assert kept("b") is None, kept("b")
+
+
 def many_open(runner):
     """Each bar asks for 25 entries, and nothing closes them. The ledger's row of an input names every open position, so
     it is longer than 1 MiB here. The report has them all, and a run without its saved state starts again."""
@@ -553,7 +591,7 @@ CASES = {**dict.fromkeys(SCRIPTS, stopped), "ratios": ratios, "limited": limited
          "killed": killed, "not_written": not_written, "damaged": damaged, "foreign": foreign, "listed": listed,
          "changed": changed, "forgotten": forgotten, "pipe": history_from_a_pipe,
          "requests_killed": killed, "requests_changed": requests_changed, "warnings": warnings,
-         "unpaid": unpaid, "many_open": many_open}
+         "unpaid": unpaid, "noted": noted, "many_open": many_open}
 
 
 def main(program, library, case="first"):

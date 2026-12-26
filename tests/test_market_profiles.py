@@ -379,6 +379,17 @@ def live(_runner, program, library, work):
         screen, _ = play(ledger, *futures, *said)
         assert screen.count(f"pineforge-live: {NO_DAYS_OFF}\n") == warned, (ledger, screen)
 
+    # The ledger keeps that word as long as it is true. Behind a start that has the days off it is neither on the screen
+    # nor in the ledger.
+    def warned_of():
+        with sqlite3.connect(work / "none") as store:
+            listed = store.execute("SELECT run_warnings FROM metadata").fetchone()[0]
+        return [entry["code"] for entry in json.loads(listed or "[]")]
+
+    assert "market_profile_days_off" in warned_of(), warned_of()
+    screen, _ = play("none", *futures, "--syminfo", "session_holidays=20300115")
+    assert "days off in it" not in screen and "market_profile_days_off" not in warned_of(), (warned_of(), screen)
+
     # A run whose last bar lies behind the profile's days off hears it at its start.
     trade(84, 85)
     screen, _ = play("late", *profile)

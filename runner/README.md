@@ -1261,7 +1261,8 @@ What the engine has to warn about comes on stderr, too, each warning once: those
 warmup and the recorded inputs ahead of that line, a later one behind the input that brought
 it, or up to a minute later if the script calculates on every history tick over a long history.
 A new start says those of the run so far again. A line has the warning's name, mostly what
-to do, and the facts. A backtest has the same ones in its report, and
+to do, and the facts. The ledger keeps them, too, and `pineforge-live status --ledger L` shows
+them as `warnings`. A backtest has the same ones in its report, and
 [its page](../docs/pages/report-schema.md) explains them:
 
 ```text
@@ -2034,7 +2035,7 @@ your own applications, never exchanges or fill-ingestion endpoints.
 - **End of input.** At the end of its input the runner sends every action it has committed before it exits, so a run that ends normally never exits 0 with its last action unsent. Only a signal, the storage budget or a fatal error can leave actions unsent; they go out on restart or with `redeliver`.
 - **Acceptance order after redelivery.** A later action can be accepted before an earlier action whose first attempt failed finally and which is explicitly redelivered later. Each redelivery selection is sent in commit order; global first-acceptance order is not guaranteed across these selections. Receivers still deduplicate by `delivery_id` and use action `sequence` for logical ordering.
 - **Fatal exit:** delivery drains without retries for at most one `total_timeout_ms` in total, regardless of targets or action count. The final error reports actions with no delivery result and gives `pineforge-live redeliver --ledger L --deployment D --target T` guidance. SIGINT/SIGTERM promptly cancel delivery, including EOF drain and redelivery, and exit 0; see [service operation](#service-operation).
-- **Status:** `pineforge-live status --ledger L [--deployment D]` prints a consistent read snapshot as JSON, per target: sent, failed, unsent (committed actions with no delivery result), last success, last error (redacted), last attempt. Use offline `redeliver` for failed or unsent actions; omit `--failed-only` to include unsent actions.
+- **Status:** `pineforge-live status --ledger L [--deployment D]` prints a consistent read snapshot as JSON, per target: sent, failed, unsent (committed actions with no delivery result), last success, last error (redacted), last attempt. If the run has warned of anything so far, `warnings` lists it, each warning once with its newest counts. Use offline `redeliver` for failed or unsent actions; omit `--failed-only` to include unsent actions.
 - **Audit (closes audit finding F11):** every attempt is a new delivery-log row: target, delivery_id, attempt, start/end time, HTTP status or error class. Nothing is updated in place.
 
 ### 6. Idempotency and security

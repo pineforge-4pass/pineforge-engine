@@ -2040,18 +2040,31 @@ void Ledger::bind_routing(const std::string& document) {
     transaction.commit();
 }
 
-void Ledger::note_market_profile(const std::string& document) {
+void Ledger::note_market_profile(const std::string& document) { note("market_profile", document); }
+
+void Ledger::note_run_warnings(const std::string& document) { note("run_warnings", document); }
+
+// What a run has noted beside its identity, or nothing. An older ledger hasn't the column.
+static std::string noted(sqlite3* database, const std::string& column) {
+    if (!has_column(database, "metadata", column.c_str())) return "";
+    Statement query(database, ("SELECT " + column + " FROM metadata WHERE singleton=1").c_str());
+    return query.row() ? query.text(0) : "";
+}
+
+std::string Ledger::run_warnings() const {
     std::lock_guard<std::recursive_mutex> lock(impl_->mutex);
-    validate_bytes(document, "market profile");
-    // Not a table: an older runner opens a ledger only with the tables that it knows.
-    const bool placed = has_column(impl_->db, "metadata", "market_profile");
-    if (placed) {
-        Statement old(impl_->db, "SELECT market_profile FROM metadata WHERE singleton=1");
-        if (old.row() && old.text(0) == document) return;
-    }
+    return noted(impl_->db, "run_warnings");
+}
+
+void Ledger::note(const std::string& column, const std::string& document) {
+    std::lock_guard<std::recursive_mutex> lock(impl_->mutex);
+    if (noted(impl_->db, column) == document) return;
+    if (!document.empty()) validate_bytes(document, column.c_str());  // an empty one takes the note back
     Transaction transaction(impl_->db, impl_->reserve());
-    if (!placed) exec(impl_->db, "ALTER TABLE metadata ADD COLUMN market_profile TEXT NOT NULL DEFAULT ''");
-    Statement query(impl_->db, "UPDATE metadata SET market_profile=? WHERE singleton=1");
+    // Not a table: an older runner opens a ledger only with the tables that it knows.
+    if (!has_column(impl_->db, "metadata", column.c_str()))
+        exec(impl_->db, ("ALTER TABLE metadata ADD COLUMN " + column + " TEXT NOT NULL DEFAULT ''").c_str());
+    Statement query(impl_->db, ("UPDATE metadata SET " + column + "=? WHERE singleton=1").c_str());
     query.bind(1, document);
     query.done();
     transaction.commit();
@@ -2228,17 +2241,11 @@ std::string LedgerView::identity() const {
     return query.text(0);
 }
 
-std::string LedgerView::identity_parts() const {
-    if (!has_column(impl_->db, "metadata", "identity_parts")) return "";
-    Statement query(impl_->db, "SELECT identity_parts FROM metadata WHERE singleton=1");
-    return query.row() ? query.text(0) : "";
-}
+std::string LedgerView::identity_parts() const { return noted(impl_->db, "identity_parts"); }
 
-std::string LedgerView::market_profile() const {
-    if (!has_column(impl_->db, "metadata", "market_profile")) return "";
-    Statement query(impl_->db, "SELECT market_profile FROM metadata WHERE singleton=1");
-    return query.row() ? query.text(0) : "";
-}
+std::string LedgerView::market_profile() const { return noted(impl_->db, "market_profile"); }
+
+std::string LedgerView::run_warnings() const { return noted(impl_->db, "run_warnings"); }
 
 std::string LedgerView::last_timed_input() const {
     Statement query(impl_->db, "SELECT canonical_json FROM inputs WHERE canonical_json<>'{\"type\":\"stream_end\"}' "

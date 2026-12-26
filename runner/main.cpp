@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-#include "json.hpp"
+#include "run_warnings.hpp"
 #include "capabilities.hpp"
 #include "currency_rates.hpp"
 #include "deployment_identity.hpp"
@@ -1418,8 +1418,9 @@ class AnnouncedPrints {
                      "file as well\n";
     }
 };
+
 // Says each warning of the engine once on the screen, as soon as the run has it. A backtest has them in its report.
-class EngineWarnings {
+class EngineWarnings : public OtherWarnings {
     // The engine's text without the lists in it: one can have a row for each bar of the history.
     struct Text {
         std::string rest;
@@ -1453,22 +1454,21 @@ class EngineWarnings {
     };
     Text known_;
     std::chrono::steady_clock::time_point read_;
-    std::set<std::string> said_;
 
-    static void add_facts(const Json& args, std::string& facts) {
-        for (const auto& [name, fact] : args.members) {
-            if (fact.kind == Json::Kind::Object) {
-                add_facts(fact, facts);
-            } else if (name != "hint" && fact.kind != Json::Kind::Null) {
-                const auto shown = fact.dump();
-                const bool words = fact.kind == Json::Kind::String;
-                facts += (facts.empty() ? "" : ", ") + name + ": "
-                    + (words ? shown.substr(1, shown.size() - 2) : shown);
-            }
+  public:
+    // From the note that the ledger has of an earlier start.
+    using OtherWarnings::OtherWarnings;
+    // Writes them all there, in the place of that note. Where none is left, because somebody has done
+    // what they say, that note goes.
+    void note(Ledger& ledger) {
+        if (!std::exchange(changed_, false)) return;
+        try {
+            ledger.note_run_warnings(behind(known_.rest));
+        } catch (const LedgerBudgetExceeded&) {
+            // A full ledger ends the run at its next input.
         }
     }
 
-  public:
     // `last` behind the last input. The engine writes its text piece by piece, for it keeps each one that it hands over
     // whole up to the end of the run, and some of its counts go on with the days and the entries.
     void say(const Strategy& strategy, bool last = false) {
@@ -1480,14 +1480,13 @@ class EngineWarnings {
         Text text;
         if (strategy.warnings(strategy.state, &Text::take, &text) || text.rest == known_.rest) return;
         known_ = std::move(text);
+        changed_ = true;
         try {
             for (const auto& warning : parse_json(known_.rest).items) {
                 const auto code = warning.at("code").text();
                 auto args = warning.at("args");
-                std::string facts;
-                add_facts(args, facts);
-                const auto* const hint = args.find("hint");
-                const auto line = code + (hint ? ": " + hint->text() : "") + (facts.empty() ? "" : " (" + facts + ")");
+                const auto line = warning_line(code, args);
+                leave_out(code);
                 // The engine goes on counting these.
                 for (const char* count : {"days", "entries", "of_entries"}) args.members.erase(count);
                 if (said_.insert(code + args.dump()).second
@@ -1495,6 +1494,7 @@ class EngineWarnings {
                     std::cerr << "pineforge-live: warning: " << line << '\n';
             }
         } catch (const std::runtime_error&) {}  // a text that nobody can read does not end the run
+        say_others();
     }
 };
 void apply(Strategy &s, const Config &c, Cursor &cursor, const Json &frame) {
@@ -2456,7 +2456,9 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
     if (feed_inputs && saved.inputs() >= feed_inputs)
         last_feed_input = parse_own_json(ledger.input(feed_inputs - 1)->canonical_json);
     // Ahead of each save, which keeps the engine's list as it was read last.
-    EngineWarnings engine_warnings;
+    EngineWarnings engine_warnings(saved.loaded() ? ledger.run_warnings() : std::string());
+    constexpr char days_off_code[] = "market_profile_days_off";
+    engine_warnings.leave_out(days_off_code);  // each start looks for itself
     engine_warnings.say(strategy);
     saved.go_on(live, recorded);
     if (!c.facts_note.empty()) ledger.note_market_profile(c.facts_note);
@@ -2467,9 +2469,12 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
         const auto missing = pineforge::runner::days_off_missing(c.market_profile, c.days_off, c.days_off_until,
             c.session, input ? std::max(warmup_end, input_time(*input)) : warmup_end);
         days_off_said = !missing.empty();
-        if (days_off_said) std::cerr << "pineforge-live: warning: " << missing << '\n';
+        if (!days_off_said) return;
+        std::cerr << "pineforge-live: warning: " << missing << '\n';
+        engine_warnings.keep(days_off_code, Json::object({{"hint", Json::string(missing)}}), /*said=*/true);
     };
     say_days_off(feed_inputs ? &last_feed_input : nullptr);
+    engine_warnings.note(ledger);
     if (memory) memory->forget_history(); // from here on no start begins again
     // A run that has ended can't go on, so its state is of no use.
     if (!ledger_final) saved.save_now(live, recorded, whole_report);
@@ -2622,6 +2627,7 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
             engine_warnings.say(strategy);
             say_days_off(&frame);
             if (c.closing_prints) announced_prints.follow(frame);
+            engine_warnings.note(ledger);
             saved.behind_input(live, index + 1, whole_report, calculation);
         }
         ++index;
@@ -2806,6 +2812,7 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
                 });
             strategy.clear(strategy.state);
             engine_warnings.say(strategy, true);
+            engine_warnings.note(ledger);
             ledger_final = true;
             if (c.report_jsonl == ReportJsonlMode::Full) {
                 write_cumulative_line(report_deltas);
@@ -2990,6 +2997,8 @@ int ledger_command(int argc, char** argv) {
     if (command == "status") {
         auto status = parse_own_json(view.status_json());
         status.members["ledger_storage"] = LedgerObservability(path, ledger_warn_fraction, false).sample(view.input_count());
+        const auto warned = view.run_warnings();
+        if (!warned.empty()) status.members["warnings"] = parse_own_json(warned);
         std::cout << status.dump() << '\n';
         return 0;
     }

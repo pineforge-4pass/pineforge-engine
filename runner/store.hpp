@@ -204,6 +204,10 @@ public:
     void bind_routing(const std::string& document);
     // Keeps the facts of the market that the run goes on with, as a column of its own beside the identity.
     void note_market_profile(const std::string& document);
+    // The same for all that the run has warned of so far, in the place of what it had before.
+    void note_run_warnings(const std::string& document);
+    // That note, or nothing.
+    std::string run_warnings() const;
     std::vector<StoredEvent> unsent_events(std::uint64_t after, std::size_t limit = 256) const;
     std::optional<DeliveryScan> next_delivery_event(std::uint64_t after,
                                                    std::uint64_t* steps = nullptr) const;
@@ -220,6 +224,7 @@ public:
 
 private:
     struct Impl;
+    void note(const std::string& column, const std::string& document);
     std::unique_ptr<Impl> impl_;
 };
 
@@ -234,6 +239,8 @@ public:
     std::string identity_parts() const;
     // What note_market_profile() has kept, or nothing.
     std::string market_profile() const;
+    // What note_run_warnings() has kept, or nothing.
+    std::string run_warnings() const;
     // The newest input that tells a time, or nothing. The end of a stream tells none.
     std::string last_timed_input() const;
     std::string routing_document() const;

@@ -843,7 +843,9 @@ The two about a C++ program's closes without a number, `closes_count_as_one` and
 `entry_served_by_earlier_close`, stand there, too, and so do
 `account_currency_rate_missing` and `entries_not_paid_for`. Each warning is one line with the code, the
 `hint` and the other `args`, such as `(session: 0930-1600)`. The reports of `pineforge-live`
-have no such list. It says every warning on the screen, once, as soon as the run has it.
+have no such list. It says every warning on the screen, once, as soon as the run has it. Its ledger
+keeps them all, and `pineforge-live status --ledger L` shows them as `warnings`: each once, with its
+newest counts and without the lists that some `args` hold.
 
 `bars_outside_named_hours` appears once when an intraday chart, or a chart of days,
 weeks or months joined from shorter bars, has bars that open outside every window
