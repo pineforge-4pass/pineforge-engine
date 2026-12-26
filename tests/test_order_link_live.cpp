@@ -1982,7 +1982,8 @@ void stop_before_first_calculation() {
     expect(batch.calls.back().bar.volume == 5, "batch volume at the closing read");
 }
 
-// "A limit reached on the jump is booked at the jump's end; a limit that a continuous leg runs through is booked at its own level."
+// "A limit that waits for a new bar fills at its own level at the bar's first state, or at the open if the bar opens beyond it."
+// (docs/pages/streaming.md)
 void limit_before_first_calculation() {
     EveryTick s([](Strategy& host, int i) {
         if (i == 1) host.strategy_entry("bid", true, 46, none, 1);
@@ -1996,7 +1997,8 @@ void limit_before_first_calculation() {
     s.read(50, stamp);
     expect(s.calls.size() == 3 && s.calls.back().position == 1 && s.actions() == 1,
            "the running read missed the low");
-    s.action(0, 2, stamp, true, true, "bid", 44);
+    // expectation corrected: 44 -> 46, because the trade that opens the bar ends the first leg of a limit that waited for it
+    s.action(0, 2, stamp, true, true, "bid", 46);
     s.seal(2);
     expect(s.actions() == 1, "the seal repeated the low");
     s.finish();
