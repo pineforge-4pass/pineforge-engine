@@ -787,6 +787,11 @@ void source::PineStrategyHost::prepare_native_begin(const NativeBeginArgs& args)
                                                               syminfo_.timezone, syminfo_.session)
                           : internal::finer_bars(feed.bars.data(), feed.bars.size(), "1D", syminfo_.timezone,
                                                  syminfo_.session);
+            // Rows of several days are longer than these. So they tell in turn if that file stamps each day at its end.
+            if (!of_days || tf_multiplier(effective_input) == 1) continue;
+            const auto told = internal::days_beside_longer_rows(feed.bars, {rows.first, rows.second, rows_unit},
+                                                                syminfo_.timezone, syminfo_.session);
+            if (told.stamps == internal::RowStamps::own_close) finer = told;
         }
     // Of the exchange's own weeks and months the file with more bars tells more of the run's days.
     internal::LongerBars longer;

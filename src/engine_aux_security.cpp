@@ -965,15 +965,19 @@ void BacktestEngine::open_native_feeds(const Bar* rows, int n, bool carry_on, bo
     // it does in a file of dates.
     const bool rows_moved = run.rows_before_openings(rows) || run.rows_moved_to_openings();
     auto finer = finest_rows(rows, n);
-    // Round the clock no stamp tells whether a bar ends there. Beside weeks and months the exchange's own days do.
-    const auto* const hours = at_openings && row_unit >= CalendarPeriod::WEEK
+    // Round the clock no stamp tells whether a bar ends there. Beside rows of more than a day the exchange's days do.
+    const bool of_weeks = row_unit >= CalendarPeriod::WEEK;
+    const bool several_days = row_unit == CalendarPeriod::DAY && tf_multiplier(input_tf_) > 1;
+    const auto* const hours = at_openings && (of_weeks || several_days)
         ? native_calendar::kept_calendar(syminfo_.session, syminfo_.timezone) : nullptr;
-    const bool by_prices = hours && hours->all_day();
-    if (by_prices && !finer.bars && rows && n > 0)
+    const bool all_day = hours && hours->all_day(), by_prices = all_day && of_weeks;
+    internal::FinerBars own_days;
+    if (all_day && !finer.bars && rows && n > 0)
         for (const auto& feed : native_security_feeds_)
             if (internal::native_feed_period(feed.tf) == internal::daily_feed_period && !feed.bars.empty())
-                finer = internal::days_beside_longer_rows(feed.bars, {rows, static_cast<std::size_t>(n), row_unit},
-                                                          syminfo_.timezone, syminfo_.session);
+                own_days = internal::days_beside_longer_rows(feed.bars, {rows, static_cast<std::size_t>(n), row_unit},
+                                                             syminfo_.timezone, syminfo_.session);
+    if (of_weeks && own_days.bars) finer = own_days;
     // The days that a file can cut: those of the list, or without one those on which the rows trade.
     std::optional<SessionDates> traded;
     const auto days = [&]() -> const SessionDates& {
@@ -1121,12 +1125,14 @@ void BacktestEngine::open_native_feeds(const Bar* rows, int n, bool carry_on, bo
         // The rows don't show how many days, weeks or months a bar of several of them has.
         const auto frame = native_calendar::parse_timeframe(feed.tf);
         const auto prices = frame && frame->count() == 1 ? finer : internal::FinerBars{};
+        const bool by_days = several_days && own_days.bars && frame && frame->count() == 1;
         const auto how = row_unit == CalendarPeriod::NONE
             ? internal::told_by_shorter_rows(feed.bars, unit, prices, syminfo_.timezone, syminfo_.session)
             : internal::row_stamps(feed.bars.data(), feed.bars.size(), unit, syminfo_.timezone, syminfo_.session,
-                                   prices);
+                                   by_days ? own_days : prices);
         // The stamps alone don't tell a file of own closes from one of last closes.
-        const bool ask_rows = how == internal::RowStamps::own_close && !by_prices && row_unit != CalendarPeriod::NONE;
+        const bool ask_rows = how == internal::RowStamps::own_close && !by_prices && !by_days
+            && row_unit != CalendarPeriod::NONE;
         const auto told = ask_rows ? told_by_rows(feed, prices) : how;
         const bool own_length = ask_rows && !rows_end && unit == row_unit;
         feed.ends_at_stamps = told == internal::RowStamps::own_close && !own_length;
@@ -1723,7 +1729,9 @@ BacktestEngine::NativePeriods BacktestEngine::native_feed_periods(
     // of these by the hours.
     const bool dates_rows = daily && of_days && stamps == internal::RowStamps::plain && !file_ahead
         && daily_stamp_calendar_.empty() && bars.size() == filed.size();
+    // Round the clock no stamp shows where a day ends, but the prices have told it by now (open_native_feeds).
     const auto of_file = !dates_rows ? internal::RowStamps::plain
+        : native_security_feeds_[feed].ends_at_stamps ? internal::RowStamps::own_close
         : internal::row_stamps(filed.data(), filed.size(), unit, tz, session, finest_rows(input_bars, n_input));
     const auto date_on_file = [&](std::size_t k) -> std::optional<int64_t> {
         const bool named = dates_rows && k < filed.size()

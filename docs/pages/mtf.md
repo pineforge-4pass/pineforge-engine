@@ -467,9 +467,10 @@ where the next one opens, and the run takes each stamp for an opening: a file th
 at its end is read one date late. Another symbol then shows prices from the day behind it, however
 many days the file has. Stamp each day at its opening. The exchange's own daily bars beside such a file
 (`strategy_set_native_security_feed`), stamped at their openings, tell the two apart by their
-prices, and so do its weeks and months. A file of weeks or months stamped at their ends is read one
-late in the same way. There the exchange's daily bars tell it, whatever stamps they have themselves: a
-week closes with its last day. A stamp at a close, such as 16:00 beside `0930-1600` or Friday's
+prices, and so do its weeks and months. A file of several days, weeks or months stamped at their ends
+is read one late in the same way. There the exchange's daily bars tell it, whatever stamps they have
+themselves: a week closes with its last day. Beside a chart of such bars they tell it of the exchange's
+own weeks and months as well. A stamp at a close, such as 16:00 beside `0930-1600` or Friday's
 17:00 beside `1700-1700`, it takes for the end of that day. A file that stamps each day at the close
 of the one before, Monday's at Friday's, has the same stamps and is read one date early: the requests
 of a chart of such days show an older price, but none from the future, as the other reading would

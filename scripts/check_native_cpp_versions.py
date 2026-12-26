@@ -381,6 +381,9 @@ BAR_VIEW_READS = {
         'finer = of_days ? internal::FinerBars{feed.bars.data(), feed.bars.size(), std::int64_t{1000} * kSecPerDay}',
         ': all_day ? internal::days_beside_longer_rows(feed.bars, {rows.first, rows.second, rows_unit},',
         ': internal::finer_bars(feed.bars.data(), feed.bars.size(), "1D", syminfo_.timezone,',
+        # A chart of several days has longer bars than these, so its prices tell in turn whether they are stamped at
+        # their ends. Only that comes out of it.
+        'const auto told = internal::days_beside_longer_rows(feed.bars, {rows.first, rows.second, rows_unit},',
         '|| feed.bars.size() <= longer.count) continue;',
         'longer = {feed.bars.data(), feed.bars.size(), unit,',
         'internal::row_stamps(feed.bars.data(), feed.bars.size(), unit, syminfo_.timezone, syminfo_.session)};',
