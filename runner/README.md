@@ -1168,18 +1168,11 @@ not `0930-1200,1300-1600`. The refusal of such a history names the hours to writ
 **If you aren't sure about closing prints, leave every one out, of the feed and of the
 history file, and don't set `closing_prints`.** With a feed of finished bars
 `pineforge-live` then makes the trades of its backtest on every market and every chart that
-we have played, charts of several days, of weeks and of months among them, but for the case
-in the next paragraph, if a night is written in front of its day, with a comma
-(`1500-0500,0845-1345`; corn, wheat and soybeans with a `U`, `1900-0745U0830-1320`), and if
-the days off and the days with other hours are named one by one (`session_holidays`,
-`session_corrections`), not by a list of all trading days.
-
-**Corn, wheat and soybeans on a chart of several days, such as `2D`, `3D` or `5D`, that is
-made of bars of days:** between November's and March's change of the clocks a bar that
-begins on a Monday carries the time of Friday evening in a live run, where the backtest has
-Sunday's. Prices and sizes are the same, but the list of trades has another time there, and
-a strategy that reads the time or the weekday can trade otherwise. Hand in shorter bars,
-such as 30 minutes, or leave the day numbers out on these charts: `1900-0745U0830-1320`.
+we have played, charts of several days, of weeks and of months among them, if a night is
+written in front of its day, with a comma (`1500-0500,0845-1345`; corn, wheat and soybeans
+with a `U`, `1900-0745U0830-1320`), and if the days off and the days with other hours are
+named one by one (`session_holidays`, `session_corrections`), not by a list of all trading
+days.
 
 **Set `closing_prints` only if your feed sends these prints every day.** If it is set and a
 print doesn't come, on one day or ever, the run waits for it: what ends with that close comes

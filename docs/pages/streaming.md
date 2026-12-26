@@ -95,6 +95,10 @@ had. They are mended here. If you run one of those versions:
   that trade. So the live run had other bars.
 - With both leave the day numbers out on corn, wheat and soybeans, `1900-0745,0830-1320`:
   with them the run stopped at its start or behind a weekend.
+- With 2.0.2, in a program of your own, a chart of several days for these markets that is made
+  of bars of days, such as `2D`, `3D` or `5D`, had Friday evening's time on a bar that begins on
+  a Monday between November's and March's change of the clocks; its backtest has Sunday's. Hand
+  in shorter bars, such as 30 minutes, or write `1900-0745U0830-1320` on these charts.
 - With both write the night first on a market with a day and a night, such as
   `1500-0500,0845-1345`. With the day first a requested bar of two or three days that ends
   with a Friday came one row late in 2.0.2, and in 2.0.0 such bars held other days.
@@ -107,12 +111,11 @@ had. They are mended here. If you run one of those versions:
 **If you aren't sure about closing prints, leave every one out, of the feed and of the
 history file, and don't set `closing_prints`.** With a feed of finished bars
 `pineforge-live` then makes the trades of its backtest on every market and every chart that
-we have played, charts of several days, of weeks and of months among them, but for the first
-case below, if a comma stands between a night and its day (`1500-0500,0845-1345`;
-corn, wheat and soybeans with a `U`, `1900-0745U0830-1320`), and if the days off and the days
-with other hours are named one by one (`session_holidays`, `session_corrections`), not by a
-list of all trading days. A closing print is one more trade or bar, stamped at the close
-itself, such as 16:00.
+we have played, charts of several days, of weeks and of months among them, if a comma stands
+between a night and its day (`1500-0500,0845-1345`; corn, wheat and soybeans with a `U`,
+`1900-0745U0830-1320`), and if the days off and the days with other hours are named one by one
+(`session_holidays`, `session_corrections`), not by a list of all trading days. A closing
+print is one more trade or bar, stamped at the close itself, such as 16:00.
 
 **Set `closing_prints` only if your feed sends these prints every day, and say what it
 sends:** `last` for one print at the last close of each trading day, `all` for one in front of
@@ -127,13 +130,6 @@ still comes behind it, leave it out: a second bar at the same close stops the ru
 This is left; every case that we know stands in
 [#1810](https://github.com/pineforge-4pass/pineforge-engine/issues/1810):
 
-- **Corn, wheat and soybeans on a chart of several days, such as `2D`, `3D` or `5D`, that is
-  made of bars of days:** between November's and March's change of the clocks a bar that
-  begins on a Monday carries the time of Friday evening in a live run, where the backtest
-  has Sunday's. Prices and sizes are the same, but the list of trades has another time
-  there, and a strategy that reads the time or the weekday can trade otherwise. Hand in
-  shorter bars, such as 30 minutes, or leave the day numbers out on these charts:
-  `1900-0745U0830-1320`.
 - **A day off, on a chart of several days made of bars of days, where a night lies apart from
   the day, as in `1500-0500,0845-1345`:** if `session_holidays` names the day off, a chart bar
   that ends with the trading day in front of it comes only with the next bar of the feed. So its
