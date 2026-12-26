@@ -143,23 +143,38 @@ public:
     }
 };
 
+// How many commas. One byte counts those of 240 characters, so the compiler can add up sixteen places at a time.
+// std::count adds up 64 bits for each character, and that takes a twentieth of the time of reading a file.
+uint64_t commas(string_view text) {
+    uint64_t all = 0;
+    while (!text.empty()) {
+        const auto part = text.substr(0, 240);
+        unsigned char some = 0;
+        for (const char c : part) some += c == ',';
+        all += some;
+        text.remove_prefix(part.size());
+    }
+    return all;
+}
+
 // Whether each of these rows, which the library has read up to the cell number `read`, has a cell for every name of the
 // header and none that the header doesn't have.
 bool whole_rows(string_view text, uint64_t rows, std::size_t read, const RowCells& header) {
-    const auto commas = [](string_view part) {
-        return static_cast<uint64_t>(std::count(part.begin(), part.end(), ','));
-    };
     // None has fewer cells than were read. So if that is the whole header, all commas together tell.
     if (read == header.cells() && commas(text) == rows * (read - 1)) return true;
+    // Hardly any file has one of these two, so not every row is asked for them.
+    const bool marks = text.find('"') != text.npos, returns = text.find('\r') != text.npos;
     while (!text.empty()) {
         const auto end = std::min(text.find('\n'), text.size());
         auto line = text.substr(0, end);
         text.remove_prefix(std::min(end + 1, text.size()));
-        if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+        if (returns) {
+            if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+            if (line.find('\r') != line.npos) return false;  // rows with other line ends go one by one
+        }
         if (line.empty()) continue;
-        if (line.find('\r') != line.npos) return false;  // rows with other line ends go one by one
         uint64_t cells = 1;
-        if (line.find('"') == line.npos) {
+        if (!marks || line.find('"') == line.npos) {
             cells += commas(line);
         } else {
             bool quoted = false;
