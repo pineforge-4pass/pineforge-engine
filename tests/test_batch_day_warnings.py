@@ -114,6 +114,9 @@ def counted(runner, module, work):
     said(both(runner, module, work, weekdays(10, 0, but=(2,)), ("D", "2D"), {**SHARE, "session": "1700-1700"}),
          "weekday_without_bars_counted", "name it in session_holidays",
          "days: 1, first_day: 2024-01-10, requested_tf: 2D")
+    # Where the hours don't count the bars, such a day has a warning of its own.
+    said(both(runner, module, work, weekdays(10, 930, 1030, but=(2,)), ("60", "D"), SHARE),
+         "untold_days_without_bars", "name it in session_holidays", "days: 1, first_day: 2024-01-10")
 
 
 def failed(runner, module, work):
@@ -180,7 +183,8 @@ def lists(runner, module, work):
     # expectation corrected: 22 -> 23, because one more tells of entries that the account can't pay
     # expectation corrected: 23 -> 24, because one more tells of entries that are smaller than the smallest quantity
     # expectation corrected: 24 -> 25, because one more tells of days without a bar at their end, on any chart
-    assert names[0] == names[1] and len(names[0]) == 25, names
+    # expectation corrected: 25 -> 26, because one more tells of days without a bar that nobody has named
+    assert names[0] == names[1] and len(names[0]) == 26, names
     engine = "".join(path.read_text(encoding="utf-8") for path in (ROOT / "src").rglob("*.[ch]pp"))
     assert [name for name in names[0] if f'"{name}"' not in engine] == []
 

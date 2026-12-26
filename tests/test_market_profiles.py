@@ -51,6 +51,9 @@ ZONE_ALONE = ("--market-profile: made-up-shares: your timezone Etc/GMT+4 isn't t
 REACHED = {**{name: FACTS[name] for name in ("type", "timezone", "session", "extended_hours", "mintick", "currency",
                                              "session_holidays")},
            "price_steps": [0.01, 0.05], "price_limits": [10], "session_corrections": ["20300110 0900-1200"]}
+# Up to which day the profile's days off go, where these count: up to there the engine warns of no day without a bar
+# (docs/pages/report-schema.md, untold_days_without_bars).
+UNTIL, NO_END = {"number days_off_until": 20300329}, {"number days_off_until": None}
 
 
 def installed(program, work):
@@ -78,7 +81,7 @@ def run(command, facts=None, code=0):
     if facts is not None:
         facts.unlink(missing_ok=True)
         environment.update(PINEFORGE_TEST_FACTS=str(facts),
-                           PINEFORGE_TEST_NAMES="closing_prints,sector,pro_name,root,pricescale,minmove")
+                           PINEFORGE_TEST_NAMES="closing_prints,sector,pro_name,root,pricescale,minmove,days_off_until")
     result = subprocess.run(list(map(str, command)), capture_output=True, text=True, env=environment)
     assert result.returncode == code, (command, result.returncode, result.stdout[-2000:], result.stderr[-2000:])
     return result, json.loads(facts.read_text()) if facts is not None and facts.exists() else None
@@ -135,7 +138,7 @@ def history(runner, _live, library, work):
     # The profile alone.
     answers = play("--market-profile", "made-up-shares")
     for report, _, facts in answers:
-        held(facts, REACHED, "the profile alone")
+        held(facts, {**REACHED, **UNTIL}, "the profile alone")
         assert report["applied_runtime"]["market_profile"] == told(), report["applied_runtime"]
         assert "notes" not in report["diagnostics"], report["diagnostics"]
     assert answers[0][0]["applied_runtime"] == answers[1][0]["applied_runtime"], answers
@@ -145,8 +148,8 @@ def history(runner, _live, library, work):
     own.write_text(json.dumps({"mintick": 0.25, "session_holidays": [20300110], "sector": "water"}))
     answers = play("--market-profile", "made-up-shares", "--syminfo", own)
     for report, _, facts in answers:
-        held(facts, {**REACHED, "mintick": 0.25, "price_steps": [], "price_limits": [], "session_holidays": [20300110],
-                     "session_corrections": [], "text sector": "water"}, "beside a file")
+        held(facts, {**REACHED, **NO_END, "mintick": 0.25, "price_steps": [], "price_limits": [], "text sector": "water",
+                     "session_holidays": [20300110], "session_corrections": []}, "beside a file")
         assert report["applied_runtime"]["market_profile"] == told(
             ("mintick", "variable_tick_size", "session_holidays", "session_corrections"), "own",
             of_profile=(), days_set_over_it=(20300110,)), report
@@ -354,7 +357,7 @@ def live(_runner, program, library, work):
 
     # The profile, and values of the user's own over it.
     screen, facts = play("profile", *profile)
-    held(facts, {**REACHED, "tickerid": "MADEUP:ONE"}, "the profile alone")
+    held(facts, {**REACHED, **UNTIL, "tickerid": "MADEUP:ONE"}, "the profile alone")
     said = "pineforge-live: notice: market profile made-up-shares, checked on 2030-01-05, days off "
     assert screen.count(said + "up to 2030-03-29\n") == 1, screen
     text = json.dumps(PROFILES["made-up-shares"], indent=2)
@@ -366,8 +369,8 @@ def live(_runner, program, library, work):
             "facts": FACTS, "syminfo": FACTS, "run": {**FACTS, **texts}}
     assert noted("profile") == note, noted("profile")
     screen, facts = play("over", *profile, *pair, "--syminfo", "session_holidays=20300110")
-    held(facts, {**REACHED, "mintick": 0.25, "price_steps": [], "price_limits": [], "session_holidays": [20300110],
-                 "session_corrections": []}, "values over the profile")
+    held(facts, {**REACHED, **NO_END, "mintick": 0.25, "price_steps": [], "price_limits": [],
+                 "session_holidays": [20300110], "session_corrections": []}, "values over the profile")
     assert screen.count(said + "of your own; your own values go before its mintick, variable_tick_size, "
                         "session_holidays, session_corrections\n") == 1, screen
 
@@ -538,16 +541,20 @@ def plan(runner, live_program, library, work):
     """--memory-plan counts the facts of a profile as it counts the same ones in a file, and a run with a long list of
     them starts with the size that the plan names."""
     days_off = [int((date(2031, 1, 1) + timedelta(day)).strftime("%Y%m%d")) for day in range(2_000)]
-    text = json.dumps({"profile": HEAD, "syminfo": {**FACTS, "session_holidays": days_off}})
-    own = work / "own.json"
+    facts_of_both = {**FACTS, "session_holidays": days_off}
+    text = json.dumps({"profile": HEAD, "syminfo": facts_of_both})
+    own, numbered = work / "own.json", work / "numbered.json"
     own.write_text(text)
+    numbered.write_text(json.dumps({"profile": HEAD, "syminfo": {**facts_of_both, "days_off_until": 20300329}}))
     for program, options in starts(runner, live_program, library, work, bars(0), "60"):
         place = installed(program, work)
         (place.parents[1] / FOLDER / "made-up-shares.json").write_text(text)
         command, profile = started(place, options), ("--market-profile", "made-up-shares")
         # The facts count in one of these two parts. The others can differ by some pages from start to start.
+        # expectation corrected: the file with the same facts -> in two programs the one with a number more, because the
+        # engine is told up to which day the days off of a profile go (UNTIL). pineforge-run goes by the facts' text.
         counted = []
-        for said in (profile, ("--syminfo", own)):
+        for said in (profile, ("--syminfo", own if program == runner else numbered)):
             document = json.loads(run([*command, *said, "--memory-plan"])[0].stdout)
             counted.append((document["engine"], document["report"]))
         assert counted[0] == counted[1], (place.name, "engine and report with a profile and with a file", counted)
