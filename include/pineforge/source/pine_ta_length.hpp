@@ -1552,17 +1552,17 @@ public:
 };
 
 // A percentile with a fixed length. Check the percentage before the length
-// and before updating the window. When it is missing, keep the source but do
-// not return the native nearest rank's first value.
+// and before updating the window. A missing one gives the smallest value for
+// the nearest rank, as on TradingView (recorded 15 December 2026), and na for
+// the linear percentile.
 template <class Percentile>
 class PineFixedPercentile {
     PineFixedLength<Percentile> object_;
 
     double update(double source, double percentage, bool replace) {
         percentile_percentage(percentage, PineLengthCall<Percentile>::function);
-        const double value = replace ? object_.recompute(source, percentage)
-                                     : object_.compute(source, percentage);
-        return is_na(percentage) ? na<double>() : value;
+        return replace ? object_.recompute(source, percentage)
+                       : object_.compute(source, percentage);
     }
 
 public:

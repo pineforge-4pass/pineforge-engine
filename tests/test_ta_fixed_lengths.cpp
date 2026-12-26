@@ -126,8 +126,9 @@ void valid_lengths() {
     }
 }
 
+// `lacking` is what a missing percentage gives.
 template <class Make, class Call>
-void percentages(const char* function, Make make, Call call) {
+void percentages(const char* function, double lacking, Make make, Call call) {
     for (int p : {101, -1}) {
         auto site = make();
         const std::string message = "Invalid value of the 'percentage' argument (" +
@@ -146,9 +147,11 @@ void percentages(const char* function, Make make, Call call) {
 
         // A missing percentage still adds the close. The last three closes
         // after the next call are 12, 17 and 15.
-        check(function, call(site, 17, gap, false), gap);
+        // expectation corrected: na -> 12 for the nearest rank, because
+        // TradingView gives the smallest value (recorded 15 December 2026).
+        check(function, call(site, 17, gap, false), lacking);
         check(function, call(site, 15, 100, false), 17);
-        check(function, call(site, 15, gap, true), gap);
+        check(function, call(site, 15, gap, true), lacking);
     }
 }
 
@@ -169,13 +172,14 @@ void percentile_arguments() {
     const auto fixed = [](auto& site, double x, double p, bool again) {
         return again ? site.recompute(x, p) : site.compute(x, p);
     };
-    percentages(nearest, [] { return source::PineFixedPercentileNearest(3); }, fixed);
-    percentages(linear, [] { return source::PineFixedPercentileLinear(3); }, fixed);
-    percentages(nearest, [] { return source::SeriesPercentileNearestRank{}; },
+    const double gap = pf::na<double>();
+    percentages(nearest, 12, [] { return source::PineFixedPercentileNearest(3); }, fixed);
+    percentages(linear, gap, [] { return source::PineFixedPercentileLinear(3); }, fixed);
+    percentages(nearest, 12, [] { return source::SeriesPercentileNearestRank{}; },
                 [](auto& site, double x, double p, bool again) {
                     return again ? site.recompute(x, 3, p) : site.compute(x, 3, p);
                 });
-    percentages(linear, [] { return source::SeriesPercentileLinear{}; },
+    percentages(linear, gap, [] { return source::SeriesPercentileLinear{}; },
                 [](auto& site, double x, double p, bool again) {
                     return again ? site.recompute(x, p, 3) : site.compute(x, p, 3);
                 });

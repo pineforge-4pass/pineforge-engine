@@ -289,16 +289,16 @@ void short_gap_rows() {
     pf::source::SeriesPercentileNearestRank sn;
     pf::ta::Correlation corr(3);
     pf::source::SeriesCorrelation sc;
-    // The native window selects the first rank for a missing percentage.
-    // expectation corrected: 2 -> na, because the Pine call has no
-    // percentile to select when its percentage is missing.
+    // A missing percentage selects the smallest value, also with a series length.
+    // expectation corrected: na -> the smallest value there, because TradingView
+    // gives that (recorded). The na was never recorded.
     // With a constant first source the correlation denominator is zero.
     bar = 0;
-    for (double x : {2.0, 8.0, 5.0}) {
-        const double first = bar < 2 ? gap : 2;
+    for (double x : {7.0, 3.0, 9.0}) {
+        const double first = bar < 2 ? gap : 3;
         const double flat = bar < 2 ? gap : 0;
         check_gap_call("missing percentage", bar, 3, first, 0, rank, x, gap);
-        check_gap_call("series missing percentage", bar, 3, gap, 0, sn, x, 3, gap);
+        check_gap_call("series missing percentage", bar, 3, first, 0, sn, x, 3, gap);
         check_gap_call("flat correlation", bar, 3, flat, 0, corr, 2, x);
         check_gap_call("series flat correlation", bar, 3, flat, 0, sc, 2, x, 3);
         ++bar;
