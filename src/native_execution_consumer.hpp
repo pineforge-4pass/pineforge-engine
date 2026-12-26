@@ -4482,6 +4482,10 @@ private:
     // the list of all trading days opens the day beside them, as an evening at 18:00 behind hours from 9:15 on. A row
     // lasts as long as every other one then, up to the close of that day.
     std::int64_t end_of_newest_row(const NativeStrategyHost&, std::int64_t stamp) const;
+    // When trading ends on the date at `ms`, one that the hours leave out, such as a Saturday: at `close`, as on any
+    // other day, or where the list of all trading days ends it. None without such a `close`.
+    static std::optional<std::int64_t> close_by_list(const SessionDates& trading_days, std::int64_t ms,
+                                                     std::optional<std::int64_t> close);
     // Whether the usual hours trade at `ms` though the day is over there, by hours of its own or by the list of all
     // trading days. No bar is due then, but one that comes is taken.
     bool beside_own_hours(const SessionDates& trading_days, std::int64_t ms) const;

@@ -17776,8 +17776,8 @@ bool NativeExecutionConsumer::end_traded_bar(NativeStrategyHost& engine, int64_t
     if (last >= bar->last_traded_close_ms && told < bar->next_period_open_ms) {
         const bool print = spec_ptr()->closing_prints && native_calendar::trading_ends_at(
             calendar_, engine.syminfo_, slot ? slot->open_ms : last, calendar_memo_);
-        const auto close = print ? std::nullopt : native_calendar::close_on_any_day(
-            calendar_, last, bar->open_ms, bar->next_period_open_ms, calendar_memo_);
+        const auto close = print ? std::nullopt : close_by_list(engine.daily_stamp_calendar_, last,
+            native_calendar::close_on_any_day(calendar_, last, bar->open_ms, bar->next_period_open_ms, calendar_memo_));
         if (close && last < *close) {
             if (told < *close) return true;
             bar->last_traded_close_ms = *close;
@@ -21305,6 +21305,12 @@ std::int64_t NativeExecutionConsumer::end_of_newest_row(const NativeStrategyHost
     const auto* const day = input_tf_.is_fixed() ? dated_session(engine.daily_stamp_calendar_, stamp) : nullptr;
     return day ? std::max(by_hours, std::min(stamp + native_calendar::fixed_bucket_ms(input_tf_), day->second))
                : by_hours;
+}
+
+std::optional<std::int64_t> NativeExecutionConsumer::close_by_list(
+        const SessionDates& trading_days, std::int64_t ms, std::optional<std::int64_t> close) {
+    const auto* const listed = close ? dated_session(trading_days, ms) : nullptr;
+    return listed ? std::optional(listed->second) : close;
 }
 
 // `of` as the state's number has it: the open chart bar that a live run joins, or what a callback or a price knows of
