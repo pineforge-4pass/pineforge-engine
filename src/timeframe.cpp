@@ -3519,8 +3519,9 @@ AggregatedBar feed_calendar_mode(const Bar& input_bar, FeedState s,
             // Drop served stamps, but keep the symbol's dated schedule.
             NativeDayPartitionScope scheduled(nullptr);
             const auto scheduled_dates = internal::TradingCalendarScope::scheduled(atz, asess);
+            // The bar of a day can be stamped in the pause ahead of its session, and Monday's on Friday's evening.
             const auto close = calling_close_ms ? *calling_close_ms : s.confirmation.daily_input
-                ? session_period_close_ms(input_bar.timestamp, atz, asess, CalendarPeriod::DAY)
+                ? end_of_day_at(session_covered_instant_ms(input_bar.timestamp, atz, asess), atz, asess)
                 : calendar_sum(input_bar.timestamp, input_seconds * 1000);
             // The hours can count this input for a later week or month than the exchange's own bars
             // do. Then their close says nothing of this one, which is over where the next one opens.
@@ -4200,6 +4201,19 @@ bool TimeframeAggregator::night_begins_period(int64_t ms, int64_t opens, std::op
     const bool last = behind == native_group_open_.end();
     // Nearly every period is the same one by the stamps.
     if (open == opens && (last || !next || *behind == *next)) return false;
+    // An exchange can have opened its evenings earlier when these bars were made than by the hours of today. On file a
+    // period opens in the pause ahead of such an evening then, and has its stamp there. A stamp at a close isn't such
+    // an opening, nor is one that only writes a date.
+    const auto in_pause = [&] {
+        if (open >= opens || internal::TradingPeriod::only_a_date(open, anchor_tz_)) return false;
+        const NativeDayPartitionScope no_days(nullptr);
+        const internal::TradingCalendarScope no_lists(nullptr, nullptr, nullptr);
+        const auto trades_from = [&](int64_t at) {
+            return session_covered_instant_ms(at, anchor_tz_, anchor_session_);
+        };
+        return trades_from(open) == opens && trades_from(open - 1) == opens;
+    };
+    if (in_pause()) return true;
     // By the chart's rows a date that leads into the next one, such as a Saturday behind a night, opens the later
     // period (TradingPeriod::goes_into). The exchange's own week or month can hold it all the same. Then that one
     // goes on over its night, and the one behind it opens later, with the exchange's own bar.

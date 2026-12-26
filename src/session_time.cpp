@@ -2937,6 +2937,17 @@ static const SessionDates::value_type* day_on_list(int64_t date, const std::stri
     return days ? day_on_list(*days, date, tz, session) : nullptr;
 }
 
+// When the usual hours open again behind a pause of theirs that ends on the date of this instant. None at the close ahead
+// of the pause, and where the run knows of trading at that very time.
+static std::optional<int64_t> opening_behind_pause(int64_t ms, const std::string& tz, const std::string& session) {
+    if (session_covered_instant_ms(ms, tz, session) == ms) return std::nullopt;
+    const internal::TradingCalendarScope usual(nullptr, nullptr, nullptr);
+    const auto opens = session_covered_instant_ms(ms, tz, session);
+    const bool paused = ms < opens && session_covered_instant_ms(ms - 1, tz, session) == opens;
+    return paused && session_close_date(opens + 1, tz) == session_close_date(ms + 1, tz) ? std::optional(opens)
+                                                                                         : std::nullopt;
+}
+
 int64_t internal::TradingPeriod::row_instant(int64_t stamp, CalendarPeriod unit, const std::string& tz,
                                              const std::string& session, RowStamps stamps) {
     // A stamp that carries only a date can lie in the night that the hours put ahead of the day. By the list
@@ -2951,7 +2962,11 @@ int64_t internal::TradingPeriod::row_instant(int64_t stamp, CalendarPeriod unit,
         const auto own = TradingCalendarScope::corrected_day(stamp, tz, session, *date);
         if (own && !own->carried && stamp < own->bounds.open) return own->bounds.open;
     }
-    const auto instant = labelled(stamp, unit, tz, session, stamps);
+    // An evening that opens at 17:00 today can have opened at 16:30 when the bar was made. That stamp lies in a pause of
+    // the hours, and counts from where such an evening opens today.
+    const auto opens = stamps == RowStamps::plain && !date_by_label(stamp, tz)
+        ? opening_behind_pause(stamp, tz, session) : std::nullopt;
+    const auto instant = labelled(opens.value_or(stamp), unit, tz, session, stamps);
     return stamps == RowStamps::own_close ? instant : std::max(stamp, instant);
 }
 
@@ -4262,9 +4277,15 @@ static int64_t close_of_last_day(const Bar* rows, std::size_t count, int64_t by_
 SessionDates internal::days_behind_last_closes(const Bar* rows, std::size_t count, const std::string& tz,
                                                const std::string& session, const LongerBars& longer) {
     SessionDates days;
+    // By the lists a day off that trades all the same, as its row shows, would open with the next one, behind this close.
+    const auto opening = [&](int64_t close) {
+        const auto by_lists = session_period_open_ms(close - 1, tz, session, CalendarPeriod::DAY);
+        if (by_lists < close) return by_lists;
+        const TradingCalendarScope usual(nullptr, nullptr, nullptr);
+        return session_period_open_ms(close - 1, tz, session, CalendarPeriod::DAY);
+    };
     const auto add = [&](int64_t close) {
-        if (days.empty() || days.back().second < close)
-            days.emplace_back(session_period_open_ms(close - 1, tz, session, CalendarPeriod::DAY), close);
+        if (days.empty() || days.back().second < close) days.emplace_back(opening(close), close);
     };
     for (const Bar* row = rows; row != rows + count; ++row)
         add(last_day_close(row->timestamp, tz, session, RowStamps::last_close));
