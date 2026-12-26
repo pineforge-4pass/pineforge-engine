@@ -26,8 +26,10 @@ struct ShownByRows {
     // auction behind a part (Part::late_until). One that opens between two parts lies in the one that it reaches, and
     // one ahead of the first part in none. A single one at the very moment at which the day before ends is the print at
     // that close and shows nothing: round the clock the next part opens there, too, and only a second row in that part
-    // shows that somebody traded in it. These are parts and no opening. When the next day opens behind a day off with
-    // trading is for the list to say: on hours within one date with the first part of it, also if nobody traded there.
+    // shows that somebody traded in it. When such a row comes live nobody knows yet whether a second one will. In front
+    // of a date that the hours name it shows trading by itself, unless the feed has sent a print at the last close that
+    // nobody traded behind. These are parts and no opening. When the next day opens behind a day off with trading is
+    // for the list to say: on hours within one date with the first part of it, also if nobody traded there.
     TradingDay::Parts traded;
     // Whether nobody traded in the other parts. A history says so if it has a row ahead of the day and one behind it.
     // The rows that come later in a live run never do: they can add a day, and they take none away.

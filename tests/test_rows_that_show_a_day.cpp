@@ -77,6 +77,7 @@ struct Scene {
     Said right_before = nothing;
     bool by_later_ones = false;  // whether only rows behind the date show the last answer: none does so live
     Parts parts = {};            // of this date, where its night lies on another evening
+    bool goes_on_live = false;   // whether a live run takes the single row at its opening for trading
 };
 
 const std::vector<Scene> scenes{
@@ -99,7 +100,13 @@ const std::vector<Scene> scenes{
      true, yes},
     {"one row behind Friday's close", whole_days, 60, {{18, 1700, 4100}, {19, 1800, 1900}, {21, 1700, 1900}}, 20, {0},
      true, yes},
-    // The 24th is a Wednesday off.
+    // The 24th is a Wednesday off. Live nobody knows yet whether a second row comes behind Tuesday's close. The market
+    // goes on, unless the feed has sent a print at the last close that nobody traded behind: Friday's here.
+    {"a row alone at Tuesday's close", whole_days, 60,
+     {{18, 1700, 4100}, {21, 1700, 4100}, {22, 1700, 4100}, {23, 1700, 1800}, {24, 1700, 1900}}, 24, {}, true, no, {},
+     nothing, false, {}, true},
+    {"a row alone at Tuesday's close and one at Friday's", whole_days, 60,
+     {{18, 1700, 4200}, {21, 1700, 4100}, {22, 1700, 4100}, {23, 1700, 1800}, {24, 1700, 1900}}, 24, {}, true, no},
     {"a night in front of a day off", night, 60,
      {{23, 845, 1345}, {23, 1500, 2900}, {24, 1500, 2900}, {25, 845, 1345}}, 24, {0}, true, no},
     {"a row between the night and the day", night, 60, {{23, 845, 945}, {24, 800, 900}, {25, 845, 945}}, 24, {1}, true,
@@ -175,6 +182,10 @@ ShownByRows right(const Scene& scene, bool in_a_live_run) {
     // A live run doesn't know what is still to come.
     shown.all_known = scene.all_known && !in_a_live_run;
     if (scene.by_day == yes || shown.all_known) shown.by_day = answer(scene.by_day);
+    if (in_a_live_run && scene.goes_on_live) {
+        shown.traded.push_back(day.parts.front());
+        shown.by_day = true;
+    }
     if (!in_a_live_run || !scene.by_later_ones) shown.night_right_before = answer(scene.right_before);
     if (const auto& late = scene.late_alone) {
         const auto from = at(late->day, late->from), to = at(late->day, late->to);

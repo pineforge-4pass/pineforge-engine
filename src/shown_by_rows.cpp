@@ -99,6 +99,28 @@ bool has_row_in_break(const RowsOfRun& rows, const Part& before, const Part& par
     return row && over(before) <= *row && part.from < *row + rows.width_ms;
 }
 
+bool named(const SessionCalendar& hours, std::int64_t date) {
+    const auto weekday = ((date + 4) % 7 + 7) % 7;  // 0 is a Sunday
+    return (hours.on_day(date).trading_days() >> (weekday + 1) & 1) != 0;
+}
+
+// Round the clock a date opens where the one before it closes, and when the first row there comes live, nobody knows
+// yet whether a second one follows. Whether it is trading: in front of a date that the hours name, unless the feed has
+// sent a print at the last close that nobody traded behind, as at a Friday's.
+bool goes_on_live(const RowsOfRun& rows, const TradingDay& before, const TradingDay& day, const SessionCalendar& hours,
+                  const std::string& tz) {
+    const bool live = !rows.live.empty() && rows.live.front().first <= before.closes;
+    if (!live || day.parts.front().from != before.closes || day.date != before.date + 1 || !named(hours, day.date))
+        return false;
+    const auto close = clock_of(before.closes, tz);
+    for (int back = 1; back <= 7; ++back) {
+        const auto at = wall_minute_ms((close.date - back) * day_minutes + close.minute, tz);
+        const auto next = first_from(rows, at + 1);
+        if (named(hours, before.date - back) && next && *next - at >= 86'400'000) return first_from(rows, at) != at;
+    }
+    return true;
+}
+
 // The text can put the night in front of a date on an earlier evening than the one right before it. It does so for the
 // first date that the hours name behind others that they leave out, as for a Monday, whose night it puts on Friday's.
 class NightsBehindWeekends {
@@ -120,10 +142,7 @@ public:
     }
 
 private:
-    bool names(std::int64_t date) const {
-        const auto weekday = ((date + 4) % 7 + 7) % 7;  // 0 is a Sunday
-        return (hours_.trading_days() >> (weekday + 1) & 1) != 0;
-    }
+    bool names(std::int64_t date) const { return named(hours_, date); }
     bool has_two_evenings(std::int64_t date) const { return names(date) && !names(date - 1); }
 
     // By the rows up to `newest`. The first evening with a row is the one that trades.
@@ -257,9 +276,11 @@ ShownByRows shown_by_rows(const TradingDay& before, const TradingDay& day, const
 
     const auto midnight = wall_minute_ms(day.date * day_minutes, tz);
     const auto next_midnight = wall_minute_ms((day.date + 1) * day_minutes, tz);
+    const auto* const hours = native_calendar::kept_calendar(session, tz);
+    const auto print = hours && goes_on_live(*rows, before, day, *hours, tz) ? no_row : before.closes;
     for (std::size_t place = 0; place < day.parts.size(); ++place) {
         const auto& part = day.parts[place];
-        const bool trades = has_row(*rows, part, before.closes)
+        const bool trades = has_row(*rows, part, print)
             || (place && has_row_in_break(*rows, day.parts[place - 1], part));
         if (trades) shown.traded.push_back(part);
         const bool by_day = day.parts.size() == 1 || (midnight <= part.from && part.from < next_midnight);
@@ -273,7 +294,6 @@ ShownByRows shown_by_rows(const TradingDay& before, const TradingDay& day, const
             shown.late_alone = Part{*first, to, to, *first, Part::Begins::anew};
         }
     }
-    const auto* const hours = native_calendar::kept_calendar(session, tz);
     if (hours && !hours->dated() && native_calendar::splits_overnight(*hours))
         shown.night_right_before = NightsBehindWeekends(*hours, *rows).right_before(day.date);
     return shown;
