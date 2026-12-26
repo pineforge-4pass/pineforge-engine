@@ -1564,7 +1564,8 @@ struct KeptDay {
 struct DaysMeet {
     // Each day opens at the close of the one before, as in 1700-1700. On all other hours no bar is that print.
     bool meet = false;
-    // Where the run lists no dates: the trading day that was asked for last. None of its bars is that print.
+    // The trading day that was asked for last. None of its bars is that print. Where the run lists dates it begins
+    // with the bar that asked and ends where one of them can change the answer.
     KeptAnswers::Stretch inside{};
 };
 struct DaysOnFile;  // src/bar_of_date.hpp

@@ -10061,12 +10061,27 @@ int64_t internal::TradingCalendarScope::within_ended_day(
         return hours && native_calendar::fills_the_day(*hours);
     };
     if (!can_be_one()) return ms;
-    const auto at = instant_in_day(ms, tz, session);
-    // Where nothing is listed, no bar inside a trading day of the hours ends another one (ended_trading).
-    if (known && at == ms && clock->matches(tz, session) && !lists_days(tz, session))
-        if (const auto day = usual_day(ms, tz, session); day && day->trades && ms < day->close)
-            known->inside = {day->from, day->close};
-    return at;
+    if (!known || !lists_days(tz, session)) {
+        const auto at = instant_in_day(ms, tz, session);
+        // Where nothing is listed, no bar inside a trading day of the hours ends another one (ended_trading).
+        if (known && at == ms && clock->matches(tz, session))
+            if (const auto day = usual_day(ms, tz, session); day && day->trades && ms < day->close)
+                known->inside = {day->from, day->close};
+        return at;
+    }
+    // The question of ended_by_print. Trading on a day off has the close of the day before in front of it, so there
+    // each bar asks, and so does each one behind an early close.
+    const auto* const answers = clock->kept_answers();
+    const bool in_hours = answers && answers->window.holds(ms);
+    if (const auto ended = ended_trading(ms, tz, session))
+        return !in_hours && !ended->in_day && clock->print_at_(clock->run_, ended->close, ms) ? ended->close - 1 : ms;
+    // On any other bar the lists give the same answer up to the close of its day, which is that of a listed day if one
+    // holds the bar, unless a listed date begins to count before (unchanged_until).
+    auto until = ms;
+    if (const auto day = closing_day(ms, tz, session); day && TradingPeriod::on_list(ms, tz, session))
+        until = std::min({day->close, day->until, unchanged_until(ms, tz, session)});
+    known->inside = {ms, until};
+    return ms;
 }
 
 int64_t internal::TradingCalendarScope::counted_at(
