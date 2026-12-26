@@ -196,17 +196,23 @@ inline bool allows_extra_date(const native_calendar::SessionCalendar& part, std:
 }
 
 // A stream keeps its warmup but not the bars pushed after it. Retain just
-// the extra dates those bars establish, shared by all the run's timeframes.
+// the extra dates those bars establish, shared by all the run's timeframes,
+// and the days that a daily bar opens at another time than the hours do.
 // A forecast of the next input must never add a date here.
 class LiveDays {
 public:
-    // A daily bar with the `stamp` also shows a date of the hours that opens with it, if that is on a later evening in
-    // front of the date than they say: a Monday on Sunday's, where they put its night on Friday's.
-    bool add(const native_calendar::SessionCalendar& calendar, HeldDay day, std::optional<std::int64_t> stamp = {}) {
+    // A `daily` bar opens its day itself, as in the warmup: at 18:00 beside hours of 1700-1700, and a Monday on
+    // Sunday's evening where the hours put its night on Friday's.
+    bool add(const native_calendar::SessionCalendar& calendar, HeldDay day, bool daily, const std::string& zone,
+             const std::string& hours) {
         const auto& part = calendar.on_day(day.ordinal);
         const auto mask = part.trading_days();
         const bool extra = allows_extra_date(part, mask) && !includes_date(mask, day.ordinal);
-        if (!extra && (stamp != day.value || !opens_later(calendar, day))) return false;
+        const auto opens_with_hours = [&] {
+            const auto inside = session_covered_instant_ms(day.value, zone, hours);
+            return session_period_open_ms(inside, zone, hours, CalendarPeriod::DAY) == day.value;
+        };
+        if (!extra && (!daily || opens_with_hours())) return false;
         const auto it = at(day.ordinal);
         if (it != extra_.end() && it->ordinal == day.ordinal) return false;
         extra_.insert(it, day);

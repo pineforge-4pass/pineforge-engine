@@ -5351,22 +5351,22 @@ bool source::PineStrategyHost::note_live_date(std::int64_t ms) const {
         internal::TradingCalendarScope::note_early_opening(ms, dated_symbol(openings), *openings);
         moved = moved || openings->holidays.size() + openings->weekends.size() != known;
     }
-    // Only an actual input can extend the default week, and a daily bar shows the evening that opens a Monday.
+    // Only an actual input can extend the default week, or open a day elsewhere than the hours do.
     if (session_flag_calendar_) {
         const auto& calendar = *session_flag_calendar_;
         const bool daily = internal::native_feed_period(input_tf_) == internal::daily_feed_period;
-        const bool night = daily && !scheduler_.input_is_observed_ticks() && native_calendar::has_split_night(calendar);
-        if (night || calendar.dated() || (!calendar.declared_days() && !calendar.all_day())) {
+        if (daily || calendar.dated() || (!calendar.declared_days() && !calendar.all_day())) {
             const auto trading_days = scoped_trading_days(true);
             NativeDayPartitionScope nominal(nullptr);
             auto* run = detail::timeframe_change_state(*this);
+            const auto &tz = syminfo_.timezone, &session = syminfo_.session;
             multi_day_detail::HeldDay day;
             // The requests have a row of a day at its opening. Its stamp can lie on the date in front of its own, as
             // midnight by UTC does in New York, and shows no trading there.
-            const auto at = opening_of_row(ms);
-            if (run && run->live_reader.read(at, daily, calendar, syminfo_.timezone, syminfo_.session, day)
-                && run->live_days.add(calendar, day, night ? std::optional(at) : std::nullopt)) {
-                // A cached interval can contain the new opening. Drop the predictions, leaving delivered bars alone.
+            if (run && run->live_reader.read(opening_of_row(ms), daily, calendar, tz, session, day)
+                && run->live_days.add(calendar, day, daily, tz, session)) {
+                // A cached interval can contain the new opening. Drop the
+                // predictions, leaving already delivered bars alone.
                 run->answers = {};
                 moved = true;
             }

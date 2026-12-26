@@ -381,6 +381,9 @@ follows the same rule as every other chart: bars of the closed market are refuse
   bar of days, weeks or months carries the opening of its first day with trading
   by session and lists. A Pine strategy also takes the stamps that its feed gives such
   bars elsewhere: at midnight, at the opening by day behind a night, or at the close.
+  A chart of one or several days also takes days that are stamped inside their session,
+  as at 18:00 beside `1700-1700`, and a bar that begins with such a day opens with its
+  stamp, as in a backtest.
   Each bar is the one of the trading day that its stamp names, as in a backtest, also
   where the clocks change between two of them. A feed doesn't mix them: behind a bar at
   9:30 one at 9:31 is refused as before. A stamp at midnight, by the exchange's
