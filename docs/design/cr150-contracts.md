@@ -319,7 +319,7 @@ or, without an array in summary or streamed mode, visits the marks directly
 (`visit_marks` at `src/native_execution_consumer.cpp:20809`). The terminal
 quote dates the last equity point. The host adds the chart's net open
 profit to the closed trade total (`closed_equity` at
-`src/source/pine_strategy_host.cpp:5874-5875`).
+`src/source/pine_strategy_host.cpp:5873-5874`).
 
 Sealing keeps the earliest `first_entry_time` (`src/native_execution_consumer.cpp:20758-20759`).
 Selected capture checks `first_entry_time` against the window start

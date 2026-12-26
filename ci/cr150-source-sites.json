@@ -47218,6 +47218,18 @@
   },
   {
    "file": "src/session_time.cpp",
+   "symbol": "asked",
+   "scope": [
+    "namespace pineforge #1",
+    "namespace #2",
+    "const std :: string & asked_zone ( int64_t stamp , const std :: string & tz , const char * function ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "asked = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/session_time.cpp",
    "symbol": "days",
    "scope": [
     "namespace pineforge #1",
@@ -47893,6 +47905,109 @@
   },
   {
    "file": "src/session_time.cpp",
+   "symbol": "parts_by_clock",
+   "scope": [
+    "namespace pineforge #1",
+    "namespace #5"
+   ],
+   "cls": "decl",
+   "spelling": "std :: string",
+   "ordinal": 1
+  },
+  {
+   "file": "src/session_time.cpp",
+   "symbol": "by_clock",
+   "scope": [
+    "namespace pineforge #1",
+    "namespace #5",
+    "std :: string parts_by_clock ( const std :: string & session ) #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: string",
+   "ordinal": 1
+  },
+  {
+   "file": "src/session_time.cpp",
+   "symbol": "parts",
+   "scope": [
+    "namespace pineforge #1",
+    "namespace #5",
+    "std :: string parts_by_clock ( const std :: string & session ) #1",
+    "from = to + 1 ) #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: vector < std :: string >",
+   "ordinal": 1
+  },
+  {
+   "file": "src/session_time.cpp",
+   "symbol": "part",
+   "scope": [
+    "namespace pineforge #1",
+    "namespace #5",
+    "std :: string parts_by_clock ( const std :: string & session ) #1",
+    "from = to + 1 ) #1",
+    "at + = 10 ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "part = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/session_time.cpp",
+   "symbol": "parts",
+   "scope": [
+    "namespace pineforge #1",
+    "namespace #5",
+    "std :: string parts_by_clock ( const std :: string & session ) #1",
+    "from = to + 1 ) #1",
+    "at + = 10 ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "parts . push_back ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/session_time.cpp",
+   "symbol": "<temp:string>",
+   "scope": [
+    "namespace pineforge #1",
+    "namespace #5",
+    "std :: string parts_by_clock ( const std :: string & session ) #1"
+   ],
+   "cls": "temp",
+   "spelling": "std :: string",
+   "ordinal": 1
+  },
+  {
+   "file": "src/session_time.cpp",
+   "symbol": "asked",
+   "scope": [
+    "namespace pineforge #1",
+    "namespace #5",
+    "std :: optional < internal :: TradingOnDate > beside_hours ( const std :: string & session , const std :: string & tz , int64_t bar_ms , const std :: string & chart_tf , const std :: string & extended_hours ) #1",
+    "if ( ! date ) #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: string",
+   "ordinal": 1
+  },
+  {
+   "file": "src/session_time.cpp",
+   "symbol": "asked",
+   "scope": [
+    "namespace pineforge #1",
+    "namespace #5",
+    "std :: optional < internal :: TradingOnDate > beside_hours ( const std :: string & session , const std :: string & tz , int64_t bar_ms , const std :: string & chart_tf , const std :: string & extended_hours ) #1",
+    "if ( ! date ) #1",
+    "if ( asked ! = session ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "asked = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/session_time.cpp",
    "symbol": "tz",
    "scope": [
     "namespace pineforge #1",
@@ -48150,6 +48265,17 @@
    ],
    "cls": "decl",
    "spelling": "std :: string",
+   "ordinal": 1
+  },
+  {
+   "file": "src/session_time.cpp",
+   "symbol": "asked",
+   "scope": [
+    "namespace pineforge #1",
+    "static int64_t first_traded_day_stamp_ms ( int64_t stamp , const std :: string & tz , const std :: string & session ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "asked = . . .",
    "ordinal": 1
   },
   {
@@ -48652,6 +48778,17 @@
   },
   {
    "file": "src/session_time.cpp",
+   "symbol": "asked",
+   "scope": [
+    "namespace pineforge #1",
+    "template < class Tells > static BesideDaysOff beside_days_off ( const Bar * rows , std :: size_t count , const std :: string & tz , const std :: string & session , const Tells & tells ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "asked = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/session_time.cpp",
    "symbol": "found",
    "scope": [
     "namespace pineforge #1",
@@ -48781,6 +48918,17 @@
   },
   {
    "file": "src/session_time.cpp",
+   "symbol": "asked",
+   "scope": [
+    "namespace pineforge #1",
+    "bool internal :: days_end_with ( const Bar * longer , std :: size_t count , const Bar * days , std :: size_t n_days ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "asked = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/session_time.cpp",
    "symbol": "behind",
    "scope": [
     "namespace pineforge #1",
@@ -48799,6 +48947,17 @@
    ],
    "cls": "assign",
    "spelling": "ends = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/session_time.cpp",
+   "symbol": "asked",
+   "scope": [
+    "namespace pineforge #1",
+    "template < class Ask > static std :: optional < bool > all_end ( const Bar * rows , std :: size_t count , const internal :: FinerBars & finer , const Ask & ask , int enough = 5 ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "asked = . . .",
    "ordinal": 1
   },
   {
@@ -48931,6 +49090,17 @@
   },
   {
    "file": "src/session_time.cpp",
+   "symbol": "asked",
+   "scope": [
+    "namespace pineforge #1",
+    "static bool days_end_at_stamps ( const Bar * rows , std :: size_t count , const internal :: LongerBars & longer ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "asked = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/session_time.cpp",
    "symbol": "ends",
    "scope": [
     "namespace pineforge #1",
@@ -49021,6 +49191,17 @@
    ],
    "cls": "assign",
    "spelling": "dated = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/session_time.cpp",
+   "symbol": "by_clock",
+   "scope": [
+    "namespace pineforge #1",
+    "std :: vector < Bar > internal :: opened_rows ( const std :: vector < Bar > & bars , CalendarPeriod unit , const std :: string & tz , const std :: string & session , const SessionDates & days , const Bar * rows , int n , const std :: string & scratch_directory , RowStamps how , const std :: vector < Bar > * daily ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "by_clock = . . .",
    "ordinal": 1
   },
   {
@@ -49181,6 +49362,17 @@
    ],
    "cls": "grow",
    "spelling": "midnights . push_back ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/session_time.cpp",
+   "symbol": "asked",
+   "scope": [
+    "namespace pineforge #1",
+    "bool internal :: dated_ahead_of_their_period ( const LongerBars & rows , const std :: vector < Bar > & days , const std :: string & tz , const std :: string & session ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "asked = . . .",
    "ordinal": 1
   },
   {
@@ -49384,6 +49576,18 @@
   },
   {
    "file": "src/session_time.cpp",
+   "symbol": "parts",
+   "scope": [
+    "namespace pineforge #1",
+    "internal :: DatesWithoutBar internal :: dates_without_bar ( const std :: vector < Bar > & file , const FinerBars & read , const std :: string & tz , const std :: string & session , const std :: string & scratch_directory ) #1",
+    "const auto rows_on = [ & ] ( int64_t date ) -> Date #1"
+   ],
+   "cls": "assign",
+   "spelling": "parts = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/session_time.cpp",
    "symbol": "part",
    "scope": [
     "namespace pineforge #1",
@@ -49502,6 +49706,18 @@
   },
   {
    "file": "src/session_time.cpp",
+   "symbol": "asked",
+   "scope": [
+    "namespace pineforge #1",
+    "internal :: DatesWithoutBar internal :: dates_without_bar ( const std :: vector < Bar > & file , const FinerBars & read , const std :: string & tz , const std :: string & session , const std :: string & scratch_directory ) #1",
+    "<block> #1"
+   ],
+   "cls": "assign",
+   "spelling": "asked = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/session_time.cpp",
    "symbol": "<temp:vector>",
    "scope": [
     "namespace pineforge #1",
@@ -49511,6 +49727,18 @@
    "cls": "temp",
    "spelling": "std :: vector < Bar >",
    "ordinal": 1
+  },
+  {
+   "file": "src/session_time.cpp",
+   "symbol": "asked",
+   "scope": [
+    "namespace pineforge #1",
+    "internal :: DatesWithoutBar internal :: dates_without_bar ( const std :: vector < Bar > & file , const FinerBars & read , const std :: string & tz , const std :: string & session , const std :: string & scratch_directory ) #1",
+    "<block> #1"
+   ],
+   "cls": "assign",
+   "spelling": "asked = . . .",
+   "ordinal": 2
   },
   {
    "file": "src/session_time.cpp",
@@ -49772,6 +50000,53 @@
   },
   {
    "file": "src/session_time.cpp",
+   "symbol": "asked",
+   "scope": [
+    "namespace pineforge #1",
+    "static bool closes_first_days ( const Bar * bars , std :: size_t count , CalendarPeriod unit , const std :: string & tz , const std :: string & session , bool surely ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "asked = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/session_time.cpp",
+   "symbol": "asked",
+   "scope": [
+    "namespace pineforge #1",
+    "static bool closes_first_days ( const Bar * bars , std :: size_t count , CalendarPeriod unit , const std :: string & tz , const std :: string & session , bool surely ) #1",
+    "+ + bar ) #1"
+   ],
+   "cls": "append",
+   "spelling": "asked + = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/session_time.cpp",
+   "symbol": "asked",
+   "scope": [
+    "namespace pineforge #1",
+    "namespace #6",
+    "struct MadeOfRows #1"
+   ],
+   "cls": "assign",
+   "spelling": "asked = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/session_time.cpp",
+   "symbol": "asked",
+   "scope": [
+    "namespace pineforge #1",
+    "namespace #6",
+    "struct RangeOfRows #1"
+   ],
+   "cls": "assign",
+   "spelling": "asked = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/session_time.cpp",
    "symbol": "until",
    "scope": [
     "namespace pineforge #1",
@@ -49864,6 +50139,17 @@
   },
   {
    "file": "src/session_time.cpp",
+   "symbol": "asked",
+   "scope": [
+    "namespace pineforge #1",
+    "std :: optional < std :: vector < Bar > > internal :: priced_as_rows ( const std :: vector < Bar > & bars , CalendarPeriod unit , const FinerBars & rows , const std :: string & tz , const std :: string & session , std :: optional < FileCut > & cut ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "asked = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/session_time.cpp",
    "symbol": "dates",
    "scope": [
     "namespace pineforge #1",
@@ -49926,6 +50212,17 @@
    "cls": "assign",
    "spelling": "other = . . .",
    "ordinal": 1
+  },
+  {
+   "file": "src/session_time.cpp",
+   "symbol": "asked",
+   "scope": [
+    "namespace pineforge #1",
+    "std :: optional < std :: vector < Bar > > internal :: priced_as_rows ( const std :: vector < Bar > & bars , CalendarPeriod unit , const FinerBars & rows , const std :: string & tz , const std :: string & session , std :: optional < FileCut > & cut ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "asked = . . .",
+   "ordinal": 2
   },
   {
    "file": "src/session_time.cpp",
@@ -50076,6 +50373,17 @@
    ],
    "cls": "assign",
    "spelling": "cuts = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/session_time.cpp",
+   "symbol": "asked",
+   "scope": [
+    "namespace pineforge #1",
+    "std :: optional < internal :: LateDay > internal :: bar_behind_next_stamp ( const std :: vector < Bar > & bars , CalendarPeriod unit , const Bar * days , std :: size_t count , bool by_stamps , const std :: string & tz , const std :: string & session ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "asked = . . .",
    "ordinal": 1
   },
   {
@@ -50433,6 +50741,17 @@
    ],
    "cls": "alloc",
    "spelling": "make_shared",
+   "ordinal": 1
+  },
+  {
+   "file": "src/session_time.cpp",
+   "symbol": "asked",
+   "scope": [
+    "namespace pineforge #1",
+    "internal :: CutWithDays internal :: cut_with_days ( const std :: vector < Bar > & bars , const std :: vector < Bar > & opened , CalendarPeriod unit , const Bar * days , std :: size_t count , const std :: string & tz , const std :: string & session ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "asked = . . .",
    "ordinal": 1
   },
   {
@@ -51094,6 +51413,18 @@
   },
   {
    "file": "src/session_time.cpp",
+   "symbol": "asked",
+   "scope": [
+    "namespace pineforge #1",
+    "std :: vector < Bar > internal :: stamped_as_rows ( const std :: vector < Bar > & bars , CalendarPeriod unit , const std :: string & tz , const std :: string & session , const SessionDates & days , const Bar * rows , int n , const std :: string & scratch_directory , bool rows_end , bool & by_prices , std :: vector < std :: pair < int64_t , int64_t > > & with_next_row , const Bar * came ) #1",
+    "const auto agreeing = [ & ] ( const std :: vector < Bar > & all ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "asked = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/session_time.cpp",
    "symbol": "<temp:vector>",
    "scope": [
     "namespace pineforge #1",
@@ -51101,6 +51432,18 @@
    ],
    "cls": "temp",
    "spelling": "std :: vector < Bar >",
+   "ordinal": 1
+  },
+  {
+   "file": "src/session_time.cpp",
+   "symbol": "asked",
+   "scope": [
+    "namespace pineforge #1",
+    "std :: vector < Bar > internal :: stamped_as_rows ( const std :: vector < Bar > & bars , CalendarPeriod unit , const std :: string & tz , const std :: string & session , const SessionDates & days , const Bar * rows , int n , const std :: string & scratch_directory , bool rows_end , bool & by_prices , std :: vector < std :: pair < int64_t , int64_t > > & with_next_row , const Bar * came ) #1",
+    "const auto as_they_came = [ & ] ( ) -> std :: vector < Bar > #1"
+   ],
+   "cls": "assign",
+   "spelling": "asked = . . .",
    "ordinal": 1
   },
   {
@@ -51282,6 +51625,17 @@
   },
   {
    "file": "src/session_time.cpp",
+   "symbol": "asked",
+   "scope": [
+    "namespace pineforge #1",
+    "bool internal :: rows_end_with_short_days ( const Bar * rows , std :: size_t count , CalendarPeriod unit , const std :: vector < Bar > & days , const std :: string & tz , const std :: string & session ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "asked = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/session_time.cpp",
    "symbol": "days",
    "scope": [
     "namespace pineforge #1",
@@ -51289,6 +51643,17 @@
    ],
    "cls": "decl",
    "spelling": "Values",
+   "ordinal": 1
+  },
+  {
+   "file": "src/session_time.cpp",
+   "symbol": "asked",
+   "scope": [
+    "namespace pineforge #1",
+    "std :: shared_ptr < const SessionDates > internal :: days_cut_by_file ( const SessionDates & listed , const std :: vector < Bar > & bars , CalendarPeriod unit , const FinerBars & rows , const std :: string & tz , const std :: string & session ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "asked = . . .",
    "ordinal": 1
   },
   {
@@ -51312,6 +51677,18 @@
    ],
    "cls": "alloc",
    "spelling": "make_shared",
+   "ordinal": 1
+  },
+  {
+   "file": "src/session_time.cpp",
+   "symbol": "asked",
+   "scope": [
+    "namespace pineforge #1",
+    "int64_t first_session_open_ms ( int64_t scheduled , CalendarPeriod unit , const std :: string & tz , const std :: string & session , int64_t bar_ms ) #1",
+    "if ( day && day -> bounds . open ! = scheduled && ( own || ! on_file ) ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "asked = . . .",
    "ordinal": 1
   },
   {
@@ -52426,6 +52803,17 @@
   },
   {
    "file": "src/session_time.cpp",
+   "symbol": "parts",
+   "scope": [
+    "namespace pineforge #1",
+    "std :: optional < internal :: TradingCalendarScope :: EndedTrading > internal :: TradingCalendarScope :: ended_trading ( int64_t ms , const std :: string & tz , const std :: string & session ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "parts = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/session_time.cpp",
    "symbol": "behind",
    "scope": [
     "namespace pineforge #1",
@@ -52444,6 +52832,17 @@
    ],
    "cls": "assign",
    "spelling": "part = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/session_time.cpp",
+   "symbol": "asked",
+   "scope": [
+    "namespace pineforge #1",
+    "int64_t internal :: TradingCalendarScope :: instant_in_day ( int64_t ms , const std :: string & tz , const std :: string & session ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "asked = . . .",
    "ordinal": 1
   },
   {
@@ -75451,18 +75850,6 @@
    ],
    "cls": "grow",
    "spelling": "spans . try_emplace ( . . . )",
-   "ordinal": 1
-  },
-  {
-   "file": "src/trading_day_of_row.cpp",
-   "symbol": "apart",
-   "scope": [
-    "namespace pineforge :: internal #1",
-    "std :: optional < DatedElsewhere > dated_elsewhere ( const std :: vector < Bar > & file , const std :: vector < Bar > & laid , bool at_ends , CalendarPeriod unit , const FinerBars & finer , const std :: string & tz , const std :: string & session ) #1",
-    "const auto read_rightly = [ & ] #1"
-   ],
-   "cls": "assign",
-   "spelling": "apart = . . .",
    "ordinal": 1
   },
   {
