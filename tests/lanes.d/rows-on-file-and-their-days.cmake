@@ -1,4 +1,4 @@
-foreach(_test IN ITEMS test_trading_day_of_row test_bar_of_date)
-    list(APPEND TEST_SOURCES ${_test})
-    pineforge_add_unit_test(${_test})
-endforeach()
+list(APPEND TEST_SOURCES test_trading_day_of_row)
+pineforge_add_unit_test(test_trading_day_of_row)
+list(APPEND TEST_SOURCES test_bar_of_date)
+pineforge_add_unit_test(test_bar_of_date)
