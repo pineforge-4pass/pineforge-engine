@@ -43,7 +43,7 @@ SCRIPTS = {"first": ("", "bars"), "market": ("market", "bars"), "exits": ("exits
            "requests_changed": ("requests", "bars"),
            "warnings": ("", "ticks", "--session", "0900-1700:23456",
                         "--syminfo", "session_corrections=20250113=0900-1230"),
-           "unpaid": ("unpaid", "bars")}
+           "unpaid": ("unpaid", "bars"), "many_open": ("many", "bars")}
 NOT_SAVED = "pineforge-live: notice: the state of this run is not saved, "
 NOT_USED = "pineforge-live: notice: the saved state is not used, and every input is played again: "
 
@@ -139,8 +139,9 @@ class Runner:
         (self.work / f"{ledger}.state").write_bytes(state)
 
     def report(self, ledger):
-        return subprocess.run([self.program, "report", "--ledger", self.work / ledger],
-                              capture_output=True, check=True).stdout
+        result = subprocess.run([self.program, "report", "--ledger", self.work / ledger], capture_output=True)
+        assert result.returncode == 0, (ledger, result.returncode, result.stderr)
+        return result.stdout
 
     def stops(self, ledger):
         """Three inputs: behind the first and the third the run holds a position, if it ever does,
@@ -531,18 +532,35 @@ def unpaid(runner):
     same_end(runner, "b")
 
 
+def many_open(runner):
+    """Each bar asks for 25 entries, and nothing closes them. The ledger's row of an input names every open position, so
+    it is longer than 1 MiB here. The report has them all, and a run without its saved state starts again."""
+    runner.run("a")
+    shortest = min(len(payload) for cursor, payload in runner.rows("a")["report_snapshots"] if cursor)
+    assert shortest > 1 << 20, f"NOT COMPARED: a row of {shortest} bytes"
+    # The entries of a bar fill at the next open, so those of the last bar still wait.
+    filled = 25 * (WARMUP + len(runner.feed) - 1)
+    assert runner.report("a").count(b'"open_at_end":1') == filled
+    runner.run("b", "--max-events", "6")
+    (runner.work / "b.state").unlink()
+    said, calculations = runner.run("b")
+    assert "loaded the state" not in said and calculations >= WARMUP + len(runner.feed), (calculations, said)
+    same_end(runner, "b")
+
+
 CASES = {**dict.fromkeys(SCRIPTS, stopped), "ratios": ratios, "limited": limited, "started": started,
          "quiet": quiet, "finer": finer, "weekend": weekend, "named_late": named_late, "older": older,
          "killed": killed, "not_written": not_written, "damaged": damaged, "foreign": foreign, "listed": listed,
          "changed": changed, "forgotten": forgotten, "pipe": history_from_a_pipe,
          "requests_killed": killed, "requests_changed": requests_changed, "warnings": warnings,
-         "unpaid": unpaid}
+         "unpaid": unpaid, "many_open": many_open}
 
 
 def main(program, library, case="first"):
     orders, mode, *options = SCRIPTS.get(case, SCRIPTS["market"])
     longer_chart = {"weekend": "W", "named_late": "D"}.get(case)
-    bars, warmup = history(WARMUP + (1144 if longer_chart else 1200 if case == "older" else 100)), WARMUP
+    live_bars = 1144 if longer_chart else {"older": 1200, "many_open": 10}.get(case, 100)
+    bars, warmup = history(WARMUP + live_bars), WARMUP
     if case == "finer":
         bars, warmup = quarters(bars)[:-1], 4 * WARMUP + 2
     elif case == "warnings" or longer_chart:

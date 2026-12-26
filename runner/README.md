@@ -508,8 +508,10 @@ Failed writes or changes to K can leave missing boundaries; the fixed-K
 geometric bound then does not apply. It holds for long reports too: an export
 and a restart read a checkpoint above 1 MiB, and a first report above 1 MiB, in
 pieces, and put their growing arrays into spool files. Checkpoints are folded
-over such a first report as over any other. Every other report row still has to
-fit the JSON parser's limit of 1 MiB.
+over such a first report as over any other. The report row of an input names
+every open position, about 340 bytes for each. It is as long as that takes and
+is read whole into memory: the JSON parser's limit of 1 MiB is for what comes
+from outside, such as a message, a request or a file of settings.
 
 This avoids quadratic report storage under bounded per-input report growth.
 If cumulative payload bytes satisfy `B(c) <= H + b*c`, the geometric

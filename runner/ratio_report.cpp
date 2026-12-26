@@ -34,7 +34,7 @@ void read_spooled_points(const void* context, std::int64_t index, std::int64_t c
                          pf_equity_point_t* output) {
     const auto& curve = *static_cast<const SpooledReportArray*>(context);
     curve.visit(static_cast<std::size_t>(index), static_cast<std::size_t>(count),
-                [&](std::string_view item) { *output++ = curve_point(parse_json(item)); });
+                [&](std::string_view item) { *output++ = curve_point(parse_own_json(item)); });
 }
 
 } // namespace
@@ -84,7 +84,7 @@ void refresh_report_ratios(SpooledReportDocument& document, const std::string& c
     // item is reported first, as it is when the curve is staged as an array.
     pf_equity_point_t last{};
     spooled->visit(0, spooled->size(),
-                   [&](std::string_view item) { last = curve_point(parse_json(item)); });
+                   [&](std::string_view item) { last = curve_point(parse_own_json(item)); });
     const auto capital = count && last.equity > 0.0 ? last.equity : 1.0;
     const auto missing_price = std::numeric_limits<double>::quiet_NaN();
     const pineforge::metrics::ScratchCurveReader reader{

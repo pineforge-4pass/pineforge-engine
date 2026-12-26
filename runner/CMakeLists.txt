@@ -1596,7 +1596,7 @@ if(PINEFORGE_BUILD_TESTS AND PINEFORGE_BUILD_SOURCE_LAYER)
     set_target_properties(native_live_saved_run_strategy PROPERTIES PREFIX "")
     set(_pf_saved_run_cases first market exits ticks order_events ratios started quiet finer weekend named_late older
         killed not_written damaged foreign listed changed forgotten requests requests_killed requests_changed warnings
-        unpaid)
+        unpaid many_open)
     # A checker takes more memory than the limit of a run leaves.
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT PINEFORGE_ENABLE_SANITIZERS
        AND NOT PINEFORGE_ENABLE_COVERAGE AND NOT PINEFORGE_LIVE_TSAN)

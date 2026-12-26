@@ -3,7 +3,7 @@
 // one calculation to the next. TEST_ORDERS chooses first.pine (nothing), market.pine
 // ("market"), exits.pine ("exits") or requests.pine ("requests"), here with one more
 // request, whose timeframe changes from bar to bar. With "unpaid" each bar asks for an entry
-// that the account can't pay. Where TEST_CALCULATIONS names a file,
+// that the account can't pay, and with "many" for 25 that stay open. Where TEST_CALCULATIONS names a file,
 // every calculation adds a byte to it, so that a test sees how many a process made. With
 // TEST_FORGETS the average has its first value again after a load.
 #include <pineforge/source/pine_strategy_host.hpp>
@@ -54,7 +54,11 @@ struct Request final : pineforge::RuntimeContextEvaluator {
 
 class Script final : public pineforge::source::PineStrategyHost {
 public:
-    Script() { configure_pine_strategy({}); }
+    Script() {
+        pineforge::source::PineStrategyConfig config;
+        if (orders == "many") config.pyramiding = 100000;
+        configure_pine_strategy(config);
+    }
 
     void on_source_bar(const pineforge::Bar& bar) override {
         if (!calculations.empty()) std::ofstream(calculations, std::ios::app) << '.';
@@ -66,6 +70,10 @@ public:
         if (orders.empty()) return;
         constexpr double unset = std::numeric_limits<double>::quiet_NaN();
         if (orders == "unpaid") return strategy_entry("Long", true, unset, unset, 1e6);
+        if (orders == "many") {
+            for (int entry = 0; entry < 25; ++entry) strategy_entry("Long " + std::to_string(entry), true);
+            return;
+        }
         if (up) strategy_entry("Long", true);
         if (down) strategy_close("Long");
         if (orders == "exits") strategy_exit("Out", "Long", bar.close + 1, bar.close - 1);

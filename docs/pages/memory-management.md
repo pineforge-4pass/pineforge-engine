@@ -1136,7 +1136,8 @@ A run with a limit differs from one without it in these points:
 
 A script can still need more than was counted, at the places that `open` names, and
 above all in lists that keep growing. So can one input that fills more than 256
-orders, and an input of up to 1 MiB that is no feed event. The run goes on: what finds
+orders, a run with thousands of positions open at once, because its report names each
+of them, and an input of up to 1 MiB that is no feed event. The run goes on: what finds
 no room under the limit [goes to a file](#memory_heap) in the folder of the work files.
 Where that folder is no disk, the file lies in `/var/tmp` or beside the ledger. It has no
 name and is gone with the program. Until then it keeps its room on the disk, as much as

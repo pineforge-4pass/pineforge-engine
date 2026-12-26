@@ -314,7 +314,7 @@ pineforge::runner::LedgerNote ledger_note(const Config& c) {
         pineforge::runner::LedgerNote note{ledger.market_profile(), {}};
         if (note.text.empty()) return note;
         if (const auto input = ledger.last_timed_input(); !input.empty()) {
-            note.last = input_time(parse_json(input));
+            note.last = input_time(parse_own_json(input));
         } else if (fs::is_regular_file(c.warmup, none)) {
             const auto history = read_warmup(c.warmup, ANY_SIZE);
             if (!history.bars.empty()) note.last = history.bars.back().timestamp;
@@ -2292,7 +2292,7 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
             // walk the whole equity curve at every replayed input, so only the
             // newest input's are computed. A whole report of an older ledger
             // has no fields and is computed as well.
-            if (const auto delta = parse_json(stored); delta.find("fields"))
+            if (const auto delta = parse_own_json(stored); delta.find("fields"))
                 replay_ratios(delta, report_accumulator.committed_ratios(report_cursor));
         }
         const auto payload = cumulative_report(strategy, deployment, report_cursor, report_deltas,
@@ -2383,7 +2383,7 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
         for (auto i = from; i < recorded; ++i) {
             const auto row = ledger.input(i);
             if (!row || !row->events.empty() || row->canonical_json == kStreamEndRecord
-                || (i > from && !says_times_alone(parse_json(row->canonical_json)))) return false;
+                || (i > from && !says_times_alone(parse_own_json(row->canonical_json)))) return false;
         }
         return listed_day_behind(c, cursor);
     };
@@ -2395,7 +2395,7 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
             throw std::runtime_error("ledger input hole");
         if (i + 1 == recorded)
             ledger_final = row->canonical_json == kStreamEndRecord;
-        auto parsed_input = parse_json(row->canonical_json);
+        auto parsed_input = parse_own_json(row->canonical_json);
         std::vector<Event> events;
         taken_hash.reset();
         try {
@@ -2448,7 +2448,7 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
     // Of a run that goes on from its saved state the last input isn't played again.
     const auto feed_inputs = ledger_final ? recorded - 1 : recorded;
     if (feed_inputs && saved.inputs() >= feed_inputs)
-        last_feed_input = parse_json(ledger.input(feed_inputs - 1)->canonical_json);
+        last_feed_input = parse_own_json(ledger.input(feed_inputs - 1)->canonical_json);
     // Ahead of each save, which keeps the engine's list as it was read last.
     EngineWarnings engine_warnings;
     engine_warnings.say(strategy);
@@ -2537,7 +2537,7 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
         last_ready = ready;
         last_storage_state = storage_state;
         const auto now = wall_time_ms();
-        auto pending = parse_json(ledger.delivery_metrics_json(now));
+        auto pending = parse_own_json(ledger.delivery_metrics_json(now));
         for (const auto& [name, target] : c.routing.targets) {
             (void)target;
             if (!pending.members.count(name)) pending.members[name] = Json::object({
@@ -2841,7 +2841,7 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
         delivery.limit_drain();
         try { delivery.finish(false); } catch (...) {}
         const auto pending = ledger.unsent_count();
-        const auto status = parse_json(LedgerView(c.ledger).status_json());
+        const auto status = parse_own_json(LedgerView(c.ledger).status_json());
         std::string guidance;
         for (const auto& [target, value] : status.at("targets").members)
             if (value.at("unsent").integer<std::uint64_t>())
@@ -2982,7 +2982,7 @@ int ledger_command(int argc, char** argv) {
         return 0;
     }
     if (command == "status") {
-        auto status = parse_json(view.status_json());
+        auto status = parse_own_json(view.status_json());
         status.members["ledger_storage"] = LedgerObservability(path, ledger_warn_fraction, false).sample(view.input_count());
         std::cout << status.dump() << '\n';
         return 0;

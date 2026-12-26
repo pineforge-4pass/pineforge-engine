@@ -422,7 +422,7 @@ ReportDocument verify_checkpoint(sqlite3* database, const CheckpointRow& checkpo
             BlobReader reader(payload);
             document.fields() = StoredReportReader([&] { return reader.next(); })
                 .read(document.spooled.get(), false);
-        } else document.tree = parse_json(bytes);
+        } else document.tree = parse_own_json(bytes);
     } catch (const std::exception&) {
         throw CheckpointFailure(CheckpointFailureCode::invalid_payload, checkpoint.cursor,
                                 "native ledger report checkpoint payload is invalid");
@@ -483,7 +483,7 @@ ReportDocument verify_checkpoint(sqlite3* database, const CheckpointRow& checkpo
 }
 
 void apply_report_snapshot(ReportDocument& document, const std::string& bytes) {
-    auto payload = parse_json(bytes);
+    auto payload = parse_own_json(bytes);
     if (payload.members.count("schema_version") &&
         (payload.at("schema_version").text() == "pineforge-native-report-delta/v1" ||
          payload.at("schema_version").text() == "pineforge-native-report-delta/v2")) {
@@ -805,7 +805,7 @@ Json report_envelope(sqlite3* database, std::uint64_t target, ReportDocument& do
     Statement snapshot(database, "SELECT payload FROM report_snapshots WHERE input_cursor=?");
     snapshot.bind(1, target);
     if (!snapshot.row()) database_error();
-    return parse_json(snapshot.text(0));
+    return parse_own_json(snapshot.text(0));
 }
 
 std::string export_report(sqlite3* database, std::optional<std::uint64_t> cursor,
@@ -1768,7 +1768,7 @@ void Ledger::verify_report(std::uint64_t cursor, const std::string& report_json,
         }
     }
     if (*stored != report_json) {
-        const auto old = parse_json(*stored);
+        const auto old = parse_own_json(*stored);
         if (!legacy_report || !old.members.count("schema_version") ||
             old.at("schema_version").text() != "pineforge-native-report/v1" ||
             *stored != legacy_report()) throw ReportMismatch();
@@ -2309,7 +2309,7 @@ std::string LedgerView::status_json(std::uint64_t* steps) const {
         return position->second;
     };
     if (const auto document = routing_document(); !document.empty()) {
-        const auto stored = parse_json(document);
+        const auto stored = parse_own_json(document);
         const auto& config = stored.at("configuration");
         if (stored.at("routed").value == "true")
             for (const auto& [name, value] : config.at("targets").members) { (void)value; initialize(name); }
