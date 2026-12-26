@@ -2749,7 +2749,7 @@ static bool opens_usual_day(int64_t ms, const std::string& tz, const std::string
 }
 
 // The hours whose trading day begins with a night that opens on the trading date before, as in
-// 1500-0500,0845-1345. Null for others, as for a day in front of its night and for hours by date.
+// 1500-0500,0845-1345. Null for others and for hours by date.
 static const native_calendar::SessionCalendar* night_ahead(const std::string& tz, const std::string& session) {
     const auto* hours = native_calendar::kept_calendar(session, tz);
     return hours && !hours->dated() && native_calendar::splits_overnight(*hours)

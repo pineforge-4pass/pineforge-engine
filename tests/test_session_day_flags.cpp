@@ -172,12 +172,14 @@ int main() {
                 {at(5, 600), at(5, 600), false, false},
                 {at(7, 845), at(7, 845), false, false},
                 {at(7, 1545), at(7, 1545), false, true}})) return 1;
-    // The holiday schedule joins 15:45 to 17:00.
+    // The same hours with the day part first in the text. expectation corrected: a day from 08:45 to 06:00 the
+    // next morning -> one that ends with 15:45, and the next one from 17:00 on, because "a part over midnight ends
+    // on its trading date, wherever it stands in the text" (docs/pages/native-engine.md, "Session strings").
     if (!check("0845-1558U1700-0612:23456", 15,
                {{at(0, 845), at(0, 845), true, false},
-                {at(0, 1545), at(0, 1545), false, false},
-                {at(0, 1700), at(0, 1700), false, false},
-                {at(1, 600), at(1, 600), false, true}})) return 1;
+                {at(0, 1545), at(0, 1545), false, true},
+                {at(0, 1700), at(0, 1700), true, false},
+                {at(1, 600), at(1, 600), false, false}})) return 1;
     // The resolved lunch windows: neither 11:00 nor 12:30 carries an edge.
     if (!check("0900-1137U1230-1531:23456", 15,
                {{at(0, 900), at(0, 1130), true, false},

@@ -4228,20 +4228,9 @@ std::optional<int64_t> TimeframeAggregator::counted_day_close(
     };
     if (!calendar || calendar->every_schedule(continuous))
         return session_day_close_real_ms(next_day - 1, anchor_tz_, anchor_session_);
-    // Where a break splits a day from the night behind it, both trade by the date on which they open. Friday's day ends
-    // on a Saturday then, and none begins on a Sunday. The walk below goes by the date on which a day ends, so here the
-    // calendar says itself which days have trading.
-    const bool night_behind = !calendar->dated() && native_calendar::splits_overnight(*calendar)
-        && !native_calendar::first_day_part(*calendar);
     // The walk stops at this bar's own session-day, which closes the group
     // when no later day before the next group trades.
     const auto day = calendar_session_day(ms, anchor_tz_, anchor_session_);
-    for (auto last = next_day - 1; night_behind && last >= day; --last) {
-        const auto opens = session_day_stamp_real_ms(last, anchor_tz_, anchor_session_);
-        const auto& hours = *native_calendar::kept_calendar(anchor_session_, anchor_tz_);
-        const auto held = native_calendar::session_day_at(hours, opens, native_calendar::window_calendar_memo(hours));
-        if (held && !held->spans.empty()) return held->spans.back().second;
-    }
     if (const auto close = last_traded_close_before(next_day, day, anchor_tz_, anchor_session_))
         return *close;
     return session_day_close_real_ms(day, anchor_tz_, anchor_session_);

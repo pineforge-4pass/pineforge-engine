@@ -24,7 +24,7 @@
 //   single row.
 // - Days that are other than most: Monday's night on a Friday; the night in front of a day off, and a day off that
 //   trades; a date with a night alone or with a day part alone; an early close; a holiday that halts at noon and goes
-//   on in the evening; hours that begin with the day part; the list of all trading days with a short one in it.
+//   on in the evening; hours with the day part first in the text; the list of all trading days with a short one in it.
 // - Beside that list the chart's last bar holds the print, as one of 45 minutes does. A request in the chart's own
 //   timeframe has this very bar, also if nothing trades right in front of the print.
 // - One print doesn't come. A request can be late at that close then, up to the next row, and nowhere else.
@@ -71,8 +71,10 @@ const Market night_by_days{"1700-1600:23456", {{-420, 960}}};
 const Market evening_first{"1500-0500,0845-1345", {{525, 825}, {900, 1740, false}}};
 const Market evening_by_days{"1500-0500,0845-1345:23456", {{525, 825}, {900, 1740, false}}};
 const Market long_evening{"1900-0745,0830-1320:23456", {{510, 800}, {1140, 1905, false}}, 5};
-// The evening is the same day's.
-const Market day_first{"0845-1345,1500-0500:23456", {{525, 825, false}, {900, 1740}}};
+// The same with the day part first in the text. expectation corrected: a trading day ends with the evening behind its
+// day part -> with the day part, because "a part over midnight ends on its trading date, wherever it stands in the
+// text" (docs/pages/native-engine.md, "Session strings").
+const Market day_first{"0845-1345,1500-0500:23456", {{525, 825}, {900, 1740, false}}};
 
 struct OddDay {
     int day;
@@ -368,12 +370,13 @@ int main() {
     odd(night, {"15", "30"}, {"the next date names what a holiday trades", {{10, {{-420, noon, false}}}},
                               {{10, "off"}, {11, "1700F2-1200F1,1700-1600"}}});
     odd(night, {"60"}, {"a holiday ends at noon", {{10, {{-420, noon}}}}, {{10, "1700-1200"}}});
-    // The night is behind the day here. Wednesday's trading day would end on Thursday, so that is the date that is off.
+    // With the day part first in the text a date is that of the day part, too. expectation corrected: Wednesday, day 9,
+    // is told as day 10 -> as day 9, because its night is the one in front of it (see day_first).
     odd(day_first, {"15", "60"}, weekend);
-    odd(day_first, {"15"}, {"a day off between two nights", {{9, {}}}, {{10, "off"}}});
-    // That date also names Wednesday's own hours, here without the night. So Wednesday has its print at 13:45, and the
-    // last bar of these charts holds it.
-    odd(day_first, {"45", "240"}, {"a day part alone", {{9, {{525, 825}}}}, {{10, "0845-1345"}}});
+    odd(day_first, {"15"}, {"the night before a day off trades", {{9, {}}}, {{9, "off"}}});
+    // Here Wednesday has hours of its own, without the night. It has its print at 13:45, and the last bar of these
+    // charts holds it.
+    odd(day_first, {"45", "240"}, {"a day part alone", {{8, {{525, 825}}}}, {{9, "0845-1345"}}});
     const std::vector<OddDay> short_day{{10, {{570, 780}}}};
     const Odd listed{"a list of all trading days with a short one", short_day, {}, true};
     for (const char* const chart : {"15", "30"})

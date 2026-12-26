@@ -5,15 +5,19 @@
 #include <cstdint>
 #include <iostream>
 #include <string>
-#include <utility>
+#include <tuple>
 #include <vector>
 
-// With hours such as 0845-1345,1500-0500 a day ends with the night behind it, Friday's on a Saturday. "With lookahead
-// off, a chart bar sees the last period that has ended by the chart bar's end" (docs/pages/mtf.md). So a requested bar
-// of two or three days that ends with a Friday is there on the last chart bar of Friday's night: over history, live,
-// and where the data end with it. For forex, cfd and crypto a requested bar waits for its close, and it "ends with the
-// chart's bar that reaches the close" (docs/pages/native-engine.md, "Bars on the grid of a chart"). That is the same
-// chart bar. A week ends there as well. The dates and the prices are made up.
+// With hours such as 0845-1345,1500-0500 a day ends with its day part, and Friday's evening is Monday's: "A part over
+// midnight ends on its trading date, wherever it stands in the text" (docs/pages/native-engine.md, "Session strings").
+// "With lookahead off, a chart bar sees the last period that has ended by the chart bar's end" (docs/pages/mtf.md). So
+// a requested bar of two or three days that ends with a Friday is there on the last chart bar of that day part, before
+// the evening: over history, live, and where the data end with it. For forex, cfd and crypto a requested bar waits
+// for its close, and it "ends with the chart's bar that reaches the close" (docs/pages/native-engine.md, "Bars on the
+// grid of a chart"). That is the same chart bar. A week ends there as well. The dates and the prices are made up.
+//
+// expectation corrected: such a bar is there on the last chart bar of the night behind that Friday, on a Saturday -> on
+// that of Friday's day part, because of the first of these sentences.
 
 namespace {
 using namespace pineforge;
@@ -23,11 +27,10 @@ constexpr Stamp minute = 60'000;
 constexpr Stamp on(int month, int day) { return native_calendar::native_civil_days(2030, month, day); }
 constexpr int weekday(Stamp date) { return static_cast<int>((date + 3) % 7) + 1; }  // Monday is 1
 
-// The days of a year are counted by the weekday behind the one on which they open: Friday's counts for Monday. The one
-// that opens on Monday, 11 February, is the 31st, and with it a bar of two days begins and one of three. In the live
-// part a bar of two days ends with Friday, 22 February, and one of three days with Friday, 1 March. The data end with
-// a Friday, too, and with a bar of two days.
-constexpr Stamp first = on(2, 11), live_from = on(2, 20), last = on(3, 8);
+// Monday, 4 February, is the 25th trading day of its year, and with it a bar of two days begins and one of three. In
+// the live part a bar of three days ends with Friday, 22 February, and one of two days with Friday, 1 March. The data
+// end with a Friday, too, and with a bar of both.
+constexpr Stamp first = on(2, 4), live_from = on(2, 21), last = on(3, 15);
 
 struct Request {
     const char* timeframe;
@@ -59,7 +62,7 @@ private:
     double shown_ = 0;
 };
 
-// A time as the month, the date and the clock, such as 2-23/0445.
+// A time as the month, the date and the clock, such as 2-22/1330.
 std::string when(Stamp time) {
     const auto date = native_calendar::native_civil_date(time / (1440 * minute));
     const auto of_day = time / minute % 1440;
@@ -72,16 +75,17 @@ bool check(const char* hours, const char* type, const Request& request, bool liv
     std::vector<double> want;  // by row the close of the last whole requested bar
     std::size_t known = 0;
     double shown = 0;
-    int number = 1;
+    int number = 0;
     for (Stamp date = on(1, 1); date <= last; ++date) {
         if (weekday(date) > 5) continue;
         ++number;
         if (date < first) continue;
         if (date == live_from) known = rows.size();
-        for (const auto& [opens, closes] : {std::pair(525, 825), std::pair(900, 1740)})
+        const Stamp evening = date - (weekday(date) == 1 ? 3 : 1);
+        for (const auto& [opens_on, opens, closes] : {std::tuple(evening, 900, 1740), std::tuple(date, 525, 825)})
             for (int at = opens; at < closes; at += 15) {
                 const auto price = static_cast<double>(rows.size() + 1);
-                rows.push_back({price, price, price, price, 1, (date * 1440 + at) * minute});
+                rows.push_back({price, price, price, price, 1, (opens_on * 1440 + at) * minute});
                 want.push_back(shown);
             }
         if (request.days ? number % request.days == 0 : weekday(date) == 5) want.back() = shown = rows.back().close;

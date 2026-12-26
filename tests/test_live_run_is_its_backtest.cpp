@@ -17,8 +17,8 @@
 
 // A live run shows its script what the finished run on the same rows shows it: at every chart bar the bar itself and
 // the last whole bar of each request, and in the end the same trades; and a chart bar comes with its own last row,
-// never with the first one behind it. The hours have one part, a night apart from the day (written in front of it,
-// where it belongs to the next day, or behind it), an evening in front of the day, a break at noon, or they go round
+// never with the first one behind it. The hours have one part, a night apart from the day that it opens (written in
+// front of it or behind it), an evening in front of the day, a break at noon, or they go round
 // the clock until the weekend. The feed sends closing prints (one trade stamped at the close of each trading day, or
 // at the weekend alone where the hours go round the clock, and the run is told of them), one at the end of every part
 // of the hours (told with 2, the word `all`), or none. The live run begins right behind a close or a break, or inside
@@ -36,8 +36,6 @@
 // - rows that end with a print in front of a break inside the trading day. A live run gives the chart bar that has
 //   this print alone at once, a finished run only when a later row shows that the bar is over.
 // NOT ASKED YET:
-// - a day off where the night comes behind the day. The night before it runs into the day off, and a live chart bar
-//   of a day ends without that night.
 // - a closing print on a day that closes early. A finished chart bar in front of it already has the print's price.
 
 namespace {
@@ -65,7 +63,10 @@ struct Market {
 const Market markets[]{
     {"one part", "0930-1600", "0930-1300", {{570, 960}}, {{570, 780}}},
     {"a night in front of the day", "1500-0500,0845-1345:23456", nullptr, {{525, 825}, {900, 1740}}, {}, true},
-    {"a night behind the day", "0845-1345,1500-0500:23456", nullptr, {{525, 825}, {900, 1740}}, {}, false, false, 1},
+    // expectation corrected: a day ends with the night behind it -> with its day part, and it has a day off now, too,
+    // because "a part over midnight ends on its trading date, wherever it stands in the text"
+    // (docs/pages/native-engine.md, "Session strings").
+    {"a night written behind the day", "0845-1345,1500-0500:23456", nullptr, {{525, 825}, {900, 1740}}, {}, true},
     {"a break at noon", "0930-1200,1300-1600", "0930-1200", {{570, 720}, {780, 960}}, {{570, 720}}, false, true, 1},
     {"a night in front of the day, written with a U", "1500-0500U0845-1345:23456", nullptr,
      {{525, 825}, {900, 1740}}, {}, true, true, 0, false, false},

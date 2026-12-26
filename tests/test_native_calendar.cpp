@@ -415,11 +415,12 @@ static void test_shifted_week_start() {
     }
 }
 
-// Hours with a day part first and a night past midnight. A day counts for the
-// week and the month of the date it closes on, also where no window opens on that
-// date (native_calendar.hpp, "W/M: only where an evening part comes first"), so
-// Friday's day ends its week. Both open with their first trading day: the change log
-// tells a week from "Monday 08:45 to Monday 08:45, where 1.16.0 told Sunday to Sunday".
+// Hours with the day part first in the text and a night past midnight behind it. Friday's day
+// ends its week, and what trades on Friday's evening is Monday's.
+// expectation corrected: a week from Monday 08:45 to Saturday 05:00, with the next one from
+// Monday 08:45 on, and a month so -> from the night in front of the first day part to the last
+// day part's close, with the next one from Friday 15:00 on, because "a window over midnight ends
+// on its trading date, wherever it stands in its entry" (native_calendar.hpp).
 static void test_day_part_first_keeps_its_week() {
     std::printf("test_day_part_first_keeps_its_week\n");
     const auto cal = must_cal("0845-1345,1500-0500:23456", "UTC");
@@ -427,13 +428,13 @@ static void test_day_part_first_keeps_its_week() {
         return kUtcJun10_0000 + (days * 1440 + minute) * int64_t{60000};
     };
     const auto week = must_iv(cal, must_tf("W"), at(-4, 600));  // Friday, June 6
-    CHECK_EQ(week.open_ms, at(-8, 525));
-    CHECK_EQ(week.last_traded_close_ms, at(-3, 300));
-    CHECK_EQ(week.next_period_open_ms, at(-1, 525));
+    CHECK_EQ(week.open_ms, at(-11, 900));  // Monday's night, on Friday, May 30
+    CHECK_EQ(week.last_traded_close_ms, at(-4, 825));
+    CHECK_EQ(week.next_period_open_ms, at(-4, 900));
     const auto month = must_iv(cal, must_tf("M"), at(-11, 600));  // Friday, May 30
-    CHECK_EQ(month.open_ms, at(-41, 525));
-    CHECK_EQ(month.last_traded_close_ms, at(-10, 300));
-    CHECK_EQ(month.next_period_open_ms, at(-8, 525));
+    CHECK_EQ(month.open_ms, at(-41, 900));  // the night in front of Thursday, May 1
+    CHECK_EQ(month.last_traded_close_ms, at(-11, 825));
+    CHECK_EQ(month.next_period_open_ms, at(-11, 900));
     CHECK(session_week_ordinal(cal, at(-4, 600)) == session_week_ordinal(cal, at(-5, 600)));
     CHECK(session_month_ordinal(cal, at(-11, 600)) == 2025 * 12 + 4);
 }

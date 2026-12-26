@@ -301,8 +301,9 @@ void the_calendar_says_the_same() {
         {"1900-0745,0830-1320", "1900-0745,U0830-1320", "yes no yes yes"},
         {"1900-0745,0830-1320:23456", "1900-0745U0830-1320:23456", "yes no no yes"},
         {"1900-0745U0830-1320", "1900-0745U0830-1320", "no no yes yes"},
-        // The evening behind its day part opens on the day part's date.
-        {"0830-1320,1900-0745", "0830-1320,U1900-0745", "yes no no yes"},
+        // The same evening, written behind the day part. expectation corrected: shut on Sunday -> open, because
+        // "a part over midnight ends on its trading date, wherever it stands in the text" ("Session strings").
+        {"0830-1320,1900-0745", "0830-1320,U1900-0745", "yes no yes yes"},
         {"24x7", "24x7", "yes yes yes yes"},
     };
     for (const auto& row : rows) {

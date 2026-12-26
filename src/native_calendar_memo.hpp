@@ -124,10 +124,14 @@ struct WindowText {
     detail::NativeRows<Range> windows{CacheDefaults::NativeWindows{}.calendar_window_bytes, {}, {}};
     std::uint8_t mask = 0;
     std::string invalid_entry;
+    bool night_behind = false;  // the text has its day first, and the windows its night
 };
+// The windows in the order of the text, but a part over midnight in front of the day it ends on.
 bool read_windows(std::string_view text, WindowText& result);
 // The same hours with a U where a comma joins two windows on one grid.
 std::string joined_windows(std::string hours);
+// Whether an entry of these hours is written with its night behind its day.
+bool night_written_last(std::string_view hours);
 // The first entry between the marks # and | that can't be read, as it is written, its date with it.
 // parse_session closes the days of such an entry without a word, and a script's own text keeps that.
 // A run refuses it in its hours.

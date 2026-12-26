@@ -576,8 +576,11 @@ void session_days() {
         // The evening before the day can end before midnight.
         {"2100-2300,0900-1130", 21,
          "[{\"args\":{\"session\":\"2100-2300,0900-1130\"},\"code\":\"session_days_not_named\"}]"},
-        // The night after the day is open on Friday and never on Sunday.
-        {"0845-1345,1500-0500", 15, "[]"},
+        // A night that is written behind its day opens the next one all the same. expectation corrected: no warning ->
+        // this one, because "a part over midnight ends on its trading date, wherever it stands in the text"
+        // (docs/pages/native-engine.md, "Session strings"), so Friday's and Sunday's are both in the session.
+        {"0845-1345,1500-0500", 15,
+         "[{\"args\":{\"session\":\"0845-1345,1500-0500\"},\"code\":\"session_days_not_named\"}]"},
     };
     std::string wrong;
     for (const auto& row : rows) {

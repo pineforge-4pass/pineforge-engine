@@ -143,8 +143,10 @@ void a_program_goes_flat_with_the_day() {
         {"1500-0500,0845-1345:23456", weekend, true, 6, {1, 6, 20, 25}, {5, 19, 24}, {23, 75}},
         // Sunday's evening is open and has no bar, so Monday by day opens the day.
         {"1500-0500,0845-1345", weekend, true, 6, {1, 6, 20, 25}, {5, 19, 24}, {23, 75}},
-        // The day part first: a day and its night are one day.
-        {"0845-1345,1500-0500:23456", weekend, false, 6, {1, 20}, {19, 26}, {23, 75}},
+        // The day part first in the text. expectation corrected: a day opens with bars 1 and 20 and closes with 19 and
+        // 26 -> as in the first row, because "a part over midnight ends on its trading date, wherever it stands in the
+        // text" (docs/pages/native-engine.md, "Session strings").
+        {"0845-1345,1500-0500:23456", weekend, false, 6, {1, 6, 20, 25}, {5, 19, 24, 26}, {23, 75}},
         // One window from 17:00: Friday's last hour, then Sunday's evening.
         {"1700-1600:23456", one_window, false, 2, {1, 2}, {1, 3}, {7, 11}},
         {"1500-0500,0845-1345:23456", wednesday_off, false, 6, {1, 6, 20, 25}, {5, 19, 24, 26}, {23, 75}},
@@ -192,10 +194,11 @@ void the_date_of_that_night_is_mondays() {
 
 // A week and a month hold whole days, and each is handed out once, with its own
 // last input (docs/pages/native-engine.md, "Every calendar series also closes each
-// bucket once"). With the day part first, Friday's night ends its week, and the
-// day that closes on the 31st ends January, as in version 1.16.0. With an evening
-// first, Friday's evening counts under Monday's date and begins a week. Two weeks
-// from Monday, January 20, and the day behind them.
+// bucket once"). Friday's night or evening counts under Monday's date and begins a
+// week, also where the text has the day part first. Two weeks from Monday, January
+// 20, and the day behind them. expectation corrected: with the day part first a week
+// ends with Friday's night and January with the 30th -> with the day parts of Friday
+// and of the 31st, because of the sentence in the first table.
 void weeks_and_months_hold_whole_days() {
     const std::int64_t monday = friday + 17 * day;
     std::vector<std::int64_t> day_first, evening_first;
@@ -212,8 +215,8 @@ void weeks_and_months_hold_whole_days() {
         std::vector<double> weeks, months;
     };
     const Row rows[] = {
-        {"0845-1345,1500-0500", day_first, {0, 379, 379, 380, 759, 759}, {0, 683, 683}},
-        {"0845-1345,1500-0500:23456", day_first, {0, 379, 379, 380, 759, 759}, {0, 683, 683}},
+        {"0845-1345,1500-0500", day_first, {0, 323, 323, 324, 703, 703}, {0, 703, 703}},
+        {"0845-1345,1500-0500:23456", day_first, {0, 323, 323, 324, 703, 703}, {0, 703, 703}},
         {"1900-2300,0900-1500", evening_first, {0, 199, 199, 200, 399, 399}, {0, 399, 399}},
     };
     for (const Row& row : rows) {

@@ -1288,22 +1288,6 @@ auto day_of_date(const SessionCalendar& cal, int64_t ordinal, const ReadDay& rea
     return {};
 }
 
-// The date by which a trading day counts in a week or a month: the one on which
-// its last session closes. With the night behind the day, Friday's closes on
-// Saturday and stays in its own week, although the day is carried as Monday's.
-// Windows that all count from a later date name that date themselves.
-template <class ReadDay>
-CivilDate counted_date(const SessionCalendar& cal, const CivilDate& trading_date,
-                       const ReadDay& read_day) {
-    const auto& hours = cal.on_day(day_number(trading_date));
-    if (!splits_overnight(hours) || named_date_ahead(hours) > 0) return trading_date;
-    for (int64_t ordinal = day_number(trading_date);; --ordinal) {
-        const auto day = day_of_date(cal, ordinal, read_day);
-        if (!day || !same_civil_date(day->trading_date, trading_date)) return trading_date;
-        if (day->last_traded_ms > day->origin_ms) return day->nominal_date;
-    }
-}
-
 // The first trading date from `date` on.
 std::optional<int64_t> trading_date_from(const SessionCalendar& cal, int64_t date, const OwnDates* own) {
     if (cal.dated()) return ListedDates::from(cal, date);
@@ -1316,10 +1300,6 @@ std::optional<PeriodCore> calendar_period(const SessionCalendar& cal, TimeframeU
                                           int count, CivilDate trading_date, ReadDay read_day,
                                           internal::WeekCount weeks = internal::WeekCount::from_1969,
                                           const OwnDates* own = nullptr) {
-    const auto counted = [&](const CivilDate& date) {
-        return unit == TimeframeUnit::Day ? date : counted_date(cal, date, read_day);
-    };
-    trading_date = counted(trading_date);
     const int64_t trading_days = days_from_civil(trading_date.year,
                                                  static_cast<unsigned>(trading_date.month),
                                                  static_cast<unsigned>(trading_date.day));
@@ -1340,16 +1320,10 @@ std::optional<PeriodCore> calendar_period(const SessionCalendar& cal, TimeframeU
     }
     const int64_t first_date = day_number(first_trading);
     if (cal.dated() || splits_overnight(cal)) {
-        // A period opens with the first trading day that counts in it, and
-        // ends where the first one after it opens.
-        const auto first_day = [&](const CivilDate& from) {
-            auto date = trading_date_from(cal, day_number(from), own);
-            while (date && day_number(counted(civil_from_days(*date))) < day_number(from))
-                date = trading_date_from(cal, *date + 1, own);
-            return date;
-        };
-        const auto first = first_day(first_trading);
-        const auto next = first_day(next_trading);
+        // A period opens with its first trading day, and ends where the first
+        // one after it opens.
+        const auto first = trading_date_from(cal, day_number(first_trading), own);
+        const auto next = trading_date_from(cal, day_number(next_trading), own);
         if (!first || !next) return std::nullopt;
         first_trading = civil_from_days(*first);
         next_trading = civil_from_days(*next);
@@ -2395,6 +2369,36 @@ std::string_view take_part(std::string_view& text, int64_t& until) {
     text.remove_prefix(9);
     return part;
 }
+
+// A part over midnight ends on its trading date, wherever it stands in the text:
+// 0845-1345,1500-0500 are the hours 1500-0500,0845-1345. Here it comes to the front
+// of its entry, so that no reader of the windows has to ask where it was written.
+// Its mark, comma or U, goes over to the part that stood first. The order stays
+//   * where the night or a part in front of it names its day by F. A bare F is the
+//     day before, which is what a night without one says;
+//   * where a part behind it opens earlier than the first one: such a text begins
+//     with the evening, as 2000-2200,2230-0100,0900-1130,1330-1500 does.
+void put_night_in_front(WindowText& text) {
+    auto& windows = text.windows;
+    const auto over_midnight = [](const WindowText::Range& w) { return 0 < w.close && w.close <= w.open; };
+    std::size_t at = 0;
+    while (at < windows.size() && !over_midnight(windows[at])) ++at;
+    if (at == 0 || at == windows.size()) return;
+    auto night = windows[at];
+    if (night.start_day_offset != -1 || night.end_day_offset) return;
+    for (std::size_t i = 0; i < at; ++i)
+        if (windows[i].start_day_offset || windows[i].end_day_offset) return;
+    for (auto i = at + 1; i < windows.size(); ++i)
+        if (windows[i].open < windows[0].open) return;
+    for (auto i = at; i > 0; --i) {
+        auto part = windows[i - 1];
+        if (i == 1) part.separator = night.separator;
+        windows.set(i, part);
+    }
+    night.separator = '\0';
+    windows.set(0, night);
+    text.night_behind = true;
+}
 }  // namespace
 
 bool read_windows(std::string_view text, WindowText& result) {
@@ -2454,6 +2458,7 @@ bool read_windows(std::string_view text, WindowText& result) {
         // A comma in front of a U says on which days the windows open, the U how their bars count.
         if (body[separator] == ',' && pos < body.size() && body[pos] == 'U') ++pos;
     }
+    put_night_in_front(result);
     return valid && !result.windows.empty();
 }
 
@@ -2570,6 +2575,15 @@ std::optional<std::string_view> unreadable_entry(std::string_view hours) {
     return std::nullopt;
 }
 
+bool night_written_last(std::string_view hours) {
+    for (std::size_t from = 0, to = 0; from < hours.size(); from = to + 1) {
+        to = std::min(hours.find_first_of("|#/", from), hours.size());
+        WindowText entry;
+        if (read_windows(hours.substr(from, to - from), entry) && entry.night_behind) return true;
+    }
+    return false;
+}
+
 std::optional<SessionCalendar> parse_session(std::string_view session, std::string_view timezone) {
     auto calendar = parse_session(joined_windows(std::string(session)), timezone, as_written);
     // A day, a week or a month ends where the next one opens. Behind the last hours of all there is none.
@@ -2624,26 +2638,16 @@ std::optional<NativeSessionDay> session_day_at(const SessionCalendar& calendar, 
     return out;
 }
 
-// The date by which the trading day that holds `ms` counts in a week or a month.
-static std::optional<CivilDate> counted_date_at(const SessionCalendar& calendar, int64_t ms) {
-    if (!calendar.valid()) return std::nullopt;
-    const auto day = session_day_containing(calendar, ms);
-    if (!day) return std::nullopt;
-    return counted_date(calendar, day->trading_date, [&](int64_t date) {
-        return read_session_day_from_open(calendar, civil_from_days(date));
-    });
-}
-
 std::optional<int64_t> session_week_ordinal(const SessionCalendar& calendar, int64_t ms) {
-    const auto date = counted_date_at(calendar, ms);
-    if (!date) return std::nullopt;
-    return floor_div(day_number(*date) - kWeekZeroMondayDays, 7);
+    const auto day = calendar.valid() ? session_day_containing(calendar, ms) : std::nullopt;
+    if (!day) return std::nullopt;
+    return floor_div(day_number(day->trading_date) - kWeekZeroMondayDays, 7);
 }
 
 std::optional<int64_t> session_month_ordinal(const SessionCalendar& calendar, int64_t ms) {
-    const auto date = counted_date_at(calendar, ms);
-    if (!date) return std::nullopt;
-    return static_cast<int64_t>(date->year) * 12 + (date->month - 1);
+    const auto day = calendar.valid() ? session_day_containing(calendar, ms) : std::nullopt;
+    if (!day) return std::nullopt;
+    return static_cast<int64_t>(day->trading_date.year) * 12 + (day->trading_date.month - 1);
 }
 
 std::optional<int64_t> period_key(const SessionCalendar& calendar, const Timeframe& tf, int64_t ms) {
@@ -4253,11 +4257,6 @@ std::optional<int64_t> closed_until(const SessionCalendar& calendar, const SymIn
     const auto& hours = schedule_at(calendar, ms);
     const SessionDay* day = splits_overnight(hours)
         ? memo_session_day_containing(calendar, ms, memo.state(calendar)) : nullptr;
-    // Where the night comes last, a whole session has one date, that of its last close (SymInfo::session_holidays), and
-    // none of its parts is an evening beside another date. While nobody knows the next bar (`at` is the end of time),
-    // nothing comes of a session whose date is off, as long as nothing has, and any other session comes.
-    if (day && at == kInt64Max && !calendar.dated() && !first_day_part(hours))
-        return off && previous < day->origin_ms ? std::optional(day->last_traded_ms) : std::nullopt;
     if (const auto evening = day ? evening_at(hours, day->open_date, ms) : std::nullopt) {
         // The default week leaves out Saturday and Sunday, a list its days off.
         const bool default_week = opens_both_evenings(calendar);
@@ -5270,10 +5269,7 @@ bool closes_usual_day(const SymInfo& symbol, const SessionDates* trading_days, i
 bool closes_trading_day(const SymInfo& symbol, const SessionDates& trading_days, int64_t ms) {
     const internal::TradingCalendarScope lists(nullptr, &trading_days, &symbol);
     const auto own = lists.corrected_day(ms - 1, symbol.timezone, symbol.session);
-    // Hours of its own are filed under the date on which the day's last part usually ends. Behind a day part that is a
-    // night, as in 0845-1345,1500-0500, and a day without this night closes on the date before. The clock tells it.
-    if (own && !own->carried)
-        return own->bounds.close == ms || (!own->held && closes_by_clock(own->hours, symbol.timezone, ms));
+    if (own && !own->carried) return own->bounds.close == ms;
     const auto* const listed = dated_session(trading_days, ms - 1);
     return (listed && listed->second == ms) || closes_by_clock(symbol.session, symbol.timezone, ms);
 }
