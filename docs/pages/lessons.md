@@ -52,7 +52,7 @@ seconds. An exchange can also have changed its unit, so that a file joined from 
 begins in one and goes on in the other. The run refuses such a file, names the first line in the
 other unit and says by what you divide or multiply its times. A time behind the year 2099 counts as
 one in another unit. So does a whole file whose times lie within seven weeks of 1 January 1970, if
-its bars stand a thousandth of their length apart.
+two bars in a row stand a thousandth of their length apart.
 
 Many files of days hold the day alone, as `2025-12-01` or `20251201`. That doesn't say when the bar
 opened: the day of a market with trading hours doesn't begin at midnight. So the run refuses such a

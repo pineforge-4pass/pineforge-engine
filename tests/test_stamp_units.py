@@ -30,6 +30,14 @@ OPENINGS = {
     "1D": [START + k * DAY for k in (0, 1, 2, 3, 4, 7, 8, 9)],
 }
 JOINED = OPENINGS["1"][:4] + [time * 1000 for time in OPENINGS["1"][4:]]
+# When the bars of two days open where a break or the close cuts one of them short, in minutes from midnight. The bar
+# behind it opens sooner than one length later. The last timeframe is longer than the hours and has one bar a day.
+CUT_SHORT = {tf: [START + (day * 1440 + minute) * MINUTE for day in (0, 1) for minute in minutes] for tf, minutes in {
+    "120": (-300, -180, -60, 60, 180, 300, 420, 510, 630, 750),  # 19:00 to 7:45, 8:30 to 13:20
+    "240": (-540, -300, -60, 180, 525, 765),  # 15:00 to 5:00, 8:45 to 13:45
+    "60": (570, 630, 690, 750, 810, 870, 930, 960),  # 9:30 to 16:00, and a closing price by itself
+    "390": (570,),
+}.items()}
 
 
 def rows_at(times):
@@ -59,6 +67,8 @@ REFUSED = {
     "nanoseconds": (
         "1", file([time * 1_000_000 for time in OPENINGS["1"]]), 2, looks_like(START * 1_000_000, *NANOSECONDS)),
     **{f"seconds on {tf}": in_seconds(tf, times) for tf, times in OPENINGS.items()},
+    **{f"seconds on {tf}, a bar cut short": in_seconds(tf, times) for tf, times in CUT_SHORT.items()},
+    "seconds, two bars": in_seconds("60", OPENINGS["60"][:2]),
     "days without their hyphens": ("1D", file([20251201 + k for k in range(8)]), 2,
                                    f": timestamp 20251201 {A_DAY_ALONE}; write that time in milliseconds"),
     "eight digits that are no day": (
@@ -78,6 +88,9 @@ UNTOLD = ("pineforge-run, chart", "run_json.py, chart", "run_json.py, chart, by 
 # All of these are milliseconds.
 READ = {
     "bars that begin at 1,000": ("1", [1000 + k * MINUTE for k in range(8)]),
+    "bars that begin at 0": ("240", [k * 240 * MINUTE for k in range(8)]),
+    "two bars that begin at 1,000": ("60", [1000 + k * 60 * MINUTE for k in range(2)]),
+    "a bar by itself at 1,000": ("60", [1000]),
     "bars on both sides of 1970": ("1", [(k - 4) * MINUTE for k in range(8)]),
     "bars whose times have eight digits": ("1", [19_980_000 + k * MINUTE for k in range(8)]),
     "days from 1 January 1968 on": ("1D", [(k - 731) * DAY for k in (0, 1, 2, 3, 4, 7, 8, 9)]),
@@ -173,8 +186,8 @@ def live(runner, strategy, work):
     right = "a byte order mark in front of the names", "\ufeff" + file(OPENINGS["1"]), None
     for number, (name, text, says) in enumerate((right, *(
             (name, REFUSED[name][1], f"pineforge-live: warmup line {REFUSED[name][2]}{REFUSED[name][3]}") for name in (
-                "milliseconds, then microseconds", "seconds on 1", "days without their hyphens",
-                "eight digits that are no day")))):
+                "milliseconds, then microseconds", "seconds on 1", "seconds on 240, a bar cut short",
+                "days without their hyphens", "eight digits that are no day")))):
         path.write_text(text, encoding="utf-8")
         ledger = work / f"{number}.sqlite3"
         result = subprocess.run([

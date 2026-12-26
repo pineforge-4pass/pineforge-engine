@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <cstdint>
 #include <iterator>
-#include <limits>
 #include <string>
 
 namespace pineforge {
@@ -30,11 +29,23 @@ inline EightDigits eight_digits(std::int64_t number) {
 class StampUnits {
     static constexpr std::int64_t end = 4'102'444'800'000, day = 86'400;
     std::int64_t width_, last_ = end;  // `end`: no row yet
-    std::int64_t nearest_ = std::numeric_limits<std::int64_t>::max();  // the shortest way from one row to the next
     bool beside_ = true;               // whether every row lies beside 1970
+    bool neighbours_ = false;          // whether two of them stand as far apart as neighbours do in seconds
 
     // Whether a time lies behind the year 2099. No bar opens there: by its size it is one in micro- or nanoseconds.
     static bool too_late(std::int64_t stamp) { return stamp >= end; }
+    // Whether bars in seconds stand so far apart: by their timeframe, or by any usual one if nobody has told it. A
+    // timeframe that is longer than the market's hours has one bar a day. From one day to the next it can be 23 hours,
+    // where the clock changes, or five days, with a weekend and a day off.
+    bool step_in_seconds(std::int64_t step) const {
+        if (width_ <= 0) {
+            constexpr std::int64_t usual[] = {60,    120,   180,   300,    600,    900, 1'800,
+                                              2'700, 3'600, 7'200, 10'800, 14'400, day};
+            return std::find(std::begin(usual), std::end(usual), step) != std::end(usual);
+        }
+        if (width_ < day) return step == width_ || step == day;
+        return day * 5 / 6 <= step && step <= width_ + width_ / 28 + 4 * day;
+    }
 
 public:
     // The length of a bar in seconds, or 0 where nobody has told the timeframe.
@@ -48,23 +59,13 @@ public:
     // The time of the next row. Nobody has looked yet whether the rows are in order, so each one counts.
     void add(std::int64_t stamp) {
         beside_ = beside_ && beside_1970(stamp);
-        if (beside_ && last_ != end) nearest_ = std::min(nearest_, stamp - last_);
+        if (beside_ && last_ != end) neighbours_ = neighbours_ || step_in_seconds(stamp - last_);
         last_ = stamp;
     }
-    // Whether all of them are seconds. They lie beside 1970 then, and the bars stand a thousandth of their timeframe
-    // apart, or of any usual one if nobody has told it. Both have to hold, because made-up bars often begin at 0 or at
-    // 1,000. From one day to the next it can be 23 hours, where the clock changes, or five days, with a weekend and a
-    // day off.
-    bool seconds() const {
-        if (!beside_ || last_ == end) return false;
-        if (width_ <= 0) {
-            constexpr std::int64_t usual[] = {60,    120,   180,   300,    600,    900, 1'800,
-                                              2'700, 3'600, 7'200, 10'800, 14'400, day};
-            return std::find(std::begin(usual), std::end(usual), nearest_) != std::end(usual);
-        }
-        if (width_ < day) return nearest_ == width_;
-        return day * 5 / 6 <= nearest_ && nearest_ <= width_ + width_ / 28 + 4 * day;
-    }
+    // Whether all of them are seconds. They lie beside 1970 then, and two neighbours stand a thousandth of their
+    // timeframe apart. Both have to hold, because made-up bars often begin at 0 or at 1,000. The shortest step doesn't
+    // tell it: the bar behind one that a close or a break has cut short opens sooner than one length behind it.
+    bool seconds() const { return beside_ && neighbours_; }
 
     // The refusal of such a time, to stand behind the file's name and the place of its row.
     static std::string text(std::int64_t stamp) {

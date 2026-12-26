@@ -406,8 +406,8 @@ class StampUnits:
         except (BarsError, TypeError):  # what is wrong with it is said elsewhere
             self._width = 0
         self.first = self.last = None
-        self._nearest = math.inf  # the shortest way from one row to the next
         self._beside_1970 = True  # whether every row lies there
+        self._neighbours = False  # whether two of them stand as far apart as neighbours do in seconds
         self._no_time = False  # whether one of them is no time in milliseconds by itself
 
     def add(self, stamps, ends=None):
@@ -421,24 +421,29 @@ class StampUnits:
         if self._beside_1970 and abs(first) <= self.NEAR:
             rows = [*(() if before is None else (before,)), *map(int, stamps)]
             self._beside_1970 = max(map(abs, rows)) <= self.NEAR
-            self._nearest = min(chain((self._nearest,), (later - row for row, later in zip(rows, rows[1:]))))
+            self._neighbours = self._neighbours or any(
+                self._step_in_seconds(later - row) for row, later in zip(rows, rows[1:]))
         else:
             self._beside_1970 = False
         self._no_time = self._no_time or any(map(self.no_time, rows))
 
-    def seconds(self):
-        """Whether all of them are seconds. They lie beside 1970 then, and the bars stand a thousandth of their
-        timeframe apart, or of any usual one if nobody has told it. Both have to hold, because made-up bars often begin
-        at 0 or at 1,000. From one day to the next it can be 23 hours, where the clock changes, or five days, with a
-        weekend and a day off."""
-        if self.last is None or not self._beside_1970:
-            return False
+    def _step_in_seconds(self, step):
+        """Whether bars in seconds stand so far apart: by their timeframe, or by any usual one if nobody has told it. A
+        timeframe that is longer than the market's hours has one bar a day. From one day to the next it can be 23
+        hours, where the clock changes, or five days, with a weekend and a day off."""
         day, width = 86_400, self._width
         if not width:
-            return self._nearest in self.USUAL
+            return step in self.USUAL
         if width < day:
-            return self._nearest == width
-        return day * 5 // 6 <= self._nearest <= width + width // 28 + 4 * day
+            return step in (width, day)
+        return day * 5 // 6 <= step <= width + width // 28 + 4 * day
+
+    def seconds(self):
+        """Whether all of them are seconds. They lie beside 1970 then, and two neighbours stand a thousandth of their
+        timeframe apart. Both have to hold, because made-up bars often begin at 0 or at 1,000. The shortest step
+        doesn't tell it: the bar behind one that a close or a break has cut short opens sooner than one length behind
+        it."""
+        return self._beside_1970 and self._neighbours
 
     def wrong(self):
         """Whether the file is refused."""
