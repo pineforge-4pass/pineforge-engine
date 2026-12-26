@@ -5823,9 +5823,9 @@ _DAY_WARNINGS = frozenset((
     "closing_print_before_day_off", "dates_named_by_day_session", "days_cut_elsewhere",
     "days_stamped_at_a_close", "days_without_last_bar", "entries_below_smallest_quantity",
     "entries_not_paid_for", "entry_served_by_earlier_close", "exchange_bars_stamped_at_a_close",
-    "holidays_counted_as_days", "listed_days_begin_late", "no_bars_outside_regular_hours",
-    "other_symbol_beside_daily_bars", "other_symbol_beside_unlisted_day", "other_symbol_stamped_early",
-    "other_symbol_stamped_late", "price_step_not_given", "price_step_too_coarse",
+    "holidays_counted_as_days", "listed_days_begin_late", "listed_days_end_early",
+    "no_bars_outside_regular_hours", "other_symbol_beside_daily_bars", "other_symbol_beside_unlisted_day",
+    "other_symbol_stamped_early", "other_symbol_stamped_late", "price_step_not_given", "price_step_too_coarse",
     "untold_days_without_bars", "weekday_without_bars_counted", "whole_session_on_day_off"))
 
 

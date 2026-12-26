@@ -466,6 +466,12 @@ data, never for one that begins a year before them. Where nothing shows that the
 the first bar of a file of weeks or months, the run says nothing (@ref report_schema). Its arguments
 are `first_bar` and `first_day` (`yyyy-mm-dd`), where the bars and the list begin, and `hint`.
 
+`listed_days_end_early` appears once per historical or live run, at site -1, when that list ends ahead
+of the date of the last bar and the script asks for a day or longer, or the run joins such bars. The
+dates behind the list count by the usual hours. A live run raises it for its history, or else with the
+first bar or trade behind the last listed day. Its arguments are `last_bar` and `last_day`
+(`yyyy-mm-dd`), where the bars and the list end, and `hint`.
+
 `bars_in_no_chart_bar` appears once per live run, at site -1, when a bar or a trade comes for a
 bar of the chart that has been calculated at the end of its date's own hours
 (#strategy_add_syminfo_session_correction), or when a bar of a Saturday or a Sunday comes for a

@@ -5796,6 +5796,34 @@ void source::PineStrategyHost::warn_of_late_list(const std::string& timeframe) c
     }
 }
 
+void source::PineStrategyHost::warn_of_ended_list(std::optional<std::int64_t> live) const noexcept {
+    try {
+        const auto rows = scheduler_.retained_input();
+        const auto &tz = syminfo_.timezone, &session = syminfo_.session;
+        if (foreign_context_ || symbol_calendar_.empty() || rows.empty() || tz.empty() || session.empty()) return;
+        auto& run = NativeExecutionConsumer::bound(*this);
+        const auto stamp = live.value_or(rows.back().timestamp), closes = symbol_calendar_.back().second;
+        if (stamp < closes || run.has_run_warning(-1, "listed_days_end_early")) return;
+        const internal::TradingCalendarScope usual(nullptr, nullptr, nullptr);
+        const NativeDayPartitionScope by_hours(nullptr);
+        const auto unit = calendar_period_for(input_tf_);
+        // By trades a day comes with its opening, as a shorter row does.
+        const auto newest = unit == CalendarPeriod::NONE || (live && scheduler_.forming_row())
+            ? internal::session_period_key(stamp, tz, session, CalendarPeriod::DAY)
+            : internal::TradingPeriod::row_date(stamp, unit, tz, session, row_stamps());
+        const auto last = internal::session_trading_date(closes, tz, session);
+        if (newest <= last) return;  // a print behind the last close
+        const auto bar = date_text(newest), day = date_text(last);
+        run.record_live_run_warning(-1, "listed_days_end_early", "{\"hint\":\"The list of trading days ends on " + day
+            + ", and the data go on to " + bar + ". From there on the run goes by the usual hours: a day off counts as"
+              " a trading day and a short day lasts to its usual close, so a day, a week, a month or another bar of"
+              " several days can come out wrong. Hand in the list to the end of the data, and for a live run with the"
+              " days that are still to come\",\"last_bar\":\"" + bar + "\",\"last_day\":\"" + day + "\"}");
+    } catch (...) {
+        NativeExecutionConsumer::mark_run_warnings_unavailable(const_cast<PineStrategyHost&>(*this));
+    }
+}
+
 void source::PineStrategyHost::warn_of_unlisted_days() const noexcept {
     try {
         const auto rows = scheduler_.retained_input();
@@ -6054,6 +6082,7 @@ void source::PineStrategyHost::look_for_holidays_with_bars() const noexcept {
 void source::PineStrategyHost::hear_of_untold_day(std::int64_t ms) const noexcept {
     const auto rows = scheduler_.retained_input();
     if (foreign_context_ || rows.empty() || ms <= rows.back().timestamp) return;
+    if (chart_clock_.asked_days || chart_clock_.asked_months) warn_of_ended_list(ms);
     try {
         auto* const state = detail::timeframe_change_state(*this);
         if (!state) return;

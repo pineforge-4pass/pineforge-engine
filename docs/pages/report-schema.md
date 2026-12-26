@@ -927,7 +927,7 @@ the screen (stderr) that tell of a wrong or untold day: `weekday_without_bars_co
 `chart_bars_stamped_ahead`, `closing_print_before_day_off`, `dates_named_by_day_session`,
 `days_cut_elsewhere`, `days_stamped_at_a_close`, `days_without_last_bar`,
 `exchange_bars_stamped_at_a_close`, `holidays_counted_as_days`,
-`listed_days_begin_late`, `bars_on_unlisted_day`, `bars_on_unnamed_day`,
+`listed_days_begin_late`, `listed_days_end_early`, `bars_on_unlisted_day`, `bars_on_unnamed_day`,
 `no_bars_outside_regular_hours`, `other_symbol_beside_daily_bars`,
 `other_symbol_beside_unlisted_day`, `other_symbol_stamped_early`, `other_symbol_stamped_late`,
 `untold_days_without_bars` and `whole_session_on_day_off`.
@@ -1055,6 +1055,17 @@ stamps. If a later bar of the file is stamped on a day off, or its bars at their
 shorter bars beside it reach back so far, the run can't see it and says nothing.
 `args` holds `first_bar` (string, `yyyy-mm-dd`), the date with which the bars begin, `first_day`
 (string, `yyyy-mm-dd`), the first day of the list, and `hint` (string), what to do.
+
+`listed_days_end_early` appears once when the list of all trading days (`symbol_calendar_days`) ends
+ahead of the date of the run's last bar, and the script asks for a day or longer or the run joins its
+chart's bars of a day or longer from shorter ones. Behind the last listed day the run goes by the
+usual hours: a day off counts as a trading day, and a day that closed early lasts to its usual close.
+So a day, a week, a month or another bar of several days can come out wrong there. Hand in the list to
+the end of the data. A live run says it of its history, or else with the first bar or trade behind the
+last listed day. With bars shorter than a day it even stops at the next day off, whose bars it misses.
+So give it the days that are still to come, too.
+`args` holds `hint` (string), what to do; `last_bar` (string, `yyyy-mm-dd`), the date with which the
+bars end, or that of the live bar; and `last_day` (string, `yyyy-mm-dd`), the last day of the list.
 
 `bars_on_unlisted_day` appears once when the list of all trading days (`symbol_calendar_days`)
 leaves out a weekday of the hours between two others, the run's bars show that it traded, and the

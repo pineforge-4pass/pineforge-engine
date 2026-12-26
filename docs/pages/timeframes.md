@@ -439,9 +439,10 @@ as a day off, and the report says so where the bars show it (`bars_on_unlisted_d
 traded. If the data begin ahead of the list, the first week, month or quarter can come out
 wrong, also with a price that is still to come. The report says so where the run can see it
 (`listed_days_begin_late`, see @ref report_schema). Dates after the last listed day have the
-usual hours. Bars of several
-days, such as `2D`, count on with them from that day, and up to the first listed day
-they count with the usual hours, too. A chart of such bars that the run joins from daily
+usual hours, so a day off counts as a trading day there. List the days to the end of the
+data: the report says so where the list stops short of it (`listed_days_end_early`, see
+@ref report_schema). Bars of several days, such as `2D`, count on by the usual hours from the
+last listed day, and up to the first one, too. A chart of such bars that the run joins from daily
 ones opens each day where the list does, wherever the file stamps it.
 
 Where the data begin counts, too. If those of an intraday chart begin on the evening

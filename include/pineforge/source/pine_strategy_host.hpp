@@ -2768,7 +2768,10 @@ private:
     void warn_of_untold_days(const std::string& timeframe, int by = ChartClock::by_request) const noexcept {
         const bool first = !chart_clock_.asked_days && !chart_clock_.asked_months;
         if (foreign_context_ || !asks_anew(timeframe, by)) return;
-        if (first) look_for_holidays_with_bars();
+        if (first) {
+            warn_of_ended_list();
+            look_for_holidays_with_bars();
+        }
         look_for_untold_days();
     }
     void warn_of_untold_days() const noexcept {  // the script asks for a day
@@ -2778,6 +2781,9 @@ private:
     // Warns once where dates of the history look like holidays whose bars the exchange counts for its next trading day,
     // and nobody has named them.
     void look_for_holidays_with_bars() const noexcept;
+    // Warns once where the list of all trading days ends ahead of the newest row: the one that opens `live`, or else the
+    // last one of the history. Behind that list the dates count by the usual hours.
+    void warn_of_ended_list(std::optional<std::int64_t> live = std::nullopt) const noexcept;
     // A live row opens at `ms`. If it is the first one behind such a date, the run says so, unless it has already.
     void hear_of_untold_day(std::int64_t ms) const noexcept;
     bool profile_tells_of(std::int64_t date) const;  // whether a market profile's list of days off reaches this date
