@@ -113,6 +113,7 @@ src/native_calendar.cpp left_out_days 2
 src/native_calendar.cpp masks_window_opens 1
 src/native_calendar.cpp named_opening 1
 src/native_calendar.cpp night_and_day 7
+src/native_calendar.cpp on_left_out_date 1
 src/native_calendar.cpp opens_after_break 7
 src/native_calendar.cpp opens_before_evening 1
 src/native_calendar.cpp opens_both_evenings 3
