@@ -78,6 +78,10 @@ const std::vector<Scene> scenes{
     {"a file cut at whole hours", "0930-1600", nullptr,
      {}, {{0, {{570, 960}}, 570}}, {{0, {{570, 960}}, 540, true}}},
 };
+// Each day trades on for ten minutes, and nobody said so. The day's last chart bar holds them, and so the bars on file
+// that end in it: requests as long as the chart's bars or shorter show them there and not on the next day.
+const Scene closes_behind{"a market that closes behind its hours", "0915-1600", nullptr,
+                          {}, {{0, {{555, 970}}, 555}}, {{0, {{555, 970}}, 555}}};
 
 std::vector<Session> sessions(const Scene& scene, bool as_on_file) {
     std::vector<Session> all;
@@ -272,6 +276,9 @@ int main() {
                         play(scene, {told, width, chart, length, runs, false});
                         if (length > chart) play(scene, {told, width, chart, length, runs, true});
                     }
+    constexpr std::pair<int, int> within[]{{60, 30}, {60, 60}, {240, 30}, {240, 60}, {240, 120}, {240, 240}};
+    for (const auto& [chart, length] : within)
+        for (const bool runs : {false, true}) play(closes_behind, {false, step, chart, length, runs, false});
     std::cout << cases << " runs, " << wrong << " wrong\n";
     return wrong ? EXIT_FAILURE : EXIT_SUCCESS;
 }
