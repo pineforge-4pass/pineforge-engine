@@ -16,7 +16,8 @@
 // close of a day, an early one too, and in front of a break, over which the bars count on (`U`) or not. It doesn't
 // matter whether a date tells its own hours, a list of all trading days does, or both, nor whether the run is finished
 // or live, and whether the live run gets rows or single trades. No request has the price of a print before the print
-// has come.
+// has come. A date can begin with the short session of a day off in front of it, two evenings ahead. Its own evening
+// begins the count anew then, as any part behind a comma does, and the print belongs to the last bar of that count.
 //
 // What each chart bar shows is counted here from the rows alone. A bar of so many minutes has the rows that its count
 // gives it, from where the count begins. If it is full at the very close, the print is the first row of the next bar. A
@@ -40,11 +41,11 @@ constexpr bool is_quiet(int day) { return day == 11 || day == 14; }  // nobody t
 constexpr Stamp at(int day, int minutes) { return (Stamp{monday + day} * 1440 + minutes) * minute; }
 
 struct Part {
-    int opens, closes;  // in minutes of the day
+    int opens, closes;  // in minutes of the day, below 0 on an evening before it
 };
 struct Own {
-    int day;  // with hours of its own
-    const char* hours;
+    int day;            // with hours of its own
+    const char* hours;  // or "off"
     std::vector<Part> parts;
 };
 struct Market {
@@ -89,7 +90,8 @@ struct Row {
     bool print;
     double price;
 };
-// Behind each part comes its print. A live run that gets rows would stop at the one that a quiet day lacks.
+// Behind each part comes its print, but none where a holiday's session halts in the middle of a trading day. A live run
+// that gets rows would stop at the one that a quiet day lacks.
 std::vector<Row> rows_of(const Run& run) {
     std::vector<Row> rows;
     for (int day = 0; day <= last_day; ++day) {
@@ -98,8 +100,9 @@ std::vector<Row> rows_of(const Run& run) {
         for (const Part& part : parts) {
             const Part count = run.market.counts_from ? Part{run.market.counts_from, parts.back().closes} : part;
             const bool last = part.closes == parts.back().closes, quiet = last && is_quiet(day);
-            const Stamp behind = last ? at(day + 1, 0) : at(day, parts.back().opens);
-            for (int time = part.opens; time <= part.closes; time += step)
+            const bool prints = last || run.market.parts.size() > 1;
+            const Stamp behind = last ? at(day + 1, run.market.parts.front().opens) : at(day, parts.back().opens);
+            for (int time = part.opens; time < part.closes + (prints ? step : 0); time += step)
                 if (!quiet || run.way == Way::live || time != part.closes - step)
                     rows.push_back({day, at(day, time), at(day, count.opens), at(day, count.closes), behind,
                                     time == part.closes, (4.0 + day) * 10'000 + time / 60 * 100 + time % 60});
@@ -196,7 +199,8 @@ bool tell(Script& script, const Run& run, const std::vector<Row>& rows) {
     if (run.way != Way::untold) script.set_syminfo_metadata("closing_prints", run.market.parts.size() > 1 ? 2 : 1);
     if (run.told != Told::list)
         for (const Own& date : run.market.own)
-            if (!script.add_session_correction(20350604 + date.day, date.hours)) return false;
+            if (!(date.parts.empty() ? script.add_session_holiday(20350604 + date.day)
+                                     : script.add_session_correction(20350604 + date.day, date.hours))) return false;
     if (run.told == Told::hours) return true;
     SessionDates days;
     for (const Made& day : days_of(rows)) days.emplace_back(day.opens, day.ends);
@@ -236,7 +240,7 @@ bool play(Script& script, const Run& run, const std::vector<Row>& rows, const st
 // How many values are wrong. It names the first one of the chart, of the requests named at once and of those that the
 // script makes.
 int wrong_values(const Run& run) {
-    static const std::vector<std::string> all{"15", "30", "45", "60", "90", "120", "180", "240"};
+    static const std::vector<std::string> all{"15", "30", "45", "60", "90", "120", "180", "240", "300"};
     std::vector<std::string> asks;
     const int width = std::atoi(run.chart);
     const auto rows = rows_of(run);
@@ -301,9 +305,10 @@ int wrong_values(const Run& run) {
 
 int main() {
     // Four dates of each have hours of their own. The first one closes as usual and the others early, the last two of
-    // them in the live part of the run.
+    // them in the live part of the run. In the last market two dates are off, and the ones behind them close as usual.
     const std::vector<Part> one{{570, 960}}, two{{570, 720}, {780, 960}}, morning{{570, 720}}, noon{{570, 780}};
     const std::vector<Part> up_to_1415{{570, 720}, {780, 855}}, up_to_1430{{570, 720}, {780, 870}};
+    const std::vector<Part> evening{{-420, 960}}, two_evenings{{-1860, -720}, {-420, 960}};
     const std::vector<Market> markets{
         {"0930-1600", one,
          {{2, "0930-1600", one}, {3, "0930-1245", {{570, 765}}}, {10, "0930-1300", noon}, {14, "0930-1300", noon}}},
@@ -315,7 +320,10 @@ int main() {
           {14, "0930-1200U1300-1430", up_to_1430}}, 570},
         {"0930-1200A0900U1300-1600", two,
          {{2, "0930-1200A0900U1300-1600", two}, {3, "0930-1200A0900U1300-1415", up_to_1415},
-          {10, "0930-1200A0900", morning}, {14, "0930-1200A0900U1300-1430", up_to_1430}}, 540}};
+          {10, "0930-1200A0900", morning}, {14, "0930-1200A0900U1300-1430", up_to_1430}}, 540},
+        {"1700-1600", evening,
+         {{1, "off", {}}, {2, "1700F2-1200F1,1700-1600", two_evenings}, {10, "off", {}},
+          {11, "1700F2-1200F1,1700-1600", two_evenings}}}};
     int runs = 0, unlike = 0, values = 0;
     const auto count = [&](const Run& run) {
         const int wrong = wrong_values(run);
@@ -324,12 +332,17 @@ int main() {
         values += wrong;
     };
     for (const Market& market : markets)
-        for (const char* const chart : {"15", "30", "45", "60", "90", "120"})
+        for (const char* const chart : {"15", "30", "45", "60", "90", "120", "300"})
             for (const Told told : {Told::hours, Told::list, Told::both}) {
+                // A list alone has one long day there and no second evening.
+                if (told == Told::list && market.parts.front().opens < 0) continue;
                 for (const Way way : {Way::finished, Way::untold, Way::live, Way::trades})
                     count({market, told, way, chart});
                 // With a U a chart bar can open in the break, and nothing says how the exchange stamps it.
-                if (!market.counts_from) count({market, told, Way::own_bars, chart});
+                // NOT ASKED YET: 300 minutes from 9:30 on end at 14:30, where one of these days closes, though the
+                // chart's bar stops at the break. A request made during such a run gives that day out at noon.
+                const bool ends_there = market.parts.size() > 1 && std::atoi(chart) == 300;
+                if (!market.counts_from && !ends_there) count({market, told, Way::own_bars, chart});
             }
     std::cout << runs << " runs, " << unlike << " of them wrong in " << values << " values\n";
     return unlike ? 1 : 0;

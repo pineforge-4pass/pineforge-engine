@@ -27,16 +27,14 @@
 // - Days that are other than most: Monday's night on a Friday; the night in front of a day off, and a day off that
 //   trades; a date with a night alone or with a day part alone; an early close; a holiday that halts at noon and goes
 //   on in the evening; hours with the day part first in the text; the list of all trading days with a short one in it.
+// - On such a holiday requests of 300 minutes, which don't divide a day: each evening begins its own count.
 // - Beside that list the chart's last bar holds the print, as one of 45 minutes does. A request in the chart's own
 //   timeframe has this very bar, also if nothing trades right in front of the print.
 // - One print doesn't come. A request can be late at that close then, up to the next row, and nowhere else.
 // - No print ever comes. Where the chart's last bar would hold it, the requests end with that bar.
 // Last, a finished run whose rows end at a close waits for no print.
 //
-// NOT ASKED YET:
-// - A print in front of a break inside the day, for which nothing waits.
-// - On charts of 15 and 30 minutes a holiday with hours of its own that end at noon. A live run gives the requested bar
-//   that such a print opens one chart bar late.
+// NOT ASKED YET: a print in front of a break inside the day, for which nothing waits.
 //
 // The rows are of 15 minutes, or of 5, and the dates are made up. The prices jump, so that a wrong bar shows in the
 // trades.
@@ -102,7 +100,7 @@ struct Play {
     Odd odd = {};
 };
 std::vector<std::string> requests_on(const std::string& chart) {
-    static const std::vector<std::string> all{"15", "30", "45", "60", "90", "120", "180", "240", "1D"};
+    static const std::vector<std::string> all{"15", "30", "45", "60", "90", "120", "180", "240", "300", "1D"};
     return {std::find(all.begin(), all.end(), chart), all.end()};
 }
 
@@ -369,7 +367,7 @@ int main() {
     odd(night, {"15", "30", "60"}, {"a holiday that is off halts at noon", {{10, {{-420, noon}}}}, {{10, "off"}}});
     odd(night, {"15", "30"}, {"the next date names what a holiday trades", {{10, {{-420, noon, false}}}},
                               {{10, "off"}, {11, "1700F2-1200F1,1700-1600"}}});
-    odd(night, {"60"}, {"a holiday ends at noon", {{10, {{-420, noon}}}}, {{10, "1700-1200"}}});
+    odd(night, {"15", "30", "60"}, {"a holiday ends at noon", {{10, {{-420, noon}}}}, {{10, "1700-1200"}}});
     // With the day part first in the text a date is that of the day part, too. expectation corrected: Wednesday, day 9,
     // is told as day 10 -> as day 9, because its night is the one in front of it (see day_first).
     odd(day_first, {"15", "60"}, weekend);
