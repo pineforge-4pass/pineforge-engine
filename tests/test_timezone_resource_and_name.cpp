@@ -1,5 +1,6 @@
 #include "fail_alloc_seam.hpp"
 
+#include <pineforge/detail/heap_files.hpp>
 #include <pineforge/native_module.hpp>
 #include <pineforge/run_failure.hpp>
 #include <pineforge/session_time.hpp>
@@ -20,6 +21,7 @@
 #include <limits>
 #include <map>
 #include <new>
+#include <optional>
 #include <string>
 #include <system_error>
 #include <type_traits>
@@ -27,6 +29,13 @@
 
 #if defined(__linux__)
 #include <dlfcn.h>
+#endif
+
+// The rows in which malloc refuses libc its memory. A sanitizer has a malloc of its own.
+#if defined(__GLIBC__) && PINEFORGE_HEAP_FILES_NEW
+#define ZONE_MEMORY_ROWS 1
+#else
+#define ZONE_MEMORY_ROWS 0
 #endif
 
 namespace {
@@ -40,6 +49,22 @@ using SetenvFunction = int (*)(const char*, const char*, int);
 
 SetenvFunction libc_setenv() noexcept {
     static const auto real = reinterpret_cast<SetenvFunction>(::dlsym(RTLD_NEXT, "setenv"));
+    return real;
+}
+#endif
+#if ZONE_MEMORY_ROWS
+// The stream through which libc reads the file of a zone takes more than this. The names that it keeps take less.
+constexpr std::size_t small_request = 256;
+// malloc refuses all requests of so many bytes and more, or so many that are not small while libc is in tzset().
+thread_local std::size_t refused_from = std::numeric_limits<std::size_t>::max();
+thread_local int refused_in_tzset = 0;
+thread_local bool in_tzset = false;
+thread_local int refused = 0;
+
+using TzsetFunction = void (*)();
+
+TzsetFunction libc_tzset() noexcept {
+    static const auto real = reinterpret_cast<TzsetFunction>(::dlsym(RTLD_NEXT, "tzset"));
     return real;
 }
 #endif
@@ -121,6 +146,108 @@ void setenv_failure_rows() {
     std::tm local{};
     CHECK(::localtime_r(&epoch, &local) != nullptr);
     CHECK(local.tm_hour == 3);
+}
+#endif
+
+#if ZONE_MEMORY_ROWS
+// Puts TZ back to what the caller of this program has set.
+struct CallersZone {
+    const bool had = std::getenv("TZ") != nullptr;
+    const std::string zone = had ? std::getenv("TZ") : "";
+    CallersZone() = default;
+    CallersZone(const CallersZone&) = delete;
+    CallersZone& operator=(const CallersZone&) = delete;
+    ~CallersZone() {
+        CHECK((had ? ::setenv("TZ", zone.c_str(), 1) : ::unsetenv("TZ")) == 0);
+        ::tzset();
+    }
+};
+
+// While it lives, malloc has nothing but smaller blocks.
+struct Shortage {
+    explicit Shortage(std::size_t from = small_request) noexcept {
+        refused = 0;
+        refused_from = from;
+    }
+    Shortage(const Shortage&) = delete;
+    Shortage& operator=(const Shortage&) = delete;
+    ~Shortage() { refused_from = std::numeric_limits<std::size_t>::max(); }
+};
+
+int callers_hour_at_epoch() {
+    const std::time_t epoch = 0;
+    std::tm local{};
+    CHECK(::localtime_r(&epoch, &local) != nullptr);
+    return local.tm_hour;
+}
+
+int hour_at_epoch(const char* zone) {
+    const pineforge::tz_util::ScopedTimezone guard(zone);
+    return callers_hour_at_epoch();
+}
+
+bool ends_without_memory(const char* zone) {
+    try {
+        const Shortage all;
+        const int hour = hour_at_epoch(zone);
+        std::fprintf(stderr, "%s without memory: the guard goes on, and its hour at the epoch is %d\n", zone, hour);
+        return false;
+    } catch (const std::bad_alloc& error) {
+        return refused > 0
+            && pineforge::classify_run_failure(error).code == pineforge::RunFailureCode::out_of_memory;
+    }
+}
+
+// libc reads the file of a zone with memory from malloc. When it gets none it tells nobody, and local time is UTC.
+void zone_without_memory_row() {
+    const CallersZone callers;
+    const char* const west = "America/New_York";
+    const char* const east = "Asia/Tokyo";
+    CHECK(libc_tzset() != nullptr);
+
+    // The first guard of this process. TZ names its zone already, but nobody has read that yet.
+    CHECK(::setenv("TZ", west, 1) == 0);
+    CHECK(ends_without_memory(west));
+    CHECK(hour_at_epoch(west) == 19);
+
+    // A guard that has to change TZ leaves it as it was.
+    CHECK(::setenv("TZ", east, 1) == 0);
+    ::tzset();
+    CHECK(ends_without_memory(west));
+    CHECK(std::strcmp(std::getenv("TZ"), east) == 0);
+    CHECK(hour_at_epoch(west) == 19);
+    CHECK(hour_at_epoch(east) == 9);
+
+    // The end of a guard can't fail. The next one to read the zone gets it, a guard or the caller itself.
+    const auto end_without_memory = [&] {
+        std::optional<pineforge::tz_util::ScopedTimezone> guard(std::in_place, west);
+        const Shortage all;
+        guard.reset();
+        CHECK(refused > 0);
+    };
+    end_without_memory();
+    CHECK(hour_at_epoch(east) == 9);
+    end_without_memory();
+    ::tzset();
+    CHECK(callers_hour_at_epoch() == 9);
+
+    // A guard goes on as long as libc finds what it needs, however little there is. The last two zones have the
+    // standard time of Greenwich; London was an hour ahead of it in 1970.
+    {
+        const Shortage large(32 * 1024);
+        CHECK(hour_at_epoch(west) == 19);
+        CHECK(hour_at_epoch("Europe/London") == 1);
+        CHECK(hour_at_epoch("Africa/Abidjan") == 0);
+    }
+    // An offset has no file, so it needs no memory.
+    {
+        const Shortage all;
+        CHECK(hour_at_epoch("UTC+5:30") == 5);
+        CHECK(hour_at_epoch("UTC") == 0);
+    }
+    CHECK(hour_at_epoch(east) == 9);
+    // A name that no file has is UTC, as ever.
+    CHECK(hour_at_epoch(unknown_zone) == 0);
 }
 #endif
 
@@ -641,6 +768,23 @@ Outcome zoned_run(std::size_t nth) {
     return result;
 }
 
+#if ZONE_MEMORY_ROWS
+// malloc refuses libc one block while it reads the zone of a run, and has memory again right behind it.
+void run_with_one_refusal_row() {
+    const CallersZone callers;
+    CHECK(::setenv("TZ", "Asia/Tokyo", 1) == 0);
+    ::tzset();
+    const Outcome clean = zoned_run(0);
+    CHECK(clean.report && clean.readings[0] == 1 && clean.readings[1] == 20);
+    refused = 0;
+    refused_in_tzset = 1;
+    const Outcome run = zoned_run(0);
+    refused_in_tzset = 0;
+    CHECK(refused == 1);
+    CHECK(run.report && run.readings == clean.readings && run.trade_bytes == clean.trade_bytes);
+}
+#endif
+
 static std::string compact_allocation_indexes(const std::vector<std::size_t>& indexes) {
     std::string ranges;
     for (std::size_t i = 0; i < indexes.size(); ++i) {
@@ -796,7 +940,32 @@ extern "C" int setenv(const char* name, const char* value, int overwrite) noexce
 }
 #endif
 
+#if ZONE_MEMORY_ROWS
+extern "C" void* __libc_malloc(std::size_t size);
+
+// Both stand in for libc's own, so libc has to see them.
+extern "C" __attribute__((visibility("default"))) void* malloc(std::size_t size) noexcept {
+    const bool within = in_tzset && refused_in_tzset > 0 && size >= small_request;
+    if (!within && size < refused_from) return __libc_malloc(size);
+    if (within) --refused_in_tzset;
+    ++refused;
+    errno = ENOMEM;
+    return nullptr;
+}
+
+extern "C" __attribute__((visibility("default"))) void tzset() noexcept {
+    in_tzset = true;
+    if (const auto real = libc_tzset()) real();
+    in_tzset = false;
+}
+#endif
+
 int main() {
+#if ZONE_MEMORY_ROWS
+    zone_without_memory_row(); // its first guard has to be the first one of the process
+#else
+    std::puts("zone_without_memory_row, run_with_one_refusal_row: not run, this malloc can't be made to refuse");
+#endif
 #if defined(__linux__)
     setenv_failure_rows();
 #endif
@@ -810,6 +979,9 @@ int main() {
     alternating_timezone_memo_row();
 #if defined(__linux__)
     timezone_system_error_host_rows();
+#endif
+#if ZONE_MEMORY_ROWS
+    run_with_one_refusal_row();
 #endif
     allocation_differential_row();
     native_module_invalid_name_row();

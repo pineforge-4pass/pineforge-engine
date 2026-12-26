@@ -468,19 +468,19 @@ HeapFiles::Moved HeapFiles::moved() noexcept { return books.moved; }
 
 bool HeapFiles::make_room() noexcept { return relieve(); }
 
-void HeapFiles::make_sure(std::size_t bytes) noexcept {
+bool HeapFiles::make_sure(std::size_t bytes) noexcept {
     for (;;) {
         void* const block = unseen(std::malloc(bytes));
         const bool found = block != nullptr;
         std::free(block);
-        if (found) return;
+        if (found) return true;
         // In a run it can be the one of a program around this library, and that program keeps the count.
         const auto handler = std::get_new_handler();
         try {
             if (handler) handler();
-            else if (!relieve()) return;
+            else if (!relieve()) return false;
         } catch (...) {
-            return; // nothing could go, and malloc refuses again
+            return false; // nothing could go, and malloc refuses again
         }
     }
 }
@@ -540,7 +540,7 @@ void HeapFiles::own_limit(std::uint64_t) noexcept {}
 bool HeapFiles::lifted() noexcept { return false; }
 HeapFiles::Moved HeapFiles::moved() noexcept { return {}; }
 bool HeapFiles::make_room() noexcept { return false; }
-void HeapFiles::make_sure(std::size_t) noexcept {}
+bool HeapFiles::make_sure(std::size_t) noexcept { return true; }
 void* HeapFiles::take(std::size_t) noexcept { return nullptr; }
 HeapFiles::Run::Run(const std::string&) noexcept {}
 HeapFiles::Run::~Run() = default;

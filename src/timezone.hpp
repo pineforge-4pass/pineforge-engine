@@ -53,6 +53,11 @@ const std::string& resolve_script_timezone(const std::string& timezone, const ch
 // on the same thread finds that zone in force and neither switches nor
 // restores, so a caller with many conversions in one zone holds one outer
 // guard and pays one switch and one restore for all of them.
+//
+// libc reads a zone with memory from malloc. When it gets none it tells nobody
+// and takes UTC. The constructor throws out_of_memory then and leaves TZ as it
+// was. The restore can't throw, so it writes a line to standard error, and the
+// next guard, or the caller's next tzset(), has the zone read again.
 class ScopedTimezone {
 public:
     explicit ScopedTimezone(const std::string& tz);

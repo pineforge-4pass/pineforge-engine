@@ -60,6 +60,9 @@ public:
     static void prepare(std::size_t bytes) noexcept {
         if (limited_.load(std::memory_order_relaxed)) make_sure(bytes);
     }
+    // Whether malloc has a block of so many bytes now, whatever refuses it and however many threads there are.
+    // Where it has none, the heap goes into files first, if it can. Anywhere but on Linux the answer is yes.
+    static bool make_sure(std::size_t bytes) noexcept;
 
     // What operator new does with it. A block that finds room costs one comparison.
     static void* allocate(std::size_t bytes) {
@@ -88,7 +91,6 @@ public:
     };
 
 private:
-    static void make_sure(std::size_t bytes) noexcept;
     static inline std::atomic<bool> limited_{false};
 };
 

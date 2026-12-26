@@ -21,8 +21,8 @@ namespace tz_util {
 namespace {
 
 // The environment lock (timezone.hpp). In the engine's own sources every
-// setenv, unsetenv and getenv, and every libc call that reads TZ, runs with
-// it held; the one read outside it is the placement-audit build's log path
+// setenv, putenv, unsetenv and getenv, and every libc call that reads TZ, runs
+// with it held; the one read outside it is the placement-audit build's log path
 // at exit. Recursive: a read or a second guard under a guard cannot deadlock.
 std::recursive_mutex& timezone_mutex() {
     static std::recursive_mutex mutex;
@@ -83,19 +83,61 @@ int live_guards = 0;
 // than any zone takes before TZ changes.
 constexpr std::size_t kZoneRoom = 64 * 1024;
 
+// Whether libc may lack the zone that TZ names: at the start of the process, and since a time when
+// it could not read it. A guard that finds its own zone in TZ has it read then. Read and written
+// with the environment lock held, like all that follows.
+bool zone_unread = true;
+
+// Behind tzset(): whether libc has the zone that TZ names. A zone that glibc could not read is
+// UTC, under the letters that its name begins with, such as America, or under no name at all. A
+// path says nothing about its zone, so there the answer is whether there is room to read it.
+bool has_zone(const char* zone) noexcept {
+    if (::timezone != 0) return true;
+    if (*zone == ':') ++zone;
+    if (*zone == '/') return detail::HeapFiles::make_sure(kZoneRoom);
+    const char* const name = ::tzname[0];
+    if (name == nullptr || *name == '\0') return false;
+    return std::strcmp(name, "UTC") == 0 || std::strcmp(name, "GMT") == 0
+        || std::strncmp(zone, name, std::strlen(name)) != 0;
+}
+
+// libc reads a zone again only when TZ has another value than the last time, even if it could
+// not read it then. So TZ has another one for a moment. This takes no memory: the environment
+// gets back the very text that was in it.
+void forget_zone() noexcept {
+    static char other[] = "TZ=UTC0";
+    char* const zone = std::getenv("TZ");
+    if (zone == nullptr || ::putenv(other) != 0) return;
+    ::tzset();
+    ::putenv(zone - std::strlen("TZ="));
+}
+
+// Has libc read the zone that TZ names. Where it could not, it reads it once more if there is
+// room by now. Without room the answer is no: libc has UTC, and the next one to call tzset()
+// gets the zone. A name that no file has stays UTC, and the answer is yes.
+bool read_zone(const char* zone) noexcept {
+    ::tzset();
+    zone_unread = false;
+    if (has_zone(zone)) return true;
+    zone_unread = !detail::HeapFiles::make_sure(kZoneRoom);
+    forget_zone();
+    if (!zone_unread) ::tzset();
+    return !zone_unread;
+}
+
 // Puts TZ back to `zone` (null: unset) and has libc read it, with the
-// environment lock held. A failure leaves TZ switched and says so on
-// standard error.
+// environment lock held. A failure leaves the zone switched, or libc with
+// UTC, and says so on standard error.
 void restore_zone(const char* zone) noexcept {
     detail::HeapFiles::prepare(kZoneRoom);
     const int restored = zone != nullptr ? ::setenv("TZ", zone, 1) : ::unsetenv("TZ");
     if (restored == 0) {
-        ::tzset();
-        return;
+        if (zone == nullptr) ::tzset();
+        if (zone == nullptr || read_zone(zone)) return;
     }
     if (zone == nullptr) zone = "<unset>";
     ::flockfile(stderr);
-    std::fputs("pineforge: could not restore TZ to '", stderr);
+    std::fputs("pineforge: could not restore the time zone '", stderr);
     for (; *zone; ++zone) {
         const auto byte = static_cast<unsigned char>(*zone);
         if (byte >= 32 && byte < 127) std::fputc(byte, stderr);
@@ -297,7 +339,8 @@ std::string normalize_timezone_for_posix(const std::string& tz) {
 // Skip setenv/tzset only when TZ already equals the normalized target: that
 // is also what a guard finds under an outer guard of the same zone, and after
 // an earlier guard of its thread's ZoneRestoreScope left that zone in force,
-// so it writes nothing and its destructor restores nothing.
+// so it writes nothing and its destructor restores nothing. Where libc may
+// not have read that zone, this guard still has it read.
 ScopedTimezone::ScopedTimezone(const std::string& tz)
     : lock_(timezone_mutex()) {
 
@@ -305,19 +348,20 @@ ScopedTimezone::ScopedTimezone(const std::string& tz)
     const auto& target = normalized_zone(tz, normalized);
 
     const char* active_tz = std::getenv("TZ");
-    if (active_tz != nullptr && target == active_tz) {
+    const bool in_force = active_tz != nullptr && target == active_tz;
+    if (in_force && !zone_unread) {
         ++live_guards;
         return;  // lock stays held until destruction
     }
 
-    if (active_tz != nullptr) {
+    if (active_tz != nullptr && !in_force) {
         previous_tz_.emplace(active_tz);
     }
     detail::HeapFiles::prepare(kZoneRoom);
     settle_libc_zone_state();
     // POSIX setenv leaves the environment unchanged on failure. In particular,
     // ENOMEM would otherwise make the caller read the previous zone.
-    if (::setenv("TZ", target.c_str(), 1) != 0) {
+    if (!in_force && ::setenv("TZ", target.c_str(), 1) != 0) {
         const int error = errno;
         if (error == ENOMEM) {
             throw coded<std::bad_alloc>(RunFailureCode::out_of_memory, {}, std::bad_alloc{});
@@ -326,13 +370,18 @@ ScopedTimezone::ScopedTimezone(const std::string& tz)
             RunFailureCode::engine_unclassified_error, {},
             std::system_error(error, std::generic_category(), "setenv(TZ) failed"));
     }
+    // Without the zone the run would go on in UTC and say nothing.
+    if (!read_zone(target.c_str())) {
+        if (!in_force) restore_zone(previous_tz_ ? previous_tz_->c_str() : nullptr);
+        throw coded<std::bad_alloc>(RunFailureCode::out_of_memory, {}, std::bad_alloc{});
+    }
     // This guard restores as it ends. Only a guard nested under no other may
     // leave that to a ZoneRestoreScope of its thread: the guard above a nested
     // one goes on converting in its own zone when the nested one has ended.
-    changed_ = live_guards != 0
-        || !restore_left_to_scope(previous_tz_ ? previous_tz_->c_str() : nullptr,
-                                  target.c_str());
-    ::tzset();
+    changed_ = !in_force
+        && (live_guards != 0
+            || !restore_left_to_scope(previous_tz_ ? previous_tz_->c_str() : nullptr,
+                                      target.c_str()));
     ++live_guards;
 }
 
