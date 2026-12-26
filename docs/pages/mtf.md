@@ -150,7 +150,8 @@ Between two chart bars they can have a day, a week or a month in which the chart
 as while a share is halted. It is a bar of a longer request all the same. As recorded on
 TradingView for days, the first chart bar behind the halt shows the last of them, and
 `bar_index` has counted each. With lookahead on that chart bar shows its own day, and the
-others lie before it.
+others lie before it. A week or a month that ends with such a day isn't over on the chart bar
+in front of the halt. The first one behind it shows the whole week or month.
 
 Beside a chart of shorter bars each bar of the exchange counts from the opening of its session,
 whatever stamp it carries. At midnight that is the session of its date, inside the hours

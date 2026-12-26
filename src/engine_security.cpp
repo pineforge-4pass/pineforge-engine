@@ -127,8 +127,51 @@ bool BacktestEngine::counts_for_request(const TimeframeAggregator& aggregator, i
         || (Hours::evening_until(at, timezone, session, of_days) && !aggregator.lacks_date(at));
 }
 
+// A chart can lack a day between two of its rows, at `at` and at `next`, and the exchange's days on file have it. A week
+// or a month goes on with that day, so the row at `at` doesn't end it. Gives the opening of the first such day that
+// trades. Each row holds so many days (`held`), or it is a part of one, with 0.
+static std::optional<int64_t> day_without_row(const std::vector<Bar>& days, RowStamps day_stamps, int64_t held,
+                                              int64_t at, int64_t next, RowStamps row_stamps,
+                                              const std::string& timezone, const std::string& session) {
+    const auto from = [&](int64_t ms) {
+        return std::lower_bound(days.begin(), days.end(), ms,
+                                [](const Bar& day, int64_t stamp) { return day.timestamp < stamp; });
+    };
+    const auto behind = from(next);
+    auto day = from(at);
+    if (behind - day <= held) return std::nullopt;
+    const auto opens = [&](int64_t stamp, RowStamps how) {
+        return TradingPeriod::row_instant(stamp, CalendarPeriod::DAY, timezone, session, how);
+    };
+    // The file can stamp the row's own first day ahead of it, as at midnight, and the first one of the next row, too.
+    const auto from_there = held ? opens(at, row_stamps) : at + 1, until = held ? opens(next, row_stamps) : next;
+    while (day != days.begin() && from_there <= opens(day[-1].timestamp, day_stamps)) --day;
+    for (day += std::min<std::ptrdiff_t>(held, behind - day); day != behind; ++day) {
+        const auto its = opens(day->timestamp, day_stamps);
+        // The next row can also come late in this very day.
+        const bool over = held || (day + 1 != days.end() ? opens(day[1].timestamp, day_stamps)
+                                   : session_period_close_ms(its, timezone, session, CalendarPeriod::DAY)) <= next;
+        if (day->volume > 0 && from_there <= its && its < until && over) return its;
+    }
+    return std::nullopt;
+}
+
 std::optional<int64_t> BacktestEngine::next_for_request(const TimeframeAggregator& aggregator, int64_t at,
         std::optional<int64_t> next, const std::function<std::optional<int64_t>()>& later) const {
+    // The next row lies further off than a day mostly over a weekend alone. Rows of weeks and months hold no fixed number
+    // of days.
+    const int64_t width = aggregator.input_seconds();
+    const bool fixed = width < kSecPerDay ? width > 0 : width % kSecPerDay == 0 && width % (7 * kSecPerDay) != 0;
+    if (next && fixed && *next - at > std::max<int64_t>(width, kSecPerDay) * 1000
+        && aggregator.calendar_period() >= CalendarPeriod::WEEK) {
+        if (const int file = days_on_file_for(CalendarPeriod::WEEK); file >= 0) {
+            const auto& feed = native_security_feeds_[static_cast<std::size_t>(file)];
+            const auto days = feed.ends_at_stamps ? RowStamps::own_close : RowStamps::plain;
+            const auto rows = NativeExecutionConsumer::bound(*this).read_row_stamps().value_or(RowStamps::plain);
+            if (const auto day = day_without_row(feed.rows(), days, width / kSecPerDay, at, *next, rows,
+                                                 syminfo_.timezone, syminfo_.session)) return day;
+        }
+    }
     if (!next || counts_for_request(aggregator, *next)) return next;
     if (!counted_bar_seconds(aggregator, script_tf_seconds_)) {
         // A chart bar of a day or more goes on over the inputs outside the hours that it holds.
