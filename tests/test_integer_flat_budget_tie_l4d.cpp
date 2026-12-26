@@ -11,11 +11,11 @@
 #define coof_fill_recalc_active_ l4d_coof_fill_recalc_active()
 #define coof_cursor_is_bar_close_ l4d_coof_cursor_is_bar_close()
 
-// R17 ADXAE F: the Cloud Run receipt at 2026-04-28 14:15Z has frozen
-// equity 9454.0799999999981, qty768, sizing/fill price12.31. The displayed
-// decimal budget is9454.08, but actual E-Q*P=-1.8189894035458565e-12.
-// TV skips that entry. This synthetic fixture isolates that rounded-sizing
-// exact-budget shortfall, not a general change to admission float guards.
+// An equity of 9999.999999999998 shows as 10000 to ten digits and buys 800 lots
+// at 12.50. They cost 10000, one last place more: E-Q*P=-1.8189894035458565e-12.
+// TradingView skips such an entry. This synthetic fixture isolates that
+// rounded-sizing exact-budget shortfall, not a general change to admission float
+// guards. The prices are quarters, so nothing else here has a rounding.
 #include <cmath>
 #include <cstdio>
 #include <limits>
@@ -38,8 +38,8 @@ public:
         initial_capital_=equity;
         default_qty_type_=QtyType::PERCENT_OF_EQUITY;
         default_qty_value_=mode==Mode::Half?50:100;
-        if(mode==Mode::Cash) {default_qty_type_=QtyType::CASH;default_qty_value_=9454.08;}
-        if(mode==Mode::Fixed) {default_qty_type_=QtyType::FIXED;default_qty_value_=768;}
+        if(mode==Mode::Cash) {default_qty_type_=QtyType::CASH;default_qty_value_=10000;}
+        if(mode==Mode::Fixed) {default_qty_type_=QtyType::FIXED;default_qty_value_=800;}
         margin_long_=margin_short_=100;
         // -1 leaves the inherited default untouched, as the real Pine source
         // and its generated constructor do when pyramiding is omitted.
@@ -58,7 +58,7 @@ public:
         if(bar_index_==0) {
             if(mode_==Mode::Competing) strategy_order("Idle",true,1,N,1000);
             if(mode_==Mode::Replacement) strategy_entry("E",true);
-            strategy_entry("E",mode_!=Mode::Short,N,N,mode_==Mode::Explicit?768:N);
+            strategy_entry("E",mode_!=Mode::Short,N,N,mode_==Mode::Explicit?800:N);
         }
         if(bar_index_==1 && position_side_!=PositionSide::FLAT)
             strategy_close("E");
@@ -68,10 +68,12 @@ public:
 private:
     Mode mode_;
 };
+// expectation corrected: the sizes and prices of the old bars -> those below,
+// because the prices are made up.
 const Bar bars[]={
-    {12.27,12.315,12.25,12.305,1,1000},
-    {12.31,12.32,12.31,12.315,1,2000},
-    {12.4,12.4,12.4,12.4,1,3000},
+    {12.25,12.75,12.25,12.5,1,1000},
+    {12.5,12.75,12.5,12.75,1,2000},
+    {13,13,13,13,1,3000},
 };
 void boundary(double equity,bool should_fill,int pyramiding) {
     BudgetProbe p(equity,Mode::Default,pyramiding);
@@ -84,14 +86,14 @@ void boundary(double equity,bool should_fill,int pyramiding) {
         if(should_fill && p.trade_count()==1) {
             CHECK(p.get_trade(0).entry_bar_index==1);
             CHECK(p.get_trade(0).exit_bar_index==2);
-            CHECK(p.get_trade(0).qty==768);
-            CHECK(std::abs(p.get_trade(0).entry_price-12.31)<1e-12);
+            CHECK(p.get_trade(0).qty==800);
+            CHECK(std::abs(p.get_trade(0).entry_price-12.5)<1e-12);
             CHECK(p.get_trade(0).commission==0);
         }
     }
 }
 void guards() {
-    const double e=std::nextafter(9454.08,0.0);
+    const double e=std::nextafter(10000.0,0.0);
     for(Mode m:{Mode::Short,Mode::Explicit,Mode::Cash,Mode::Fixed,Mode::Half,
                 Mode::Pooc,Mode::Coof,Mode::Fee,Mode::Slip,Mode::Fx,
                 Mode::Competing,Mode::Replacement,Mode::Fractional}) {
@@ -106,10 +108,8 @@ void guards() {
         std::puts("");
         // On a 0.01 lot grid the admission's placement half judges this
         // default long from flat: rule 2 drops it, E being under
-        // sig10(Q x c') by one ulp. TradingView's tape of that shape on a
-        // fractional grid books no trade (margin_ledger_rules
-        // eth-flat-m100-ulp-under, ETH's 0.0001 grid). The engine had filled
-        // it, one trade; it books none.
+        // sig10(Q x c') by one ulp. TradingView books no trade on a fractional
+        // grid either.
         if(m==Mode::Fractional) {
             CHECK(p.trade_count()==0);
             CHECK(p.fills()==0);
@@ -120,10 +120,10 @@ void guards() {
 } // namespace
 int main(int argc,char**) {
     if(argc==1) for(int pyramiding:{0,-1}) {
-        boundary(std::nextafter(9454.08,0.0),false,pyramiding);
-        boundary(9454.08,true,pyramiding);
-        boundary(std::nextafter(9454.08,std::numeric_limits<double>::infinity()),true,pyramiding);
-        boundary(9455.08,true,pyramiding);
+        boundary(std::nextafter(10000.0,0.0),false,pyramiding);
+        boundary(10000.0,true,pyramiding);
+        boundary(std::nextafter(10000.0,std::numeric_limits<double>::infinity()),true,pyramiding);
+        boundary(10001.0,true,pyramiding);
     }
     guards();
     std::printf("%d passed, %d failed\n",passed,failed);

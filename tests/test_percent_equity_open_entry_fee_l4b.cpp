@@ -87,7 +87,7 @@ public:
             }
         } else if (mode_ == Mode::KiMargin) {
             if (pine_bar_index() == 0)
-                strategy_entry("seed", false, kNaN, kNaN, 4.7745);
+                strategy_entry("seed", false, kNaN, kNaN, 4.5450);
         }
     }
 
@@ -192,25 +192,30 @@ void test_percent_typed_reversal_does_not_double_debit_old_fee() {
     }
 }
 
-void test_ki56_clean_room_tv_quantities() {
+// expectation corrected: the sizes and prices of the old bars -> those below,
+// because the prices are made up.
+void test_ki56_entry_fee_at_a_far_limit_and_a_margin_call() {
     FeeHost holding(FeeHost::Mode::KiHolding);
-    const Bar holding_tape[] = {bar(1900.21, 2000), bar(1896.99, 62000)};
+    const Bar holding_tape[] = {bar(2000.0, 2000), bar(1996.0, 62000)};
     holding.run(holding_tape, 2);
     // Derived, not measured: the probe's buy limit far below the close is
     // sized at its own level, but its units and the held unit at the calling
     // close cost more than the equity, so the order is refused at the call
-    // and nothing is pending. TradingView refuses the same far limit (read
-    // 2026-12-13) when orders are processed at the next open; this host
-    // processes them on the close.
+    // and nothing is pending. TradingView refuses the same far limit when
+    // orders are processed at the next open; this host processes them on the
+    // close.
     CHECK(std::isnan(holding.position()));
 
+    // 4.545 at 2000 cost a fee of 909. At 2005 they need 9112.725, and
+    // 10000 - 909 - 22.725 = 9068.275 are left. What is missing buys 221.7 steps
+    // there, so 4 * 221 go. Without the fee nothing would be missing.
     FeeHost margin(FeeHost::Mode::KiMargin);
-    const Bar margin_tape[] = {bar(1900.21, 2000), {1900.21, 1904.46, 1900.21, 1900.21, 1.0, 62000}};
+    const Bar margin_tape[] = {bar(2000.0, 2000), {2000.0, 2005.0, 2000.0, 2000.0, 1.0, 62000}};
     margin.run(margin_tape, 2);
     CHECK(margin.margin_count() == 1);
     CHECK(margin.first_exit_comment() == "Margin call");
-    CHECK(near(margin.first_margin_qty(), 0.0428, 1e-9));
-    CHECK(near(std::abs(margin.position()), 4.7317, 1e-9));
+    CHECK(near(margin.first_margin_qty(), 0.0884, 1e-9));
+    CHECK(near(std::abs(margin.position()), 4.4566, 1e-9));
 }
 
 }  // namespace
@@ -223,7 +228,7 @@ int main() {
     test_margin_ledger_is_independent_of_default_percent();
     test_fifo_partial_scales_surviving_paid_fee_snapshot();
     test_percent_typed_reversal_does_not_double_debit_old_fee();
-    test_ki56_clean_room_tv_quantities();
+    test_ki56_entry_fee_at_a_far_limit_and_a_margin_call();
     std::printf("%d passed, %d failed\\n", passed, failed);
     return failed == 0 ? 0 : 1;
 }
