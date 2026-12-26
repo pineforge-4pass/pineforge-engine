@@ -68,6 +68,11 @@ std::uint64_t shown_by_rows_mark(const std::string& tz, const std::string& sessi
 // behind the last row nothing tells whether the day went on.
 std::optional<std::int64_t> next_row(std::int64_t ms, const std::string& tz, const std::string& session);
 
+// The same history: whether a row opens at this moment and no other one within its own length behind it. Where the
+// market trades on there is no pause, so such a row at the close of a day is the print there. One that comes later
+// stands apart and shows nothing, as a trade at the closing price an hour behind the auction does.
+bool row_alone_at(std::int64_t ms, const std::string& tz, const std::string& session);
+
 struct TradingOnDate;  // trading_on_date.hpp
 
 // What the rows show of trading beside the hours, for whoever wasn't told of it. The times count from the close of each

@@ -312,6 +312,12 @@ std::optional<std::int64_t> next_row(std::int64_t ms, const std::string& tz, con
     return row && row != rows->history + rows->count ? std::optional(row->timestamp) : std::nullopt;
 }
 
+bool row_alone_at(std::int64_t ms, const std::string& tz, const std::string& session) {
+    if (next_row(ms, tz, session) != ms) return false;
+    const auto more = next_row(ms + 1, tz, session);
+    return !more || ms + rows_of(tz, session)->width_ms < *more;
+}
+
 ShownBesideHours shown_beside_hours(std::int64_t date, const TradingOnDate* on, const std::string& tz,
                                     const std::string& session, const std::string& extended_hours) {
     using UpTo = RowsOfRun::BesideHours::UpTo;

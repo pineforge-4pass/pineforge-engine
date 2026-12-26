@@ -208,9 +208,10 @@ bool SessionWords::in_usual_hours(const Look& look, std::int64_t open) const {
     return part != parts.end() && (part->from <= open || goes_into(look.bar, open, *part));
 }
 
-// Whether the hours of the date end with a print: a bar by itself that opens at the very close, and none behind it on
-// that day. On a date with early bars it is a late one, and so it is where late trading goes on there. Where a list
-// ends the day ahead of its hours they go on behind that.
+// Whether the hours of the date end with a print: a bar that opens at the very close, and none behind it on that day,
+// or none within the length of a row (row_alone_at). On a date with early bars it is a late one, and so it is where
+// late trading goes on there. Where a list ends the day ahead of its hours they go on behind that. They can do so
+// behind an early close that the date has of its own, too, so there any later bar counts.
 bool SessionWords::has_print(const Look& look) const {
     const auto& on = here_.on;
     const auto& day = day_with_hours();
@@ -220,7 +221,9 @@ bool SessionWords::has_print(const Look& look) const {
     const auto row = look.bar.open == closes ? std::optional(closes) : look.next_row(closes);
     const auto more = look.next_row(closes + 1);
     if (row && *row != closes) return false;
-    if (row && (more || look.bar.all_came)) return !more || on.until <= *more;
+    if (row && (more || look.bar.all_came))
+        return !more || on.until <= *more
+            || (on.usual.closes <= closes && internal::row_alone_at(closes, look.tz, look.session));
     return look.live() && here_.last_row && here_.last_row->opens == 0;
 }
 
@@ -275,9 +278,9 @@ void SessionWords::in_hours(Flags& flags, const Look& look, const Part* part) co
     // No stop of the data ends the whole day of an extended chart.
     if (here_.extended) flags.last = here_.ends <= ends;
     if (here_.late_trading) return;
-    // The print at the close is the last bar, if it has one of its own and doesn't lie in this one.
-    if (flags.last_regular && (!bar.joined || ends <= closes) && has_print(look)) {
-        flags.last = flags.last_regular = false;
+    // The bar with the print at the close is the last one. That is this one, or the print has a bar of its own.
+    if (flags.last_regular && has_print(look)) {
+        if (!bar.joined || ends <= closes) flags.last = flags.last_regular = false;
         return;
     }
     // Bars behind the hours make the date longer.
@@ -307,6 +310,8 @@ void SessionWords::beside(Flags& flags, const Look& look) const {
         flags.last = holds(here_.ends);
         return;
     }
+    // What stands apart behind the print at the close ends nothing.
+    if (bar.all_came && has_print(look)) return;
     // On any other chart the last bar of the date ends it, in a request only one that reaches the end of late trading.
     const auto row = bar.chart ? look.next_row(bar.open + bar.width) : std::nullopt;
     if (row || (bar.chart && bar.all_came)) flags.last = !row || here_.counts_until <= *row;
