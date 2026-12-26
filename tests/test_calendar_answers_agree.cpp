@@ -169,9 +169,11 @@ struct Special {
 // Thursday, 25 January, opens on Tuesday's evening, for the Wednesday is off. Monday, 12 February, opens on the evening
 // of a Friday off, and nobody trades then. The weekend in front of the year's first day has no trading. The week from
 // 12 February on is off as a whole, or the year's first day. Nobody trades on Tuesday, 6 February, and nobody names it,
-// though the run is told of another day off. And nobody names Friday, 9 February, whose evening counts for Monday. Each
-// day ends with a print, or each part of it does, and the run is told that they come. The night of Monday, 12 February,
-// lies on Friday's evening, where all others lie on the evening right before the day.
+// though the run is told of another day off. Nobody names Friday, 9 February, whose evening counts for Monday, and in
+// another form nobody names the Friday before it either. That one lies behind a day that ends two days and three, so a
+// bar on file that goes to the wrong ones shows. Each day ends with a print, or each part of it does, and the run is
+// told that they come. The night of Monday, 12 February, lies on Friday's evening, where all others lie on the evening
+// right before the day.
 //
 // The others are of the exchange's own days, and the run is told nothing. "A date that the exchange's file passes over
 // has no day: what trades on it belongs to the next one that the file has." So it is with Monday, 12 February, with
@@ -180,8 +182,8 @@ struct Special {
 enum Fact {
     plain, day_off, quiet_day, lone_evening, short_day, late_day, for_monday, quiet_saturday, saturday, all_days,
     lone_night, week_off, quiet_monday, quiet_new_year, prints, until_wednesday, until_thursday, print_ahead,
-    far_evening, idle_evening, idle_weekend, empty_week, new_year_off, lost_day, quiet_friday, day_prints, part_prints,
-    friday_evening,
+    far_evening, idle_evening, idle_weekend, empty_week, new_year_off, lost_day, quiet_friday, quiet_fridays,
+    day_prints, part_prints, friday_evening,
     monday_for_tuesday, two_for_monday, night_for_tuesday, evening_ahead, night_and_day_ahead, night_passed_over,
     lost_bar, lost_bar_at_openings, saturday_on_file, hour_on_sunday, day_off_on_file, evening_on_file,
     flat_day_off, flat_day, flat_saturday,
@@ -202,6 +204,7 @@ constexpr const char* facts[]{"plain", "a day off", "a day off that nobody names
                               "a weekend without trading", "a week without any trading",
                               "a year that begins with a named day off", "a date without a bar beside a named day off",
                               "a Friday off that nobody names, behind an evening for Monday",
+                              "two Fridays off that nobody names, each behind an evening for Monday",
                               "a print at each close, also of half days", "a print at each close and each break",
                               "a Monday whose night lies on Friday's evening",
                               "a Monday off that trades for Tuesday", "two days off in a row that trade for Monday",
@@ -285,6 +288,7 @@ const Facts beside_nights{
     {idle_evening, {{39, {}, off}, {40, {}, off},
                     {43, {{-3, 1500, 2900}, {0, 845, 1345}}, "1500F3-0500F2,0845-1345", Special::as_a_day, {0}}}},
     {quiet_friday, {{40}, {43, {{-4, 1500, 2900}, {0, 845, 1345}}}}},
+    {quiet_fridays, {{33}, {36, {{-4, 1500, 2900}, {0, 845, 1345}}}, {40}, {43, {{-4, 1500, 2900}, {0, 845, 1345}}}}},
     {until_wednesday, {}},
     {until_thursday, {}}};
 const Facts nights_on_file{
@@ -603,8 +607,8 @@ bool is_asked(const Kind& kind, const Happens& happens, Way way) {
     const auto alone = [](const Special& one) { return one.how == Special::in_the_evening; };
     if (std::any_of(happens.dates.begin(), happens.dates.end(), alone)) return false;
     if (way == live)
-        return !is_one_of({quiet_day, quiet_monday, quiet_new_year, quiet_friday, quiet_saturday, lone_evening,
-                           lost_day});
+        return !is_one_of({quiet_day, quiet_monday, quiet_new_year, quiet_friday, quiet_fridays, quiet_saturday,
+                           lone_evening, lost_day});
     if (has_prints(happens.fact)) return false;
     // A few are enough for a second text beside bars that don't come from it.
     return way != on_file || !kind.same_hours
@@ -698,9 +702,8 @@ std::vector<Asked> list_what_a_longer_bar_tells(Unit chart) {
             asked.push_back({What::opening, unit, false, in("time", unit)});
             asked.push_back({What::end, unit, false, in("time_close", unit)});
         }
-        if (unit == three_days) continue;
         asked.push_back({What::requested_close, unit, false, in("request", unit) + ", close"});
-        if (unit < chart || several) continue;
+        if (unit < chart) continue;
         asked.push_back({What::requested_close, unit, true, in("request", unit) + " with lookahead, close"});
         asked.push_back({What::close_before, unit, true, in("request", unit) + " with lookahead, close[1]"});
     }
@@ -2078,7 +2081,8 @@ std::vector<Chart> charts_of(const Market& market, Way way) {
         const auto add = [&](bool with_dates, File file, int lacks = nowhere) {
             // "A daily bar of its own doesn't show it: only the next bar could tell for which date it stands." No two
             // weeks share a week, so there the bars tell it.
-            if (market.fact == quiet_friday && !with_dates && unit < week) return;
+            const bool quiet = market.fact == quiet_friday || market.fact == quiet_fridays;
+            if (quiet && !with_dates && unit < week) return;
             made.push_back({timeframe + (with_dates ? " by date" : " by opening") + ", beside it " + files[file]
                                 + (lacks == nowhere ? "" : ", without the bar of " + name_of(lacks)),
                             unit, market.file(unit, with_dates ? by_date : by_opening, lacks), timeframe, timeframe,

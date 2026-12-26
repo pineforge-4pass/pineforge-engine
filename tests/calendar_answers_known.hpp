@@ -79,7 +79,8 @@ const std::vector<Known> known{
      "On ready daily bars that are stamped with their dates a bar of two days is over in front of a weekday without a"
      " bar, though this one counts.",
      "none yet"},
-    {54, bars_on_file, "a Friday off that nobody names", "1W by opening|2W by opening", "",
+    {54, bars_on_file, "a Friday off that nobody names|two Fridays off that nobody names",
+     "1W by opening|2W by opening", "",
      "! Where a ready bar of weeks opens on the evening of a Friday off that nobody names, the week in front of it"
      " closes with this Friday, and a pair of weeks has the usual opening. Beside entries that name their days, that"
      " evening counts for the old week as well, and `D` shows Monday's price there.",
@@ -89,7 +90,8 @@ const std::vector<Known> known{
      "On ready weeks that are stamped with their dates a pair of weeks comes a bar late, if the exchange's days beside"
      " them are stamped at their openings and one of them opens late.",
      "none yet"},
-    {65, longer_periods, "a Friday off that nobody names, behind an evening for Monday",
+    {65, longer_periods, "a Friday off that nobody names, behind an evening for Monday"
+     "|two Fridays off that nobody names",
      "2D by date, beside it days by opening|3D by date, beside it days by opening", "request(\"W\")|request(\"2W\")",
      "Monday's bar on file opens on Thursday's evening there, and on ready bars of several days that are stamped with"
      " their dates the week in front of it takes it in.",
@@ -245,13 +247,14 @@ struct Count {
     const char* market;
     std::size_t values, bars, ahead = 0;
 };
-// Since the test lays bars on file beside a ready chart in every stamping, the same program counts more: 8,876 values on
-// 644,899 bars and 319 from the future, for 8,243 on 637,778 and 291 without these pairs.
+// Since the test lays two Fridays off that nobody names beside the one, and asks a ready chart of days for three days
+// and for several days ahead, the same program counts more: 9,043 values on 652,462 bars and 325 from the future, for
+// 8,045 on 624,373 and 323 before.
 const std::vector<Count> counts{
     {2, "ahead/all_beside", 57, 2098, 34},  // until a Monday behind its Saturday opens with its own next window
     {2, "ahead/days_beside", 42, 1492},
     {2, "ahead/live", 26, 1698},
-    {2, "ahead/on_file", 68, 231, 5},  // until a Monday behind its Saturday opens with its own next window
+    {2, "ahead/on_file", 83, 531, 5},  // until a Monday behind its Saturday opens with its own next window
     {2, "ahead/rows", 58, 2693},
     {2, "changed/rows", 58, 2531},
     {3, "entries/rows", 2, 48},
@@ -299,20 +302,20 @@ const std::vector<Count> counts{
     {7, "friday/rows", 5, 17},
     {7, "own_night/rows", 5, 25},
     {8, "moved/days_beside", 4, 65, 2},
-    {9, "entries/rows", 81, 6824},
-    {9, "friday/rows", 82, 2033},
-    {9, "moved/all_beside", 28, 65, 2},
-    {9, "moved/days_beside", 36, 261},
-    {9, "moved/rows", 28, 81},
-    {9, "own_night/rows", 87, 3174},
+    {9, "entries/rows", 86, 6928},
+    {9, "friday/rows", 87, 2136},
+    {9, "moved/all_beside", 29, 66, 2},
+    {9, "moved/days_beside", 37, 262},
+    {9, "moved/rows", 29, 82},
+    {9, "own_night/rows", 92, 3277},
     {9, "weekday_nights/all_beside", 6, 30},
     {9, "weekday_nights/days_beside", 6, 30},
     {9, "weekday_nights/rows", 8, 32},
-    {10, "moved/on_file", 51, 445},
+    {10, "moved/on_file", 87, 808},
     {11, "moved/on_file", 18, 41, 1},
     {13, "evening/rows", 2, 548},
-    {14, "entries/rows", 30, 567},
-    {14, "round/rows", 24, 379},
+    {14, "entries/rows", 32, 576},
+    {14, "round/rows", 28, 387},
     {15, "half/rows", 1, 13},
     {15, "joined/rows", 1, 23},
     {15, "one/rows", 1, 7},
@@ -332,8 +335,8 @@ const std::vector<Count> counts{
     {17, "night/all_beside", 4, 4},
     {17, "one/all_beside", 4, 4},
     {17, "weekday_nights/all_beside", 4, 4},
-    {18, "clock/on_file", 18, 921},
-    {18, "clock/rows", 55, 15237},
+    {18, "clock/on_file", 48, 2445},
+    {18, "clock/rows", 60, 15491},
     {19, "entries/rows", 4, 100},
     {19, "friday/rows", 5, 40},
     {19, "half/rows", 1, 14},
@@ -349,17 +352,17 @@ const std::vector<Count> counts{
     {21, "half/rows", 4, 458},
     {21, "joined/rows", 4, 788},
     {21, "moved/rows", 3, 214},
-    {21, "night/rows", 6, 825},
+    {21, "night/rows", 7, 1014},
     {21, "one/rows", 4, 262},
     {21, "own_night/rows", 4, 407},
     {21, "pause/rows", 4, 390},
     {21, "round/rows", 4, 822},
-    {21, "weekday_nights/rows", 6, 825},
+    {21, "weekday_nights/rows", 7, 1014},
     {22, "broken_night/rows", 6, 836},
-    {22, "night/rows", 69, 11721},
+    {22, "night/rows", 76, 12537},
     {22, "two_evenings/rows", 6, 1056},
     {22, "united/rows", 9, 1617},
-    {22, "weekday_nights/rows", 9, 222},
+    {22, "weekday_nights/rows", 16, 567},
     {23, "own_night/rows", 2, 312},
     {24, "ahead/on_file", 8, 24},  // three days by date have what three days by opening have
     {24, "evening/on_file", 8, 14},
@@ -381,13 +384,13 @@ const std::vector<Count> counts{
     {28, "weekday_nights/on_file", 4, 4, 4},
     {29, "joined/on_file", 48, 650},
     {29, "moved/on_file", 48, 658},
-    {29, "night/on_file", 40, 596},
+    {29, "night/on_file", 44, 616},
     {29, "one/on_file", 32, 440},
-    {29, "weekday_nights/on_file", 46, 606},
+    {29, "weekday_nights/on_file", 50, 626},
     {30, "round/live", 7, 220},
     {30, "round/rows", 14, 301},
     {31, "late_sunday/live", 14, 326},
-    {31, "late_sunday/rows", 33, 495},
+    {31, "late_sunday/rows", 35, 499},
     {32, "ahead/on_file", 36, 558},
     {32, "evening/on_file", 36, 558},
     {33, "ahead/rows", 3, 216},
@@ -408,10 +411,10 @@ const std::vector<Count> counts{
     {38, "night/told_by_file", 121, 121},
     {38, "one/told_by_file", 58, 58},
     {38, "weekday_nights/told_by_file", 121, 121},
-    {39, "joined/told_by_file", 212, 76106},
-    {39, "night/told_by_file", 335, 89059},
-    {39, "one/told_by_file", 291, 35670},
-    {39, "weekday_nights/told_by_file", 388, 104911},
+    {39, "joined/told_by_file", 327, 79704},
+    {39, "night/told_by_file", 585, 95744},
+    {39, "one/told_by_file", 481, 42064},
+    {39, "weekday_nights/told_by_file", 653, 111883},
     {40, "joined/told_by_file", 391, 1615},
     {40, "night/told_by_file", 511, 2326},
     {40, "one/told_by_file", 538, 2606},
@@ -436,8 +439,8 @@ const std::vector<Count> counts{
     {51, "noon/prints", 8, 84},
     {52, "sunday_night/prints", 2, 172},
     {53, "united_noon/prints", 1, 39},
-    {54, "night/on_file", 8, 10},
-    {54, "weekday_nights/on_file", 18, 34, 2},
+    {54, "night/on_file", 19, 29},
+    {54, "weekday_nights/on_file", 37, 75, 4},
     {55, "own_night/rows", 4, 214},
     {56, "night/all_beside", 1, 1},
     {56, "night/days_beside", 1, 1},
@@ -456,8 +459,8 @@ const std::vector<Count> counts{
     {64, "evening/on_file", 3, 4},
     {64, "night/on_file", 3, 3},
     {64, "weekday_nights/on_file", 3, 4},
-    {65, "night/on_file", 12, 35},
-    {65, "weekday_nights/on_file", 12, 35},
+    {65, "night/on_file", 18, 48},
+    {65, "weekday_nights/on_file", 18, 48},
 };
 
 }  // namespace calendar_answers
