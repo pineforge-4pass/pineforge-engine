@@ -922,13 +922,15 @@ trading day, as with hours over midnight in a file that another place's midnight
 `days` (integer), how many such days there are; `first_day` (string, `yyyy-mm-dd`), the first of
 them; and `hint` (string), what to do.
 
-`bars_in_no_chart_bar` appears once in a live run whose feed goes on behind the hours that
-`session_corrections` gives a date. The chart's bar that these hours cut short had been
-calculated, so a bar or a trade that would lie in it came too late and is in no bar of the
-chart (@ref streaming). A run over history has it in that bar and doesn't give this warning.
-`args` holds `first_day` (string, `yyyy-mm-dd`) and `first_time` (string, `hh:mm`), the opening
-of the first such bar or the time of the first such trade by the clock of the exchange, and
-`hint` (string), what became of it and what to do.
+`bars_in_no_chart_bar` appears once in a live run when a bar comes for a bar of the chart that has
+been calculated already. That is so behind the hours that `session_corrections` gives a date, for
+a trade, too. And it is so for a Saturday or a Sunday that trades although the hours name no days:
+a week or a month that the run joins from shorter bars is over with its last weekday then. What
+comes so late is in no bar of the chart (@ref streaming). A run over history has it in that bar and
+doesn't give this warning. Name a date of a weekend with its hours in `session_corrections` before
+its week or month is over. `args` holds `first_day` (string, `yyyy-mm-dd`) and `first_time`
+(string, `hh:mm`), the opening of the first such bar or the time of the first such trade by the
+clock of the exchange, and `hint` (string), what became of it and what to do.
 
 `live_input_at_a_close` appears once in a live run when a trade, or a bar of the chart's own
 timeframe, is stamped where trading ends, by the hours and by the dates that the run lists, and
@@ -960,11 +962,11 @@ closes its feed sends a print (@ref streaming). If one doesn't come there, the r
 such close, with the next bar or trade, or with a time behind it. What ends at that close comes only
 then, one bar late, and the strategy can make other trades than its backtest. If the feed sends none
 there, set `closing_prints` to what it sends. If one is missing, hand it in before the next input: one
-more bar, stamped at the close, with the last price and volume 0, in the history file as well. Where
-`pineforge-live` joins the chart from finer bars, the warning is on its screen alone. While a live
-feed is silent, the screen also says by the computer's clock that a print hasn't come yet. That is no
-warning of this list, for a closing auction can take ten minutes and more. A run whose prints all come
-never has the warning, and it changes no value. `args` holds `first_day` (string, `yyyy-mm-dd`) and
+more bar, stamped at the close, with the last price and volume 0, in the history file as well. While
+a live feed is silent, the screen of `pineforge-live` also says by the computer's clock that a print
+hasn't come yet. That is no warning of this list, for a closing auction can take ten minutes and
+more. A run whose prints all come never has the warning, and it changes no value. `args` holds
+`first_day` (string, `yyyy-mm-dd`) and
 `first_time` (string, `hh:mm`), that close by the clock of the exchange, and `hint` (string), what to
 do.
 

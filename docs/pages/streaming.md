@@ -72,7 +72,7 @@ live bars have none.
 Engines 2.0.0 (images 2.0.0 and 2.0.1) and 2.0.2 had faults in live runs that no backtest
 had. They are mended here. If you run one of those versions:
 
-- With 2.0.2 and before, `pineforge-live` made the chart's bars itself where the feed has
+- With both `pineforge-live` made the chart's bars itself where the feed has
   shorter ones, and the strategy got nothing else. So a request that isn't a multiple of the
   chart's timeframe, such as an hour on a chart of 45 minutes, had other values than in the
   backtest. So had a requested day, week or month on a chart with early and late bars where
