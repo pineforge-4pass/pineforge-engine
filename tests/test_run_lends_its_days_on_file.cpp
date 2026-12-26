@@ -17,6 +17,11 @@
 // file has lost one of the two. Where a stamp doesn't say which it is, the prices do. Days that another place's
 // midnight cuts have no bar for a date. The hours, the dates and the prices are made up: the rows of an hour count from
 // 1 on, and each trades at its number.
+//
+// Round the clock a day opens at the very close of the one before it, and there the prices can't tell a file of
+// openings from one of the closes in front of its days. The stamps behind a weekend can. So each week of such a market
+// has five days, however the file stamps them, and the print at a Friday's close is the last bar of that Friday and
+// not the first one of a Saturday.
 
 namespace {
 using namespace pineforge;
@@ -89,6 +94,20 @@ std::vector<Bar> file(Stamps stamps, Holds holds, bool at_second = false) {
     }
     return bars;
 }
+// A bar for each week, stamped where it opens. Every Monday trades.
+std::vector<Bar> weeks_of_the_run() {
+    std::vector<Bar> weeks;
+    for (const auto& day : market()) {
+        if (day.date % 7 == 1) {
+            weeks.push_back(day.rows.front());
+            weeks.back().volume = 0;
+        }
+        auto& week = weeks.back();
+        week.high = week.close = day.rows.back().close;
+        for (const auto& row : day.rows) week.volume += row.volume;
+    }
+    return weeks;
+}
 // The same rows from noon to noon.
 std::vector<Bar> file_cut_at_noon() {
     std::vector<Bar> bars;
@@ -155,6 +174,60 @@ bool check(const std::string& name, const std::vector<Bar>& rows, const char* ch
     }
     return ok;
 }
+
+constexpr int last_friday = 26;
+
+class RoundTheClock final : public source::PineStrategyHost {
+public:
+    std::string days;    // the dates that have a day, asked on the last bar
+    std::string prints;  // whether each bar at a Friday's close is the first one of its session, and the last one
+
+    explicit RoundTheClock(const char* session) {
+        set_syminfo_type("forex");
+        set_syminfo_timezone(zone);
+        set_syminfo_session(session);
+    }
+
+private:
+    void on_source_bar(const Bar& bar) override {
+        for (int friday = 12; friday <= last_friday; friday += 7)
+            if (bar.timestamp == at(friday, 17))
+                prints += std::string(session_isfirstbar_ ? "first " : "") + (session_islastbar_ ? "last " : "");
+        days.clear();
+        for (int day = first_day; day <= last_friday; ++day) {
+            const auto held = internal::trading_day_of(before_january + day, zone, syminfo_.session);
+            if (held) days += std::to_string(day) + ' ';
+        }
+    }
+};
+
+bool check_round_the_clock(const char* session, Stamps stamps, const char* how) {
+    std::vector<Bar> rows, days;
+    for (int day = first_day; day <= last_friday; ++day) {
+        if (!weekday(day)) continue;
+        const bool friday = day % 7 == 5;
+        const int in_front = day - (day % 7 == 1 ? 3 : 1);  // the day before it that trades
+        const auto first = rows.size();
+        for (int clock = -7; clock < (friday ? 18 : 17); ++clock) {
+            const auto number = static_cast<double>(rows.size() + 1);
+            rows.push_back({number, number, number, number, 1.0 + (clock + 7) % 5, at(day, clock)});
+        }
+        Bar bar = rows[first];
+        for (auto row = first + 1; row < rows.size(); ++row) bar.volume += rows[row].volume;
+        bar.high = bar.close = rows.back().close;
+        bar.timestamp = stamps == Stamps::openings ? at(day, -7) : at(stamps == Stamps::closes ? day : in_front, 17);
+        days.push_back(bar);
+    }
+    RoundTheClock script(session);
+    const bool taken = script.set_native_security_feed("D", days.data(), static_cast<int>(days.size()));
+    if (taken) script.run(rows.data(), static_cast<int>(rows.size()), "60", "60");
+    const std::string right = "8 9 10 11 12 15 16 17 18 19 22 23 24 25 26 ", last = "last last last ";
+    if (taken && script.last_error().empty() && script.days == right && script.prints == last) return true;
+    std::cerr << "FAIL [" << session << ", a file stamped " << how << "]: expected the days " << right
+              << "with the prints at Fridays' closes " << last << ", got " << script.days << "with " << script.prints
+              << "and '" << script.last_error() << "'\n";
+    return false;
+}
 }  // namespace
 
 int main() {
@@ -183,5 +256,14 @@ int main() {
     // The dates are asked first, whichever of the two files has them.
     ok &= check("a chart of days with their dates, and the exchange's at their openings", days, "1D", at_openings,
                 {"11", "12", "12", "13"});
+    // By its stamps alone such a file could end each day there as well. The chart's weeks open with their first days,
+    // and so they tell it.
+    ok &= check("a chart of weeks, and the exchange's days at the close in front", weeks_of_the_run(), "1W",
+                file(S::closes_in_front, H::both), {"11", "12", "12", "13"});
+    for (const char* const session : {"1700-1700:23456", "1700-1700"}) {
+        ok &= check_round_the_clock(session, S::openings, "where they open");
+        ok &= check_round_the_clock(session, S::closes, "where they end");
+        ok &= check_round_the_clock(session, S::closes_in_front, "at the close in front");
+    }
     return ok ? 0 : 1;
 }

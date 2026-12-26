@@ -1313,11 +1313,19 @@ void BacktestEngine::open_native_feeds(const Bar* rows, int n, bool carry_on, bo
             feed.behind_days_off = internal::bars_behind_days_off(feed.bars, feed.rows(), syminfo_.timezone,
                                                                   syminfo_.session, rows, n);
         // Rows of a day or longer give the bars the stamps of their own. So beside these each is asked by that on file.
-        if (unit == CalendarPeriod::DAY && frame && frame->count() == 1 && !feed.own_periods && !feed.cut_days)
+        if (unit == CalendarPeriod::DAY && frame && frame->count() == 1 && !feed.own_periods && !feed.cut_days) {
+            // Round the clock a day opens at the very close of the one before it, so by the prices of shorter rows a
+            // file of openings is one of the closes in front. Its stamps tell more: behind a weekend one lies where
+            // Monday opens. Beside rows of a day or longer the stamps have been asked, and these rows tell the rest.
+            const bool by_prices_alone = row_unit == CalendarPeriod::NONE && told == internal::RowStamps::last_close;
+            const auto stamps = !by_prices_alone ? told
+                : internal::row_stamps(feed.bars.data(), feed.bars.size(), unit, syminfo_.timezone, syminfo_.session,
+                                       prices);
             feed.on_file = internal::days_on_file(
                 feed.bars.data(), feed.bars.size(),
-                row_unit == CalendarPeriod::NONE ? feed.rows().data() : feed.bars.data(), told, feed.cut, prices,
+                row_unit == CalendarPeriod::NONE ? feed.rows().data() : feed.bars.data(), stamps, feed.cut, prices,
                 syminfo_.timezone, syminfo_.session);
+        }
     };
     // Where a file has whole trading days and the run counts them from elsewhere, its stamps are midnights of another
     // place and only name dates. So it is read as one that is stamped at the exchange's own midnights, and its weeks
