@@ -16,6 +16,10 @@
 // From May on a Monday trades on its weekend, too, from 11:00 on. A bar of a week can show a Friday off by that stamp
 // then, and from the first such date on every bar is asked for its period by itself.
 //
+// A file can also give each month the date of its opening with the time cut off. With 1700-1600 that is the last
+// trading day of the month before. If the days are on file, too, that one has a bar of its own. Then the old month goes
+// on up to its end (keeps_its_last_day).
+//
 // The hours, the dates and the prices are made up.
 
 namespace {
@@ -75,9 +79,48 @@ struct Script final : source::PineStrategyHost {
 private:
     double known_ = 0;
 };
+
+// Rows of an hour. A month has its number for a price, and a Friday off was told.
+bool keeps_its_last_day() {
+    constexpr int off = 81;
+    std::vector<Bar> rows, days, file;
+    std::vector<int> months;  // of each row
+    const auto add = [](std::vector<Bar>& bars, int day, int hour, double price) {
+        bars.push_back({price, price, price, price, 1, ((january + day) * 24 + hour) * 60 * minute});
+    };
+    for (int day = 0; day <= last_day; ++day) {
+        if (day % 7 > 4 || day == off) continue;
+        if (months.empty() || months.back() != month_of(day)) add(file, day - 1, 0, month_of(day));
+        add(days, day, 0, 100);
+        for (int hour = -7; hour < 16; ++hour) {
+            add(rows, day, hour, 100);
+            months.push_back(month_of(day));
+        }
+    }
+    Script script;
+    script.set_syminfo_session("1700-1600:23456");
+    const bool taken = script.add_session_holiday(20350323)
+        && script.set_native_security_feed("1D", days.data(), static_cast<int>(days.size()))
+        && script.set_native_security_feed("1M", file.data(), static_cast<int>(file.size()));
+    if (taken) script.run(rows.data(), static_cast<int>(rows.size()), "60", "60");
+    if (!taken || !script.last_error().empty() || script.shown.size() != rows.size()) {
+        std::cerr << "FAIL [months by the date of their opening]: " << script.shown.size() << " chart bars of "
+                  << rows.size() << ", '" << script.last_error() << "'\n";
+        return false;
+    }
+    for (std::size_t i = 0; i + 1 < rows.size(); ++i) {
+        const int over = months[i] - (months[i] == months[i + 1]);
+        if (over < 1 || script.shown[i] == over) continue;
+        std::cerr << "FAIL [months by the date of their opening] on chart bar " << i + 1 << ": expected the month "
+                  << over << ", got " << script.shown[i] << '\n';
+        return false;
+    }
+    return true;
+}
 }  // namespace
 
 int main() {
+    if (!keeps_its_last_day()) return 1;
     const auto weeks = bars_of(false), months = bars_of(true);
     std::vector<Bar> rows, file;
     for (const Period& week : weeks) rows.push_back(week.bar);
