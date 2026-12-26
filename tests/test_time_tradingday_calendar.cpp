@@ -7,16 +7,16 @@
 // it is the free function pine_time_tradingday() of the symbol's session and
 // timezone, unchanged.
 //
-// Evidence: a list of trades on TradingView's
-// TAIFEX 15-minute bars (Asia/Taipei, UTC+8; day session 08:45-13:45, night
-// session 15:00-05:00). Each entry's Signal is
-// "R|<chart bar open>|<1440 open>|<1440 close>|<D open>|<time_tradingday>|<n>",
-// times in Asia/Taipei, and every time_tradingday is 08:00 Asia/Taipei, 00:00
-// UTC of a date. Every open day's D bar opens with the night session (15:00) of
-// the open day before it, across weekends and exchange holidays alike: the
-// 2026-09-29 08:45 row's D open is 2026-09-24 15:00. The export has no T row
-// (time_tradingday changing between two R rows), so a night's 03:00 bar reads
-// the value of that night's 15:00 row.
+// The rule is TradingView's: an open day begins with the night session of the
+// open day before it, across weekends and days off alike. The hours are those of
+// the exchange's trading rules for Taiwan's index futures, in Asia/Taipei
+// (UTC+8): day session 08:45-13:45, night session 15:00-05:00. The days off are
+// from public sources: 25 and 28 September, 9 and 26 October 2026 stand in the
+// Taiwan Stock Exchange's calendar (twse.com.tw), and 23 October was called off
+// for a typhoon, by a news report of the evening before. Here the proof ends: the
+// futures exchange's own list was not read, that it has the same days off is what
+// the reports say. Each expected date follows from these days and the rule, and a
+// night's 03:00 bar has the value of its 15:00 bar.
 
 #include <array>
 #include <cstddef>
@@ -111,15 +111,15 @@ void test_holiday_eve_names_next_open_day() {
     std::printf("test_holiday_eve_names_next_open_day\n");
     TradingDayHost host;
     CHECK(host.set_symbol_calendar(fixture_calendar()));
-    // Row R|2026-09-24 15:00|...|2026-09-24 15:00|2026-09-29 08:00|20: Thursday night, closed Friday and Monday.
+    // Thursday 2026-09-24 15:00: Friday and Monday are days off, so the night is Tuesday's.
     CHECK(host.pine_time_tradingday_calendar(taipei_at(2026, 9, 24, 15, 0)) == utc_at(2026, 9, 29, 0, 0));
     // Friday 2026-09-25 03:00, the same night past midnight.
     CHECK(host.pine_time_tradingday_calendar(taipei_at(2026, 9, 25, 3, 0)) == utc_at(2026, 9, 29, 0, 0));
-    // Row R|2026-10-08 15:00|...|2026-10-08 15:00|2026-10-12 08:00|20: Thursday night, closed Friday.
+    // Thursday 2026-10-08 15:00: Friday is a day off, so the night is Monday's.
     CHECK(host.pine_time_tradingday_calendar(taipei_at(2026, 10, 8, 15, 0)) == utc_at(2026, 10, 12, 0, 0));
     // Friday 2026-10-09 03:00, the same night past midnight.
     CHECK(host.pine_time_tradingday_calendar(taipei_at(2026, 10, 9, 3, 0)) == utc_at(2026, 10, 12, 0, 0));
-    // Row R|2026-10-22 15:00|...|2026-10-22 15:00|2026-10-27 08:00|20: Thursday night, closed Friday and Monday.
+    // Thursday 2026-10-22 15:00: Friday and Monday are days off, so the night is Tuesday's.
     CHECK(host.pine_time_tradingday_calendar(taipei_at(2026, 10, 22, 15, 0)) == utc_at(2026, 10, 27, 0, 0));
     // Friday 2026-10-23 03:00, the same night past midnight.
     CHECK(host.pine_time_tradingday_calendar(taipei_at(2026, 10, 23, 3, 0)) == utc_at(2026, 10, 27, 0, 0));
@@ -131,11 +131,11 @@ void test_ordinary_days_name_their_date() {
     std::printf("test_ordinary_days_name_their_date\n");
     TradingDayHost host;
     CHECK(host.set_symbol_calendar(fixture_calendar()));
-    // Row R|2026-09-21 08:45|...|2026-09-18 15:00|2026-09-21 08:00|56: Monday's day session.
+    // Monday 2026-09-21 08:45: the day session is Monday's own.
     CHECK(host.pine_time_tradingday_calendar(taipei_at(2026, 9, 21, 8, 45)) == utc_at(2026, 9, 21, 0, 0));
-    // Row R|2026-09-21 15:00|...|2026-09-21 15:00|2026-09-22 08:00|20: Monday's night session is Tuesday's.
+    // Monday 2026-09-21 15:00: the night session is Tuesday's.
     CHECK(host.pine_time_tradingday_calendar(taipei_at(2026, 9, 21, 15, 0)) == utc_at(2026, 9, 22, 0, 0));
-    // Row R|2026-10-02 15:00|...|2026-10-02 15:00|2026-10-05 08:00|20: Friday's night session is Monday's.
+    // Friday 2026-10-02 15:00: the night session is Monday's.
     CHECK(host.pine_time_tradingday_calendar(taipei_at(2026, 10, 2, 15, 0)) == utc_at(2026, 10, 5, 0, 0));
 }
 

@@ -59,7 +59,7 @@ struct Market {
     bool every_way = false;  // also with a chart that is joined from quarters, and live
 };
 
-// The open days of the recording. 25 and 28 September and 9, 23 and 26 October are days off.
+// Open days in Taiwan. 25 and 28 September and 9, 23 and 26 October 2026 were days off there.
 constexpr std::pair<int, int> open_days[]{
     {9, 18},  {9, 21},  {9, 22},  {9, 23},  {9, 24},  {9, 29},  {9, 30},  {10, 1},  {10, 2},
     {10, 5},  {10, 6},  {10, 7},  {10, 8},  {10, 12}, {10, 13}, {10, 14}, {10, 15}, {10, 16},
@@ -81,8 +81,8 @@ Market night_and_day(bool all_days, bool goes_on) {
     for (std::size_t i = 1; i < days; ++i) {
         const auto evening = at(open_days[i - 1].first, open_days[i - 1].second, 700);
         const auto part = day_part(at(open_days[i].first, open_days[i].second, 45), evening);
-        // The recording begins with the day part of 21 September. The chart has the night in
-        // front of it, too, so that its first day is whole. The last bar is a night.
+        // The chart begins with the night in front of 21 September, so that its first day is
+        // whole. The last bar is a night.
         market.parts.push_back({evening, evening + 14 * hour, evening});
         if (i + 1 < days) market.parts.push_back(part);
         else market.behind = part;
