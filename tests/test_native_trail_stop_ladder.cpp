@@ -7,31 +7,27 @@
 // Both steps are exact arithmetic on inexact numbers, and the subtraction can
 // land one binary64 ULP off the ladder point the count names:
 //
-//     11.44 - 5 * 0.01 = 11.389999999999998792   (0x1.6c7ae147ae147p+3)
-//     the ladder point  = 11.390000000000000568  (0x1.6c7ae147ae148p+3)
+//     10.10 - 5 * 0.01 = 10.049999999999998934   (0x1.4199999999999p+3)
+//     the ladder point  = 10.050000000000000711  (0x1.419999999999ap+3)
 //
-// A print that IS 11.39 — the spelling a decimal feed parses to — then does
-// not reach a stop the run declared five ticks under 11.44, and the leg rides
+// A print that IS 10.05 — the spelling a decimal feed parses to — then does
+// not reach a stop the run declared five ticks under 10.10, and the leg rides
 // on. The mirror is a buy trail, whose stop lands one ULP ABOVE the point:
-// 11.39 + 5 * 0.01 = 11.440000000000001 against 11.44.
+// 10.05 + 5 * 0.01 = 10.100000000000001 against 10.10.
 //
 // This does not round the stop, and it is no tolerance in the comparison: a stop a whole
 // number of ticks from a best on the ladder is the ladder point that many ticks away. A
 // best between two ticks, a part of a tick as the distance and a run without a tick keep
 // the plain difference.
 //
-// Measured by TradingView's own tape first: R5 lane E14
-// (tests/fixtures/trail_activation_tick_reach/e14-us_eq_b-long-shallow-next, the
-// seventh trade) is exactly the 11.44 / 5-tick case — TradingView books the
-// exit at 11.39 on the bar whose low is 11.39, the engine missed it by that
-// ULP and ran to the timeout. E14 pinned the row as a recorded divergence;
-// this unit is the kernel-only reproduction, batch and stream.
+// On TradingView such a print reaches the stop, and the exit books at it. This
+// unit is the kernel-only reproduction, batch and stream. The prices are made up.
 //
-// Fail-before, on this lane's base e9ad37dd (the whole unit compiles — the
-// defect is in the arithmetic, not the surface):
-//   sell trail level: actual=11.389999999999998792 expected=11.390000000000001
+// Fail-before, with the plain difference as the stop (the whole unit compiles —
+// the defect is in the arithmetic, not the surface):
+//   sell trail level: actual=10.049999999999999 expected=10.050000000000001
 //   sell trail (batch): rows=0 exit=0 position=1
-//   buy  trail level: actual=11.440000000000001 expected=11.4399999999999995
+//   buy  trail level: actual=10.100000000000001 expected=10.1
 //   buy  trail (batch): rows=0 exit=0 position=-1
 #include "native_current_fixture.hpp"
 
@@ -51,8 +47,9 @@ Bar bar_at(int index, double o, double h, double l, double c) {
 // The two ladder points this unit is about, in the spelling a decimal feed
 // parses to. Both are also k * tick exactly, so there is one binary64 value
 // per point here and the level assertions below are bit comparisons.
-constexpr double kBest = 11.44;
-constexpr double kStop = 11.39;
+// expectation corrected: the prices of the old bars -> those below, because the prices are made up.
+constexpr double kBest = 10.10;
+constexpr double kStop = 10.05;
 constexpr double kTicks = 5.0;
 
 struct Case {
@@ -168,16 +165,16 @@ void exactly(double actual, double expected) {
 //
 // Bar 0 opens the long at its close. The leg is sent on bar 1's calculation
 // already armed and rides from bar 2, whose prints all stay under the seed,
-// so the best is the seed 11.44 and the stop is five ticks under it. The
-// print bar's low is exactly 11.39.
+// so the best is the seed 10.10 and the stop is five ticks under it. The
+// print bar's low is exactly 10.05.
 Case sell_case(bool reaches) {
     Case c;
     c.bars = {
-        bar_at(0, 11.40, 11.40, 11.40, 11.40),
-        bar_at(1, 11.40, 11.42, 11.40, 11.41),
-        reaches ? bar_at(2, 11.42, 11.43, kStop, 11.40)
-                : bar_at(2, 11.42, 11.43, 11.41, 11.42),
-        bar_at(3, 11.40, 11.40, 11.40, 11.40),
+        bar_at(0, 10.06, 10.06, 10.06, 10.06),
+        bar_at(1, 10.06, 10.08, 10.06, 10.07),
+        reaches ? bar_at(2, 10.08, 10.09, kStop, 10.06)
+                : bar_at(2, 10.08, 10.09, 10.07, 10.08),
+        bar_at(3, 10.06, 10.06, 10.06, 10.06),
     };
     c.best_seed = kBest;
     c.offset_ticks = kTicks;
@@ -187,15 +184,15 @@ Case sell_case(bool reaches) {
 // ── the buy trail: the mirror, one ULP OVER ──────────────────────────────
 //
 // A short lot, the seed the low the position already reached, and a print bar
-// whose high is exactly 11.44 = 11.39 + five ticks.
+// whose high is exactly 10.10 = 10.05 + five ticks.
 Case buy_case(bool reaches) {
     Case c;
     c.bars = {
-        bar_at(0, 11.40, 11.40, 11.40, 11.40),
-        bar_at(1, 11.40, 11.40, 11.39, 11.39),
-        reaches ? bar_at(2, 11.40, kBest, 11.39, 11.42)
-                : bar_at(2, 11.40, 11.43, 11.39, 11.42),
-        bar_at(3, 11.42, 11.42, 11.42, 11.42),
+        bar_at(0, 10.06, 10.06, 10.06, 10.06),
+        bar_at(1, 10.06, 10.06, 10.05, 10.05),
+        reaches ? bar_at(2, 10.06, kBest, 10.05, 10.08)
+                : bar_at(2, 10.06, 10.09, 10.05, 10.08),
+        bar_at(3, 10.08, 10.08, 10.08, 10.08),
     };
     c.entry_units = -1.0;
     c.best_seed = kStop;
@@ -287,13 +284,13 @@ void c_the_price_spelled_twin_is_the_same_level() {
 
 // ── the best the ride found itself ──────────────────────────────────────
 // The rule is about the best, not about where it came from: with no seed at
-// all the trail's own first print is 11.44 and the stop is the same point.
+// all the trail's own first print is 10.10 and the stop is the same point.
 void d_an_observed_best_is_a_ladder_point_too() {
     Case observed = sell_case(false);
     observed.best_seed.reset();
-    observed.bars[2] = bar_at(2, kBest, kBest, 11.41, 11.42);
+    observed.bars[2] = bar_at(2, kBest, kBest, 10.07, 10.08);
     const auto out = run_batch("e16-sell", observed);
-    report("observed best 11.44, no seed", out);
+    report("observed best 10.10, no seed", out);
     exactly(out.best, kBest);
     exactly(out.level, kStop);
 }
@@ -304,13 +301,13 @@ void d_an_observed_best_is_a_ladder_point_too() {
 // declares no price tick at all.
 void e_off_the_ladder_the_stop_stays_raw() {
     Case sub_tick = sell_case(false);
-    sub_tick.best_seed = 11.445;
+    sub_tick.best_seed = 10.105;
     const auto inside_a_cell = run_batch("e16-sub-tick", sub_tick);
-    report("sub-tick best 11.445", inside_a_cell);
-    exactly(inside_a_cell.best, 11.445);
-    // expectation corrected: 1139 * 0.01 -> 11.445 - 5 * 0.01, the row as version 1.16.0
+    report("sub-tick best 10.105", inside_a_cell);
+    exactly(inside_a_cell.best, 10.105);
+    // expectation corrected: 1005 * 0.01 -> 10.105 - 5 * 0.01, the row as version 1.16.0
     // has it, because without a grid a level is not put on the tick.
-    exactly(inside_a_cell.level, 11.445 - kTicks * 0.01);
+    exactly(inside_a_cell.level, 10.105 - kTicks * 0.01);
 
     Case half_tick = sell_case(false);
     half_tick.offset_ticks = 0.5;
@@ -318,15 +315,15 @@ void e_off_the_ladder_the_stop_stays_raw() {
     const auto fractional = run_batch("e16-half-tick", half_tick);
     report("half-tick offset", fractional);
     exactly(fractional.best, kBest);
-    // expectation corrected: 1143 * 0.01 -> 11.44 - 0.5 * 0.01, version 1.16.0's as well.
+    // expectation corrected: 1009 * 0.01 -> 10.10 - 0.5 * 0.01, version 1.16.0's as well.
     // docs/pages/native-engine.md: "on a tick of 0.01, a tick and a half behind 8.00
     // works at 7.985".
     exactly(fractional.level, kBest - 0.5 * 0.01);
-    // expectation corrected: 11.44 at bar 2 -> 11.40 at bar 3, because bar 2 stays at
+    // expectation corrected: 10.10 at bar 2 -> 10.06 at bar 3, because bar 2 stays at
     // the best and bar 3 opens below the stop. docs/pages/native-engine.md: "The stop
     // stands where a stop order at the running best less the offset would".
     CHECK(fractional.rows == 1);
-    exactly(fractional.exit_price, 11.40);
+    exactly(fractional.exit_price, 10.06);
     CHECK(fractional.last_fill.point.interval_index == 3);
     CHECK(fractional.last_fill.point.path_phase == NativePathPhase::Open);
 
@@ -337,7 +334,7 @@ void e_off_the_ladder_the_stop_stays_raw() {
     const auto unticked = run_batch("e16-no-tick", no_ladder);
     report("no price tick declared", unticked);
     exactly(unticked.best, kBest);
-    // 11.38999999 -> raw subtraction, because there is no price ladder.
+    // 10.04999999 -> raw subtraction, because there is no price ladder.
     exactly(unticked.level, kBest - kTicks * 0.01);
     CHECK(unticked.level != kStop);
 }

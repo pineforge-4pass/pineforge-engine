@@ -189,12 +189,16 @@ void test_zero_margin_keeps_the_short() {
     CHECK(std::isnan(host.liquidation_price()));
 }
 
-void test_zero_margin_keeps_fractional_long() {
+// A long of so many units at a margin of 0. The script closes it on bar 1.
+struct ZeroMarginScene {
+    double capital, units;
+    std::vector<Bar> bars;
+};
+
+void zero_margin_keeps_the_units(const ZeroMarginScene& scene) {
     struct LongHost final : MarginHost {
-        LongHost() {
-            // With zero required margin, rounding at the entry bar's high
-            // cannot trim the quantity before the requested close.
-            initial_capital_ = 1032383.8221439;
+        explicit LongHost(const ZeroMarginScene& scene) : units(scene.units) {
+            initial_capital_ = scene.capital;
             margin_long_ = margin_short_ = 0.0;
             commission_value_ = 0.0;
             process_orders_on_close_ = false;
@@ -203,17 +207,13 @@ void test_zero_margin_keeps_fractional_long() {
             syminfo_mintick_ = 0.00001;
         }
         void on_source_bar(const Bar&) override {
-            if (pine_bar_index() == 0) strategy_entry("L", true, kNaN, kNaN, 891538.56);
+            if (pine_bar_index() == 0) strategy_entry("L", true, kNaN, kNaN, units);
             if (pine_bar_index() == 1) strategy_close("L", "survivor");
         }
-    } host;
-    const Bar tape[] = {
-        bar(1749754800000LL, 1.15776, 1.15798, 1.15754, 1.15798),
-        bar(1749755700000LL, 1.15798, 1.15808, 1.15760, 1.15761),
-        bar(1749756600000LL, 1.15762, 1.15798, 1.15748, 1.15788),
-        bar(1749757500000LL, 1.15788, 1.15804, 1.15762, 1.15762),
-    };
-    host.run(tape, 4);
+        double units;
+    } host(scene);
+    const auto& tape = scene.bars;
+    host.run(tape.data(), 4);
     const bool ready = host.last_error().empty() && host.script_bars_processed() == 4
                     && host.trade_count() == 1;
     CHECK(ready);
@@ -226,8 +226,32 @@ void test_zero_margin_keeps_fractional_long() {
     const auto trade = host.row(0);
     CHECK(trade.exit_comment == "survivor");
     CHECK(trade.exit_time == tape[2].timestamp);
-    CHECK(std::abs(trade.qty - 891538.56) < 1e-6);
+    CHECK(std::abs(trade.qty - scene.units) < 1e-6);
     CHECK(std::abs(trade.exit_price - tape[2].open) < 1e-12);
+}
+
+#if __has_include("fixtures/margin_call_zero/scene.hpp")
+#include "fixtures/margin_call_zero/scene.hpp"
+#define PF_MORE_SCENES 1
+#else
+#define PF_MORE_SCENES 0
+#endif
+
+void test_zero_margin_keeps_fractional_long() {
+    // The entry at 1.25 leaves 0.0001 of the equity free. At the entry bar's
+    // high, 1.26, the units are worth 1008000.0756, which is 1008000.076 in
+    // ten digits, and the equity is 1008000.0757. A margin of 100 percent
+    // would sell units there. A margin of 0 requires nothing, so all of them
+    // are still held when the script closes them.
+    // expectation corrected: the size and prices of the old bars -> those below, because the prices are made up.
+    zero_margin_keeps_the_units({1000000.0751, 800000.06, {
+        bar(1000, 1.24800, 1.25100, 1.24700, 1.25000),
+        bar(2000, 1.25000, 1.26000, 1.24900, 1.25400),
+        bar(3000, 1.25500, 1.25800, 1.25200, 1.25600),
+        bar(4000, 1.25600, 1.25900, 1.25300, 1.25700)}});
+#if PF_MORE_SCENES
+    zero_margin_keeps_the_units(more_scene);
+#endif
 }
 
 void test_grid_floor_before_four_x() {

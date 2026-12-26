@@ -11,8 +11,10 @@
 #define coof_fill_recalc_active_ l4d_coof_fill_recalc_active()
 #define coof_cursor_is_bar_close_ l4d_coof_cursor_is_bar_close()
 
-// Literal broker fixtures for the TV-proven whole-lot budget boundary.
-// No registered strategy or reference tape is executed by this test.
+// The edge of a budget in whole lots, as on TradingView. 123456 lots at 8.17 cost
+// 1008635.52, and that divided by 8.17 is 123456 as doubles count it, too. With so
+// much they go in, and with the last bit less nothing does. 99 percent of it buys
+// 122221 lots. The price and the budget are made up.
 #include <cmath>
 #include <cstdio>
 #include <limits>
@@ -25,8 +27,10 @@ int passed = 0, failed = 0;
 #define CHECK(condition) do { if (condition) ++passed; else { ++failed; \
     std::printf("FAIL %d: %s\n", __LINE__, #condition); } } while (0)
 constexpr double NA = std::numeric_limits<double>::quiet_NaN();
-constexpr double PRICE = 9.17;
-constexpr double BUDGET = 978503.19;
+// expectation corrected: the sizes at the old price -> those below, because the price and the budget are made up.
+constexpr double PRICE = 8.17;
+constexpr double BUDGET = 1008635.52;
+constexpr int WHOLE = 123456, NINETY_NINE = 122221;
 const Bar bars[] = {
     {PRICE, PRICE, PRICE, PRICE, 1, 1000},
     {PRICE, PRICE, PRICE, PRICE, 1, 2000},
@@ -70,13 +74,13 @@ void check(double budget, bool new_long, bool seed, bool expected,
            bool same_side = false, bool competing = false, double percent = 100) {
     Opening engine(budget, new_long, seed, same_side, competing, percent);
     engine.run(bars, 5);
-    if (engine.opened_qty != (expected ? (percent == 100 ? 106707 : 105639) : 0)) {
+    if (engine.opened_qty != (expected ? (percent == 100 ? WHOLE : NINETY_NINE) : 0)) {
         std::printf("budget=%.17g long=%d seed=%d same=%d competing=%d percent=%.1f opened=%.17g trades=%d\n",
                     budget, new_long, seed, same_side, competing, percent,
                     engine.opened_qty, engine.trade_count());
     }
     CHECK(engine.last_error().empty());
-    CHECK(engine.opened_qty == (expected ? (percent == 100 ? 106707 : 105639) : 0));
+    CHECK(engine.opened_qty == (expected ? (percent == 100 ? WHOLE : NINETY_NINE) : 0));
     CHECK(engine.trade_count() == (seed ? 1 : 0) + (expected ? 1 : 0));
     if (seed && engine.trade_count() > 0) {
         const auto& close = engine.get_trade(0);

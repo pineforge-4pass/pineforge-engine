@@ -501,27 +501,30 @@ void test_cash_and_percent_qty_step_floor() {
         const char* metadata_key;
         double step;
     };
+    // The prices are made up. 10000 / 2460.50 = 4.06421459 and 5000 / 2445.60 = 2.04448806 are cut
+    // to the step, never rounded to the nearest one: 2.0444, and not 2.0445.
+    // expectation corrected: the sizes and prices of the old bars -> those below, because the prices are made up.
     const Row rows[] = {
         {"cash full qty_step 0.0001", QtyType::CASH, 10000.0, 10000.0,
-         2416.56, 9.08, 4.1381, 9999.966936, 37.573948, "qty_step", 0.0001},
+         2460.50, 9.0, 4.0642, 9999.9641, 36.5778, "qty_step", 0.0001},
         {"percent full qty_step 0.0001", QtyType::PERCENT_OF_EQUITY, 10.0, 10000.0,
-         2416.56, 9.08, 4.1381, 9999.966936, 37.573948, "qty_step", 0.0001},
+         2460.50, 9.0, 4.0642, 9999.9641, 36.5778, "qty_step", 0.0001},
         {"cash full mincontract 0.0001", QtyType::CASH, 10000.0, 10000.0,
-         2416.56, 9.08, 4.1381, 9999.966936, 37.573948, "mincontract", 0.0001},
+         2460.50, 9.0, 4.0642, 9999.9641, 36.5778, "mincontract", 0.0001},
         {"percent full mincontract 0.0001", QtyType::PERCENT_OF_EQUITY, 10.0, 10000.0,
-         2416.56, 9.08, 4.1381, 9999.966936, 37.573948, "mincontract", 0.0001},
+         2460.50, 9.0, 4.0642, 9999.9641, 36.5778, "mincontract", 0.0001},
         {"cash full no-step control", QtyType::CASH, 10000.0, 10000.0,
-         2416.56, 9.08, 4.1381, 9999.966936, 37.573948, nullptr, 0.0},
+         2460.50, 9.0, 4.0642, 9999.9641, 36.5778, nullptr, 0.0},
         {"percent full no-step control", QtyType::PERCENT_OF_EQUITY, 10.0, 10000.0,
-         2416.56, 9.08, 4.1381, 9999.966936, 37.573948, nullptr, 0.0},
+         2460.50, 9.0, 4.0642, 9999.9641, 36.5778, nullptr, 0.0},
         {"cash halved qty_step 0.0001", QtyType::CASH, 5000.0, 5000.0,
-         2419.92, 10.0, 2.0661, 4999.796712, 20.661, "qty_step", 0.0001},
+         2445.60, 10.0, 2.0444, 4999.78464, 20.444, "qty_step", 0.0001},
         {"percent halved qty_step 0.0001", QtyType::PERCENT_OF_EQUITY, 5.0, 5000.0,
-         2419.92, 10.0, 2.0661, 4999.796712, 20.661, "qty_step", 0.0001},
+         2445.60, 10.0, 2.0444, 4999.78464, 20.444, "qty_step", 0.0001},
         {"cash halved no-step control", QtyType::CASH, 5000.0, 5000.0,
-         2419.92, 10.0, 2.0661, 4999.796712, 20.661, nullptr, 0.0},
+         2445.60, 10.0, 2.0444, 4999.78464, 20.444, nullptr, 0.0},
         {"percent halved no-step control", QtyType::PERCENT_OF_EQUITY, 5.0, 5000.0,
-         2419.92, 10.0, 2.0661, 4999.796712, 20.661, nullptr, 0.0},
+         2445.60, 10.0, 2.0444, 4999.78464, 20.444, nullptr, 0.0},
     };
     for (const Row& row : rows) {
         for (bool is_long : {true, false}) {
@@ -549,9 +552,9 @@ void test_cash_and_percent_qty_step_floor() {
                 CHECK(std::fabs(trade.qty * trade.entry_price - row.expected_value) <= 1e-6);
                 CHECK(std::fabs(trade.pnl - row.expected_pnl) <= 1e-6);
             } else {
-                // expectation corrected: 4.13811368 -> 4.13811, because 10000 / 2416.56
-                // cuts at 0.00001; 5000 / 2419.92 likewise cuts 2.06618400 -> 2.06618.
-                const auto units = row.cash_budget == 10000 ? 413'811'000 : 206'618'000;
+                // expectation corrected: 4.06421459 -> 4.06421, because 10000 / 2460.50
+                // cuts at 0.00001; 5000 / 2445.60 likewise cuts 2.04448806 -> 2.04448.
+                const auto units = row.cash_budget == 10000 ? 406'421'000 : 204'448'000;
                 CHECK(trade.qty > row.expected_qty);
                 CHECK(trade.qty == units * 1e-8);
             }

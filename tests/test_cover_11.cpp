@@ -729,7 +729,7 @@ int main() {
     test("joint placement without magnification", [] { beside_entry("n2", false, false, 1, 100000); });
 
     test("buy limit alone", [] {
-        limit_reversal({"uk2", false, 2315.52, 2314.31, none, 2312.06, 2313});
+        limit_reversal({"uk2", false, 1500.4, 1498.15, none, 1495.3, 1497});
     });
     test("protected sell limit at capacity", [] {
         // Source: derived. Bar 0 buys two at the close of 100, filling the

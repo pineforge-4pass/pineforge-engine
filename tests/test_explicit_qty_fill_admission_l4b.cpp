@@ -379,10 +379,8 @@ void test_greenG_pooc_slippage_no_op() {
     CHECK(eng.position_side_ == PositionSide::LONG);
     CHECK_NEAR(eng.position_size(), 100.0, 1e-9);
     // The original operands: sig10(sig10(10000) / 100) = 100 is under the
-    // slipped signal close 100.01, and TradingView drops the whole order
-    // (tests/fixtures/margin_call_rules boundary/long-admit-m1u: NYSE:US_EQ_B 2
-    // at 27.359999 drop at 13.66 + 2 ticks; admit/admit-eth-s3-m07u,
-    // the per-unit boundary at 3 ticks of slippage).
+    // slipped signal close 100.01, and TradingView drops the whole order,
+    // with one tick of slippage as with more.
     Probe dropped(/*capital=*/10000.0, /*comm=*/0.0, /*slip=*/1, /*margin=*/100.0,
                   /*pooc=*/true);
     dropped.entry_qty_ = 100.0;

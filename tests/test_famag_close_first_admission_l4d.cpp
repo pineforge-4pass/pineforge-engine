@@ -10,18 +10,16 @@
 #define coof_cursor_is_bar_close_ l4d_coof_cursor_is_bar_close()
 
 /*
- * Close-first all-in admission (round 12 AG-C1): strategy.close(current)
- * followed by strategy.entry(opposite) still checks the rounded SIGNAL
- * cost (rule 2), but does not take the price-scale whole-drop (rule 5).
+ * Close-first all-in admission: strategy.close(current) followed by
+ * strategy.entry(opposite) still checks the rounded SIGNAL cost (rule 2),
+ * but does not take the price-scale whole-drop (rule 5).
  *
- * Six TradingView sensors, famag-C-cf-d{-3,+0,+1,+2,+3,+5}, pin the capital
- * boundary at signal close 1.13384 after short 870000 @ 1.13523. Their exact
- * declared capitals are used below in a synthetic five-bar fixture; this
- * is not a corpus, feed, or grader replay. Source and TV tape readback:
- * campaign log-20260906t001223z-0fda20b7. B-z-tie-cf separately proves that
- * passing rule 2 must not activate rule 5 for this ordering. The gap control
- * protects the existing close-first gap probe's contract: judge frozen signal equity,
- * then let a fill-time deficit be trimmed rather than declining the entry.
+ * Six capitals pin the boundary: one lot below the rounded cost, four just
+ * short of it, and one that covers it. One more passes rule 2 and fails
+ * rule 5: with the close first it is admitted, with the entry first it is
+ * dropped. The gap control judges the frozen signal equity, then lets a
+ * fill-time deficit be trimmed rather than declining the entry. The prices
+ * and the money are made up, on a tick of 0.00001 and lots of 0.01.
  */
 #include <cmath>
 #include <cstdio>
@@ -45,17 +43,50 @@ static int failed = 0;
 } while (0)
 
 namespace {
-constexpr double kSeedPrice = 1.13523;
-constexpr double kSignalPrice = 1.13384;
 constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
+
+// One set of numbers: the position that is held, the signal's price, and the capital of each control.
+struct Numbers {
+    double seed_price, signal_price, seed_units;
+    struct { double capital, expected; } boundary[6];
+    double tie_capital, tie_units;  // passes rule 2, fails rule 5
+    double mirrored_capital;        // the short behind a held long, just short of its cost
+    double gap_capital, gap_open;   // covers the cost at the signal, not at the next open
+};
+
+// Short 850000 from 1.10500: at 1.10350 they have won 1275. There 906207.51 cost 999999.987285, in ten digits
+// 999999.9873, and 906207.50 cost 999999.97625. The tick price of 1.10350 is one last bit above the decimal.
+// expectation corrected: the sizes and prices of the old bars -> those below, because the prices are made up.
+constexpr Numbers made_up{
+    1.10500, 1.10350, 850000.0,
+    {
+        {998724.98714, 906207.50},  // the equity 999999.9871 buys one lot less
+        {998724.98726, 0.0},        // it buys 906207.51 in ten digits, and lies below their cost
+        {998724.98727, 0.0},
+        {998724.98728, 0.0},
+        {998724.98729, 0.0},
+        {998724.98731, 906207.51},  // it covers the rounded cost
+    },
+    // 906207.52 cost 999999.9983. The highest price of 999999.9985 for them is 1.103500000 in ten digits.
+    998724.9985, 906207.52,
+    1001274.98726,
+    998724.98731, 1.10360,
+};
+
+#if __has_include("fixtures/close_first_admission/numbers.hpp")
+#include "fixtures/close_first_admission/numbers.hpp"
+#define PF_MORE_NUMBERS 1
+#else
+#define PF_MORE_NUMBERS 0
+#endif
 
 enum class Ordering { CloseFirst, EntryFirst };
 
 class CloseFirstProbe : public pineforge::source::PineStrategyHost {
 public:
-    CloseFirstProbe(double capital, Ordering ordering = Ordering::CloseFirst,
+    CloseFirstProbe(const Numbers& numbers, double capital, Ordering ordering = Ordering::CloseFirst,
                     bool seed_long = false)
-        : ordering_(ordering), seed_long_(seed_long) {
+        : seed_units_(numbers.seed_units), ordering_(ordering), seed_long_(seed_long) {
         initial_capital_ = capital;
         default_qty_type_ = QtyType::PERCENT_OF_EQUITY;
         default_qty_value_ = 100.0;
@@ -79,7 +110,7 @@ public:
 
     void on_source_bar(const Bar& bar) override {
         if (bar_index_ == 0) {
-            strategy_entry("Seed", seed_long_, kNaN, kNaN, 870000.0);
+            strategy_entry("Seed", seed_long_, kNaN, kNaN, seed_units_);
         } else if (bar_index_ == 1) {
             if (ordering_ == Ordering::CloseFirst) strategy_close("Seed");
             // Rule 18 sizes once at the call. Use the same tick price for
@@ -101,14 +132,16 @@ public:
     }
 
 private:
+    double seed_units_;
     Ordering ordering_;
     bool seed_long_;
 };
 
-void execute(CloseFirstProbe& engine, double fill = kSignalPrice) {
+void execute(CloseFirstProbe& engine, const Numbers& numbers, double fill) {
+    const double seed = numbers.seed_price, signal = numbers.signal_price;
     const std::vector<Bar> bars = {
-        {kSeedPrice, kSeedPrice, kSeedPrice, kSeedPrice, 1, 1000},
-        {kSeedPrice, kSeedPrice, kSignalPrice, kSignalPrice, 1, 2000},
+        {seed, seed, seed, seed, 1, 1000},
+        {seed, seed, signal, signal, 1, 2000},
         {fill, fill, fill, fill, 1, 3000},
         {fill, fill, fill, fill, 1, 4000},
         {fill, fill, fill, fill, 1, 5000},
@@ -116,19 +149,10 @@ void execute(CloseFirstProbe& engine, double fill = kSignalPrice) {
     engine.run(bars.data(), static_cast<int>(bars.size()));
 }
 
-void six_pinned_capitals() {
-    struct Case { double capital; double expected; };
-    const Case cases[] = {
-        {998790.990214, 881958.90}, // d-3: one lot below the rounded-cost tie
-        {998790.990514, 0.0},       // d+0..3: E_s below sig10(cost)
-        {998790.990614, 0.0},
-        {998790.990714, 0.0},
-        {998790.990814, 0.0},
-        {998790.991014, 881958.91}, // d+5: E_s covers the rounded cost
-    };
-    for (const Case& c : cases) {
-        CloseFirstProbe engine(c.capital);
-        execute(engine);
+void six_pinned_capitals(const Numbers& numbers) {
+    for (const auto& c : numbers.boundary) {
+        CloseFirstProbe engine(numbers, c.capital);
+        execute(engine, numbers, numbers.signal_price);
         std::printf("capital %.6f: position %.2f, expected %.2f\n",
                     c.capital, engine.fill_position, c.expected);
         CHECK(std::abs(engine.fill_position - c.expected) < 1e-6);
@@ -139,32 +163,32 @@ void six_pinned_capitals() {
     }
 }
 
-void rule5_is_ordering_specific() {
-    // B-z-tie-cf: same money passes rule 2 but fails rule 5. Close-first
+void rule5_is_ordering_specific(const Numbers& numbers) {
+    // The same money passes rule 2 but fails rule 5. Close-first
     // admits; entry-first drops the reversal while its separate close fills.
-    CloseFirstProbe close_first(998790.695916);
-    execute(close_first);
+    CloseFirstProbe close_first(numbers, numbers.tie_capital);
+    execute(close_first, numbers, numbers.signal_price);
     CHECK(close_first.signal_equity + 1e-9 >= money_round(
         close_first.frozen_qty * close_first.signal_price));
     CHECK(money_round(money_round(close_first.signal_equity)
                       / close_first.frozen_qty) < close_first.signal_price);
-    CHECK(std::abs(close_first.fill_position - 881958.65) < 1e-6);
+    CHECK(std::abs(close_first.fill_position - numbers.tie_units) < 1e-6);
 
-    CloseFirstProbe entry_first(998790.695916, Ordering::EntryFirst);
-    execute(entry_first);
+    CloseFirstProbe entry_first(numbers, numbers.tie_capital, Ordering::EntryFirst);
+    execute(entry_first, numbers, numbers.signal_price);
     CHECK(entry_first.fill_position == 0.0);
 }
 
-void short_direction_and_fill_gap_controls() {
+void short_direction_and_fill_gap_controls(const Numbers& numbers) {
     // Mirrored money boundary: the close survives and the short is declined.
-    CloseFirstProbe short_drop(1001209.590514, Ordering::CloseFirst, true);
-    execute(short_drop);
+    CloseFirstProbe short_drop(numbers, numbers.mirrored_capital, Ordering::CloseFirst, true);
+    execute(short_drop, numbers, numbers.signal_price);
     CHECK(short_drop.fill_position == 0.0);
 
     // Rule 2 passes at the signal, then the gap worsens both the short's
     // closing equity and the new long's cost. The entry must fill and trim.
-    CloseFirstProbe gap(998790.991014);
-    execute(gap, 1.13394);
+    CloseFirstProbe gap(numbers, numbers.gap_capital);
+    execute(gap, numbers, numbers.gap_open);
     CHECK(gap.signal_equity + 1e-9 >= money_round(
         gap.frozen_qty * gap.signal_price));
     CHECK(gap.fill_position > 0.0);
@@ -172,12 +196,19 @@ void short_direction_and_fill_gap_controls() {
     CHECK(gap.settled_position < gap.frozen_qty);
     CHECK(gap.margin_rows > 0);
 }
+
+void check(const Numbers& numbers) {
+    six_pinned_capitals(numbers);
+    rule5_is_ordering_specific(numbers);
+    short_direction_and_fill_gap_controls(numbers);
+}
 } // namespace
 
 int main() {
-    six_pinned_capitals();
-    rule5_is_ordering_specific();
-    short_direction_and_fill_gap_controls();
+    check(made_up);
+#if PF_MORE_NUMBERS
+    check(more_numbers);
+#endif
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed == 0 ? 0 : 1;
 }
