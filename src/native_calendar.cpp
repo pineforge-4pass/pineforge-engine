@@ -5371,11 +5371,30 @@ std::optional<int64_t> print_owed(const SessionCalendar& calendar, const SymInfo
     return owed ? std::optional(close) : std::nullopt;
 }
 
+// Whether a day on the list of all trading days that ends behind `told` lies in `bar`, that of a chart of several days,
+// weeks or months. It can trade outside the hours, as a Saturday does or the evening of a day off.
+static bool goes_on_by_list(const SessionCalendar& calendar, const NativeInterval& bar, const Timeframe& chart,
+                            int64_t told, SessionDayMemo& memo, const SessionDates* trading_days) {
+    const bool weeks = weeks_or_months(chart);
+    const auto* const day = weeks || counts_days(chart) ? listed_behind(trading_days, told) : nullptr;
+    if (!day) return false;
+    if (weeks) {
+        const auto its = period_of_day(calendar, chart.unit(), chart.count(), date_closed_at(calendar, day->second),
+                                       internal::WeekCount::from_1969, memo);
+        return its && its->next_open && *its->next_open <= bar.next_period_open_ms;
+    }
+    const auto date = session_day_ordinal(calendar, day->second - 1, memo);
+    const auto behind = session_day_ordinal(calendar, bar.next_period_open_ms, memo);
+    return date && behind && *date < *behind;
+}
+
 bool trading_over(const SessionCalendar& calendar, const SymInfo& symbol, const NativeInterval& bar,
-                  int64_t told, SessionDayMemo& memo, const SessionDates* trading_days, bool rows_of_days) {
+                  const Timeframe& chart, int64_t told, SessionDayMemo& memo, const SessionDates* trading_days,
+                  bool rows_of_days) {
     if (told >= bar.next_period_open_ms) return true;
     if (closes_left_out(calendar, bar) || closes_shown(calendar, bar, memo)) return told >= bar.last_traded_close_ms;
-    if (in_extension(calendar, told, memo)) return false;
+    if (in_extension(calendar, told, memo) || goes_on_by_list(calendar, bar, chart, told, memo, trading_days))
+        return false;
     const bool by_hours = bar.last_traded_close_ms > bar.eligible_open_ms && told >= bar.last_traded_close_ms;
     // What trades in the evening beside a day off counts for the next date that trades. With rows of days it is in the
     // row of that date, and `bar` has nothing of it if that date is in a later one.

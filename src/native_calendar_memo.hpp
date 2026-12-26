@@ -861,15 +861,15 @@ struct BarBeforeClose {
 // That bar of `timeframe` for a row at `ms`: the row is its own, or opens behind the close. Empty for every other row.
 std::optional<BarBeforeClose> bar_before_close(const SessionCalendar& calendar, const SymInfo& symbol,
                                                const Timeframe& timeframe, int64_t ms, SessionDayMemo& memo);
-// Whether by the same word the trading of `bar`, a chart's, is over at `told`, the time that a live
-// run has been told. trading_ends_with knows the last input of the bar; here more can still come,
-// such as an evening beside a day off. What lies behind the end until the next bar opens is closed
-// time. Trading on a listed day off ends by the hours alone. The list of all `trading_days` can end it earlier than
-// the hours do, and never later. A run with `rows_of_days` doesn't wait for such an evening if what trades there counts
-// for a later bar.
+// Whether by the same word the trading of `bar`, that of a `chart` of this length, is over at `told`, the time that a
+// live run has been told. trading_ends_with knows the last input of the bar; here more can still come, such as an
+// evening beside a day off. What lies behind the end until the next bar opens is closed time. Trading on a listed day
+// off ends by the hours alone. The list of all `trading_days` can end it earlier than the hours do. It keeps a bar of
+// several days, a week or a month open for each of its days in there, also for one outside the hours. A run with
+// `rows_of_days` doesn't wait for an evening beside a day off if what trades there counts for a later bar.
 bool trading_over(const SessionCalendar& calendar, const SymInfo& symbol, const NativeInterval& bar,
-                  int64_t told, SessionDayMemo& memo, const SessionDates* trading_days = nullptr,
-                  bool rows_of_days = false);
+                  const Timeframe& chart, int64_t told, SessionDayMemo& memo, const SessionDates* trading_days,
+                  bool rows_of_days);
 // Whether a closing print at the opening of `bar`, a chart's, is all that this bar gets: trading ends there and
 // doesn't begin again inside the bar, as it can behind a break, or behind a day off where the hours go round the clock.
 bool print_fills_bar(const SessionCalendar& calendar, const SymInfo& symbol, const NativeInterval& bar,

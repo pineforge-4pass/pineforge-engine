@@ -3782,14 +3782,20 @@ private:
     // closing print or of an input behind the early end of such a day, and sets `beside`.
     std::optional<std::int64_t> due_after(std::int64_t open_ms, std::int64_t chart_open_ms,
                                           bool* beside = nullptr, bool runs = false) const;
-    // The next row with which a request takes one of a live run. Where none is known to be `due`, a bar within the day
-    // goes by the next `opening` of the hours: with it they tell that nothing more trades on that day. A day, a week
-    // or a month ends by its own close. That opening doesn't tell it, for in front of a Monday the hours can leave two
-    // evenings open.
-    static std::optional<std::int64_t> next_row_for(const SecurityEvalState& state, std::optional<std::int64_t> due,
-                                                    std::optional<std::int64_t> opening) {
-        return due || state.aggregator.calendar_period() != CalendarPeriod::NONE ? due : opening;
+    // The next row with which a request takes the one of a live run at `row_ms`. Where none is known to be `due`, a bar
+    // within the day goes by the next `opening` of the hours: with it they tell that nothing more trades on that day.
+    // A day, a week or a month ends by its own close. That opening doesn't tell it, for in front of a Monday the hours
+    // can leave two evenings open. But a week or a month goes on over each later day of its own on the list of all
+    // trading days.
+    std::optional<std::int64_t> next_row_for(const SecurityEvalState& state, std::int64_t row_ms,
+                                             std::optional<std::int64_t> due,
+                                             std::optional<std::int64_t> opening) const {
+        if (due || state.aggregator.calendar_period() == CalendarPeriod::NONE) return due ? due : opening;
+        return listed_day_ahead(state.aggregator, row_ms);
     }
+    // Behind the last row of a day in a live run: when the next day on the list of all trading days opens, if the week
+    // or the month of `request` holds it, too.
+    std::optional<std::int64_t> listed_day_ahead(const TimeframeAggregator& request, std::int64_t row_ms) const;
     // The one count of an N-day timeframe's periods, for tf_change, pine_time
     // and pine_time_close: the run's partition, or with `scheduled_from` the
     // scheduled periods around that instant, which need no bar. With one day

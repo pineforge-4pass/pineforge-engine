@@ -848,8 +848,8 @@ void PineScheduler::tick(const Bar& bar, const NativeTickContext& context,
             if (begins_row && state.aggregator.is_active() && !host.request_inputs(state).by_chart_bars) {
                 const auto [next, complete] = row_end();
                 host.release_held_request_rows(state, false);
-                host.feed_request_row(state, bar, complete,
-                                      host.next_row_for(state, next, interval.next_input_open_ms));
+                host.feed_request_row(state, bar, complete, host.next_row_for(
+                                          state, interval.open_ms, next, interval.next_input_open_ms));
                 continue;
             }
             auto& pine = host.pine_security_state(state.sec_id);

@@ -3394,7 +3394,7 @@ void source::PineRuntimeSecurityCursor::feed_row(
     std::optional<std::int64_t> next;
     bool history = false;  // `next` is a row of the history that the run holds
     bool by_print = false;  // it is the print at the close, which can still have to come
-    bool read_ahead = false;
+    bool read_ahead = false, holds_next = false;  // the requested bar goes on with `next`, and this chart bar doesn't
     bool newest = false;  // no later row has come, and the chart bar is calculated at its end
     bool late = false;       // the input comes behind the early close of its date
     bool own_hours = false;  // it does, or the date has hours of its own
@@ -3480,7 +3480,7 @@ void source::PineRuntimeSecurityCursor::feed_row(
             next = print;
             newest = false;
             by_print = true;
-        }
+        } else if (in_days && !next) holds_next = bool(next = owner->listed_day_ahead(aggregator, event.bar.timestamp));
         // An array of the chart's own timeframe takes the chart bar itself as soon as that is over.
         // Until then its rows are put together below: a call that comes only behind the chart
         // bar's end needs all of them.
@@ -3526,7 +3526,7 @@ void source::PineRuntimeSecurityCursor::feed_row(
     };
     const auto aggregate = [&] {
         if (outside) return *outside;
-        if (owner && aggregator.own_period(row.timestamp)) return by_next();
+        if (holds_next || (owner && aggregator.own_period(row.timestamp))) return by_next();
         if (owner && !owner->foreign_context_) {
             if (const auto day = NativeExecutionConsumer::bound(*owner).request_beside_left_out(
                     aggregator, row, timeframe, next)) return *day;
@@ -3662,7 +3662,7 @@ void source::PineRuntimeSecurityCursor::feed_row(
     // one, or lie behind it. There the opening of the requested bar tells whether that is over.
     const auto width = aggregator.input_seconds() * 1000;
     const bool at_end = own_hours && !next && owner->is_last_tick();
-    if ((next || newest || at_end) && ends_with_chart_bar && aggregator.has_pending_bucket()
+    if (!holds_next && (next || newest || at_end) && ends_with_chart_bar && aggregator.has_pending_bucket()
         && (!next || ((late || *next - width > event.bar.timestamp)
                       && leaves_chart_bar(event.bar.timestamp, *next) && !goes_on_on_file()))) {
         const auto trading_days = owner->scoped_trading_days();
@@ -5405,7 +5405,7 @@ void source::PineStrategyHost::scheduler_feed_security_input(
             begin_request_slice(state, stamped, asks ? chart_open_ms : opening);
             looked = false;
         }
-        const auto next_ms = next_row_for(state, next_input_ms, next_opening_ms);
+        const auto next_ms = next_row_for(state, bar.timestamp, next_input_ms, next_opening_ms);
         auto& request = request_inputs(state);
         if (request.stepped && bar.timestamp < request.settled_until()) {
             if (!std::exchange(looked, true)) {
@@ -10032,6 +10032,20 @@ std::optional<std::int64_t> source::PineStrategyHost::print_due_behind(std::int6
     if (!print || !ends_with_print(*print)) return std::nullopt;
     const auto trading_days = scoped_trading_days();
     return announced || closes_early(*print, syminfo_) ? print : std::nullopt;
+}
+
+std::optional<std::int64_t> source::PineStrategyHost::listed_day_ahead(
+        const TimeframeAggregator& request, std::int64_t row_ms) const {
+    // A row of a day can be stamped ahead of its own day's opening.
+    if (request.calendar_period() < CalendarPeriod::WEEK || !scheduler_.retains_stream()
+        || !internal::tf_is_shorter_than_day(input_tf_)) return std::nullopt;
+    const auto& days = symbol_calendar_;
+    const auto next = std::upper_bound(days.begin(), days.end(), row_ms,
+        [](std::int64_t ms, const auto& day) { return ms < day.first; });
+    const auto length = std::int64_t{1000} * internal::tf_to_clock_seconds(input_tf_);
+    if (next == days.begin() || next == days.end() || row_ms + length < next[-1].second) return std::nullopt;
+    const auto trading_days = scoped_trading_days();
+    return request.period_changes(row_ms, next->first) ? std::nullopt : std::optional(next->first);
 }
 
 std::optional<std::int64_t> source::PineStrategyHost::due_after(
