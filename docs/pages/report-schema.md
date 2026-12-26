@@ -678,34 +678,55 @@ price is off. `days` counts these chart bars, `first_day` is the first such
 weekday, and `requested_tf` is the chart's timeframe. A requested week or month opens there,
 too, which only its `time` shows, and the run doesn't warn of it.
 
-`untold_days_without_bars` appears once when no bar came by day on a date that the hours name, and
-nobody has said that it was a day off. The run counts such a date as a trading day all the same. So
-a day, a week, a month or a bar of several days that the script asks for can be wrong around it.
-Often only the `time` of a week is that begins with the date. But where the evening in front of a day
-off trades for the day behind it, a requested day, `2D` and `time_tradingday` are wrong there, too.
-If the market was closed, name the date in `session_holidays`, and all other days off with it: beside
-a named one every other weekday counts as a trading day. Or take a market profile that has its days
-off (@ref market_facts). If the market was open and nothing traded, give the date its usual hours in
-`session_corrections`.
+`untold_days_without_bars` appears once when no bar came by day on a date that the hours name, nobody
+has said that it was a day off, and something that the script asks for can be wrong for want of it.
+Over history that is seldom so. The later bars show that the market was closed, so a day, a week, a
+month and a bar of several days hold the right bars and end in time. Three things hang on such a date
+all the same:
 
-A date ahead of the first bar counts as well, if the longest month or year that the script asks for
-begins there and no more than three such dates are missing. Take data from 2 January on, on hours by
-day alone. Nobody has said that 1 January was a day off, so the first month and the first year count
-as begun before the data: a request for `M` stays `na` to the end of February and one for `12M` to the
-end of the next year, and `2D` puts other days together all year. With 1 January named all of them are
-right. Where more dates are missing the data begin in the middle of a month, and the run says nothing.
-Nor does it where a script asks for nothing longer than a week and the data begin in the middle of
-one, unless 1 January is among the dates that are missing there.
+- The evening in front of it has trades, on hours with a night apart from the day, such as
+  `1500-0500,0845-1345`. They count for this date and not for the next trading day. So a requested
+  day, `2D`, `time_tradingday` and `ta.vwap` are wrong there, and a week or a month that ends with it.
+- On any other hours `time()` and `time_close()` of a week or a month that begins with the date count
+  from it, and not from the first day with trades.
+- It lies right in front of the first bar. Take data from 2 January on, on hours by day alone. Nobody
+  has said that 1 January was a day off, so the first month and the first year count as begun before
+  the data: a request for `M` stays `na` to the end of February and one for `12M` to the end of the
+  next year, and `2D` puts other days together all year. With 1 January named all of them are right.
+  The run looks as far back as a period begins that the script asks for. Where more than three such
+  dates are missing the data begin in the middle of a month, and it says nothing. Nor does it where a
+  script asks for nothing longer than a week and the data begin in the middle of one, unless 1 January
+  is among the dates that are missing there.
+  A request can also show the first week, month or year although its first trading day isn't in your
+  data. That happens on hours that open on the evening before, such as `1800-1700`, and on daily bars
+  stamped at a midnight east of Greenwich: from 3 January on, January has no 2 January. The run names
+  this date, but not New Year's Day. If the market was open then, let the data begin some days earlier.
 
-The warning comes only where something counts by days: a request, `time()`, `time_close()` or
-`timeframe.change()` for a day or longer, `time_tradingday`, `ta.vwap`, or a chart of days or longer
-that the run joins from shorter bars. It never comes with the hours `24x7`, nor where the chart's own
-bars last a day or longer. It leaves out each date in one of the two lists above, in the list of all
-trading days, between the first and the last of the exchange's own daily bars, and up to the last day
-that the days off of the market profile cover. A day that ended early has bars and isn't meant.
-A live run says it of its history. `args` holds `days` (integer), how many such dates there are;
-`first_day` (string, `yyyy-mm-dd`), the first of them; and `hint` (string), what to do. Where the run
-tells of such days with `weekday_without_bars_counted`, this one doesn't come.
+A live run has no later bar yet that shows a day off, so a week, a month or a bar of several days can
+be wrong around the next one. If the script asks for any of these, the run names all such dates of its
+history, since they tell that the market has days off. If the history has none, it names the first one
+that comes live, with the first bar or trade behind it.
+
+Name the days off in `session_holidays`, all of them: beside a named one every other weekday counts as
+a trading day. And name the days that closed early with their hours in `session_corrections`, for a
+named day also ends the look for early closes in the bars (@ref live_surface). For a live run name
+those that are still to come as well. If the market was open and nothing traded, give the date its
+usual hours in `session_corrections`.
+
+On the types `forex` and `cfd` each date of the hours counts, with a bar or without, as on TradingView.
+So nothing is wrong around one there, and nobody has to name it. The warning comes only for a date in
+front of the first bar, where a request doesn't show the first week, month or year or shows it without
+this date. The way out is to let the data begin some days earlier.
+
+The warning never comes with the hours `24x7`, nor where the chart's own bars last longer than a day.
+Daily bars show themselves which dates have traded, from the first of them on, so beside them a run
+over history names only dates in front of the first one. The warning leaves out each date in
+one of the two lists above, in the list of all trading days, between the first and the last of the
+exchange's own daily bars beside a shorter chart, and up to the last day that the days off of the
+market profile cover. A day that ended early has bars and isn't meant.
+`args` holds `days` (integer), how many dates the run names; `first_day` (string, `yyyy-mm-dd`), the
+first of them; and `hint` (string), what hangs on them and what to do. Where the run tells of such
+days with `weekday_without_bars_counted`, this one doesn't come.
 
 `whole_session_on_day_off` appears once when `session_holidays` names a date on which the run's
 own bars, shorter than a day, fill every slot of the usual hours up to the close, and the script
@@ -1030,7 +1051,7 @@ closes with the flag stays open over such a day. On TradingView a day without a 
 last bar either, and a thin share can have such days every week. But where the exchange closed early,
 TradingView gives the flag to the last bar of the short day. The run knows that only if you name the
 day with its hours in `session_corrections`, such as `[20251128, "0930-1300"]` for a share in New York,
-and your days off in `session_holidays`, or if you take a market profile that has them (@ref timeframes).
+and your days off in `session_holidays` (@ref timeframes).
 
 A run over history looks through its days at the end. The last day of the data doesn't count, since it
 can still go on, nor does a date that is named. On a chart of the regular hours alone it needs one named

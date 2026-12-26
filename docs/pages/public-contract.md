@@ -282,13 +282,19 @@ day off or of the day behind it, and where such a chart, joined from shorter bar
 that was told no day off, has a bar that opens on a weekday without any. `requested_tf` is the
 chart's timeframe then, or that of the requested week or month.
 
-`untold_days_without_bars` appears once per run, at site -1, when the script asks for days, weeks
-or months, or the run joins such a chart from shorter bars, and no bar came by day on a date that
-the hours name and nobody has spoken about. The run counts it as a trading day. Its arguments are
-the integer `days`, the first of them, `first_day` (`yyyy-mm-dd`), and `hint`. Name such a day off
-with #strategy_add_syminfo_session_holiday. A host that knows up to which day its list of days off
-is whole says so with `days_off_until` (`yyyymmdd`) in #strategy_set_syminfo_metadata, and no run
-warns of a date up to there. It doesn't come beside `weekday_without_bars_counted`.
+`untold_days_without_bars` appears once per run, at site -1, when no bar came by day on a date that
+the hours name and nobody has spoken about, and something that the script asks for can be wrong for
+want of it. Over history that is so where the evening in front of the date has trades, for `time()`
+and `time_close()` of a week or a month that begins with it, and where it lies right in front of the
+first bar. A live run also names the other ones of its history if the script asks for more than a
+day, since it can't know the next one, or else the first one that comes live. On `forex` and `cfd`,
+where each date of the hours counts, it comes only for a date in front of the first bar with which a
+requested week, month or year begins
+(@ref report_schema). Its arguments are the integer `days`, the first of them, `first_day`
+(`yyyy-mm-dd`), and `hint`. Name such a day off with #strategy_add_syminfo_session_holiday. A host
+that knows up to which day its list of days off is whole says so with `days_off_until` (`yyyymmdd`)
+in #strategy_set_syminfo_metadata, and no run warns of a date up to there. It doesn't come beside
+`weekday_without_bars_counted`.
 
 `whole_session_on_day_off` appears once per run, at site -1, when a date in the list of days off
 has a bar in every slot of its usual hours, or a daily bar with which a week or a month ends. The

@@ -324,6 +324,8 @@ struct TimeframeChangeState : NativeHostState {
         std::vector<std::int64_t> prints;
         std::optional<bool> mondays_on_friday;
     } live_closes;
+    // The newest live row, one of a day as well (PineStrategyHost::hear_of_untold_day).
+    std::int64_t newest_row = std::numeric_limits<std::int64_t>::min();
     // The bars of a chart beside a finer input, once a request takes them or a second feed is cut by them
     // (PineStrategyHost::chart_bar_rows). Empty if they are the ones that were handed in.
     std::vector<Bar> chart_rows;

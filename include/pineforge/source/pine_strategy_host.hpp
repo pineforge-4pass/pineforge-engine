@@ -2760,28 +2760,41 @@ private:
     // Warns once where that list leaves out a trading day between two others, and the run's bars show it, or the
     // exchange's days beside bars of several days, weeks or months. Where nothing asks for days it isn't called.
     void warn_of_unlisted_days() const noexcept;
-    // Warns once of the dates that the run takes for trading days by the hours alone, although no row came on them by
-    // day and nobody has spoken about them. Called with every timeframe that the script asks for, so the look comes
-    // with the first day, week or month. A longer one than before looks once more at the dates ahead of the first row,
-    // and every other question costs no more than this test.
-    void warn_of_untold_days(const std::string& timeframe) const noexcept {
-        if (days_of_timeframe(timeframe) > chart_clock_.longest_asked) look_for_untold_days(timeframe);
+    // Warns once of the dates that the hours name, on which no row came by day and of which nobody has spoken, as far
+    // as something that the script asks for can be wrong there (look_for_untold_days has the rule). Called with every
+    // timeframe that it asks for and how it asks (`by`): a request and the chart count alike, by_clock is for time()
+    // and time_close(), and 0 for timeframe.change(). Each one of a day or longer takes one look, with all that were
+    // asked before it, and every other question costs no more than this test.
+    void warn_of_untold_days(const std::string& timeframe, int by = ChartClock::by_request) const noexcept {
+        if (!foreign_context_ && asks_anew(timeframe, by)) look_for_untold_days();
     }
     void warn_of_untold_days() const noexcept {  // the script asks for a day
-        if (!chart_clock_.longest_asked) look_for_untold_days("D");
+        if (!(chart_clock_.asked_days & ChartClock::one_day)) warn_of_untold_days("D");
     }
-    void look_for_untold_days(const std::string& timeframe) const noexcept;
-    // About how many days a timeframe has that counts by them, and 0 for one within the day. Several days are counted
-    // from the first of January on, so they stand for a year.
-    static int days_of_timeframe(const std::string& timeframe) noexcept {
+    void look_for_untold_days() const noexcept;
+    // A live row opens at `ms`. If it is the first one behind such a date, the run says so, unless it has already.
+    void hear_of_untold_day(std::int64_t ms) const noexcept;
+    std::int64_t days_off_told_until() const;  // the last date for which a market profile has them
+    // Keeps a timeframe of a day or longer among those that the script has asked for. True where it wasn't yet.
+    bool asks_anew(const std::string& timeframe, int by) const noexcept {
         int count = 0;
         for (const char sign : timeframe) {
-            if (sign == 'D') return count > 1 ? 366 : 1;
-            if (sign == 'W' || sign == 'M') return std::max(count, 1) * (sign == 'W' ? 7 : 31);
+            if (sign == 'D' || sign == 'W' || sign == 'M') {
+                const int place = std::min(std::max(count, 1), 12) - 1;
+                int days = by;
+                if (sign == 'D') days = count > 1 ? ChartClock::several_days : ChartClock::one_day;
+                if (sign == 'W') days |= ChartClock::one_week << place;
+                const int months = sign == 'M' ? 1 << place : 0;
+                auto& kept = chart_clock_;
+                if ((kept.asked_days & days) == days && (kept.asked_months & months) == months) return false;
+                kept.asked_days = static_cast<std::uint16_t>(kept.asked_days | days);
+                kept.asked_months = static_cast<std::uint16_t>(kept.asked_months | months);
+                return true;
+            }
             if (sign < '0' || sign > '9') break;
             count = std::min(10 * count + (sign - '0'), 1000);
         }
-        return 0;
+        return false;
     }
     // Warns once where the run was told that the chart has early and late trading and its file shows none: on twenty
     // days or more no bar opens outside the regular hours. Where nobody knows these hours it says nothing.
@@ -3281,8 +3294,11 @@ protected:
         enum class LateRows : std::uint8_t { not_asked, none, some } late_rows = LateRows::not_asked;
         // The chart's hours and dates have no use for early_openings().
         bool no_openings = false;
-        // About how many days the longest timeframe has that the script asked for (days_of_timeframe). 0 for none yet.
-        std::uint16_t longest_asked = 0;
+        // The timeframes of a day or longer that the script has asked for (asks_anew). Weeks have a place each, from
+        // one to twelve, and more stand with twelve. Weeks or months were asked `by_clock`, with time() or
+        // time_close(), or `by_request`.
+        enum Asked : std::uint16_t { one_day = 1, several_days = 2, by_clock = 4, by_request = 8, one_week = 16 };
+        std::uint16_t asked_days = 0;
         // The run's files of days and nothing else (lend_days_on_file). A scope lends these where it has no others.
         internal::EarlyOpenings files;
         // Whether the rows show a market that is shut at night, where nobody gave its hours (midnight_is_late).
@@ -3293,6 +3309,7 @@ protected:
         std::int32_t unnamed_day = 0;
         // Its bars lie in a bar of days that opened with trading on a day off, so they count for the next day.
         bool unnamed_goes_on = false;
+        std::uint16_t asked_months = 0;  // beside asked_days: a place each for one to twelve of them
         // The opening and the stamp of the row that the requests read, where rows_at_openings moves it (stamp_of_row).
         std::pair<std::int64_t, std::int64_t> moved_row{std::numeric_limits<std::int64_t>::min(),
                                                         std::numeric_limits<std::int64_t>::min()};
@@ -3729,6 +3746,11 @@ private:
     // days.
     bool hours_count_dates() const {
         return !told_days_off().empty() || !symbol_calendar().empty() || !data_end_days() || days_meet();
+    }
+    // Whether TradingView goes by the hours alone, also where no bar comes: on forex and cfd. Crypto trades round the
+    // clock. Beside other hours it is the type of a run that nobody has told one (SymInfo), and its market can be any.
+    bool hours_stand_alone() const noexcept {
+        return !data_end_days() && syminfo_.type.size() != std::string_view("crypto").size();
     }
     // The rows of the symbol that is read, with those that came live.
     internal::RowsOfRun& rows_of_run() const;

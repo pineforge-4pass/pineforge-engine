@@ -62,7 +62,7 @@ PF_SAVED_NOT(PineExecutionAdapter, staged_values_, "the settings");
 PF_SAVED(PineStrategyHost::SessionFlags, market, early, late, first, last, first_regular, last_regular, begins);
 PF_SAVED(PineStrategyHost::ChartFlags, bar, before, unread, flags);
 PF_SAVED(PineStrategyHost::ChartClock, warned_outside_hours, read_last_bar, asked_for_date, picked_days,
-         longest_asked, unnamed_day, unnamed_goes_on, moved_row, rows);
+         asked_days, unnamed_day, unnamed_goes_on, asked_months, moved_row, rows);
 PF_SAVED_BY_HAND(PineStrategyHost::ChartClock, request); // with the callers of the requests
 PF_SAVED_NONE(PineStrategyHost::ChartClock, "answers of the calendar that are kept to spare a question", symbol, words,
               late_rows, no_openings, no_early_close);
@@ -159,7 +159,7 @@ PF_SAVED(source::multi_day_detail::SessionReader, origin_, next_origin_);
 PF_SAVED(TimeframeChangeState::LiveCloses, newest, close, until, day_before, first, outside, prints,
          mondays_on_friday);
 PF_SAVED(TimeframeChangeState, live_reader, live_days, text_periods, next_text_period, openings, live_closes,
-         pending_clamp);
+         newest_row, pending_clamp);
 PF_SAVED_NOT(TimeframeChangeState, kind_, "from the start: what kind of state this is");
 PF_SAVED_NOT(TimeframeChangeState, owner, "from the start");
 PF_SAVED_NOT(TimeframeChangeState, run, "from the start");
