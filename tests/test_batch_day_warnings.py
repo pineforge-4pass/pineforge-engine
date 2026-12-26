@@ -171,7 +171,9 @@ def lists(runner, module, work):
     # expectation corrected: 16 -> 18, because the screen has the two warnings of closes without a number as well
     # expectation corrected: 18 -> 19, because one more tells of days that stop ahead of the end of late trading
     # expectation corrected: 19 -> 20, because one more tells of a closing print in front of a day off
-    assert names[0] == names[1] and len(names[0]) == 20, names
+    # expectation corrected: 20 -> 21, because one more tells of an account that counts another currency 1 to 1
+    # (docs/pages/report-schema.md, account_currency_rate_missing)
+    assert names[0] == names[1] and len(names[0]) == 21, names
 
 
 def short_list(runner, module, work):

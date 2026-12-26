@@ -112,6 +112,8 @@ to stabilize before trades start.
 
 If the account's currency is not the chart's, the run needs the rate of the
 currency pair: what one unit of the chart's currency is worth in the account's.
+Without one it counts 1 to 1 and warns of it (`account_currency_rate_missing`,
+@ref report_schema).
 
 ```c
 strategy_set_account_currency_fx_series(s, times_ms, rates, n);

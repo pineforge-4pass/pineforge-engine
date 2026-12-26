@@ -242,6 +242,12 @@ come from `pricescale` and `minmove` together or from a table of price steps. A
 C++ program that hands `run()` a whole `SymInfo` supplies all five facts.
 When all five facts are supplied, this warning is absent.
 
+`account_currency_rate_missing` appears once at site -1 when a historical or live
+Pine run has an account in another currency than the chart's symbol and no rate
+between the two, so that the account counts 1 to 1. Its arguments are
+`account_currency`, `symbol_currency` and `hint`. A rate of 1 and a rate that
+begins later are rates, too.
+
 `request_ended_next_day` names a `request.security` site whose bar was still open
 after the chart's last bar of a day, so that its value came with the first bar of
 the next day. Its arguments are the integer `days`, on how many days that happened,

@@ -202,8 +202,9 @@ When a run has ended well, its warnings of a wrong or untold day
 `no_bars_outside_regular_hours`, `other_symbol_beside_daily_bars`,
 `other_symbol_beside_unlisted_day`, `other_symbol_stamped_early`,
 `other_symbol_stamped_late`, `weekday_without_bars_counted` and
-`whole_session_on_day_off`), and those of a C++ program's closes without a number (`closes_count_as_one` and
-`entry_served_by_earlier_close`), stand on the screen (stderr), too, one line each with the words of `args.hint`;
+`whole_session_on_day_off`), those of a C++ program's closes without a number (`closes_count_as_one` and
+`entry_served_by_earlier_close`) and that of an account without a rate from the symbol's currency
+(`account_currency_rate_missing`) stand on the screen (stderr), too, one line each with the words of `args.hint`;
 `--diagnostic-max-bytes` counts them like every other message.
 
 What the converter warns of in `strategy.pine` stands on the screen as well, ahead of the run. A
@@ -893,6 +894,8 @@ for both runners to agree.
   opens at or after it.
 - `currency_rates` lists the rates between two currencies: for an account in
   another currency than the symbol's, and for the script's own conversions.
+  Without a rate such an account counts 1 to 1, and the run warns of it
+  (`account_currency_rate_missing`).
   [Its form, and which rate counts when](../docs/pages/configuration.md#rates-between-any-two-currencies).
   Each pair goes to `strategy_set_currency_rate_series`, and
   `applied_runtime.syminfo.currency_rates` records its `from` and `to`, the number

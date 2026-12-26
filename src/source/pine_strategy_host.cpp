@@ -4981,6 +4981,7 @@ void source::PineStrategyHost::scheduler_prepare_security_sequence(
                          security_eval_states_, pine_security_states_, scheduler_.retains_stream(),
                          config_.calc_on_every_history_tick, static_cast<QtyType>(config_.default_qty_type),
                          [this](const std::string& timeframe) { return prices_on_file(timeframe); });
+    warn_of_missing_account_rate();
     // An explicit request origin overrides the one set from the full feed.
     std::optional<int64_t> start;
     const double stated = get_syminfo_metadata("security_range_start_ms");
@@ -8019,6 +8020,31 @@ void source::PineStrategyHost::take_account_rates() {
     for (std::size_t i = 0; i < pair->count; ++i)
         account.rates.push_back(CurrencyRate{pair->rates[i], pair->turned}.of(1.0));
     account_rates_from_pairs_ = true;
+}
+
+// A rate that begins later is on file, too: the account counts 1 to 1 ahead of it, as on
+// TradingView. A symbol without a currency has none that could be another one.
+void source::PineStrategyHost::warn_of_missing_account_rate() const noexcept {
+    try {
+        const auto account = detail::compiled_account_currency(*this);
+        const auto& symbol = chart_currency();
+        if (!account || detail::account_uses_quote(*account, symbol) || !currency_code_valid(symbol)
+            || pair_rates(symbol, *account, *account)) return;
+        std::string args = "{\"account_currency\":";
+        internal::canonical_json::append_json_string(args, *account);
+        args += ",\"hint\":\"the script's account is in another currency than the symbol and the run has no rate"
+                " between them, so it counts 1 to 1: sizes, profits and the equity can be wrong. Give the rates as"
+                " currency_rates in the --syminfo file, or before the run with strategy_set_currency_rate_series;"
+                " a rate of 1 says that 1 to 1 is meant";
+        if (!supplied_symbol_facts_.currency)
+            args += ". Nobody named the symbol's currency: if the run took the wrong one, give currency in that file,"
+                    " or before the run with strategy_set_syminfo_string";
+        args += "\",\"symbol_currency\":";
+        internal::canonical_json::append_json_string(args, symbol);
+        NativeExecutionConsumer::bound(*this).record_live_run_warning(-1, "account_currency_rate_missing", args + '}');
+    } catch (...) {
+        NativeExecutionConsumer::mark_run_warnings_unavailable(const_cast<PineStrategyHost&>(*this));
+    }
 }
 
 bool source::PineStrategyHost::has_account_currency_fx_at(std::int64_t at_ms) const noexcept {

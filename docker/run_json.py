@@ -5836,10 +5836,11 @@ def _add_cache_diagnostics(lib, state, diagnostics):
         diagnostics["allocation_bypass_count"] = bypasses.value
 
 
-# The warnings that a day or its hours are wrong or were not told, and that closes without a number of their own
-# close less than a C++ program asks for. The screen has them, too, in the engine's own words
-# (docs/pages/report-schema.md). runner/batch_report.cpp has the same list.
+# The warnings that a day or its hours are wrong or were not told, that closes without a number of their own
+# close less than a C++ program asks for, and that the account counts another currency 1 to 1. The screen has
+# them, too, in the engine's own words (docs/pages/report-schema.md). runner/batch_report.cpp has the same list.
 _DAY_WARNINGS = frozenset((
+    "account_currency_rate_missing",
     "bars_on_unlisted_day", "bars_on_unnamed_day", "bars_outside_named_hours", "bars_stamped_at_their_end",
     "chart_bars_stamped_ahead", "closes_count_as_one", "closing_print_before_day_off", "days_cut_elsewhere",
     "days_stamped_at_a_close",

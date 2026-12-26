@@ -3636,6 +3636,9 @@ private:
     // From the chart symbol's currency to the one the script declares.
     std::optional<PairRates> account_rates() const;
     void take_account_rates();
+    // Warns once, at the start, where the script's account is in another currency than the chart's
+    // symbol and nobody handed in a rate between the two. The broker counts 1 to 1 then.
+    void warn_of_missing_account_rate() const noexcept;
     static bool ordered_sessions(const internal::TradingSessions& sessions);
     // The bar whose request expression is running, null on the chart's own
     // bars. The script's clock and session words speak of it.

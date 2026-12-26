@@ -563,6 +563,16 @@ missing facts and the values used for them: `session` (`"24x7"`), `timezone`
 An explicit value counts even if it equals the default. A table of price steps
 or a `pricescale` and `minmove` pair also supplies the price step.
 
+`account_currency_rate_missing` appears once, at the start of a historical or live run,
+when the script names an account currency, the chart's symbol has another one and the run
+has no rate between the two. The account counts 1 to 1 then, so sizes in percent of equity
+or in cash, profits and the equity can differ from TradingView's. Give the rates of the pair
+([An account in another currency](@ref configuration)), or a rate of 1 if 1 to 1 is what you
+want. Rates that begin behind the first bar are rates, too, and give no warning. `args` holds
+`account_currency` and `symbol_currency` (strings, such as `EUR` and `USD`) and `hint`
+(string), what to do, also where nobody named the symbol's currency. `pineforge-live` refuses
+such a run at its start instead.
+
 `request_ended_next_day` says that on some days the chart's bars stopped before the
 end of a requested bar, so that its value came with the first bar of the next day. A
 run reports it once for each request. `args` holds `days` (integer), how many days
@@ -753,7 +763,8 @@ the screen (stderr) that tell of a wrong or untold day: `weekday_without_bars_co
 `other_symbol_beside_unlisted_day`, `other_symbol_stamped_early`, `other_symbol_stamped_late`
 and `whole_session_on_day_off`.
 The two about a C++ program's closes without a number, `closes_count_as_one` and
-`entry_served_by_earlier_close`, stand there, too. Each warning is one line with the code, the
+`entry_served_by_earlier_close`, stand there, too, and so does
+`account_currency_rate_missing`. Each warning is one line with the code, the
 `hint` and the other `args`, such as `(session: 0930-1600)`. The reports of `pineforge-live`
 have no such list. It says every warning on the screen, once, as soon as the run has it.
 
