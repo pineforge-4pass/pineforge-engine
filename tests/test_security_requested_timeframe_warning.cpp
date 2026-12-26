@@ -1296,13 +1296,6 @@ std::string counted_text(int days, const char* first) {
         + "\",\"hint\":\"if the market was closed on it, name it in session_holidays\","
           "\"requested_tf\":\"8D\"},\"code\":\"weekday_without_bars_counted\"}]";
 }
-// The warning of days that don't count but that nobody has named. test_untold_days_without_bars has its whole words.
-const std::string untold_begins = "[{\"args\":{\"days\":2,\"first_day\":\"2024-01-03\",\"hint\":\"no bar came by day",
-                  untold_ends = "\"},\"code\":\"untold_days_without_bars\"}]";
-bool says_untold(const std::string& said) {
-    return !said.rfind(untold_begins, 0) && said.size() > untold_ends.size()
-        && !said.compare(said.size() - untold_ends.size(), untold_ends.size(), untold_ends);
-}
 
 // Where the hours tell the dates, because a day off is listed or by the kind of the symbol, a
 // request for several days counts a weekday without a bar, too. The run says so once, whether
@@ -1314,20 +1307,20 @@ void counted_weekdays() {
         const char* hours;
         std::vector<int> holidays;
         bool short_day;  // the last day is listed with its hours
-        std::string expected;  // empty: the other warning, of days that don't count
+        std::string expected;
     } rows[] = {
         {"no list", "cfd", six_hours, {}, false, counted_text(2, "2024-01-03")},
         {"one of them listed as off", "cfd", six_hours, {20240109}, false, counted_text(1, "2024-01-03")},
         {"both listed as off", "cfd", six_hours, {20240103, 20240109}, false, "[]"},
         {"round the clock", "crypto", "24x7", {}, false, counted_text(2, "2024-01-03")},
-        // expectation corrected in this row and in the last one: silence -> the warning untold_days_without_bars,
-        // because nobody has named the two weekdays, and a week or a month can be wrong around them
+        // expectation corrected in this row and in the last one: the warning untold_days_without_bars -> silence,
+        // because the two weekdays don't count here, so nothing that the script asks for is wrong around them
         // (docs/pages/report-schema.md).
-        {"no list, only days with bars count", "stock", six_hours, {}, false, ""},
+        {"no list, only days with bars count", "stock", six_hours, {}, false, "[]"},
         {"another day listed as off", "stock", six_hours, {20240116}, false, counted_text(2, "2024-01-03")},
         // expectation corrected: both weekdays counted -> none, because only a listed day off makes the others count
         // without a bar (docs/pages/public-contract.md), and hours for a single date list none.
-        {"another day listed with its hours", "stock", six_hours, {}, true, ""},
+        {"another day listed with its hours", "stock", six_hours, {}, true, "[]"},
     };
     std::string wrong;
     for (const auto& row : rows)
@@ -1344,9 +1337,9 @@ void counted_weekdays() {
                 require(host.add_session_correction(20240115, "0900-1200"), "a short day was refused");
             run_success(host, hours_of(two_empty_days, 9));
             const auto observed = warnings(host).text;
-            if (row.expected.empty() ? !says_untold(observed) : observed != row.expected)
+            if (observed != row.expected)
                 wrong += std::string("\n  ") + row.name + (chosen ? ", chosen during the run" : "") + ": expected "
-                    + (row.expected.empty() ? untold_begins + "..." + untold_ends : row.expected) + ", got " + observed;
+                    + row.expected + ", got " + observed;
         }
     require(wrong.empty(), "the weekdays without a bar are not told right:" + wrong);
 }

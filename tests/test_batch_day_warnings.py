@@ -114,9 +114,13 @@ def counted(runner, module, work):
     said(both(runner, module, work, weekdays(10, 0, but=(2,)), ("D", "2D"), {**SHARE, "session": "1700-1700"}),
          "weekday_without_bars_counted", "name it in session_holidays",
          "days: 1, first_day: 2024-01-10, requested_tf: 2D")
-    # Where the hours don't count the bars, such a day has a warning of its own.
-    said(both(runner, module, work, weekdays(10, 930, 1030, but=(2,)), ("60", "D"), SHARE),
-         "untold_days_without_bars", "name it in session_holidays", "days: 1, first_day: 2024-01-10")
+    # Where the hours don't count the days, such a date has a warning of its own if something hangs on it. Here the bars
+    # begin on Tuesday, 2 January, and several days are counted from the first trading day of the year on.
+    # expectation corrected: 2024-01-10 -> 2024-01-01, because the days made of bars are right around a Wednesday
+    # without any, and the run no longer warns of it
+    january = [stamp - timedelta(days=7) for stamp in weekdays(10, 930, 1030, but=(0,))]
+    said(both(runner, module, work, january, ("60", "2D"), SHARE),
+         "untold_days_without_bars", "name all days off in session_holidays", "days: 1, first_day: 2024-01-01")
 
 
 def failed(runner, module, work):

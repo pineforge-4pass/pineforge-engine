@@ -176,11 +176,13 @@ Got play(const Row& row) {
 }  // namespace
 
 int main() {
+    // expectation corrected: "..., or take a market profile, which has them all" -> nothing, because none of the
+    // profiles that come with the engine has any day off or short day (share/pineforge/market-profiles:
+    // "days_off_until": null in all eight).
     const std::string words =
         "a day whose bars stop ahead of its end has none with session.islastbar, so what a script closes there stays"
         " open. TradingView gives such a day no last bar either, unless the exchange closed early. If it did, name the"
-        " day with its hours in session_corrections, such as 20251128=0930-1300, and your days off in session_holidays,"
-        " or take a market profile, which has them all";
+        " day with its hours in session_corrections, such as 20251128=0930-1300, and your days off in session_holidays";
     // Trading day 2 is Wednesday, 10 January. The last day of the data can still go on, so it doesn't count.
     const std::string one_of_four = R"({"days":1,"first_day":"2035-01-10","first_time":"16:45","of_days":4})";
     const std::string live_day = R"({"first_day":"2035-01-10","first_time":"16:45"})";
