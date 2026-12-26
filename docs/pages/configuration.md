@@ -260,6 +260,10 @@ another spelling of the same zone as well, such as `US/Eastern` beside `America/
 Round the clock the hours are the same in every zone, and they stay. `0930-1600:23456` is no
 other session than `0930-1600`.
 
+Where one price step is several units of the last decimal, as 0.05 is with two decimals, give
+`pricescale` and `minmove` (here 100 and 5) instead of `mintick`: the step alone doesn't tell
+them. Only then do a script's prices have the same last digit as on TradingView.
+
 On the line of `pineforge-live` a price step or a `mincontract` takes the same names away from
 your file, and another `--symbol` takes away its `ticker`, `pro_name`, `prefix` and `root`. The
 hours in your file stay as they are.
