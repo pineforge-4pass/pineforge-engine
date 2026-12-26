@@ -46,7 +46,6 @@ src/session_time.cpp local_year 1
 src/session_time.cpp offset_at 1
 src/session_time.cpp read_arg_session 5
 src/session_time.cpp wall_minute_ms 2
-src/shown_by_rows.cpp NightsBehindWeekends::names 1
 src/shown_by_rows.cpp NightsBehindWeekends::trades_on 6
 src/shown_by_rows.cpp RowsOfRun::note 5
 src/shown_by_rows.cpp clock_of 1
@@ -261,6 +260,8 @@ src/session_time.cpp timeframe_time_close 1
 src/session_time.cpp trades_in_evening_alone 1
 src/session_time.cpp trades_mondays 1
 src/shown_by_rows.cpp beside_hours 1
+src/shown_by_rows.cpp goes_on_live 1
+src/shown_by_rows.cpp named 2
 src/shown_by_rows.cpp shown_beside_hours 1
 src/source/counted_dates.hpp CountedDates::listed 1
 src/source/magnifier_intrabars.cpp visit_history_tick_window 2
