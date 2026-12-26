@@ -2512,9 +2512,13 @@ protected:
         // The stamps that these bars came with, where they have those of their dates for this run
         // (internal::dates_of_stamps). Else empty. A later run begins with them again.
         std::vector<int64_t> given;
+        // All bars as they came, where this run reads the file without some of them: flat ones for dates that are no
+        // days (open_native_feeds). Else empty. A later run begins with them again, too.
+        std::vector<Bar> all;
         void take_given_stamps() {
             for (std::size_t i = 0; i < given.size(); ++i) bars[i].timestamp = given[i];
             given.clear();
+            if (!all.empty()) bars = std::exchange(all, {});
         }
         // The same bars at the openings that they have among the run's rows, or beside rows of a
         // day with the stamps of these, where one of them has another stamp (open_native_feeds).

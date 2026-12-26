@@ -9,6 +9,7 @@
 #include "native_execution_consumer.hpp"
 #include "native_feed_period.hpp"
 #include "timezone.hpp"
+#include "trading_day_of_row.hpp"
 #include <pineforge/cache_policy.hpp>
 #include <pineforge/detail/native_rows.hpp>
 #include <pineforge/run_failure.hpp>
@@ -1376,8 +1377,41 @@ void BacktestEngine::open_native_feeds(const Bar* rows, int n, bool carry_on, bo
         if (cut_there != internal::FileCut::untold) told.push_back(&feed);
         if (!priced->empty()) from_elsewhere.emplace_back(feed, std::move(*priced));
     };
+    // A file can have a bar for a date on which nobody trades. It has no volume, and it is flat at the last price in front
+    // of it, or it repeats the four prices of the bar in front of it, as in a table that somebody has filled up with
+    // days. If the run was told that the date is off, or the hours leave it out, it is no day, and the run reads the file
+    // without this bar. Where the hours name the date and nobody has told it off, such a bar is its day.
+    const auto leave_out_idle = [&](NativeSecurityFeed& feed) {
+        const auto idle = [&bars = feed.bars](std::size_t at) {
+            const Bar& bar = bars[at];
+            if (bar.volume > 0) return false;
+            const auto repeats = [&](const Bar& front) {
+                return bar.open == front.open && bar.high == front.high && bar.low == front.low
+                    && bar.close == front.close;
+            };
+            return bar.low == bar.high || (at > 0 && repeats(bars[at - 1]));
+        };
+        std::size_t first = 0;
+        while (first < feed.bars.size() && !idle(first)) ++first;
+        if (row_unit != CalendarPeriod::NONE || first == feed.bars.size()) return;
+        const auto &tz = syminfo_.timezone, &session = syminfo_.session;
+        const auto how = internal::told_by_shorter_rows(feed.bars, CalendarPeriod::DAY, finer, tz, session);
+        internal::RowsOfRun shown;
+        if (rows && n > 0)
+            shown.take_history(rows, static_cast<std::size_t>(n),
+                               int64_t{1000} * internal::tf_to_clock_seconds(input_tf_));
+        const internal::TradingCalendarScope known(nullptr, &daily_stamp_calendar_, &syminfo_, nullptr, nullptr,
+                                                   nullptr, nullptr, nullptr, nullptr, false, nullptr, &shown);
+        const NativeDayPartitionScope by_hours(nullptr);
+        std::vector<Bar> days_alone(feed.bars.begin(), feed.bars.begin() + static_cast<std::ptrdiff_t>(first));
+        for (auto at = first; at < feed.bars.size(); ++at)
+            if (!idle(at) || !internal::stands_for_no_day(feed.bars[at].timestamp, how, tz, session))
+                days_alone.push_back(feed.bars[at]);
+        if (days_alone.size() < feed.bars.size()) feed.all = std::exchange(feed.bars, std::move(days_alone));
+    };
     for (auto& feed : native_security_feeds_) {
         if (!of_days(feed)) continue;
+        leave_out_idle(feed);
         price_as_rows(feed);
         lay_by_dates(feed);
         filed = &feed;

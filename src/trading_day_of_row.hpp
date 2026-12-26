@@ -58,4 +58,9 @@ struct RowOpening {
 };
 RowOpening opening_of_row(std::int64_t stamp, RowStamps how, const std::string& tz, const std::string& session);
 
+// Whether the row's own date is no day, so that the row stands for the one beside it: the run was told that the date is
+// off, or the hours leave it out, and no row has shown that it trades. A midnight names that date, and for any other
+// stamp the hours alone say it.
+bool stands_for_no_day(std::int64_t stamp, RowStamps how, const std::string& tz, const std::string& session);
+
 }  // namespace pineforge::internal

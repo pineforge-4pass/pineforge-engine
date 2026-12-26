@@ -93,10 +93,6 @@ const std::vector<Known> known{
     {58, bars_on_file, "a flat bar on file for a weekday without trading", "a chart of hours", "request(\"D\"), time",
      "A requested day for which the file has a flat bar alone opens at the stamp of this bar, such as midnight in UTC.",
      "none yet"},
-    {43, bars_on_file, "a flat bar on file for a day off|a flat bar on file for a Saturday", "", "",
-     "! A flat bar on file is a day though the run is told that this date is off, or the hours leave it out. Beside a"
-     " named day off `D` with lookahead then has the day's own last price at `close[1]`.",
-     "none yet"},
     {63, bars_on_file, "a day off that nobody names", "a chart round the clock", "request(\"D\"), ",
      "Another symbol's file without ends has the same stamps whether a day off was joined with the next date or nobody"
      " traded. So its bar in front of a day off that nobody names comes a day late.",
@@ -440,10 +436,6 @@ const std::vector<Count> counts{
     {42, "night/told_by_file", 4, 171, 19},
     {42, "one/told_by_file", 4, 63, 7},
     {42, "weekday_nights/told_by_file", 4, 171, 19},
-    {43, "joined/told_by_file", 11, 168, 66},
-    {43, "night/told_by_file", 19, 410, 54},
-    {43, "one/told_by_file", 7, 45, 18},
-    {43, "weekday_nights/told_by_file", 20, 388, 54},
     {44, "one/told_by_file", 3, 111},
     {46, "night/told_by_file", 118, 345, 8},
     {46, "one/told_by_file", 5, 5},

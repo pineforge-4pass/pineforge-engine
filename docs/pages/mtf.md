@@ -852,7 +852,10 @@ or a month ends with its daily bar, the run says so once (`whole_session_on_day_
 off the list if the exchange counts it as a trading day of its own. If it counts that trading for the
 next date, as futures markets do with a holiday's short session, leave the date on the list. The
 exchange's own daily bars, each a whole trading day, show which it is: they have one for the date in
-the first case alone. Days that a midnight cuts have one in both. The wrong choice can make a request
+the first case alone. Days that a midnight cuts have one in both. A file can also have a bar without
+volume for a day off on which nobody trades, or for a Saturday: a flat one, or one that repeats the
+four prices of the bar in front of it. That date is no day, and the run reads the file without this
+bar. The wrong choice can make a request
 show a price too early, mostly without a warning. If one still comes too early with the date off the
 list, hand in whole trading days stamped at their openings. On a chart of days whose bars
 and weeks are cut at the same midnight, the stamps tell it, also with lookahead. With a night apart
