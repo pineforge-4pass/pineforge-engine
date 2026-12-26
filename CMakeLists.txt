@@ -167,6 +167,7 @@ set(PINEFORGE_KERNEL_SOURCES src/array.cpp
     src/timeframe.cpp
     src/timezone.cpp
     src/native_calendar.cpp
+    src/period_by_prices.cpp
     src/trading_day.cpp
     src/trading_day_of_row.cpp
     src/bar_of_date.cpp
