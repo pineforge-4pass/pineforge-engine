@@ -266,7 +266,7 @@ void say_day_warnings(const Value& warnings) {
              && code != "other_symbol_beside_daily_bars" && code != "other_symbol_beside_unlisted_day"
              && code != "other_symbol_stamped_early" && code != "other_symbol_stamped_late"
              && code != "price_step_not_given" && code != "price_step_too_coarse"
-             && code != "untold_days_without_bars"
+             && code != "session_cut_at_midnight" && code != "untold_days_without_bars"
              && code != "weekday_without_bars_counted" && code != "whole_session_on_day_off")
             || args.get("hint").kind != Value::Kind::String) continue;
         // The report tells of every entry that wasn't paid for. The screen does only where most of them weren't.
@@ -286,6 +286,12 @@ void say_day_warnings(const Value& warnings) {
             write_all(2, "warning: " + code + ": " + args.at("hint").value + facts + "\n");
         } catch (const std::runtime_error&) {} // a closed screen does not end the run
     }
+}
+// The warnings without which somebody takes wrong figures for right ones. They stand first on the screen and, each as
+// the whole sentence of its hint, ahead of the figures in the report. docker/run_json.py has the same list.
+bool comes_first(const Value& warning) {
+    return warning.at("code").value == "session_cut_at_midnight"
+        && warning.at("args").get("hint").kind == Value::Kind::String;
 }
 // What the converter warns of in the script, as the file has it. Whoever converted the script has shown it by then.
 // A file with something else in it ends no run: the screen says so, in the words of docker/run_json.py.
@@ -338,7 +344,9 @@ Value diagnostics(const Options& o, const Inputs& inputs, const Run& run, const 
         }
     }
     if (auto warnings = run_warnings(run, directory, rows.report.warnings); !warnings.items.empty()) {
-        say_day_warnings(warnings);
+        auto said = warnings;
+        std::stable_partition(said.items.begin(), said.items.end(), comes_first);
+        say_day_warnings(said);
         // Where many prices lie between two steps, the first of them has its old place in the report, too.
         for (const auto& warning : warnings.items) {
             const auto& code = warning.at("code").value;
@@ -653,8 +661,14 @@ Report assemble(const Options& o, const Inputs& inputs, const Run& run, double e
     auto doc = object({{"engine","pineforge"},{"input",input},{"applied_inputs",o.inputs},
         {"applied_overrides",o.overrides},{"applied_runtime",applied}});
     if (o.metrics.empty()) doc["elapsed_seconds"] = round4(elapsed);
+    auto found = diagnostics(o,inputs,run,rows,samples,directory);
+    for (const auto& warning : found.get("warnings").items) {
+        if (!comes_first(warning)) continue;
+        if (!doc.has("read_first")) doc["read_first"] = array();
+        doc["read_first"].items.push_back(warning.at("args").at("hint"));
+    }
     doc["summary"] = rows.summary(run.report);
-    doc["diagnostics"] = diagnostics(o,inputs,run,rows,samples,directory);
+    doc["diagnostics"] = std::move(found);
     if (outputs) outputs->finish();
     auto fp = fingerprint(o,inputs,run,applied);
     if (o.selected) check_window(inputs.window,applied,fp,rows);

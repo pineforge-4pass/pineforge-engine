@@ -137,6 +137,13 @@ bool night_written_last(std::string_view hours);
 inline constexpr char kDatesByDaySession[] = "dates_named_by_day_session";
 std::optional<std::string> dates_by_day_session(const std::string& hours, const SessionHolidays& off,
                                                 const SessionCorrections& own);
+// What a run says once where its hours are cut at midnight, as in 0000-0500,0845-1345,1500-0000 or, with the day first,
+// 0845-1345,1500-0000,0000-0500, and the arguments of that warning. `other` is the requested symbol that has them, or
+// empty for the run's own. None where the hours say themselves to which day an evening belongs, where the market never
+// rests between two parts, and on a `kind` of symbol whose day can end at midnight.
+inline constexpr char kCutAtMidnight[] = "session_cut_at_midnight";
+std::optional<std::string> cut_at_midnight(const std::string& hours, std::string_view kind,
+                                           const std::string& other = {});
 // The first entry between the marks # and | that can't be read, as it is written, its date with it.
 // parse_session closes the days of such an entry without a word, and a script's own text keeps that.
 // A run refuses it in its hours.

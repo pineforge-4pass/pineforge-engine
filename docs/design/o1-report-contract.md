@@ -454,9 +454,9 @@ The reference has exactly these keys, in the writer's order:
 | `sha256` | String: 64 lowercase hexadecimal digits for the raw header and data-record lines, including each LF and excluding the trailer. |
 
 The remaining top-level fields are `engine`, `input`, `applied_inputs`,
-`applied_overrides`, `applied_runtime`, `elapsed_seconds`, `summary`,
-`diagnostics`, `metrics`, `report_window`, optional `outputs`, and
-`fingerprint`. Their selected-report values are preserved, with the existing
+`applied_overrides`, `applied_runtime`, `elapsed_seconds`, optional
+`read_first`, `summary`, `diagnostics`, `metrics`, `report_window`, optional
+`outputs`, and `fingerprint`. Their selected-report values are preserved, with the existing
 wall-clock values in `elapsed_seconds` and `diagnostics.phase_timing`.
 `applied_runtime.report_window` and
 `fingerprint.provenance.runtime.report_window` carry the same window object

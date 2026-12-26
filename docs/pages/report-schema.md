@@ -352,6 +352,16 @@ The [reader contract](../design/o1-report-contract.md#o1_report_readers_v1)
 defines lifetimes, half-open ranges, backward traversal, cancellation and
 errors. The readers add no C export, mode or envelope-version change.
 
+## What to show ahead of the figures {#report_read_first}
+
+A run can end well on facts that make its figures wrong, and nothing in the figures shows it.
+Then the JSON report of `pineforge-run` and of `docker/run_json.py` has `read_first` right
+ahead of `summary`: an array of whole sentences. **Whoever shows figures of a report shows
+these sentences first.** Each of them stands word for word as `args.hint` in one entry of
+`/diagnostics/warnings`. There a program finds its `code` and, as `args.write`, the line that
+the sentence says to write. Today the one such code is `session_cut_at_midnight`, described
+below. Any other run has no such field, and it is not part of the fingerprint.
+
 ## Selected-window/v1 named-sink JSON {#report_selected_window_named_sink_v1}
 
 `--report-policy selected-window/v1 --report-sink PATH --run-id ID --spill-dir DIR`
@@ -376,6 +386,7 @@ omitted arrays:
 | `applied_overrides` | object | Present: applied strategy overrides. |
 | `applied_runtime` | object | Present: selected runtime settings, including the same `report_window` object; `outputs: true` when requested. |
 | `elapsed_seconds` | number | Present: elapsed run time. |
+| `read_first` | array of strings | Present only where the figures can mislead: [what to show ahead of them](@ref report_read_first). |
 | `summary` | object | Present: all summary scalars listed below. |
 | `diagnostics` | object | Present: processed-bar/magnifier diagnostics, `run_profile`, `scratch_arena_jailed`, optional arena size counters, and `phase_timing`. |
 | `report_sink` | object | Present: the six-member reference below, replacing `trades` at its position. |
@@ -594,6 +605,29 @@ Monday's. Check these dates once. With the night first in the text, `1500-0500,0
 hours are the same and the warning doesn't come. It is about the chart's symbol, or else about
 the first such symbol that the script requests, and it changes no value. `args` holds `hint`
 (string), what to do, and `session` (string), the hours as above.
+
+`session_cut_at_midnight` appears once, at the start of a run, when the hours cut a night at
+midnight, as in `0000-0500,0845-1345,1500-0000`: one part ends there (`0000`, `2400` or `2359`),
+another one begins there, and the market rests between two other parts. Tables that list a
+market's hours by the day of the calendar have them so. The text says just that, and the run goes by
+it: each calendar day is a trading day. With the day written first, as in
+`0845-1345,1500-0000,0000-0500`, the evening counts for the day in front of it. If your market's
+evening belongs to the next day, every day, week and month has other bars than the exchange's
+then, and beside its own files a request can show a price before it was there. Write the night
+in one piece and in front of the day: `1500-0500,0845-1345`. If your market's day does end at
+midnight, the values are right.
+
+The warning is about the hours of the chart's symbol, or else about the first such symbol that the
+script requests, and it changes no value. It doesn't come on the types `forex` and `cfd`, whose day
+can end at midnight, nor where the hours say themselves to which day an evening belongs: with the
+night in one piece, with the evening written first, with an `F`, or with entries for single weekdays
+or dates (`|` and `#`). It never comes for the hours that a script writes into `time()`.
+`args` holds `hint` (string), what is wrong and what to write; `session` (string), the hours as
+above; and `write` (string), that line alone, made of the hours that you gave: the two halves of the
+night become one part, which goes to the front, and the others keep their order. The named days
+stay, but for a single Saturday or Sunday beside Monday to Friday, which the whole night doesn't
+need. For a symbol that the script requests, `symbol` (string) names it as the script does. The
+`hint` also stands ahead of the figures ([`read_first`](@ref report_read_first)).
 
 `quantity_step_missing` appears once when a Pine strategy's default size after
 overrides is a percent of equity or a cash amount and the run has no quantity
@@ -938,7 +972,8 @@ the screen (stderr) that tell of a wrong or untold day: `weekday_without_bars_co
 `listed_days_begin_late`, `listed_days_end_early`, `bars_on_unlisted_day`, `bars_on_unnamed_day`,
 `no_bars_outside_regular_hours`, `other_symbol_beside_daily_bars`,
 `other_symbol_beside_unlisted_day`, `other_symbol_stamped_early`, `other_symbol_stamped_late`,
-`untold_days_without_bars` and `whole_session_on_day_off`.
+`session_cut_at_midnight`, `untold_days_without_bars` and `whole_session_on_day_off`.
+`session_cut_at_midnight` stands ahead of all others there.
 The two about a C++ program's closes without a number, `closes_count_as_one` and
 `entry_served_by_earlier_close`, stand there, too, and so do
 `account_currency_rate_missing`, `entries_not_paid_for`, `price_step_not_given` and

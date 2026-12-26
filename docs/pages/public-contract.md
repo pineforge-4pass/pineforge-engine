@@ -500,6 +500,16 @@ a date with hours of its own is told (#strategy_add_syminfo_session_holiday,
 session, as in `0845-1345,1500-0500`. Such a date is that of the day session, and up to 2.0.2 it was
 the one on which that night ends (@ref report_schema). Its arguments are `hint` and `session`.
 
+`session_cut_at_midnight` appears once per historical or live run, at site -1, when the hours of the
+run's symbol (#strategy_set_syminfo_session), or else those of a symbol that the script requests
+(#strategy_set_symbol_facts), cut a night at midnight, as in `0000-0500,0845-1345,1500-0000`. Each
+calendar day counts as a trading day then, or, with the day first in the text, the evening for the day
+in front of it. A market whose evening belongs to the next day has other days, weeks and months, and
+the results can't be trusted. The types `forex` and `cfd` don't raise it (@ref report_schema). Its
+arguments are `hint`, `session` and `write`, the hours to give instead, here `1500-0500,0845-1345`,
+and `symbol` for a symbol that the script requests. A program that shows results of a run shows this
+`hint` ahead of them.
+
 `days_without_last_bar` appears once per historical or live run, at site -1, when the script reads
 `session.islastbar` and the bars of a day stop ahead of its end, on a date that nobody named. No bar of
 that day has the flag (@ref report_schema). Its arguments are `first_day` (`yyyy-mm-dd`) and `first_time`

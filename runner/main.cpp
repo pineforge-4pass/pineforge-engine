@@ -2128,6 +2128,21 @@ class ZeroPrices {
         if (held || !said_) say(held);
     }
 };
+// Refuses a history that doesn't fit the hours. That of a market with a night never fits hours that are cut at
+// midnight. The library warns of these when a run starts, and this one won't. By itself the refusal would send a person
+// to the days off, so the warning goes ahead of it.
+void judge_history(const Config& c, const NativeConfigValues& clock, const std::vector<pf_bar_t>& rows) {
+    try {
+        require_native_warmup(clock, rows, !c.native.present && c.market_profile.empty());
+    } catch (const std::runtime_error&) {
+        auto type = c.native.type;
+        for (const auto& [name, value] : c.syminfo)
+            if (name == "type") type = value;
+        if (const auto cut = pineforge::native_calendar::cut_at_midnight(clock.session, type))
+            warn(pineforge::native_calendar::kCutAtMidnight, parse_json(*cut));
+        throw;
+    }
+}
 // Checks the hours of the history and works out whether this market can trade at 0 or below: as the user says, else by
 // a price below 0 in the history. Where it can't, a script's rows with such a price are time without a trade, as in the
 // feed: the check sees those that stand for a bar of their own, so that no bar is missing there, and the strategy gets
@@ -2163,9 +2178,8 @@ Json take_history(Config& c, const NativeConfigValues& clock, std::vector<pf_bar
             static_cast<std::uint64_t>(std::count_if(first, rows.end(), below)), c.openings.of(first->timestamp));
         warn(kPricesBelowZero, facts);
     }
-    const bool advises = !c.native.present && c.market_profile.empty();
     if (whole) {
-        require_native_warmup(clock, rows, advises);
+        judge_history(c, clock, rows);
         return facts;
     }
     const auto told = rows.back().timestamp;
@@ -2188,7 +2202,7 @@ Json take_history(Config& c, const NativeConfigValues& clock, std::vector<pf_bar
         rows[kept++] = row;
     }
     rows.resize(kept);
-    require_native_warmup(clock, rows, advises);
+    judge_history(c, clock, rows);
     if (!cursor.zeros) return facts;
     kept = 0;
     auto zero = zeros.begin();

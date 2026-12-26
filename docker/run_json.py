@@ -14,6 +14,7 @@ Schema:
         "last_time":  "YYYY-MM-DD HH:MM UTC"
       },
       "elapsed_seconds": float,
+      "read_first": [str, ...],      # only where the figures can't be trusted: show these sentences ahead of them
       "summary": {
         "total_trades": int,         # closed rows; trades also lists open marks
         "wins":         int,
@@ -5004,6 +5005,7 @@ def _selected_run(args, inputs, overrides, input_tf, script_tf, bar_magnifier,
         _add_run_warnings(lib, state, out["diagnostics"], output_files or binary_inputs, args, sink)
         _add_converter_warnings(out["diagnostics"], args.converter_warnings)
         _add_notes(out["diagnostics"], chart["bars"], fed_count, args, applied_runtime["script_tf_seconds"] >= 86400)
+        out = _read_first(out)
         out["report_window"] = window
         out["report_shape"] = swr.report_shape_full(
             equity_points, sink.counts["T"] if sink is not None else len(out["trades"]))
@@ -5624,6 +5626,7 @@ def _main(argv, binary_inputs) -> int:
         _add_run_warnings(lib, state, out["diagnostics"], output_files or binary_inputs, args, sink)
         _add_converter_warnings(out["diagnostics"], args.converter_warnings)
         _add_notes(out["diagnostics"], chart["bars"], n, args, applied_runtime["script_tf_seconds"] >= 86400)
+        out = _read_first(out)
         if timing is not None:
             out["diagnostics"]["timing"] = timing
             out["diagnostics"]["throughput"] = _throughput_block(
@@ -5826,11 +5829,33 @@ _DAY_WARNINGS = frozenset((
     "holidays_counted_as_days", "listed_days_begin_late", "listed_days_end_early",
     "no_bars_outside_regular_hours", "other_symbol_beside_daily_bars", "other_symbol_beside_unlisted_day",
     "other_symbol_stamped_early", "other_symbol_stamped_late", "price_step_not_given", "price_step_too_coarse",
+    "session_cut_at_midnight",
     "untold_days_without_bars", "weekday_without_bars_counted", "whole_session_on_day_off"))
+# The warnings without which somebody takes wrong figures for right ones. They stand first on the screen and, each as
+# the whole sentence of its hint, ahead of the figures in the report. runner/batch_report.cpp has the same list.
+_READ_FIRST = frozenset(("session_cut_at_midnight",))
+
+
+def _comes_first(warning):
+    return warning["code"] in _READ_FIRST and isinstance(warning["args"].get("hint"), str)
+
+
+def _read_first(out):
+    """The report with these sentences in `read_first`, ahead of its figures, or as it is without any."""
+    sentences = [warning["args"]["hint"] for warning in out["diagnostics"].get("warnings", ())
+                 if _comes_first(warning)]
+    if not sentences:
+        return out
+    ahead = {}
+    for name, value in out.items():
+        if name == "summary":
+            ahead["read_first"] = sentences
+        ahead[name] = value
+    return ahead
 
 
 def _say_day_warnings(warnings):
-    for warning in warnings:
+    for warning in sorted(warnings, key=_comes_first, reverse=True):
         code, args = warning["code"], warning["args"]
         if code not in _DAY_WARNINGS or not isinstance(args.get("hint"), str):
             continue

@@ -481,5 +481,11 @@ inline bool trades_in_listed_sessions(std::string_view kind) noexcept {
     }
 }
 
+// Whether a market of this kind has a day on each date of its hours, with trades or without: forex and cfd. Such a day
+// can also end at midnight. PineStrategyHost::hours_stand_alone asks the same of the symbol that a script reads.
+inline bool goes_by_hours_alone(std::string_view kind) noexcept {
+    return !trades_in_listed_sessions(kind) && kind.size() != std::string_view("crypto").size();
+}
+
 }  // namespace internal
 }  // namespace pineforge

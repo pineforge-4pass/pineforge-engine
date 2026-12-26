@@ -2880,6 +2880,95 @@ std::optional<std::string> dates_by_day_session(const std::string& hours, const 
     return args;
 }
 
+namespace {
+// One entry of hours as somebody has written it, without blanks: its parts, each with the mark in front of it, and the
+// days that it names, with their colon.
+struct WrittenHours {
+    std::vector<std::string> parts;
+    std::string days;
+
+    explicit WrittenHours(std::string_view hours) {
+        std::string text;
+        for (const char c : hours)
+            if (!std::isspace(static_cast<unsigned char>(c))) text += c;
+        const auto colon = std::min(text.find(':'), text.size());
+        days = text.substr(colon);
+        for (std::size_t from = 0, to = 0; from < colon; from = to) {
+            const auto clock = text.find_first_not_of(window_separators, from);
+            to = std::min(text.find_first_of(window_separators, clock), colon);
+            parts.push_back(text.substr(from, to - from));
+        }
+    }
+    std::string clock_of(std::size_t part) const {
+        return parts[part].substr(parts[part].find_first_not_of(window_separators));
+    }
+    // The same entry with this night in front, in the place of two of its parts. By the comma behind it the night trades
+    // on Friday's evening and on Sunday's: with a U it would lose Friday's.
+    std::string behind(const std::string& night, std::size_t one, std::size_t other) const {
+        std::string day;
+        for (std::size_t i = 0; i < parts.size(); ++i)
+            if (i != one && i != other) day += day.empty() ? ',' + clock_of(i) : parts[i];
+        return night + day + days;
+    }
+};
+}  // namespace
+
+std::optional<std::string> cut_at_midnight(const std::string& hours, std::string_view kind, const std::string& other) {
+    constexpr int a_day = 24 * 60;
+    WindowText text;
+    if (hours.find_first_of("#|") != hours.npos || internal::goes_by_hours_alone(kind) || !read_windows(hours, text))
+        return std::nullopt;
+    const auto& windows = text.windows;
+    const auto none = windows.size();
+    auto evening = none, morning = none;  // the part that ends at midnight, and the one that begins there
+    std::vector<std::pair<int, int>> by_clock;
+    for (std::size_t i = 0; i < none; ++i) {
+        const auto& part = windows[i];
+        if (part.start_day_offset || part.end_day_offset) return std::nullopt;  // it goes over midnight, or has an F
+        const int until = part.close == 0 || part.close == a_day - 1 ? a_day : part.close;
+        if (until == a_day) evening = i;
+        if (part.open == 0) morning = i;
+        by_clock.emplace_back(part.open, until);
+    }
+    // A text that begins with the evening has the night in front of its day, though in two parts.
+    if (evening == none || morning == none || evening == morning || evening == 0) return std::nullopt;
+    for (std::size_t i = 0; i < none; ++i)
+        if (i != morning && morning != 0 && windows[i].open < windows[0].open) return std::nullopt;
+    std::sort(by_clock.begin(), by_clock.end());
+    int closed = 0;
+    bool rests = false;
+    for (const auto& [from, until] : by_clock) {
+        rests = rests || from > closed + 1;  // some write 0859 for an end at 0900
+        closed = std::max(closed, until);
+    }
+    WrittenHours written(hours);
+    const auto opens = written.clock_of(evening), closes = written.clock_of(morning);
+    constexpr std::size_t plain = std::string_view("hhmm-hhmm").size();  // without marks of its own
+    if (!rests || opens.size() != plain || closes.size() != plain) return std::nullopt;
+
+    // Beside Monday to Friday one day of the weekend is named for its half of a night. The whole night needs no such day.
+    const unsigned weekdays = SessionCalendar::weekdays(), weekend = text.mask & ~weekdays;
+    if ((text.mask & weekdays) == weekdays && weekend && !(weekend & (weekend - 1))) written.days.clear();
+    const auto write = written.behind(opens.substr(0, 5) + closes.substr(5), evening, morning);
+
+    auto hint = (other.empty() ? "Your hours" : "The hours of " + other) + " are cut at midnight, so "
+        + (morning == 0 ? "each calendar day counts as a trading day." : "the evening counts for the day in front of it.")
+        + (other.empty() ? " If your market's evening belongs to the next day, no value of a day, a week or a month in"
+                           " this run can be trusted, nor a chart of days: write `"
+                         : " If that market's evening belongs to the next day, no value of its days, weeks and months in"
+                           " this run can be trusted: write `") + write + "`.";
+    std::string args;
+    const auto add = [&](const char* name, const std::string& value) {
+        args += std::string(args.empty() ? "{\"" : ",\"") + name + "\":";
+        internal::canonical_json::append_json_string(args, value);
+    };
+    add("hint", hint);
+    add("session", hours);
+    if (!other.empty()) add("symbol", other);
+    add("write", write);
+    return args + '}';
+}
+
 std::optional<SessionCalendar> parse_session(std::string_view session, std::string_view timezone) {
     auto calendar = parse_session(joined_windows(std::string(session)), timezone, as_written);
     // A day, a week or a month ends where the next one opens. Behind the last hours of all there is none.

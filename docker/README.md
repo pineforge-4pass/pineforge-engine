@@ -202,14 +202,19 @@ When a run has ended well, its warnings of a wrong or untold day
 `exchange_bars_stamped_at_a_close`, `holidays_counted_as_days`, `listed_days_begin_late`,
 `listed_days_end_early`, `no_bars_outside_regular_hours`, `other_symbol_beside_daily_bars`,
 `other_symbol_beside_unlisted_day`, `other_symbol_stamped_early`,
-`other_symbol_stamped_late`, `untold_days_without_bars`, `weekday_without_bars_counted` and
-`whole_session_on_day_off`), those of a price step that nobody named or that is too coarse
+`other_symbol_stamped_late`, `session_cut_at_midnight`, `untold_days_without_bars`,
+`weekday_without_bars_counted` and `whole_session_on_day_off`), those of a price step that nobody
+named or that is too coarse
 (`price_step_not_given` and `price_step_too_coarse`), those of a C++ program's closes without a number (`closes_count_as_one` and
 `entry_served_by_earlier_close`), that of an account without a rate from the symbol's currency
 (`account_currency_rate_missing`), that of an account that can't pay for more than half of the entries
 (`entries_not_paid_for`) and that of entries smaller than the symbol's smallest quantity
 (`entries_below_smallest_quantity`) stand on the screen (stderr), too, one line each with the words of `args.hint`;
 `--diagnostic-max-bytes` counts them like every other message.
+
+`session_cut_at_midnight` is the first of them, because no day of such a run can be trusted. Its
+sentence also stands ahead of the figures in the report, as `read_first`
+([below](#output-schema)).
 
 What the converter warns of in `strategy.pine` stands on the screen as well, ahead of the run. A
 warning of something that can move a value or a trade, or that the run lacks, has a line with its
@@ -713,6 +718,9 @@ days off, the report says so: name them in your file, in `session_holidays`.
 prints the names.
 
 On the chart `session` gives the local trading hours. Hours without days mean Monday to Friday; a market that trades at the weekend names its days, `1700-1600:1234567`, or uses `24x7`.
+Write a night in one piece and in front of its day, `1500-0500,0845-1345`. A table by the day of
+the calendar cuts it at midnight, `0000-0500,0845-1345,1500-0000`, and gives the run other days:
+it warns of that (`session_cut_at_midnight`) and names the line to write.
 `session_kind` sets `syminfo.session` to `regular` (default) or `extended`
 through `strategy_set_syminfo_string`.
 
@@ -1420,6 +1428,11 @@ also holds `metrics`, `equity_curve` and the [`fingerprint`](#backtest-fingerpri
 This run was given a strategy and a price file and nothing else. So it warns that it
 took the facts of the symbol by default. Name them (`PINEFORGE_SYMINFO`), and the
 warning is gone.
+
+Where the figures can't be trusted though the run ended well, `read_first` stands right ahead of
+`summary`: whole sentences, for example on hours that are cut at midnight. Whoever shows the
+figures shows these first
+([report schema](../docs/pages/report-schema.md#report_read_first)).
 
 ## Backtest fingerprint
 

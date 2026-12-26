@@ -3014,7 +3014,11 @@ day part, as in `0845-1345,2100-2300`, it is the evening of the same date. To ha
 it in front of the next one, write it first. That holds for the hours of a chart: you
 write them, and their order says where such an evening belongs. In the hours that a
 script writes into `time()` and `time_close()` the order says nothing, and each part
-belongs to the date on which it ends (@ref mtf).
+belongs to the date on which it ends (@ref mtf). Write a night in one piece: where
+`0000-0500,0845-1345,1500-0000` cuts it at midnight, each half counts for the date on
+which it trades, and the run warns of it (`session_cut_at_midnight`, @ref report_schema).
+`pineforge-live` mostly refuses the history of such a market then, because Monday's first
+hours have no bars, and says the warning ahead of that.
 
 Windows joined by a comma lie on one grid: a day's bars count from the start of the
 first one, over the break,

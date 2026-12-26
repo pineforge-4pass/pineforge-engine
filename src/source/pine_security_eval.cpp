@@ -5061,6 +5061,8 @@ void warn_of_requested_hours(const BacktestEngine& host, const SymInfo& symbol) 
         if (dates)
             NativeExecutionConsumer::bound(host).record_live_run_warning(
                 -1, native_calendar::kDatesByDaySession, *dates);
+        if (const auto cut = native_calendar::cut_at_midnight(symbol.session, symbol.type, symbol.tickerid))
+            NativeExecutionConsumer::bound(host).record_live_run_warning(-1, native_calendar::kCutAtMidnight, *cut);
         if (symbol.session.find(',') == std::string::npos) return;
         const auto* hours = native_calendar::kept_calendar(symbol.session, symbol.timezone);
         if (!hours || !native_calendar::opens_both_evenings(*hours)) return;

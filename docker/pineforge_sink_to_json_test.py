@@ -976,6 +976,19 @@ def test_the_price_step_note_survives_conversion(tmp_path, key):
     assert not [line for line in diagnostics(result) if line["event"] == "metadata_drop"]
 
 
+def test_the_sentences_ahead_of_the_figures_stay_there(tmp_path):
+    sink, metadata, plain = synthetic(tmp_path)
+    expected = {}
+    for name, value in plain.items():
+        if name == "summary":
+            expected["read_first"] = ["Your hours are cut at midnight."]
+        expected[name] = value
+    metadata.write_bytes(report_bytes(projection(expected)))
+    result = invoke(sink, metadata)
+    assert result.returncode == 0 and result.stdout == report_bytes(expected)
+    assert not [line for line in diagnostics(result) if line["event"] == "metadata_drop"]
+
+
 def test_invalid_presentation_cannot_make_a_verified_sink_an_engine_fault(tmp_path):
     sink, metadata, expected = synthetic(tmp_path, outputs=True)
     source = projection(expected)

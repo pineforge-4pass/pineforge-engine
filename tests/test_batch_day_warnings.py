@@ -191,7 +191,9 @@ def lists(runner, module, work):
     # expectation corrected: 26 -> 28, because the engine tells of a price step that nobody gave, and of one that is
     # expectation corrected: 28 -> 29, because one more tells of holidays with bars that count as days of their own
     # expectation corrected: 29 -> 30, because one more tells of a list of trading days that ends ahead of the data
-    assert names[0] == names[1] and len(names[0]) == 30, names
+    # expectation corrected: 30 -> 31, because one more tells of hours that are cut at midnight
+    # (docs/pages/report-schema.md, session_cut_at_midnight)
+    assert names[0] == names[1] and len(names[0]) == 31, names
     engine = "".join(path.read_text(encoding="utf-8") for path in (ROOT / "src").rglob("*.[ch]pp"))
     assert [name for name in names[0] if f'"{name}"' not in engine] == []
 

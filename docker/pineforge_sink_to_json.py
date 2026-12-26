@@ -546,7 +546,7 @@ _SCHEMA = {
     "input": {"ohlcv": _text, "bars": _count, "first_ts": _I, "last_ts": _I,
               "first_time": _S, "last_time": _S},
     "applied_inputs": _Map(_text), "applied_overrides": _Map(_text),
-    "applied_runtime": _RUNTIME, "elapsed_seconds": _number,
+    "applied_runtime": _RUNTIME, "elapsed_seconds": _number, "read_first": _Array(_text),
     "summary": {**{key: _count for key in ("total_trades", "wins", "losses", "bars_processed")},
                 **{key: _N for key in ("win_rate_pct", "net_pnl", "avg_trade",
                                            "best_trade", "worst_trade", "max_drawdown")}},
@@ -942,7 +942,8 @@ def _document(source, sink, diagnostics):
         if "report_window" in runtime:
             _reconcile_window(runtime["report_window"], sink, path + ".report_window", diagnostics)
     result = {"engine": _authoritative(source, "engine", "pineforge", "$", diagnostics)}
-    for key in ("input", "applied_inputs", "applied_overrides", "applied_runtime", "elapsed_seconds"):
+    for key in ("input", "applied_inputs", "applied_overrides", "applied_runtime", "elapsed_seconds",
+                "read_first"):
         if key in source:
             result[key] = source[key]
     small_summary = source.get("summary", {})
