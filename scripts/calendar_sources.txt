@@ -50,8 +50,6 @@ src/shown_by_rows.cpp NightsBehindWeekends::names 1
 src/shown_by_rows.cpp NightsBehindWeekends::trades_on 6
 src/shown_by_rows.cpp RowsOfRun::note 5
 src/shown_by_rows.cpp clock_of 1
-src/shown_by_rows.cpp late_on 1
-src/shown_by_rows.cpp late_trading_shown 1
 src/shown_by_rows.cpp shown_by_rows 2
 src/source/multi_day_periods.hpp Params::observe_owned_storage 1
 src/source/pine_adapter.cpp PineExecutionAdapter::project 12
@@ -181,7 +179,6 @@ src/session_time.cpp evening_date 2
 src/session_time.cpp first_traded_day_stamp_ms 1
 src/session_time.cpp has_night 1
 src/session_time.cpp hours_of_its_own 1
-src/session_time.cpp hours_on_date 2
 src/session_time.cpp internal::TradingCalendarScope::CorrectedDay::stops_before 3
 src/session_time.cpp internal::TradingCalendarScope::behind_own_dates 1
 src/session_time.cpp internal::TradingCalendarScope::closing_day 1
@@ -255,8 +252,6 @@ src/session_time.cpp recurring_date 1
 src/session_time.cpp recurring_day 1
 src/session_time.cpp session_argument_bar 8
 src/session_time.cpp session_argument_intraday_bar 6
-src/session_time.cpp session_in_postmarket 1
-src/session_time.cpp session_in_premarket 1
 src/session_time.cpp session_start 5
 src/session_time.cpp session_trading_day_open_ms 1
 src/session_time.cpp shown_close 1
@@ -265,6 +260,8 @@ src/session_time.cpp symbol_day_bar 2
 src/session_time.cpp timeframe_time_close 1
 src/session_time.cpp trades_in_evening_alone 1
 src/session_time.cpp trades_mondays 1
+src/shown_by_rows.cpp beside_hours 1
+src/shown_by_rows.cpp shown_beside_hours 1
 src/source/counted_dates.hpp CountedDates::listed 1
 src/source/magnifier_intrabars.cpp visit_history_tick_window 2
 src/source/multi_day_periods.hpp FeedWalk::day_part 3
@@ -282,8 +279,6 @@ src/source/multi_day_periods.hpp in_evening 4
 src/source/multi_day_periods.hpp make_multi_day_period_source 1
 src/source/multi_day_periods.hpp shown_day 3
 src/source/order_link.cpp OrderLink::Run::Run 1
-src/source/pine_adapter.cpp IntradayCap::session_day_key 3
-src/source/pine_adapter.cpp date_until 1
 src/source/pine_aux_finer_security.cpp source::PineStrategyHost::days_on_feed 1
 src/source/pine_aux_security.cpp days_left_open 1
 src/source/pine_aux_security.cpp source::PineStrategyHost::aux_security_last_period_ms 1
@@ -339,18 +334,12 @@ src/source/pine_security_eval.cpp warn_of_requested_hours 2
 src/source/pine_strategy_host.cpp behind_date 1
 src/source/pine_strategy_host.cpp days_left_out 4
 src/source/pine_strategy_host.cpp first_opening 1
-src/source/pine_strategy_host.cpp has_comma 1
-src/source/pine_strategy_host.cpp holds_reopening 1
-src/source/pine_strategy_host.cpp hours_at_hand 1
 src/source/pine_strategy_host.cpp lacks_date 2
 src/source/pine_strategy_host.cpp monday_on_friday 2
 src/source/pine_strategy_host.cpp note_usual_opening 2
 src/source/pine_strategy_host.cpp opened_from_closes 1
-src/source/pine_strategy_host.cpp outside_named_hours 3
 src/source/pine_strategy_host.cpp source::PineRuntimeSecurityCursor::feed_row 3
-src/source/pine_strategy_host.cpp source::PineStrategyHost::RegularHours::RegularHours 9
-src/source/pine_strategy_host.cpp source::PineStrategyHost::RegularHours::part 1
-src/source/pine_strategy_host.cpp source::PineStrategyHost::SessionFlags::update 10
+src/source/pine_strategy_host.cpp source::PineStrategyHost::RegularHours::RegularHours 8
 src/source/pine_strategy_host.cpp source::PineStrategyHost::begin_data_with_their_date_on_file 1
 src/source/pine_strategy_host.cpp source::PineStrategyHost::close_with_left_out_dates 2
 src/source/pine_strategy_host.cpp source::PineStrategyHost::counted_date_source 1
@@ -359,7 +348,6 @@ src/source/pine_strategy_host.cpp source::PineStrategyHost::due_after 3
 src/source/pine_strategy_host.cpp source::PineStrategyHost::early_openings 2
 src/source/pine_strategy_host.cpp source::PineStrategyHost::left_out_dates 3
 src/source/pine_strategy_host.cpp source::PineStrategyHost::left_out_day 3
-src/source/pine_strategy_host.cpp source::PineStrategyHost::limits_day 2
 src/source/pine_strategy_host.cpp source::PineStrategyHost::name_dates_behind_days_off 1
 src/source/pine_strategy_host.cpp source::PineStrategyHost::note_unnamed_day 2
 src/source/pine_strategy_host.cpp source::PineStrategyHost::opening_of_date 1
@@ -371,6 +359,7 @@ src/source/pine_strategy_host.cpp source::PineStrategyHost::symbol_calendar_day 
 src/source/pine_strategy_host.cpp source::PineStrategyHost::time_by_openings 1
 src/source/pine_strategy_host.cpp source::PineStrategyHost::warn_beside_other_symbol 2
 src/source/pine_strategy_host.cpp source::PineStrategyHost::warn_beside_untold_days 1
+src/source/pine_strategy_host.cpp source::PineStrategyHost::warn_of_days_without_last_bar 1
 src/source/pine_strategy_host.cpp source::PineStrategyHost::warn_of_ended_bars 1
 src/source/pine_strategy_host.cpp source::PineStrategyHost::warn_of_open_end 1
 src/source/pine_strategy_host.cpp traded_days_off 2
@@ -423,3 +412,6 @@ src/timeframe.cpp session_window_close_ms 8
 src/timeframe.cpp stamp_index_until 1
 src/timeframe.cpp stamped_day 2
 src/timeframe.cpp traded_session_day 2
+src/trading_on_date.cpp by_text 1
+src/trading_on_date.cpp minute_on_clock 1
+src/trading_on_date.cpp trading_on_date 2
