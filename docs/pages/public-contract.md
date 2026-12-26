@@ -460,7 +460,9 @@ and can be a day old. Where a night comes ahead of the day, daily bars between a
 do, too, such as 14:00 beside `1500-0500,0845-1345`: each counts as the one that has ended, unless the
 list of all trading days or the prices tell it. It also appears for an auxiliary feed of days with such stamps
 beside a chart of weeks or months, if no chart bar opens at the price of the first day in it. Each
-day is read as the one that ends at its stamp then, and `timeframe` is that of the feed.
+day is read as the one that ends at its stamp then, and `timeframe` is that of the feed. And it
+appears when the run joins its chart from bars of several days that are stamped at their ends, where
+a requested week or month can come a bar early.
 
 `exchange_bars_stamped_at_a_close` appears once per historical or live run, at site -1, when the
 exchange's own daily, weekly or monthly bars (#strategy_set_native_security_feed) are stamped where

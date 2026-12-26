@@ -1119,7 +1119,10 @@ auxiliary feed with such stamps
 beside a chart of weeks or months. A week opens with its first day, so the chart's opening prices
 mostly tell which of the two each day is. If no chart bar opens at the price of the first day in it,
 the run reads each day as the one that ends at its stamp, and a week can show the first price of the
-next one. `args` holds `timeframe` (string), that of the feed, as well then.
+next one. `args` holds `timeframe` (string), that of the feed, as well then. And it appears when
+the run joins its chart from bars of several days, such as `2D`, that are stamped at their ends, also
+round the clock: a requested week or month can come a bar early there. Stamp these bars at their
+openings.
 
 `exchange_bars_stamped_at_a_close` appears once when the exchange's own daily, weekly or monthly
 bars (#strategy_set_native_security_feed) are stamped where a session closes, beside a run of

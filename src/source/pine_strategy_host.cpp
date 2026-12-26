@@ -3884,6 +3884,17 @@ void warn_about_rows_left_out(NativeExecutionConsumer& consumer, const std::stri
 // evening, and nothing tells whether each of them ends there (NativeExecutionConsumer::date_rows).
 void warn_about_stamps_at_a_close(NativeExecutionConsumer& consumer, const std::string& session,
                                   const std::string& own_tf) {
+    // A run that joins bars of several days at their ends reads each from its last day on.
+    if (tf_multiplier(own_tf) > 1 && consumer.rows_end_at_stamps() && consumer.rows_moved_to_openings()) {
+        std::string args = "{\"hint\":";
+        internal::canonical_json::append_json_string(args, "The chart is made of bars of " + own_tf
+            + " that are stamped at their ends. A requested week or month can come a bar early there, with a price from"
+              " the future, and the time of a chart bar can be a day late. Stamp these bars at their openings, and all"
+              " of it is right.");
+        args += ",\"session\":";
+        internal::canonical_json::append_json_string(args, session);
+        return consumer.record_run_warning(-1, "days_stamped_at_a_close", args + '}');
+    }
     if (!consumer.closes_in_question()) return;
     const auto unit = calendar_period_for(own_tf);
     const bool behind = consumer.behind_closes_in_question();
