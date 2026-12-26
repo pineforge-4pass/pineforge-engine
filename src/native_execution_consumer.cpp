@@ -21302,9 +21302,9 @@ bool NativeExecutionConsumer::ends_trading(const NativeStrategyHost& engine, std
 
 std::int64_t NativeExecutionConsumer::end_of_newest_row(const NativeStrategyHost& engine, std::int64_t stamp) const {
     const auto by_hours = last_accepted_input_->next_period_open_ms;
-    const auto* const day = input_tf_.is_fixed() ? dated_session(engine.daily_stamp_calendar_, stamp) : nullptr;
-    return day ? std::max(by_hours, std::min(stamp + native_calendar::fixed_bucket_ms(input_tf_), day->second))
-               : by_hours;
+    const auto ends = input_tf_.is_fixed() ? stamp + native_calendar::fixed_bucket_ms(input_tf_) : by_hours;
+    const auto* const day = ends > by_hours ? dated_session(engine.daily_stamp_calendar_, stamp) : nullptr;
+    return day ? std::max(by_hours, std::min(ends, day->second)) : by_hours;
 }
 
 std::optional<std::int64_t> NativeExecutionConsumer::close_by_list(

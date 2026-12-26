@@ -5596,8 +5596,6 @@ bool trading_over(const SessionCalendar& calendar, const SymInfo& symbol, const 
                   bool rows_of_days) {
     if (told >= bar.next_period_open_ms) return true;
     if (closes_left_out(calendar, bar) || closes_shown(calendar, bar, memo)) return told >= bar.last_traded_close_ms;
-    if (in_extension(calendar, told, memo) || trades_on_by_list(calendar, symbol, told, memo, trading_days)
-        || goes_on_by_list(calendar, bar, chart, told, memo, trading_days)) return false;
     const bool by_hours = bar.last_traded_close_ms > bar.eligible_open_ms && told >= bar.last_traded_close_ms;
     // What trades in the evening beside a day off counts for the next date that trades. With rows of days it is in the
     // row of that date, and `bar` has nothing of it if that date is in a later one.
@@ -5608,15 +5606,21 @@ bool trading_over(const SessionCalendar& calendar, const SymInfo& symbol, const 
         return day && day->carried && day->bounds.close > bar.next_period_open_ms;
     };
     const auto over = [&](const SessionDates* days) {
-        const auto* const listed = listed_behind(days, bar.open_ms);  // the first day in the bar
         const auto next = next_trading(calendar, symbol, told, bar.next_period_open_ms, memo, days);
-        return (next >= bar.next_period_open_ms || (rows_of_days && in_a_later_row(next)))
-            && (by_hours || (listed && listed->second <= told)
-                || next_trading(calendar, symbol, bar.open_ms, told, memo, days) < told);
+        if (next < bar.next_period_open_ms && !(rows_of_days && in_a_later_row(next))) return false;
+        if (by_hours) return true;
+        const auto* const listed = listed_behind(days, bar.open_ms);  // the first day in the bar
+        return (listed && listed->second <= told)
+            || next_trading(calendar, symbol, bar.open_ms, told, memo, days) < told;
     };
     // Without a date that has other hours, or none, the usual ones say all of it.
     const bool dates = !symbol.session_corrections.empty() || !symbol.session_holidays.empty();
-    return (dates ? over(nullptr) : by_hours) || (trading_days && !trading_days->empty() && over(trading_days));
+    const bool ended = (dates ? over(nullptr) : by_hours)
+        || (trading_days && !trading_days->empty() && over(trading_days));
+    // Nearly every live row ends while its bar goes on. So what can keep a bar open behind its hours is asked last.
+    return ended && !in_extension(calendar, told, memo)
+        && !trades_on_by_list(calendar, symbol, told, memo, trading_days)
+        && !goes_on_by_list(calendar, bar, chart, told, memo, trading_days);
 }
 
 bool print_fills_bar(const SessionCalendar& calendar, const SymInfo& symbol, const NativeInterval& bar,
