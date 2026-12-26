@@ -292,47 +292,53 @@ std::optional<std::int64_t> next_row(std::int64_t ms, const std::string& tz, con
 
 ShownBesideHours shown_beside_hours(std::int64_t date, const TradingOnDate* on, const std::string& tz,
                                     const std::string& session, const std::string& extended_hours) {
-    constexpr std::int64_t first_dates = 30;
+    using UpTo = RowsOfRun::BesideHours::UpTo;
+    constexpr std::size_t first_dates = 30;
     ShownBesideHours shown;
     const auto* const rows = rows_of(tz, session);
     if (!rows) return shown;
     auto& known = rows->beside;
-    // Somebody can ask for an earlier date once more. All but the first dates of a history have to go then.
-    if (date < known.next_date && (first_dates < known.dates || !rows->live.empty())) known = {};
     const auto newest = rows->count ? rows->history[rows->count - 1].timestamp : no_row;
     // A chart asks date for date, so mostly there is one of them to count. A live run can go on with the last date of
     // its history, so that one never counts ahead of its time.
     while (const auto row = first_from(*rows, known.from)) {
         const auto of = clock_of(*row, tz).date, behind = wall_minute_ms((of + 1) * day_minutes, tz);
-        if (date <= of && (first_dates <= known.dates || newest < behind)) break;
+        const bool is_over = behind <= newest;
+        if (date <= of && (first_dates <= known.dates.size() || !is_over)) break;
         const auto its = beside_hours(*rows, of, tz, session, extended_hours);
-        ++known.dates;
-        known.show += its.shows;
+        auto all = known.dates.empty() ? UpTo{} : known.dates.back();
+        all.date = of;
+        all.show += its.shows;
         if (its.behind) {
-            const auto times = ++known.ends[*its.behind];
-            if (known.often_times <= times) known.often = *its.behind, known.often_times = times;
+            all.twice = std::max(all.twice, std::min(all.most, *its.behind));
+            all.most = std::max(all.most, *its.behind);
+            const auto times = ++known.times[*its.behind];
+            if (all.often_times <= times) all.often = *its.behind, all.often_times = times;
         }
-        known.next_date = of + 1;
+        known.dates.push_back(all);
+        known.over += is_over;
         known.from = behind;
     }
+    // Those before the date, and the first ones of a history in any case.
+    const auto front = std::partition_point(known.dates.begin(), known.dates.end(),
+                                            [&](const UpTo& one) { return one.date < date; });
+    const auto before = static_cast<std::size_t>(front - known.dates.begin());
+    const auto count = std::max(before, std::min(first_dates, known.over));
+    const auto all = count ? known.dates[count - 1] : UpTo{};
 
     // The early rows of the date itself come long before its close. Without another date all it has so far count.
-    auto dates = known.dates, show = known.show;
-    const auto here = on ? beside_hours(*rows, *on, !dates) : Beside{};
-    if (known.next_date <= date) {
-        dates += !dates || here.shows;
+    auto dates = static_cast<std::int64_t>(count), show = all.show;
+    const auto here = on ? beside_hours(*rows, *on, !count) : Beside{};
+    if (!count || all.date < date) {
+        dates += !count || here.shows;
         show += here.shows;
     }
     shown.early = here.early;
     shown.once = show > 0;
     shown.often = show > 0 && dates <= show * 20;
-    std::int64_t reached = 0;
-    for (auto end = known.ends.begin(); end != known.ends.end() && end->first > 0 && reached < 2; ++end) {
-        reached += end->second;
-        if (reached >= 2) shown.late = end->first + rows->width_ms;
-    }
-    if (3 <= known.often_times && known.dates <= known.often_times * 2)
-        shown.last_row = ShownBesideHours::Row{known.often, known.often + rows->width_ms};
+    if (all.twice > 0) shown.late = all.twice + rows->width_ms;
+    if (3 <= all.often_times && static_cast<std::int64_t>(count) <= all.often_times * 2)
+        shown.last_row = ShownBesideHours::Row{all.often, all.often + rows->width_ms};
     return shown;
 }
 

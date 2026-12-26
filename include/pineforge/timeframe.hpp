@@ -1629,13 +1629,19 @@ struct RowsOfRun {
     std::uint64_t mark = 0;
     // For each date whose night can lie on two evenings, whether the history has it on the later one. Once asked.
     mutable std::optional<std::vector<std::pair<int64_t, bool>>> nights;
-    // What all dates before the rows from `from` on have beside their hours (shown_beside_hours).
+    // What the dates have beside their hours (shown_beside_hours): of each one together with all before it, so that
+    // whoever asks for an earlier date has the answer.
     struct BesideHours {
-        int64_t from = std::numeric_limits<int64_t>::min(), next_date = std::numeric_limits<int64_t>::min();
-        int64_t dates = 0, show = 0;  // all of them, and those with early or late trading
-        // How far behind the close the last row opens, on how many of them, the latest first. And that of most dates.
-        std::map<int64_t, int64_t, std::greater<int64_t>> ends;
-        int64_t often = 0, often_times = 0;
+        struct UpTo {
+            int64_t date = 0;
+            int64_t show = 0;  // so many of them have early or late trading
+            // How far behind the close the last row opens: at most, on two of them, and on most of them, so many times.
+            int64_t most = 0, twice = 0, often = 0, often_times = 0;
+        };
+        std::vector<UpTo> dates;
+        std::size_t over = 0;                                // so many of them have a row of the history behind them
+        std::map<int64_t, int64_t> times;                    // and that distance on how many of all
+        int64_t from = std::numeric_limits<int64_t>::min();  // the rows from here on are of later dates
     };
     mutable BesideHours beside;
     mutable std::size_t looked_at = 0;  // the place in the history that somebody has asked for last

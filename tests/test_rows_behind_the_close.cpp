@@ -161,6 +161,33 @@ void shows_what_the_rows_have(const Scene& scene) {
     }
 }
 
+// A chart asks for one date after the other, and a request that a script makes while it runs asks for an earlier one in
+// between, on every bar. Over ten years nobody can count all dates for each of them. So the rows of a date are read
+// once: when they change here behind the count, no answer does.
+void counts_each_date_once() {
+    const Scene regular{"counted once", "0930-1600", 15, 87, {0, 930, 1600}, {}, {}};
+    auto rows = rows_of(regular);
+    SymInfo symbol;
+    symbol.timezone = zone;
+    symbol.session = regular.hours;
+    internal::RowsOfRun of_run;
+    of_run.take_history(rows.data(), rows.size(), regular.width * minute);
+    const internal::TradingCalendarScope scope(nullptr, nullptr, &symbol, nullptr, nullptr, nullptr, nullptr, nullptr,
+                                               nullptr, false, nullptr, &of_run);
+    const auto shows_none = [&](int day, const char* when) {
+        const auto on = internal::trading_on_date(at(day, 0), zone, regular.hours, regular.extended_hours);
+        if (!internal::shown_beside_hours(before_january + day, &*on, zone, regular.hours, regular.extended_hours).once)
+            return;
+        ok = false;
+        std::cerr << "FAIL " << regular.name << ", day " << day << when << ": expected no late trading, got some\n";
+    };
+    shows_none(86, "");
+    // The last row of each date up to the 81st goes to 17:00, and that is late trading.
+    for (std::size_t i = 0; rows[i].timestamp < at(82, 0); ++i)
+        if (rows[i + 1].timestamp - rows[i].timestamp > 60 * minute) rows[i].timestamp += 75 * minute;
+    for (const int day : {85, 86, 3, 86}) shows_none(day, ", with other rows behind the count");
+}
+
 void finds_the_next_row_of_a_history() {
     const std::vector<Bar> rows{{1, 1, 1, 1, 1, at(1, 930)}, {1, 1, 1, 1, 1, at(1, 945)}, {1, 1, 1, 1, 1, at(2, 930)}};
     SymInfo symbol;
@@ -187,6 +214,7 @@ void finds_the_next_row_of_a_history() {
 
 int main() {
     for (const auto& scene : scenes) shows_what_the_rows_have(scene);
+    counts_each_date_once();
     finds_the_next_row_of_a_history();
     return ok ? 0 : 1;
 }
