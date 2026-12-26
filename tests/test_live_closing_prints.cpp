@@ -25,6 +25,8 @@
 // - Without prints such a row is longer than what trades in front of a break, and by its length alone it reaches the
 //   day's close. The requested day, two days or week that holds it goes on behind the break.
 // - The hours have two parts, joined by a comma or by a U.
+// - The feed sends a print in front of each break as well. Monday's night trades on Sunday, and the hours have it on
+//   Friday's evening. The requested day is over with the print at its close.
 // - The print is the first thing that the live run gets, or the feed sends single trades. Or the run begins with a
 //   single row.
 // - Days that are other than most: Monday's night on a Friday; the night in front of a day off, and a day off that
@@ -90,6 +92,9 @@ const Market long_evening{"1900-0745,0830-1320:23456", {{510, 800}, {1140, 1905,
 // text" (docs/pages/native-engine.md, "Session strings").
 const Market day_first{"0845-1345,1500-0500:23456", {{525, 825}, {900, 1740, false}}};
 const Market corn{"1900-0745,0830-1320", {{-300, 465, false}, {510, 800}}, 1};
+// Here the night in front of each day trades on the evening before. The hours have Monday's on Friday, not on Sunday.
+const Market sunday_evening{"1900-0745,0830-1320:23456", {{-300, 465, false}, {510, 800}}, 5};
+const Market joined_sunday{"1900-0745U0830-1320:23456", {{-300, 465, false}, {510, 800}}, 5};
 
 struct OddDay {
     int day;
@@ -118,6 +123,7 @@ struct Play {
     Odd odd = {};
     int until = last_day;
     bool spread = false;  // these come over the whole row, and not all at its beginning
+    bool breaks = false;  // a print comes in front of each break inside the day, too, and the run is told of it
 };
 std::vector<std::string> requests_on(const std::string& chart) {
     static const std::vector<std::string> all{"15", "30", "45", "60", "90", "120", "180", "240", "300", "1D"};
@@ -145,7 +151,8 @@ std::vector<Bar> rows_of(const Play& play) {
         for (const Part& part : parts_on(play, day)) {
             const int until = part.closes - (part.last && day == play.odd.quiet ? step : 0);
             for (int time = part.opens; time < until; time += step) trade(at(day, time), false);
-            if (play.prints && part.last && silent != day && silent != every_day) trade(at(day, part.closes), true);
+            if (play.prints && (part.last || play.breaks) && silent != day && silent != every_day)
+                trade(at(day, part.closes), true);
         }
     return rows;
 }
@@ -168,7 +175,7 @@ struct Script final : source::PineStrategyHost {
     Script(const Play& play, bool announced) : requests_(play.requests), now_(2 * play.requests.size()) {
         set_syminfo_timezone("UTC");
         set_syminfo_session(play.market.hours);
-        if (announced) set_syminfo_metadata("closing_prints", 1);
+        if (announced) set_syminfo_metadata("closing_prints", play.breaks ? 2 : 1);
         for (const ToldDate& one : play.odd.told)
             taken &= one.hours == std::string("off") ? add_session_holiday(written(one.date))
                                                      : add_session_correction(written(one.date), one.hours);
@@ -441,6 +448,9 @@ int main() {
     odd(evening_by_days, {"15", "60"}, weekend);
     odd(evening_by_days, {"15"}, weekend, true);
     odd(long_evening, {"15"}, weekend);
+    for (const Market* const market : {&sunday_evening, &joined_sunday})
+        for (const char* const chart : {"30", "60", "240"})
+            count({*market, chart, {"1D"}, true, at(live_day, 510), false, weekend, last_day, false, true});
     // Here Friday's day has its print, and Monday's opens on Sunday.
     odd(night_by_days, {"15", "30", "60"}, weekend);
     // What trades on the evening before a day off, or on that day, counts for the day behind it. So no day ends there.
