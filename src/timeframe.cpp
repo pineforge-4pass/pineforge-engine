@@ -1153,8 +1153,11 @@ int64_t session_period_open_ms(int64_t ms, const std::string& tz,
     // day stamp (the first window's open).
     const int64_t d = session_period_first_day(calendar_session_day(ms, tz, session), session, period);
     const auto open = session_day_stamp_real_ms(d, tz, session);
-    return period == CalendarPeriod::DAY ? open : internal::TradingCalendarScope::early_period_open(
-        ms, d + trading_date_shift(session), open, tz, session);
+    const auto first = d + trading_date_shift(session);
+    // A date with hours of its own in front of this day can have taken its first window.
+    return period == CalendarPeriod::DAY
+        ? internal::TradingCalendarScope::behind_own_dates(ms, open, tz, session, first)
+        : internal::TradingCalendarScope::early_period_open(ms, first, open, tz, session);
 }
 
 /// Epoch day of the first session-day of the W/M period FOLLOWING the one

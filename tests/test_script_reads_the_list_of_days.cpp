@@ -174,6 +174,22 @@ void reads_both_spellings_alike() {
         if (by_day[bar])
             hold(by_weekday, bars[bar].timestamp, "time(\"3D\")", in_several.opened[bar], in_one.opened[bar]);
 }
+
+// A Monday that trades on its weekend, too. If the Saturday has hours of its own it opens on the Sunday, and in the
+// evening behind the Saturday nobody trades.
+void opens_on_the_sunday_behind_a_saturday() {
+    const std::string hours = "0700-2200:3456|1000F2-1800F2,1000F1-1800F1,0700-2200:2";
+    SymInfo symbol;
+    symbol.timezone = zone;
+    symbol.session = hours;
+    symbol.session_corrections = {{20320508, "1000-1800"}};
+    const Scope scope(nullptr, nullptr, &symbol);
+    const auto opens = Scope::behind_own_dates(at(10, 900), at(8, 1000), zone, hours, date(10));
+    hold(hours, at(10, 900), "the opening of Monday", opens, at(9, 1000));
+    // A daily bar on file can carry its date alone, as at midnight in UTC.
+    hold(hours, at(10, 400), "the opening of Monday's bar on file",
+         session_period_open_ms(at(10, 400), zone, hours, CalendarPeriod::DAY), at(9, 1000));
+}
 }  // namespace
 
 int main() {
@@ -182,5 +198,6 @@ int main() {
                               "0800-2100:3456|1100F2-1700F2,0800-2100:2"})
         reads_the_list(hours);
     reads_both_spellings_alike();
+    opens_on_the_sunday_behind_a_saturday();
     return ok ? 0 : 1;
 }

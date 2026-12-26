@@ -8187,10 +8187,10 @@ std::optional<LeftOutDate> left_out_date(int64_t ms, int64_t day, const std::str
     return LeftOutDate{date, bar};
 }
 
-// Where the trading day `day` opens, for which the usual hours have the night at `open`. A night opens on the
-// trading date before its own, and that is a date with hours of its own if one lies in between, such as a
-// Saturday in front of a Monday. The night at `open` is that date's then, or lies before it. Where `day` has
-// hours of its own, they say when it opens.
+// Where the trading day `day` opens, for which the usual hours have the first window at `open`. A date with hours of
+// its own in front of it, such as a Saturday, has taken what trades there by then. So a night opens on the evening of
+// that date, and a Monday that trades on its weekend opens on the Sunday. A day off in between that trades all the
+// same opens `day` on that evening, too. Where `day` has hours of its own, they say when it opens.
 int64_t open_behind_own_dates(int64_t open, int64_t day, const std::string& tz, const std::string& session,
                               const SymInfo& symbol) {
     if (symbol.session_corrections.empty() || listed_date(symbol, day) == ListedDate::Session) return open;
@@ -8201,7 +8201,12 @@ int64_t open_behind_own_dates(int64_t open, int64_t day, const std::string& tz, 
     const auto told = told_alone(symbol, nullptr);
     const auto front = internal::trading_day_before(day, tz, session);
     if (!front || front->by != internal::TradingDay::By::own_hours) return open;
-    return std::max({open, front->closes, wall_minute_ms(front->date * 1440 + evening, tz)});
+    const auto behind = std::max({open, front->closes, wall_minute_ms(front->date * 1440 + evening, tz)});
+    // What trades on a day off is a part of `day`, and nobody has told when that was.
+    for (auto date = front->date + 1; date < day; ++date)
+        if (recurring_day(date, tz, session).traded) return behind;
+    const auto its = internal::trading_day_of(day, tz, session);
+    return its ? std::max(behind, its->opens) : behind;
 }
 
 // What the user has told of the dates, and nothing that a row or a file shows.
