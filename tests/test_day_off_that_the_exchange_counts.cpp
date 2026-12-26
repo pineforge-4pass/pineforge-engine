@@ -40,7 +40,8 @@
 //
 // A seller can also cut his days at midnight. With 1700-1600 each evening lies in the bar of its own date then, though
 // it is the next trading date's. So a day off has a bar as well, and that shows no trading on it: it stays off, and its
-// month ends with the day before.
+// month ends with the day before. Such a file tells itself by the bars of its Sundays. Where all trading lies within
+// its date, a Saturday with a bar has only traded, and a day off with one ends its month.
 //
 // The k-th row trades at k, and the exchange's own days close a quarter above theirs. The hours are made up.
 
@@ -304,34 +305,49 @@ bool check_in_front_of_a_monday_off(const InFront& scene) {
     return true;
 }
 
-// The last weekday of April is off, a Wednesday, and nobody trades on it before the evening, which is the Thursday's.
-bool check_cut_at_midnight() {
-    constexpr Stamp off = native_calendar::native_civil_days(2031, 4, 30);
-    const auto trades = [](Stamp date) { return (date + 3) % 7 < 5 && date != off; };
+// The last weekday of a month is off. A file that is cut at midnight has the evening of the next day on it, and in
+// front of a Monday off no Sunday. Hours without weekdays go over a Saturday by the clock, too. Where all trading lies
+// within its date, the day off has traded itself, and so has the Saturday behind it, which nobody has told.
+struct LastDay {
+    const char* hours;
+    int month, day;
+    bool over_midnight;
+};
+constexpr LastDay last_days[]{{"1700-1600:23456", 4, 30, true},  // a Wednesday
+                              {"1700-1600", 3, 31, true},        // a Monday
+                              {"0900-2300", 4, 30, false}};
+
+bool check_last_day(const LastDay& scene) {
+    const Stamp off = native_calendar::native_civil_days(2031, scene.month, scene.day), saturday = off + 3;
+    const auto trades = [&](Stamp date) {
+        return ((date + 3) % 7 < 5 && date != off) || (!scene.over_midnight && (date == off || date == saturday));
+    };
     std::vector<Bar> rows;
-    double april = 0;  // the close of its last day
+    double last = 0;  // the close of the month's last day
     std::size_t first = 0;  // the chart bar of the day off
-    for (Stamp date = native_calendar::native_civil_days(2031, 4, 1); date <= off + 14; ++date) {
+    for (Stamp date = native_calendar::native_civil_days(2031, scene.month, 1); date <= off + 14; ++date) {
         // By day the date itself trades, and in the evening the next one.
-        if (!trades(date) && !trades(date + 1)) continue;
+        if (!trades(date) && !(scene.over_midnight && trades(date + 1))) continue;
         const auto price = static_cast<double>(rows.size() + 1);
-        if (date < off) april = price;
+        if (date < off + !scene.over_midnight) last = price;
         if (date == off) first = rows.size();
         rows.push_back({price, price, price, price, 1, date * 1440 * minute});
     }
-    Ready script("1700-1600:23456", "M");
+    Ready script(scene.hours, "M");
     const bool taken = script.set_native_security_feed("D", rows.data(), static_cast<int>(rows.size()))
-        && script.add_session_holiday(20310430);
+        && script.add_session_holiday(20310000 + scene.month * 100 + scene.day);
     if (taken) script.run(rows.data(), static_cast<int>(rows.size()), "1D", "1D");
+    const std::string name = std::string("[") + scene.hours + ", off on the last day of month "
+        + std::to_string(scene.month) + (scene.over_midnight ? ", days that are cut at midnight]" : "]");
     if (!taken || !script.last_error().empty() || script.shown.size() != rows.size()) {
-        std::cerr << "FAIL [days that are cut at midnight]: " << script.shown.size() << " chart bars of " << rows.size()
-                  << ", '" << script.last_error() << "'\n";
+        std::cerr << "FAIL " << name << ": " << script.shown.size() << " chart bars of " << rows.size() << ", '"
+                  << script.last_error() << "'\n";
         return false;
     }
     for (auto bar = first; bar < rows.size(); ++bar) {
-        if (script.shown[bar] == april) continue;
-        std::cerr << "FAIL [days that are cut at midnight] M on chart bar " << bar + 1 << ": expected the close "
-                  << april << ", got " << script.shown[bar] << '\n';
+        if (script.shown[bar] == last) continue;
+        std::cerr << "FAIL " << name << " M on chart bar " << bar + 1 << ": expected the close " << last << ", got "
+                  << script.shown[bar] << '\n';
         return false;
     }
     return true;
@@ -339,7 +355,8 @@ bool check_cut_at_midnight() {
 }  // namespace
 
 int main() {
-    bool ok = check_cut_at_midnight();
+    bool ok = true;
+    for (const LastDay& scene : last_days) ok &= check_last_day(scene);
     for (const InFront& scene : in_front) ok &= check_in_front_of_a_monday_off(scene);
     const std::vector<std::vector<int>> days_off{{23}, {25}, {28}, {24, 25}};
     for (const Market& market : markets)

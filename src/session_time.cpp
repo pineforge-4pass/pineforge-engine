@@ -10289,18 +10289,25 @@ void internal::TradingCalendarScope::drop_traded_evenings(SymInfo& symbol, const
 
 // Whether a file of days has at `bar` what trades on its date by the clock, as where a seller cuts his days at a
 // midnight. Then the next date in front of it or behind it that the hours leave out, though they trade on it, has a bar
-// as well: a Sunday on whose evening they open the Monday. With a bar for each trading date it has none.
+// as well: a Sunday on whose evening they open the Monday. With a bar for each trading date it has none. Hours within
+// one date trade on no such date. There a Saturday with a bar has traded by itself.
 static bool cut_at_midnights(const Bar* bars, std::size_t count, const Bar& bar, const std::string& tz,
                              const std::string& session) {
     const auto own = date_by_label(bar.timestamp, tz);
     if (!own) return false;
     const internal::TradingCalendarScope usual(nullptr, nullptr, nullptr);
+    const auto holds_a_part_of_the_next = [&](int64_t date) {
+        const auto next = internal::trading_day_behind(date, tz, session);
+        const auto from = wall_minute_ms(date * 1440, tz), until = wall_minute_ms((date + 1) * 1440, tz);
+        return next && std::any_of(next->parts.begin(), next->parts.end(), [&](const internal::TradingDay::Part& part) {
+            return part.from < until && from < part.to;
+        });
+    };
     for (const int step : {-1, 1})
         for (int days = step; -7 <= days && days <= 7; days += step) {
-            const auto at = bar.timestamp + days * kMsPerDay;
-            if (internal::named_by_hours(*own + days, tz, session)
-                || session_covered_instant_ms(at, tz, session) >= at + kMsPerDay) continue;
+            if (internal::named_by_hours(*own + days, tz, session) || !holds_a_part_of_the_next(*own + days)) continue;
             // The clock can have changed in between.
+            const auto at = bar.timestamp + days * kMsPerDay;
             const auto* const its = std::lower_bound(bars, bars + count, at - kMsPerDay / 2,
                 [](const Bar& one, int64_t ms) { return one.timestamp < ms; });
             if (its != bars + count && date_by_label(its->timestamp, tz) == *own + days) return true;
