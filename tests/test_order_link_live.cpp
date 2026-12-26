@@ -2599,6 +2599,32 @@ void waiting_bid() {
     s.finish();
 }
 
+// As on TradingView in a live run: three bids and an offer go out at a bar's first calculation, and
+// at the next look the bar has been two ticks above its opening and seven below it. The farther end
+// comes first as a jump, so each bid pays that end. The way back is continuous, so the offer at the
+// opening pays its own level. The prices are made up.
+void bids_and_offer_at_the_opening() {
+    EveryTick s([](Strategy& host, int i) {
+        if (i != 2) return;
+        host.strategy_order("at", true, 1, 100);
+        host.strategy_order("one below", true, 1, 99);
+        host.strategy_order("two below", true, 1, 98);
+        host.strategy_order("offer", false, 1, 100);
+    });
+    s.begin();
+    s.read(100, s.trade(2, 100));
+    s.trade(2, 102);
+    const auto stamp = s.trade(2, 93);
+    s.read(93, stamp);
+    expect(s.actions() == 4, "expected three bids and the offer at one look");
+    // rule 13: of the bids the harder one goes first
+    s.action(0, 2, stamp, true, true, "two below", 93);
+    s.action(1, 2, stamp, true, true, "one below", 93);
+    s.action(2, 2, stamp, true, true, "at", 93);
+    s.action(3, 2, stamp, false, true, "offer", 100);
+    s.finish();
+}
+
 // derived from rule 13: the 97 stop opens at 95. Its new 99 bid
 // cannot claim the earlier crossing, so it pays the available 95.
 void bid_at_birth() {
@@ -3596,6 +3622,7 @@ int main() {
     run("stop cancels offer", stop_cancels_offer);
     run("separate legs", separate_legs);
     run("waiting bid", waiting_bid);
+    run("bids and offer at the opening", bids_and_offer_at_the_opening);
     run("bid at birth", bid_at_birth);
     for (const auto& row : live_exits) {
         for (bool long_side : {true, false}) {
