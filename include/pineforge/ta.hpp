@@ -342,6 +342,8 @@ public:
     double operator[](std::size_t i) const { return samples_[i]; }
     double front() const { return samples_.front(); }
     double back() const { return samples_.back(); }
+    // How many bars the chart has, the latest call's included.
+    long long bars() const { return bar_.bars(); }
     void give(double value, std::size_t limit, bool advance) {
         if (!limit) return;
         auto bars = std::min(bar_.step(advance), static_cast<long long>(limit));

@@ -43,6 +43,19 @@ void held_source() {
     long_gap("percentrank", ta::PercentRank(5), 100.0);
 }
 
+// A site first reached on the chart's bar 100 has a rank at once, and the bars
+// before that call count for none (recorded on TradingView). Of the four bars
+// ahead of the second call one shows a source, and that is at most the 19: 25.
+void late_rank() {
+    ta::PercentRank rank(4);
+    const double sources[] = {12, 19, 5, 8, 16, 3, 14}, ranks[] = {0, 25, 0, 25, 75, 0, 75};
+    for (int i = 0; i < 7; ++i) {
+        ta::BarContextScope chart(100 + i, 0);
+        check("percentrank", "first reached late", "one call", {100 + i, sources[i]},
+              rank.compute(sources[i]), ranks[i]);
+    }
+}
+
 // linreg and rci read places by the bar's number, not the held source.
 void rings() {
     const auto line = [](const Site& s) { return linreg(s, 5, 0.0); };
@@ -132,6 +145,7 @@ void late_supertrend() {
 
 int main() {
     held_source();
+    late_rank();
     rings();
     pivots();
     averages();

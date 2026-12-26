@@ -905,6 +905,22 @@ void changing_range_warmup() {
     }
 }
 
+// A site first reached late on the chart has a rank at once: it waits for bars of the chart, and
+// one from before the first call counts for none (recorded on TradingView).
+void late_rank() {
+    struct Call { double source; int length, at_most; };
+    const Call calls[] = {{12, 3, 0}, {19, 3, 1}, {5, 3, 0}, {8, 3, 1},
+                          {16, 6, 3}, {3, 6, 0}, {14, 6, 4}, {7, 6, 2}};
+    pf::source::SeriesPercentrank rank;
+    int bar = 100;
+    for (const Call& call : calls) {
+        const pf::ta::BarContextScope chart(bar, 0);
+        check_gap_call("ta.percentrank first reached late", bar, call.length,
+                       100.0 * call.at_most / call.length, 0, rank, call.source, call.length);
+        ++bar;
+    }
+}
+
 void range_gap_rows() {
     const double x = missing();
     struct Bar { double source; int length; double range; };
@@ -1142,6 +1158,7 @@ int main() {
     gap_rows(clustered);
     gap_rows(clustered, true);
     short_gap_rows();
+    late_rank();
     correlation_across_one_sided_gaps();
     range_gap_rows();
     extreme_gap_rows();
