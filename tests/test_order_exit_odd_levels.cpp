@@ -315,6 +315,24 @@ void offset_with_sibling(int d, double tick) {
                 price - d * 14, "stop");
 }
 
+// A short's trail with a start of 0 runs from the call, so its stop is the nearer one at once. A fixed stop that
+// the price has passed already at the call is asked first all the same: where the next price still reaches it, the
+// trade has its text, else the trail's. TradingView does this; the prices here are our own. A long's trail has a
+// price of its own at the call, so there the nearer stop counts.
+void zero_start_beside_passed_stop(int d, double tick) {
+    auto call = whole_exit();
+    call.trail_price = 0;
+    call.trail_offset = 1;
+    call.stop = price + d * 4;
+    for (const double open : {price + d * 2, price + d * 4})
+        expect_exit("passed stop, reached again", d, tick, call, open, price - d * 12, open, "stop");
+    if (d > 0) return;
+    expect_exit("passed stop, left behind", d, tick, call, price + d * 6, price - d * 12, price + d * 6, "trail");
+    // The price hasn't passed this one at the call, so the trail's is the nearer stop, also behind both of them.
+    call.stop = price - d * 4;
+    expect_exit("both stops behind the opening", d, tick, call, price - d * 6, price - d * 12, price - d * 6, "trail");
+}
+
 void host_levels(int d, double tick) {
     const auto check = [d, tick](const char* name, double expected, auto send) {
         Strategy s(tick);
@@ -525,6 +543,7 @@ int main() {
             omitted_levels(d, tick);
             trail_levels(d, tick);
             offset_with_sibling(d, tick);
+            zero_start_beside_passed_stop(d, tick);
             host_levels(d, tick);
             bare_machine(d, tick);
         }

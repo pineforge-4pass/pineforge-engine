@@ -409,7 +409,7 @@ std::size_t Machine::resolve(const Lot& lot, const storage::Held<Leg>& legs, con
             const double bare = prices.trail_level(*next.best, next.offset, side == Side::Buy);
             // At one tick the nearer of the bare numbers counts, the fixed one when they are equal.
             if (!stop.level || sign(side) * (p == *stop.level ? bare - fixed : p - *stop.level) < 0)
-                stop = {Price::Stop, p, start.leg};
+                stop = {Price::Stop, p, now && leaves_name(next, stop, side, *now) ? stop.leg : start.leg};
         } else if (!stop.level) stop.leg = start.leg;
     }
     if (stop.level || start.level) work[count++] = stop;
@@ -7178,9 +7178,9 @@ void Machine::due_prices(const Lot& lot, const Exit& x, const Round& round, std:
 }
 
 void Machine::collect_price(const Lot& lot, const Exit& x, const Working& p, Order&& order, Round& round) {
+    Turn due{std::move(order), lot.number, x.number, named_leg(lot, x, p, round.price)};
     collected(x, p);
-    Turn due{std::move(order), lot.number, x.number, p.leg};
-    if (x.legs[p.leg].kind == Price::Trail) due.trigger = x.trail.trigger();
+    if (x.legs[due.leg].kind == Price::Trail) due.trigger = x.trail.trigger();
     round.enqueue(std::move(due));
 }
 
@@ -8164,6 +8164,23 @@ void Machine::move_rows(const storage::Shared& pool) {
     storage::move_to(state_.takers, pool, [](const storage::Pool& from, storage::Pool& to, storage::Text key) {
         return to.save(from.load(key));
     });
+}
+
+// Whose stop trades here? The trail that has left its name to a fixed stop at the call has it back if this price
+// doesn't reach that stop.
+std::size_t Machine::named_leg(const Lot& lot, const Exit& x, const Working& p, double price) {
+    if (!x.trail.best || !runs_from_call(x.trail) || x.legs[p.leg].kind != Price::Stop) return p.leg;
+    const auto side = exit_side(lot);
+    const auto& leg = x.legs[p.leg];
+    const auto fixed = on_tick({Price::Stop, leg.from_opening ? lot.opened_at + sign(side) * leg.level : leg.level},
+                               side, market_.tick, grid_);
+    if (p.level == fixed.level || fixed.reached(side, price, market_.tick)) return p.leg;
+    auto own = p;
+    own.leg = std::find_if(x.legs.begin(), x.legs.end(), [](const Leg& other) { return other.kind == Price::Trail; })
+        - x.legs.begin();
+    own.client_terms = x.legs[own.leg].client_terms;
+    priced(x.number, own);
+    return own.leg;
 }
 
 } // namespace pineforge::order_machine

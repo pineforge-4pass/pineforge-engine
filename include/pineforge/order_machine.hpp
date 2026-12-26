@@ -5102,6 +5102,13 @@ private:
     template<class Record>
     void due_prices(const Lot& lot, const Exit& exit, const Round& round, std::optional<bool> limits,
                     const Eligible&, Record record) const;
+    // A trail that runs from the call leaves its name to a fixed stop that the price of the call has passed
+    // already: if the next price still reaches that one, the trade is the fixed stop's (recorded).
+    bool leaves_name(const TrailState& trail, const Working& fixed, Side side, double price) const {
+        return !round_ && market_.trail_meets_at_best && fixed.level && runs_from_call(trail)
+            && Price{Price::Stop, *fixed.level}.reached(side, price, market_.tick);
+    }
+    std::size_t named_leg(const Lot& lot, const Exit& exit, const Working& price, double here);
     // The exit gets a turn at this price, with this order.
     void collect_price(const Lot& lot, const Exit& exit, const Working& price, Order&& order, Round& round);
     void collect(const Lot& lot, const Exit& exit, Round& round, bool limits, const Eligible& = {});
