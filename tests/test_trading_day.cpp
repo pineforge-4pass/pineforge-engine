@@ -79,6 +79,20 @@ const std::vector<Day> nights{{22, 16, By::hours, {{19, 1500, 2900}, {22, 845, 1
 const std::vector<std::int32_t> wednesday{20290124};
 const std::vector<std::pair<std::int32_t, std::string>> friday_and_saturday{{20290126, "1500-0500,0845-1145"},
                                                                             {20290127, "1500-0500,0845-1345"}};
+// A Friday off trades by day and by night for the Monday behind it. Monday's own part opens at the same time of the day
+// as Friday's, and it is no evening: it lies on the Monday.
+const std::vector<Day> friday_for_monday{
+    {25, 19, By::hours, {{24, 1700, 3000}, {25, 845, 1545, 0, -700, Begins::counting}}},
+    {29, 20, By::own_hours,
+     {{26, 845, 1545}, {26, 1700, 3000, 0, 845, Begins::counting}, {29, 845, 1545, 0, -6315, Begins::counting}}},
+    {30, 21, By::hours, {{29, 1700, 3000}, {30, 845, 1545, 0, -700, Begins::counting}}}};
+// A Monday that opens on its Saturday by day. Its evening and its night have no `F`: they are those of the Sunday, for
+// its own part by day follows.
+std::vector<Day> evening_behind_a_saturday(By by) {
+    return {{26, 20, By::hours, {{26, 900, 1200}}},
+            {29, 21, by, {{27, 1000, 1300}, {28, 1700, 2100}, {28, 2200, 2900}, {29, 900, 1200}}},
+            {30, 22, By::hours, {{30, 900, 1200}}}};
+}
 
 const std::vector<Scene> scenes{
     {"a night in front of each day", "1500-0500,0845-1345:23456", wednesday, friday_and_saturday, {}, nights},
@@ -172,8 +186,33 @@ const std::vector<Scene> scenes{
      {{25, 19, By::hours, {{24, 1500, 2900}, {25, 845, 1345}}},
       {30, 20, By::own_hours, {{25, 1500, 2900}, {30, 845, 1345, 1346}}},
       {31, 21, By::hours, {{30, 1500, 2900}, {31, 845, 1345}}}}},
+    {"a day off that trades by day for the next date", "1700-0600U0845-1545:23456", {20290126},
+     {{20290129, "0845F3-1545F3U1700F3-0600F2U0845-1545"}}, {}, friday_for_monday},
+    {"the same beside hours by weekday", "1700F-0600U0845-1545:3456|1700F3-0600F2U0845-1545:2", {20290126},
+     {{20290129, "0845F3-1545F3U1700F3-0600F2U0845-1545"}}, {}, friday_for_monday},
+    {"the same without a night", "0845-1545:23456", {20290126}, {{20290129, "0845F3-1545F3,0845-1545"}}, {},
+     {{25, 19, By::hours, {{25, 845, 1545}}},
+      {29, 20, By::own_hours, {{26, 845, 1545}, {29, 845, 1545}}},
+      {30, 21, By::hours, {{30, 845, 1545}}}}},
+    {"a Monday that opens later than its Saturday", "0900-2200:3456|0800F2-1800F2,0800F1-1800F1,0900-2200:2", {}, {},
+     {},
+     {{26, 20, By::hours, {{26, 900, 2200}}},
+      {29, 21, By::hours, {{27, 800, 1800}, {28, 800, 1800}, {29, 900, 2200}}},
+      {30, 22, By::hours, {{30, 900, 2200}}}}},
+    // The afternoon opens later in the day than the Saturday, and the morning earlier. No evening is among them.
+    {"a Monday with a break behind its Saturday", "0900-1200,1300-1500:3456|1000F2-1200F2,0900-1200,1300-1500:2", {},
+     {}, {},
+     {{26, 20, By::hours, {{26, 900, 1200}, {26, 1300, 1500}}},
+      {29, 21, By::hours, {{27, 1000, 1200}, {29, 900, 1200}, {29, 1300, 1500}}},
+      {30, 22, By::hours, {{30, 900, 1200}, {30, 1300, 1500}}}}},
+    {"an evening behind a Saturday by day", "0900-1200:3456|1000F2-1300F2,1700-2100,2200-0500,0900-1200:2", {}, {}, {},
+     evening_behind_a_saturday(By::hours)},
+    {"the same evening told for its date", "0900-1200:23456", {},
+     {{20290129, "1000F2-1300F2,1700-2100,2200-0500,0900-1200"}}, {}, evening_behind_a_saturday(By::own_hours)},
     // They name Thursdays, and the 24th is a Wednesday.
     {"hours of a date that name another weekday", "0930-1600:23456", {}, {{20290124, "0930-1400:5"}}, {},
+     {{23, 17, By::hours, {{23, 930, 1600}}}, {25, 18, By::hours, {{25, 930, 1600}}}}},
+    {"hours of a date that name two other weekdays", "0930-1600:23456", {}, {{20290124, "0930-1200:3|0930-1400:5"}}, {},
      {{23, 17, By::hours, {{23, 930, 1600}}}, {25, 18, By::hours, {{25, 930, 1600}}}}},
     {"a night in which the clocks go ahead", "2000-0400:1234567", {}, {}, {},
      {{69, 69, By::hours, {{68, 2000, 2800}}}, {70, 70, By::hours, {{69, 2000, 2800}}},

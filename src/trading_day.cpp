@@ -79,10 +79,21 @@ bool count_days_back(const SessionCalendar& hours) {
 template <class Take>
 void each_window(const SessionCalendar& hours, std::int64_t date, std::int64_t evening, const Take& take) {
     if (hours.all_day()) return take(Window{date * 1440, (date + 1) * 1440, (date + 1) * 1440, date * 1440, '\0'});
+    const auto& windows = hours.windows();
+    if (windows.empty()) return;
     const bool by_night = native_calendar::extends_past_midnight(hours);
-    for (const auto& window : hours.windows()) {
+    // Where the hours begin with an evening, each window that opens as late lies on it, too. But an `F` can lay the
+    // first one on an earlier date by day, as where a Friday off trades for the Monday behind it:
+    // `0845F3-1545F3U1700F3-0600F2U0845-1545`. Then a window without an `F` lies on the date itself, unless one that
+    // opens sooner in the day follows: `1000F2-1300F2,1700-2100,0900-1200` has an evening in front of its morning.
+    const auto& first = windows.front();
+    const bool ahead_by_day = first.start_day_offset() < 0 && !first.wraps() && !first.full_day();
+    for (auto at = windows.begin(); at != windows.end(); ++at) {
+        const auto& window = *at;
         const int start = window.start_minutes(), before = window.start_day_offset();
-        const bool in_evening = by_night && before >= -1 && start >= hours.origin_minutes();
+        const auto sooner = [start](const auto& behind) { return behind.start_minutes() < start; };
+        const bool for_the_evening = before < 0 || !ahead_by_day || std::any_of(at, windows.end(), sooner);
+        const bool in_evening = by_night && before >= -1 && start >= hours.origin_minutes() && for_the_evening;
         const auto from = (in_evening ? evening : date + before) * 1440 + start;
         const auto to = from + session_grid_policy::window_minutes(window);
         const auto late_until = from + session_grid_policy::window_minutes(start, window.extended_end_minutes(), before,
