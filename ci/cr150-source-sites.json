@@ -19943,7 +19943,7 @@
    "symbol": "nights",
    "scope": [
     "namespace pineforge #1",
-    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input , std :: optional < int64_t > first_price_ms , std :: optional < int64_t > until ) #1"
+    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input , std :: optional < int64_t > first_price_ms ) #1"
    ],
    "cls": "decl",
    "spelling": "std :: vector < Bar >",
@@ -19954,7 +19954,7 @@
    "symbol": "bars",
    "scope": [
     "namespace pineforge #1",
-    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input , std :: optional < int64_t > first_price_ms , std :: optional < int64_t > until ) #1",
+    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input , std :: optional < int64_t > first_price_ms ) #1",
     "if ( aux_security_feed_enabled ( ) && input_bars ! = nullptr && n_input > 0 ) #1",
     ") ) #1"
    ],
@@ -19967,7 +19967,7 @@
    "symbol": "native_security_feeds_",
    "scope": [
     "namespace pineforge #1",
-    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input , std :: optional < int64_t > first_price_ms , std :: optional < int64_t > until ) #1",
+    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input , std :: optional < int64_t > first_price_ms ) #1",
     "if ( aux_security_feed_enabled ( ) && input_bars ! = nullptr && n_input > 0 ) #1",
     ") ) #1"
    ],
@@ -19980,7 +19980,7 @@
    "symbol": "nights",
    "scope": [
     "namespace pineforge #1",
-    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input , std :: optional < int64_t > first_price_ms , std :: optional < int64_t > until ) #1",
+    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input , std :: optional < int64_t > first_price_ms ) #1",
     "if ( aux_security_feed_enabled ( ) && input_bars ! = nullptr && n_input > 0 ) #1",
     ") ) #1"
    ],
@@ -19993,7 +19993,7 @@
    "symbol": "keys",
    "scope": [
     "namespace pineforge #1",
-    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input , std :: optional < int64_t > first_price_ms , std :: optional < int64_t > until ) #1"
+    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input , std :: optional < int64_t > first_price_ms ) #1"
    ],
    "cls": "decl",
    "spelling": "std :: vector < std :: optional < internal :: NativeFeedPeriod > >",
@@ -20004,7 +20004,7 @@
    "symbol": "keys",
    "scope": [
     "namespace pineforge #1",
-    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input , std :: optional < int64_t > first_price_ms , std :: optional < int64_t > until ) #1"
+    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input , std :: optional < int64_t > first_price_ms ) #1"
    ],
    "cls": "grow",
    "spelling": "keys . reserve ( . . . )",
@@ -20015,7 +20015,7 @@
    "symbol": "keys",
    "scope": [
     "namespace pineforge #1",
-    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input , std :: optional < int64_t > first_price_ms , std :: optional < int64_t > until ) #1"
+    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input , std :: optional < int64_t > first_price_ms ) #1"
    ],
    "cls": "grow",
    "spelling": "keys . push_back ( . . . )",
@@ -20026,7 +20026,7 @@
    "symbol": "periods",
    "scope": [
     "namespace pineforge #1",
-    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input , std :: optional < int64_t > first_price_ms , std :: optional < int64_t > until ) #1"
+    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input , std :: optional < int64_t > first_price_ms ) #1"
    ],
    "cls": "assign",
    "spelling": "periods = . . .",
@@ -20037,7 +20037,7 @@
    "symbol": "evenings",
    "scope": [
     "namespace pineforge #1",
-    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input , std :: optional < int64_t > first_price_ms , std :: optional < int64_t > until ) #1"
+    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input , std :: optional < int64_t > first_price_ms ) #1"
    ],
    "cls": "assign",
    "spelling": "evenings = . . .",
@@ -20048,7 +20048,7 @@
    "symbol": "evenings",
    "scope": [
     "namespace pineforge #1",
-    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input , std :: optional < int64_t > first_price_ms , std :: optional < int64_t > until ) #1"
+    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input , std :: optional < int64_t > first_price_ms ) #1"
    ],
    "cls": "decl",
    "spelling": "std :: optional < std :: vector < int64_t > >",
@@ -20059,7 +20059,7 @@
    "symbol": "labels",
    "scope": [
     "namespace pineforge #1",
-    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input , std :: optional < int64_t > first_price_ms , std :: optional < int64_t > until ) #1",
+    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input , std :: optional < int64_t > first_price_ms ) #1",
     "for ( auto & state : security_eval_states_ ) #1"
    ],
    "cls": "alloc",
@@ -20071,7 +20071,7 @@
    "symbol": "bars",
    "scope": [
     "namespace pineforge #1",
-    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input , std :: optional < int64_t > first_price_ms , std :: optional < int64_t > until ) #1",
+    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input , std :: optional < int64_t > first_price_ms ) #1",
     "for ( auto & state : security_eval_states_ ) #1",
     "+ + i ) #1"
    ],
@@ -20084,10 +20084,9 @@
    "symbol": "evenings",
    "scope": [
     "namespace pineforge #1",
-    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input , std :: optional < int64_t > first_price_ms , std :: optional < int64_t > until ) #1",
+    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input , std :: optional < int64_t > first_price_ms ) #1",
     "for ( auto & state : security_eval_states_ ) #1",
-    "+ + i ) #2",
-    "if ( ! several_days ) #1"
+    "+ + i ) #2"
    ],
    "cls": "assign",
    "spelling": "evenings = . . .",
@@ -20098,7 +20097,7 @@
    "symbol": "behind",
    "scope": [
     "namespace pineforge #1",
-    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input , std :: optional < int64_t > first_price_ms , std :: optional < int64_t > until ) #1",
+    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input , std :: optional < int64_t > first_price_ms ) #1",
     "for ( auto & state : security_eval_states_ ) #1",
     "+ + i ) #2"
    ],
@@ -20111,7 +20110,7 @@
    "symbol": "opened",
    "scope": [
     "namespace pineforge #1",
-    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input , std :: optional < int64_t > first_price_ms , std :: optional < int64_t > until ) #1",
+    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input , std :: optional < int64_t > first_price_ms ) #1",
     "for ( auto & state : security_eval_states_ ) #1",
     "+ + row ) #1"
    ],
@@ -61121,17 +61120,6 @@
    ],
    "cls": "assign",
    "spelling": "chart = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "days",
-   "scope": [
-    "namespace pineforge #1",
-    "void source :: PineStrategyHost :: scheduler_prepare_security_sequence ( PineScheduler :: InputView bars ) #1"
-   ],
-   "cls": "assign",
-   "spelling": "days = . . .",
    "ordinal": 1
   },
   {
