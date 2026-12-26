@@ -1,54 +1,43 @@
-// R5 lane L8 / R7: the Pine adapter's trigger-threshold projection measured
-// against the kernel price grid (NativePriceGrid::QuantizeFillsAndTriggers).
+// The Pine adapter's trigger-threshold projection measured against the kernel
+// price grid (NativePriceGrid::QuantizeFillsAndTriggers). Every price here is
+// made up.
 //
-// Outcome of the lane: the adapter is NOT re-lowered onto the grid and keeps
-// NativePriceGrid::None with its own source_trigger_threshold. The re-lowering
-// was attempted and measured (adapter submits the raw level, project() sets
-// QuantizeFillsAndTriggers / HalfUp): 6 of 515 ctest units move, this witness
-// among them, and two of the mechanisms have no adapter-side or generic remedy:
-//   B1 (RULED in L8b, no longer open) the grid's trigger mode was not usable
-//      on a sub-tick feed: the matcher reported a cursor print that is inside
-//      the QUANTIZED region but short of the RAW level, and the core
-//      re-validated every activation with the raw compare, so the run failed
-//      closed with "native working-request preparation failed" — 9 pinned
-//      NYSE:US_EQ_B / US_EQ_A zero-offset-trail tapes and the POOC short-close panels
-//      aborted. L8b rules that under QuantizeFillsAndTriggers the
-//      tick-quantized print IS the reached price and the core re-validates on
-//      the same grid arithmetic (native_order::ActivationGrid); section 6 now
-//      pins the reproducer's fill. The adapter re-lowering stays blocked on B2.
+// The adapter is NOT lowered onto the grid and keeps NativePriceGrid::None
+// with its own source_trigger_threshold. Of the two reasons against it the
+// first is gone:
+//   B1 the grid's trigger mode was not usable on a sub-tick feed: the matcher
+//      reported a cursor print that is inside the QUANTIZED region but short
+//      of the RAW level, and the core re-validated every activation with the
+//      raw compare, so the run failed closed with "native working-request
+//      preparation failed". Under QuantizeFillsAndTriggers the tick-quantized
+//      print IS the reached price, and the core re-validates on the same grid
+//      arithmetic now (native_order::ActivationGrid): section 6.
 //   B2 TradingView's tick quantization is a property of the ORDER KIND — stop
 //      and limit legs and a trail's activation are tested on the quantized
 //      path; a trail's stop (best - offset), the running best, stop-limit
-//      entries and the calc_on_order_fills cursors on the raw path
-//      (engine.hpp:1035-1063, ab9714be engine_path_resolve.cpp:392-424,
-//      745-766, 939-947) — whereas NativeRunSpec::price_grid is a property of
-//      the RUN and the matcher hands one GridThreshold to every trigger kind,
-//      the trail stop included. A per-kind grid mask would spell that
-//      inconsistency into the kernel, which is not generic, so the lane stops
-//      there. The one part of this row that was NOT the per-kind rule is
-//      closed (R5 lane E16): best - offset landed one ULP under its ladder
-//      point on 14% of (best, offset) pairs, so the raw compare held through
-//      an exact touch while the grid's nanotick guard fired it — a level the
-//      kernel spelled wrong on both paths, not a quantization TradingView
-//      applies to one kind. A stop a whole number of ticks from a best on the
-//      run's ladder now IS that ladder point, section 4's TrailUlp row exits
-//      on the bar TradingView exits on (lane E14's tape), and section 5 pins
-//      the two paths agreeing.
-// Two further effects are adapter-side and were left alone with the rest:
-// the grid pre-rounds facts.default_resolved_price, which TradingView's
-// directional snap needs raw (synthetic US_EQ_A 35.035 -> 35.03), and
-// a raw level makes a re-issued leg bit-equal to its source level, so the
-// adapter keeps a request it replaces today (5 of 312 corpus probes change
-// their "Engine entry incarnation" column and nothing else).
+//      entries and the calc_on_order_fills cursors on the raw path — whereas
+//      NativeRunSpec::price_grid is a property of the RUN and the matcher
+//      hands one GridThreshold to every trigger kind, the trail stop included.
+//      A per-kind grid mask would spell that inconsistency into the kernel,
+//      which is not generic. One part of this row was NOT the per-kind rule:
+//      best - offset landed one ULP under its ladder point on 14% of (best,
+//      offset) pairs, so the raw compare held through an exact touch while the
+//      grid's nanotick guard fired it — a level the kernel spelled wrong on
+//      both paths. A stop a whole number of ticks from a best on the run's
+//      ladder now IS that ladder point: section 4's TrailUlp scene exits on the
+//      bar that touches it, and section 5 pins the two paths agreeing.
+// Two further effects are adapter-side: the grid pre-rounds
+// facts.default_resolved_price, which TradingView's directional snap needs raw
+// (35.035 -> 35.03), and a raw level makes a re-issued leg bit-equal to its
+// source level, so the adapter would keep a request that it replaces today.
 //
-// What the lane DID find and fix in the kernel, generically, are three grid
-// exactness defects, pinned here with the cases that failed before:
+// Three grid exactness defects of the kernel are pinned here with cases that
+// failed before they were mended:
 //   G1 the HalfUp threshold was the product (index +/- 0.5) * tick, which is
 //      not the binary64 boundary of grid_round_half_up: a tie print rounds
 //      away from zero and lies OUTSIDE a `<=` region, and a decimal half tick
-//      lands ULPs to either side of that product — many of the verdicts on
-//      real-world sub-tick prints (finding-446 / round-6 tapes) went
-//      against the kernel's own rounding;
+//      lands ULPs to either side of that product, so the verdict on such a
+//      print could go against the kernel's own rounding;
 //   G2 grid_index_up/down applied the 1e-9 nanotick guard to a level that IS a
 //      ladder price, which misindexes from k = 16,782,232 on (a 5-decimal
 //      instrument above 167.82, an 8-decimal one above 0.2395);
@@ -60,17 +49,15 @@
 //      spelling (SizePrice::Signal pins it) and the cap clamps it back.
 //
 // Sections:
-//   1. kernel: HalfUp boundary == grid_round_half_up, sweeps + pinned prints
+//   1. kernel: HalfUp boundary == grid_round_half_up, sweeps + half cents
 //   2. kernel: a ladder level maps to its own index, both spellings
 //   3. kernel: a buy limit on a decimal literal fills at its level under the grid
-//   4. adapter: TradingView's per-kind rule on the same boundary prints, as a
-//      NEUTRALITY differential — every pinned number was harvested from the
-//      UNCHANGED adapter on the lane base 86ef9ed by compiling this TU with
-//      -DPINEFORGE_R7_HARVEST against that tree's libpineforge.a (Release,
-//      the run_corpus.sh build); rebuild them the same way, never by hand.
-//   5. what that divergence was: the trail stop of section 4's TrailUlp
-//      scenario was a level one ULP off its ladder point, closed by lane E16.
-//   6. the grid's trigger mode on a sub-tick cursor print (B1): fills since L8b.
+//   4. adapter: TradingView's per-kind rule on prints between two ticks. The
+//      expected trades follow from the rule: a fill stands on the grid, at its
+//      tick number times the tick.
+//   5. the trail stop of section 4's TrailUlp scene was a level one ULP off its
+//      ladder point: both paths reach it now.
+//   6. the grid's trigger mode on a sub-tick cursor print (B1): it fills.
 #include <pineforge/bar.hpp>
 #include <pineforge/engine.hpp>
 #include <pineforge/native_host.hpp>
@@ -124,8 +111,8 @@ double decimal_literal(double value, int decimals) {
     return std::strtod(buf, nullptr);
 }
 
-// TradingView's census rule, engine.hpp:959-977: floor(p / tick + 0.5), the
-// exact double-precision function every sub-tick TV fill was fitted to.
+// The tick number of a print, as TradingView counts it: floor(p / tick + 0.5) in
+// double precision.
 double census_index(double p, double tick) { return std::floor(p / tick + 0.5); }
 
 // The kernel's verdict for "the quantized print p reaches the level".
@@ -172,7 +159,7 @@ void kernel_half_up_boundary_matches_its_rounding() {
                 const bool rounds_up = rounded_index >= static_cast<double>(k + 1);
                 if (kernel_reaches(p, lower, s.tick, true) != rounds_down) ++disagree;
                 if (kernel_reaches(p, upper, s.tick, false) != rounds_up) ++disagree;
-                // and the kernel's rounding is TradingView's census rule
+                // and the kernel's rounding is TradingView's
                 CHECK(std::round(p / s.tick) == census_index(p, s.tick));
             }
         }
@@ -180,15 +167,14 @@ void kernel_half_up_boundary_matches_its_rounding() {
         if (disagree) std::printf("  tick %g: %d verdicts disagree with grid_round_half_up\n", s.tick, disagree);
     }
 
-    // The pinned real-world sub-tick prints (engine.hpp:963-972 finding-446,
-    // :1040-1063 round-6, ab9714be engine_path_resolve.cpp:400-405 round-7),
-    // with the direction TradingView was observed to round them.
+    // Half a cent has no double of its own. Divided by the tick, its double lies at the half
+    // or a last bit beside it, so some of these go down and some go up.
+    // expectation corrected: the old prints and their ticks -> those below, because the prices are made up.
     struct Pinned { double print; double rounds_to; };
     const Pinned pinned[] = {
-        {228.765, 228.76}, {214.385, 214.39}, {11.805, 11.81}, {13.775, 13.78},
-        {9.415, 9.41},     {12.075, 12.08},   {13.745, 13.75}, {14.035, 14.04},
-        {10.175, 10.18},   {11.195, 11.20},   {196.135, 196.14}, {13.915, 13.91},
-        {12.255, 12.26},
+        {9.005, 9.01}, {9.025, 9.03}, {9.035, 9.04}, {9.045, 9.05}, {9.055, 9.06},
+        {9.065, 9.06}, {9.085, 9.09}, {9.095, 9.10}, {9.105, 9.11}, {9.145, 9.14},
+        {9.155, 9.15}, {9.235, 9.23}, {9.245, 9.24},
     };
     for (const auto& row : pinned) {
         CHECK(same_bits(census_index(row.print, 0.01) * 0.01,
@@ -200,9 +186,9 @@ void kernel_half_up_boundary_matches_its_rounding() {
         CHECK(kernel_reaches(row.print, upper, 0.01, false) == !down);
     }
 
-    // Threshold form, stated directly on the binary tick of the L8 witness: the
-    // ge side keeps its exact half tick (401.5 rounds to 402, inside), the le
-    // side ends one ULP below it (the tie rounds away, outside).
+    // Threshold form, stated directly on a binary tick: the ge side keeps its
+    // exact half tick (401.5 rounds to 402, inside), the le side ends one ULP
+    // below it (the tie rounds away, outside).
     const nm::GridThreshold half{0.25};
     CHECK(same_bits(nm::grid_region_threshold(100.50, false, half), 100.375));
     CHECK(same_bits(nm::grid_region_threshold(100.50, true, half),
@@ -428,7 +414,7 @@ void kernel_books_the_ladder_level_it_reached() {
     if (raw.fills.size() == 1) CHECK(same_bits(raw.fills[0].resolved, 2409.493));
 }
 
-// --- 4. the adapter's TradingView rule, pinned as data ---------------------
+// --- 4. the adapter's TradingView rule, order kind by order kind ------------
 Bar mk(int index, double o, double h, double l, double c) {
     Bar bar;
     bar.open = o; bar.high = h; bar.low = l; bar.close = c;
@@ -438,11 +424,11 @@ Bar mk(int index, double o, double h, double l, double c) {
 }
 
 enum class Shape {
-    SubTickSellStop,   // long, sell stop 13.74: low 13.745 -> 13.75 skips, 13.70 fills
-    SubTickBuyStop,    // short, buy stop 14.04: high 14.0351 -> 14.04 fills
-    SubTickSellLimit,  // long, sell limit 10.18: high 10.175 -> 10.18 fills
-    TrailActivation,   // short, trail_points 8 offset 0: low 9.415 -> 9.41 arms and exits
-    TrailUlp,          // long, offset trail: stop 1 ULP under 1499.92, the 1499.92 low holds
+    SubTickSellStop,   // long, sell stop 9.04: low 9.045 -> 9.05 skips, 8.90 fills
+    SubTickBuyStop,    // short, buy stop 9.04: high 9.0351 -> 9.04 fills
+    SubTickSellLimit,  // long, sell limit 9.06: high 9.055 -> 9.06 fills
+    TrailActivation,   // short, trail_points 8 offset 0: low 9.065 -> 9.06 arms and exits
+    TrailUlp,          // long, offset trail: the stop is 1499.92, and a low of 1499.92 reaches it
 };
 
 class GridProbe final : public pineforge::source::PineStrategyHost {
@@ -472,15 +458,15 @@ public:
         switch (shape_) {
         case Shape::SubTickSellStop:
             if (bar == 0) strategy_entry("L", true);
-            if (bar >= 1) strategy_exit("X", "L", kNaN, 13.74, kNaN, kNaN, kNaN, 100.0, "stop");
+            if (bar >= 1) strategy_exit("X", "L", kNaN, 9.04, kNaN, kNaN, kNaN, 100.0, "stop");
             break;
         case Shape::SubTickBuyStop:
             if (bar == 0) strategy_entry("S", false);
-            if (bar >= 1) strategy_exit("X", "S", kNaN, 14.04, kNaN, kNaN, kNaN, 100.0, "stop");
+            if (bar >= 1) strategy_exit("X", "S", kNaN, 9.04, kNaN, kNaN, kNaN, 100.0, "stop");
             break;
         case Shape::SubTickSellLimit:
             if (bar == 0) strategy_entry("L", true);
-            if (bar >= 1) strategy_exit("X", "L", 10.18, kNaN, kNaN, kNaN, kNaN, 100.0, "limit");
+            if (bar >= 1) strategy_exit("X", "L", 9.06, kNaN, kNaN, kNaN, kNaN, 100.0, "limit");
             break;
         case Shape::TrailActivation:
             if (bar == 0) strategy_entry("S", false);
@@ -505,50 +491,45 @@ std::vector<Bar> feed(Shape shape) {
         bars.push_back(mk(static_cast<int>(bars.size()), o, h, l, c));
     };
     switch (shape) {
+    // Every scene enters at the opening of bar 1.
     case Shape::SubTickSellStop:
-        // engine.hpp:1043-1046: sell-stops at 13.74x SKIP the bar whose low
-        // is 13.745 (-> 13.75) and fill the next bar @13.74.
-        push(13.80, 13.80, 13.80, 13.80);   // 0: entry placed
-        push(13.80, 13.85, 13.78, 13.82);   // 1: L fills @13.80, stop 13.74 placed
-        push(13.82, 13.84, 13.745, 13.80);  // 2: low 13.745 -> 13.75: no fill
-        push(13.80, 13.81, 13.70, 13.72);   // 3: fills @13.74
-        push(13.72, 13.73, 13.71, 13.72);   // 4
+        // A sell stop at 9.04 SKIPS the bar whose low is 9.045 (-> 9.05) and
+        // fills on the next one @9.04.
+        push(9.10, 9.10, 9.10, 9.10);    // 0: entry placed
+        push(9.10, 9.20, 9.07, 9.15);    // 1: L fills @9.10, stop 9.04 placed
+        push(9.15, 9.16, 9.045, 9.08);   // 2: low 9.045 -> 9.05: no fill
+        push(9.08, 9.09, 8.90, 8.95);    // 3: fills @9.04
+        push(8.95, 8.97, 8.93, 8.95);    // 4
         break;
     case Shape::SubTickBuyStop:
-        // engine.hpp:1047-1049: buy-stops at 14.03x/14.04 fill on the bar
-        // whose high is 14.0351 (-> 14.04) @14.04; a raw compare would not.
-        push(14.00, 14.00, 14.00, 14.00);   // 0: entry placed
-        push(14.00, 14.02, 13.98, 14.00);   // 1: S fills @14.00, stop 14.04 placed
-        push(14.00, 14.0351, 13.99, 14.01); // 2: high 14.0351 -> 14.04: fills @14.04
-        push(14.01, 14.02, 14.00, 14.01);   // 3
+        // A buy stop at 9.04 fills on the bar whose high is 9.0351 (-> 9.04)
+        // @9.04; a raw compare would not.
+        push(9.00, 9.00, 9.00, 9.00);    // 0: entry placed
+        push(9.00, 9.02, 8.95, 8.98);    // 1: S fills @9.00, stop 9.04 placed
+        push(8.98, 9.0351, 8.97, 9.01);  // 2: high 9.0351 -> 9.04: fills @9.04
+        push(9.01, 9.02, 9.00, 9.01);    // 3
         break;
     case Shape::SubTickSellLimit:
-        // Synthetic NYSE:US_EQ_B high 25.045 -> 25.05 fills a 25.05 sell limit.
-        // Assertions below use original quantities; these numbers only illustrate the same rule.
-        push(10.10, 10.10, 10.10, 10.10);   // 0: entry placed
-        push(10.10, 10.12, 10.08, 10.10);   // 1: L fills @10.10, limit 10.18 placed
-        push(10.10, 10.175, 10.09, 10.15);  // 2: high 10.175 -> 10.18: fills @10.18
-        push(10.15, 10.16, 10.14, 10.15);   // 3
+        // A sell limit at 9.06 fills on the bar whose high is 9.055 (-> 9.06).
+        push(9.00, 9.00, 9.00, 9.00);    // 0: entry placed
+        push(9.00, 9.03, 8.96, 9.01);    // 1: L fills @9.00, limit 9.06 placed
+        push(9.01, 9.055, 8.99, 9.02);   // 2: high 9.055 -> 9.06: fills @9.06
+        push(9.02, 9.03, 9.00, 9.01);    // 3
         break;
     case Shape::TrailActivation:
-        // ab9714be engine_path_resolve.cpp:394-406 (round 7 family K): a short
-        // @9.49 with trail_points 8 (activation 9.41) and offset 0 exits
-        // one-shot @9.41 on the bar whose raw low is 9.415 (-> 9.41).
-        push(9.49, 9.49, 9.49, 9.49);       // 0: entry placed
-        push(9.49, 9.50, 9.48, 9.49);       // 1: S fills @9.49, trail placed
-        push(9.49, 9.50, 9.415, 9.45);      // 2: low 9.415 -> 9.41 reaches 9.41: exit @9.41
-        push(9.45, 9.46, 9.44, 9.45);       // 3
+        // A short @9.14 with trail_points 8 (activation 9.06) and offset 0
+        // exits one-shot @9.06 on the bar whose raw low is 9.065 (-> 9.06).
+        push(9.14, 9.14, 9.14, 9.14);    // 0: entry placed
+        push(9.14, 9.16, 9.11, 9.13);    // 1: S fills @9.14, trail placed
+        push(9.13, 9.15, 9.065, 9.10);   // 2: low 9.065 -> 9.06 reaches 9.06: exit @9.06
+        push(9.10, 9.12, 9.09, 9.10);    // 3
         break;
     case Shape::TrailUlp:
-        // On-grid feed (the corpus shape). Activation 1500.05 (5 ticks),
-        // offset 15 ticks: the best 1500.07 put the stop at
-        // 1500.07 - 15 * 0.01 = 1499.9199999999998, one ULP UNDER the ladder
-        // point 1499.92, so a low printing exactly 1499.92 did not reach it on
-        // the raw path and the exit waited for bar 4. R5 lane E16: that ULP
-        // was the LEVEL, not the rule -- a stop a whole number of ticks from a
-        // best on the ladder IS the ladder point -- and TradingView books the
-        // exit on this bar (synthetic NYSE:US_EQ_B 20.06 - 21 ticks against a
-        // low of 19.85). The stop below is now 1499.92 and bar 3 reaches it.
+        // Every price is on the grid. Activation 1500.05 (5 ticks), offset 15
+        // ticks: from the best 1500.07 the subtraction 1500.07 - 15 * 0.01
+        // gives 1499.9199999999998, one ULP UNDER the ladder point 1499.92. A
+        // stop a whole number of ticks from a best on the ladder IS the ladder
+        // point, so a low printing exactly 1499.92 reaches it: bar 3, not 4.
         push(1500.00, 1500.00, 1500.00, 1500.00);   // 0: entry placed
         push(1500.00, 1500.03, 1499.98, 1500.02);   // 1: L fills @1500.00, trail placed
         push(1500.02, 1500.07, 1500.01, 1500.05);   // 2: arms; best 1500.07
@@ -593,121 +574,52 @@ Observed observe(Shape shape) {
     return out;
 }
 
-#ifdef PINEFORGE_R7_HARVEST
-
-void emit(const char* symbol, Shape shape) {
-    const Observed got = observe(shape);
-    std::printf("constexpr Row k%s_rows[] = {\n", symbol);
-    for (const auto& r : got.rows) {
-        std::printf("    {%lldLL, %lldLL, %.17g, %.17g, %.17g, %.17g, %d},\n",
-                    static_cast<long long>(r.entry_time), static_cast<long long>(r.exit_time),
-                    r.entry_price, r.exit_price, r.qty, r.pnl, r.is_long);
-    }
-    if (got.rows.empty()) std::printf("    // (no rows)\n");
-    std::printf("};\nconstexpr double k%s_position_units = %.17g;\n\n", symbol, got.position_units);
-}
-
-#else
-
-// R7_PINNED_DATA_BEGIN — harvested on the lane base 86ef9ed, unchanged adapter.
-constexpr Row kSubTickSellStop_rows[] = {
-    {1700000060000LL, 1700000180000LL, 13.800000000000001, 13.74, 1, -0.060000000000000497, 1},
-};
-constexpr double kSubTickSellStop_position_units = 0;
-
-constexpr Row kSubTickBuyStop_rows[] = {
-    {1700000060000LL, 1700000120000LL, 14, 14.040000000000001, 1, -0.040000000000000924, 0},
-};
-constexpr double kSubTickBuyStop_position_units = 0;
-
-constexpr Row kSubTickSellLimit_rows[] = {
-    {1700000060000LL, 1700000120000LL, 10.1, 10.18, 1, 0.080000000000000071, 1},
-};
-constexpr double kSubTickSellLimit_position_units = 0;
-
-constexpr Row kTrailActivation_rows[] = {
-    {1700000060000LL, 1700000120000LL, 9.4900000000000002, 9.4100000000000001, 1, 0.080000000000000071, 0},
-};
-constexpr double kTrailActivation_position_units = 0;
-
-// expectation corrected: exit_time 1700000240000 (bar 4) -> 1700000180000
-// (bar 3), because R5 lane E16 rules the stop 15 ticks under an on-ladder best
-// to BE the ladder point 1499.92 rather than the subtraction's ULP-off
-// neighbour, so bar 3's low of exactly 1499.92 reaches it -- which is the bar
-// TradingView books (lane E14's tape, the same defect at 11.44 / 5 ticks).
-// Re-harvested with -DPINEFORGE_R7_HARVEST on this tree; the other four
-// scenarios came back byte-identical, and the booked price and P&L of this one
-// did not move either.
-constexpr Row kTrailUlp_rows[] = {
-    {1700000060000LL, 1700000180000LL, 1500, 1499.9200000000001, 1, -0.07999999999992724, 1},
-};
-constexpr double kTrailUlp_position_units = 0;
-// R7_PINNED_DATA_END
-
+// The one trade of a scene, over one unit.
 struct Expected {
     const char* name;
     Shape shape;
-    const Row* rows;
-    std::size_t rows_len;
-    double position_units;
-    // The discriminating fact of each scenario, restated so a harvest that
-    // degenerated into "nothing happened" pins nothing.
-    std::int64_t exit_time;
-    double exit_price;
+    bool is_long;
+    int entry_ticks; // the opening of bar 1
+    int exit_bar;
+    int exit_ticks;
 };
 
+// expectation corrected: the trades of the old bars -> those below, because the prices are made up.
 constexpr Expected kScenarios[] = {
-    {"sub-tick-sell-stop", Shape::SubTickSellStop, kSubTickSellStop_rows,
-     std::size(kSubTickSellStop_rows), kSubTickSellStop_position_units,
-     kT + 3 * 60000, 13.74},
-    {"sub-tick-buy-stop", Shape::SubTickBuyStop, kSubTickBuyStop_rows,
-     std::size(kSubTickBuyStop_rows), kSubTickBuyStop_position_units,
-     kT + 2 * 60000, 14.040000000000001},
-    {"sub-tick-sell-limit", Shape::SubTickSellLimit, kSubTickSellLimit_rows,
-     std::size(kSubTickSellLimit_rows), kSubTickSellLimit_position_units,
-     kT + 2 * 60000, 10.18},
-    {"trail-activation", Shape::TrailActivation, kTrailActivation_rows,
-     std::size(kTrailActivation_rows), kTrailActivation_position_units,
-     kT + 2 * 60000, 9.4100000000000001},
-    // expectation corrected: exit bar kT + 4 * 60000 -> kT + 3 * 60000, with
-    // the same reason and the same booked price (R5 lane E16).
-    {"trail-ulp", Shape::TrailUlp, kTrailUlp_rows,
-     std::size(kTrailUlp_rows), kTrailUlp_position_units,
-     kT + 3 * 60000, 1499.9200000000001},
+    {"sub-tick-sell-stop", Shape::SubTickSellStop, true, 910, 3, 904},
+    {"sub-tick-buy-stop", Shape::SubTickBuyStop, false, 900, 2, 904},
+    {"sub-tick-sell-limit", Shape::SubTickSellLimit, true, 900, 2, 906},
+    {"trail-activation", Shape::TrailActivation, false, 914, 2, 906},
+    {"trail-ulp", Shape::TrailUlp, true, 150000, 3, 149992},
 };
 
-void compare(const Expected& pinned) {
-    scenario = pinned.name;
-    const Observed got = observe(pinned.shape);
-    CHECK(got.rows.size() == pinned.rows_len);
+void compare(const Expected& expected) {
+    scenario = expected.name;
+    const Observed got = observe(expected.shape);
+    CHECK(got.position_units == 0);
     CHECK(got.rows.size() == 1);
-    const std::size_t n = std::min(got.rows.size(), pinned.rows_len);
-    for (std::size_t i = 0; i < n; ++i) {
-        const Row& left = got.rows[i];
-        const Row& right = pinned.rows[i];
-        CHECK(left.entry_time == right.entry_time);
-        CHECK(left.exit_time == right.exit_time);
-        CHECK(same_bits(left.entry_price, right.entry_price));
-        CHECK(same_bits(left.exit_price, right.exit_price));
-        CHECK(same_bits(left.qty, right.qty));
-        CHECK(same_bits(left.pnl, right.pnl));
-        CHECK(left.is_long == right.is_long);
-        // the discriminating fact
-        CHECK(left.exit_time == pinned.exit_time);
-        CHECK(same_bits(left.exit_price, pinned.exit_price));
-    }
-    CHECK(same_bits(got.position_units, pinned.position_units));
+    if (got.rows.size() != 1) return;
+    const Row& trade = got.rows.front();
+    // A fill stands on the grid: its tick number times the tick. The profit is the
+    // difference of two such prices.
+    const double entered = expected.entry_ticks * 0.01;
+    const double left = expected.exit_ticks * 0.01;
+    CHECK(trade.entry_time == kT + 60000);
+    CHECK(trade.exit_time == kT + expected.exit_bar * 60000);
+    CHECK(same_bits(trade.entry_price, entered));
+    CHECK(same_bits(trade.exit_price, left));
+    CHECK(same_bits(trade.qty, 1.0));
+    CHECK(same_bits(trade.pnl, expected.is_long ? left - entered : entered - left));
+    CHECK(trade.is_long == expected.is_long);
 }
 
 // --- 5. the divergence that was a mis-spelled level -----------------------
-// R5 lane E16. This section measured the grid firing TrailUlp's stop one bar
-// before the raw path did, and read that as B2: TradingView keeps a trail stop
-// on the raw path, the grid quantizes every kind. Lane E14's NYSE:US_EQ_B tape says
-// otherwise — TradingView books the exit on the bar whose low IS the stop's
-// ladder point — and the difference was never the path: `best - ticks * tick`
-// simply did not name the ladder point it stands for. With the run's declared
-// tick handed to the same geometry, the raw path reaches the stop on the same
-// bar the grid does, and the two readings agree here.
+// The grid used to fire TrailUlp's stop one bar before the raw path did. That
+// is not B2's per-kind rule, although TradingView keeps a trail stop on the raw
+// path and the grid quantizes every kind: `best - ticks * tick` simply did not
+// name the ladder point it stands for. TradingView books the exit on the bar
+// whose low IS that ladder point. With the run's declared tick handed to the
+// same geometry, the raw path reaches the stop on the same bar as the grid.
 void trail_reach_at_the_best() {
     scenario = "trailing stop at the best";
     for (const bool buy : {true, false}) {
@@ -732,7 +644,7 @@ void trail_reach_at_the_best() {
 void grid_fires_the_trail_stop_one_tick_early() {
     scenario = "trail-ulp kernel twin";
     // TrailUlp, bar 3, the H -> L leg: best 1500.07, offset TrailTicks{15}
-    // resolved as 15 * 0.01 (native_order.cpp:1387), a long's sell trail.
+    // resolved as 15 * 0.01, a long's sell trail.
     const double best = 1500.07;
     const double offset = 15.0 * 0.01;
     double raw = 0.0;
@@ -743,7 +655,7 @@ void grid_fires_the_trail_stop_one_tick_early() {
     CHECK(same_bits(std::nextafter(1499.92, -kInf), raw));
     // expectation corrected: the ladder point is unreachable on the raw path
     // -> the run's own tick names it, because a stop a whole number of ticks
-    // from a best on the ladder IS that ladder point (lane E16).
+    // from a best on the ladder IS that ladder point.
     double stop = 0.0;
     CHECK(nm::checked_trail_stop(best, offset, /*buy=*/false, &stop, /*ladder_tick=*/0.01));
     CHECK(same_bits(stop, 1499.92));
@@ -756,22 +668,22 @@ void grid_fires_the_trail_stop_one_tick_early() {
     CHECK(kernel_reaches(1499.924, stop, 0.01, /*le=*/true));
     // The same grid AGREES with the adapter on every resting stop / limit of
     // section 4: those are the kinds TradingView tests on the quantized path.
-    CHECK(!kernel_reaches(13.745, 13.74, 0.01, true));     // sub-tick-sell-stop skips
-    CHECK(kernel_reaches(14.0351, 14.04, 0.01, false));    // sub-tick-buy-stop fills
-    CHECK(kernel_reaches(10.175, 10.18, 0.01, false));     // sub-tick-sell-limit fills
-    CHECK(kernel_reaches(9.415, 9.41, 0.01, true));        // trail activation reached
+    // expectation corrected: the old prints and levels -> those below, because the prices are made up.
+    CHECK(!kernel_reaches(9.045, 9.04, 0.01, true));       // sub-tick-sell-stop skips
+    CHECK(kernel_reaches(9.0351, 9.04, 0.01, false));      // sub-tick-buy-stop fills
+    CHECK(kernel_reaches(9.055, 9.06, 0.01, false));       // sub-tick-sell-limit fills
+    CHECK(kernel_reaches(9.065, 9.06, 0.01, true));        // trail activation reached
     // What is left of B2 here is the per-kind rule of section 4, not this row:
     // the trail stop's ULP was a level defect on both paths and is closed for
     // both. The remaining grid-vs-adapter differences stay what they were.
 }
 
-// --- 6. the trigger mode on a sub-tick cursor print (B1, ruled in L8b) -----
-// This section pinned the defect as fail-closed while it was open; the L8b
-// ruling (the tick-quantized print IS the reached price, the core re-validates
-// on the same grid arithmetic) turns it into the reproducer's positive form. A
-// buy stop at 100.50 on a 0.25 ladder; the bar OPENS at 100.40, whose nearest
-// tick is 100.50. The grid matcher reports that cursor print as inside the
-// region and the core now agrees, so the stop activates at the open and books
+// --- 6. the trigger mode on a sub-tick cursor print (B1) -------------------
+// The tick-quantized print IS the reached price, and the core re-validates on
+// the same grid arithmetic. A buy stop at 100.50 on a 0.25 ladder; the bar
+// OPENS at 100.40, whose nearest tick is 100.50. The grid matcher reports that
+// cursor print as inside the region and the core agrees (it used to end the
+// run there), so the stop activates at the open and books
 // the gapped open on the ladder: 100.50. The cursor still names the
 // opening print, even when the next extreme rounds to the same tick.
 void grid_trigger_mode_fills_on_a_subtick_cursor_print() {
@@ -814,32 +726,20 @@ void grid_trigger_mode_fills_on_a_subtick_cursor_print() {
     }
 }
 
-#endif  // PINEFORGE_R7_HARVEST
-
 }  // namespace
 
 int main() {
-#ifdef PINEFORGE_R7_HARVEST
-    std::printf("// harvested: paste between R7_PINNED_DATA_BEGIN/END\n");
-    emit("SubTickSellStop", Shape::SubTickSellStop);
-    emit("SubTickBuyStop", Shape::SubTickBuyStop);
-    emit("SubTickSellLimit", Shape::SubTickSellLimit);
-    emit("TrailActivation", Shape::TrailActivation);
-    emit("TrailUlp", Shape::TrailUlp);
-    return failures ? 1 : 0;
-#else
     kernel_half_up_boundary_matches_its_rounding();
     kernel_index_is_exact_on_the_ladder();
     a_raw_price_counts_as_its_own_tick();
     levels_below_zero();
     directional_edges();
     kernel_books_the_ladder_level_it_reached();
-    for (const auto& pinned : kScenarios) compare(pinned);
+    for (const auto& expected : kScenarios) compare(expected);
     grid_fires_the_trail_stop_one_tick_early();
     trail_reach_at_the_best();
     grid_trigger_mode_fills_on_a_subtick_cursor_print();
     std::printf("%s adapter grid re-lowering witness: %d checks, %d failures\n",
                 failures ? "FAIL" : "PASS", checks, failures);
     return failures ? 1 : 0;
-#endif
 }
