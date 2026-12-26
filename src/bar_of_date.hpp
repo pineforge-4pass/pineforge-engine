@@ -1,0 +1,52 @@
+#pragma once
+
+// Which bar of the exchange's daily file holds what trades on a date? The list of trading days asks this for each date
+// that the hours name or a row shows, once neither hours of the date's own nor the list of all trading days has
+// spoken. Nobody else asks: whoever needs a day goes to trading_day.hpp, and whoever has a row to
+// trading_day_of_row.hpp. What the file says is no word of the user, so it lists no days (lists_days).
+//
+// TWO DATES WITH THE SAME BAR ARE ONE DAY, AND IT HAS THE LATER DATE. So the file makes a day of a date with a bar of
+// its own, and it passes over one whose bar a later date has as well.
+
+#include "trading_day.hpp"
+
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <string>
+
+namespace pineforge::internal {
+
+struct BarOfDate {
+    std::size_t bar = 0;  // its place in the file
+    // Whether the file stamps an opening on this date. Then the day opens here, also if nothing has traded yet, as on
+    // the evening before a day off. Else only that is a part of the day which rows show.
+    bool opens_here = false;
+};
+
+// `by_hours` is the day that the hours make of the date, `front_closes` where they end the day in front of it, and
+// `by_day` whether rows lie in a part of it that opens on the date itself, or in its only part. None: no row tells it.
+//
+// It is one bar for each way in which a file can stamp its rows:
+// - with dates, by the exchange's midnight or that of UTC: the first bar from this date on,
+// - where they end (RowStamps::own_close): the first bar stamped behind the opening of the date,
+// - at a close in front of them (close_before, last_close): the last bar stamped no later than this opening,
+// - where they open: the last bar stamped ahead of the end of the date. If that lies ahead of `front_closes`, no bar
+//   opens on this date, not even between the two days. Then the bar is the one in front only if the date trades
+//   `by_day`, and else the next one, which holds this evening.
+// A price is asked for in one case alone, for there no stamp speaks: the date trades by day and no bar opens on it. If
+// the bar in front has closed at the price of its own date, the file has lost a bar, and the hours go on to decide. If
+// the next one opens at the first price of this date, it holds this date, too.
+//
+// None, so that the hours decide: ahead of the first bar and behind the last one, in a file that a clock has cut
+// (FileCut), without `by_day` where no bar opens on the date, and for a date without a bar on a chart that shows more
+// than the regular hours, since the file has these alone.
+//
+// Rows of one day speak like such a file, also where they are the chart itself. If there are both, the one that
+// stamps dates or closes is asked first. A row of several days, a week or a month says nothing of single dates.
+// The bars of a file stay the same through a run, but a live chart of days gets new ones: trading_days_mark() goes by
+// their number.
+std::optional<BarOfDate> bar_of_date(const TradingDay& by_hours, std::int64_t front_closes, std::optional<bool> by_day,
+                                     const std::string& tz, const std::string& session);
+
+}  // namespace pineforge::internal
