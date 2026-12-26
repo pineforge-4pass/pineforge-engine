@@ -1534,11 +1534,14 @@ void another_symbol_beside_untold_days() {
 // ahead of the day, that of Friday opens on Thursday evening, and nobody knows whether it traded. The same is open
 // where the file is cut at midnight, inside the sessions: Wednesday's bar ends at 17:00 there, and Thursday's begins
 // at midnight and first trades at 18:00. The run names the date, unless it was told of the day off
-// (docs/pages/report-schema.md). On any other file that day moves nothing. The dates and the hours are made up.
+// (docs/pages/report-schema.md). On any other file that day moves nothing. The night in front of Thursday can also have
+// traded for Friday, whose bar opens on Wednesday evening then. By the hours that is Thursday's, but Thursday is the date
+// without trades, whether the bar's close tells it or the next bar alone. The dates and the hours are made up.
 void a_day_off_of_another_symbol() {
     constexpr const char *night = "1800-0500,0900-1500", *over_midnight = "1800-1700", *shares = "0900-1500";
-    enum class File { openings, dates, dates_alone, cut };  // what its stamps are; `dates_alone`: without ends
-    enum class Case { off, traded, told, listed, no_lookahead, chart_by_day };
+    // What its stamps are; `alone`: without ends.
+    enum class File { openings, openings_alone, dates, dates_alone, cut };
+    enum class Case { off, traded, told, listed, no_lookahead, chart_by_day, night_trades, night_trades_told };
     const struct {
         const char *name, *hours;
         File file;
@@ -1555,6 +1558,11 @@ void a_day_off_of_another_symbol() {
         {"a night apart, all trading days are listed", night, File::openings, false, Case::listed},
         {"a night apart, no lookahead", night, File::openings, false, Case::no_lookahead},
         {"a night apart, no chart bar in it", night, File::openings, false, Case::chart_by_day},
+        {"a night apart that trades for Friday", night, File::openings, true, Case::night_trades},
+        {"a night apart that trades for Friday, no ends", night, File::openings_alone, true, Case::night_trades},
+        {"a night apart that trades for Friday, told", night, File::openings, false, Case::night_trades_told},
+        {"a night apart that trades for Friday, told, no ends", night, File::openings_alone, false,
+         Case::night_trades_told},
         {"cut inside the sessions", over_midnight, File::cut, true},
         {"cut inside the sessions, hours that name their days", "1800-1700:23456", File::cut, true},
         {"cut inside the sessions, no day off", over_midnight, File::cut, false, Case::traded},
@@ -1571,6 +1579,7 @@ void a_day_off_of_another_symbol() {
     for (const auto& row : rows) {
         const std::string hours = row.hours;
         const bool apart = hours.rfind(night, 0) == 0, by_day = hours == shares;
+        const bool night_trades = row.about == Case::night_trades || row.about == Case::night_trades_told;
         const auto trades = [&](int day) {  // from Monday, 1 January, to Friday the 12th
             return day >= 0 && day < 12 && day % 7 < 5 && (day != 3 || row.about == Case::traded);
         };
@@ -1590,11 +1599,14 @@ void a_day_off_of_another_symbol() {
             }
             if (!trades(day)) continue;
             // Monday's night apart lies on Friday's evening.
-            const auto opens = by_day ? hour_of(day, 9) : hour_of(apart && day % 7 == 0 ? day - 3 : day - 1, 18);
+            const int evening = apart && day % 7 == 0 ? day - 3 : night_trades && day == 4 ? day - 2 : day - 1;
+            const auto opens = by_day ? hour_of(day, 9) : hour_of(evening, 18);
             const auto closes = hour_of(day, by_day || apart ? 15 : 17);
             listed += (listed.empty() ? "" : "\n") + std::to_string(opens) + ',' + std::to_string(closes);
-            const auto stamp = row.file == File::openings ? opens : hour_of(day, 0);
-            add(stamp, row.file == File::dates_alone ? stamp + 24 * hour_ms : closes);
+            const bool at_openings = row.file == File::openings || row.file == File::openings_alone;
+            const bool alone = row.file == File::openings_alone || row.file == File::dates_alone;
+            const auto stamp = at_openings ? opens : hour_of(day, 0);
+            add(stamp, alone ? stamp + 24 * hour_ms : closes);
         }
         SecurityHost host({{0, "1D"}});
         host.symbol = "TEST:B";
@@ -1604,7 +1616,7 @@ void a_day_off_of_another_symbol() {
         require(host.set_syminfo_string("tickerid", "TEST:A")
                     && host.set_symbol_facts(host.symbol, "timezone", "UTC")
                     && host.set_symbol_facts(host.symbol, "session", hours)
-                    && (row.about != Case::told
+                    && ((row.about != Case::told && row.about != Case::night_trades_told)
                         || host.set_symbol_facts(host.symbol, "session_holidays", "20240104"))
                     && (row.about != Case::listed || host.set_symbol_facts(host.symbol, "session_calendar", listed))
                     && host.set_symbol_feed(host.symbol, "1D", days.data(), ends.data(),

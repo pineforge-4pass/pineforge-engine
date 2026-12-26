@@ -394,6 +394,9 @@ BAR_VIEW_READS = {
         # warning and into no value.
         'if (!hours || hours->all_day() || file.bars.size < 2) return;',
         'const auto* const bars = file.bars.data;',
+        'for (std::size_t i = 0; day && i < file.bars.size; ++i) {',
+        'auto next = i + 1 < file.bars.size ? day_of(i + 1) : std::nullopt;',
+        'const auto stamp = bars[i].timestamp, ended = file.close_ms[i];',
         'for (std::size_t i = 1; i < file.bars.size; ++i) {',
         'const auto stamp = bars[i].timestamp, ended = file.close_ms[i - 1];',
         # warn_beside_untold_days: a run over history has all its rows before the first chart bar. Once for a request

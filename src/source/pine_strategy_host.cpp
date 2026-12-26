@@ -19,6 +19,7 @@
 #include "../session_grid_policy.hpp"
 #include "../strategy_module_symbol.hpp"
 #include "../timezone.hpp"
+#include "../trading_day_of_row.hpp"
 #include "../native_execution_consumer.hpp"
 #include "../canonical_json.hpp"
 #include "pine_account_currency.hpp"
@@ -4257,67 +4258,77 @@ void warn_of_untold_days_on_file(const BacktestEngine& host, const std::string& 
                                  const NativeInstrumentFeedReadView& file,
                                  const source::PineScheduler::InputView& rows) noexcept {
     using Days = internal::TradingCalendarScope;
-    using Day = native_calendar::NativeSessionDay;
     constexpr std::int64_t whole_day = 86'400'000;
     const auto &tz = symbol.timezone, &session = symbol.session;
     try {
         const auto* const hours = tz.empty() || session.empty() ? nullptr : native_calendar::kept_calendar(session, tz);
         if (!hours || hours->all_day() || file.bars.size < 2) return;
-        const bool nights = native_calendar::has_split_night(*hours);
-        auto& memo = native_calendar::window_calendar_memo(*hours);
         const NativeDayPartitionScope by_hours(nullptr);
-        const Days usual(nullptr, nullptr, nullptr);
-        const auto day_at = [&](std::int64_t ms) { return native_calendar::session_day_at(*hours, ms, memo); };
-        const auto trades = [&](std::int64_t ms) { return native_calendar::in_session(*hours, ms, memo); };
-        // Hours that name no days have a session on the dates of a weekend, too.
-        const auto named = [&](const Day& day) {
-            const auto weekday = ((day.ordinal + 4) % 7 + 7) % 7;  // Sunday is 0
-            return !day.spans.empty() && (hours->declared_days() || (weekday != 0 && weekday != 6));
-        };
-        // With a night apart a weekend can count for the Monday behind it.
-        const auto named_before = [&](const Day& day) {
-            auto last = day_at(day.origin_ms - 1);
-            for (int steps = 0; last && (!named(*last) || last->ordinal >= day.ordinal); ++steps)
-                last = steps < 8 ? day_at(last->origin_ms - 1) : std::nullopt;
-            return last;
-        };
         const auto* const bars = file.bars.data;
-        // The day for which a bar counts by its stamp.
-        const auto day_of = [&](const Bar& bar) {
-            return day_at(internal::TradingPeriod::counting_instant(bar.timestamp, tz, session));
-        };
-        int count = 0, touching = 0, apart = 0;
-        bool ends = false;  // whether the file gives them; without one a bar lasts 24 hours
-        std::int64_t first = 0;
-        // `off` has not traded, and the time from the stamp of the next bar up to `until` is open.
-        const auto note = [&](const Day& off, std::int64_t stamp, std::int64_t until) {
+        // Whether the hours name the date and nobody has told the run that it is off or trades at another time.
+        const auto named = [&](std::int64_t date) {
             const Days told(nullptr, nullptr, &symbol);
-            if (Days::corrected_day(off.spans.back().second - 1, tz, session)) return;
-            const auto* const row = std::lower_bound(rows.begin(), rows.end(), stamp,
-                [](const Bar& bar, std::int64_t ms) { return bar.timestamp < ms; });
-            if (row != rows.end() && row->timestamp < until && !count++) first = off.ordinal;
+            const auto day = internal::trading_day_of(date, tz, session);
+            return day && day->by == internal::TradingDay::By::hours;
         };
-        auto front = nights ? day_of(bars[0]) : std::nullopt;
-        for (std::size_t i = 1; i < file.bars.size; ++i) {
-            const auto stamp = bars[i].timestamp, ended = file.close_ms[i - 1];
-            ends = ends || ended - bars[i - 1].timestamp != whole_day;
-            if (nights) {
-                const auto day = day_of(bars[i]), before = std::exchange(front, day);
-                // Nearly every bar is followed by that of the next date.
-                if (!day || !before || before->next_origin_ms >= day->origin_ms || day->spans.size() < 2
-                    || stamp >= day->spans[1].first) continue;
-                const auto off = named_before(*day);
-                if (off && before->ordinal < off->ordinal) note(*off, stamp, day->spans[1].first);
-            } else if (trades(stamp - 1) && trades(stamp)) {
-                const auto day = day_at(stamp);
-                if (!day || !named(*day)) continue;
-                touching += ended >= stamp;
-                if (ended > day->origin_ms) continue;
-                ++apart;
-                note(*day, stamp, day->next_origin_ms);
+        int count = 0;
+        std::int64_t first = 0;
+        // Nobody has traded on the date, and the time from `from` up to `until` is open.
+        const auto note = [&](std::int64_t date, std::int64_t from, std::int64_t until) {
+            const auto* const row = std::lower_bound(rows.begin(), rows.end(), from,
+                [](const Bar& bar, std::int64_t ms) { return bar.timestamp < ms; });
+            if (row != rows.end() && row->timestamp < until && named(date) && !count++) first = date;
+        };
+        if (native_calendar::has_split_night(*hours)) {
+            // A night in front of a day off that was told is the one of the next date here.
+            const Days told(nullptr, nullptr, &symbol);
+            const auto day_of = [&](std::size_t at) {
+                return internal::trading_day_of_row(bars[at].timestamp, internal::RowStamps::plain, tz, session);
+            };
+            auto day = day_of(0);
+            auto front = day;  // the one for which the bar in front stands
+            for (std::size_t i = 0; day && i < file.bars.size; ++i) {
+                auto next = i + 1 < file.bars.size ? day_of(i + 1) : std::nullopt;
+                const auto stamp = bars[i].timestamp, ended = file.close_ms[i];
+                const bool at_night = day->parts.size() > 1 && stamp < day->parts[1].from;
+                // Nobody knows whether the night behind a day off has traded, with which this bar opens.
+                if (at_night && day->date > front->date + 1) {
+                    const auto last = internal::trading_day_before(day->date, tz, session);
+                    if (last && last->date > front->date) note(last->date, stamp, day->parts[1].from);
+                }
+                // By the hours a night in front of a day off is that one's, and it trades for a later date. The close of
+                // the bar that opens with it says for which one, or without a close the next bar (closes_by_hours).
+                // Nobody has traded on the first of these dates then.
+                std::optional<internal::TradingDay> its;
+                if (at_night && !internal::TradingPeriod::only_a_date(stamp, tz))
+                    its = ended - stamp != whole_day ? internal::trading_day_at(ended - 1, tz, session)
+                        : next ? internal::trading_day_before(next->date, tz, session) : std::nullopt;
+                if (its && its->date > day->date) {
+                    note(day->date, stamp, day->parts[1].from);
+                    front = std::move(its);
+                } else {
+                    front = std::move(day);
+                }
+                day = std::move(next);
             }
+        } else {
+            const Days usual(nullptr, nullptr, nullptr);
+            int touching = 0, apart = 0;
+            bool ends = false;  // whether the file gives them; without one a bar lasts 24 hours
+            for (std::size_t i = 1; i < file.bars.size; ++i) {
+                const auto stamp = bars[i].timestamp, ended = file.close_ms[i - 1];
+                ends = ends || ended - bars[i - 1].timestamp != whole_day;
+                const auto day = internal::trading_day_at(stamp, tz, session);
+                const auto* const part = day ? day->part_at(stamp) : nullptr;
+                if (!part || part->from == stamp || !named(day->date)) continue;
+                touching += ended >= stamp;
+                if (ended > day->opens) continue;
+                ++apart;
+                note(day->date, stamp, day->closes);
+            }
+            if (!ends || touching <= apart) return;
         }
-        if (!count || (!nights && (!ends || touching <= apart))) return;
+        if (!count) return;
         std::string args = "{\"days\":" + std::to_string(count) + ",\"first_day\":\"" + date_text(first)
             + "\",\"hint\":\"On these days the other symbol's hours are open, but its file has no trades, and nobody"
               " told the run of a day off. With lookahead the script can see the day behind them too early or too late:"

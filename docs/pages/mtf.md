@@ -1046,9 +1046,12 @@ is seen one chart day late, as TradingView sees it.
 Stamp the other symbol's days, weeks and months at their openings and give each its own close,
 in a file as the column `time_close`. Without that column a day that is stamped at its opening
 ends with the hours that you give for the symbol. A short day that you name ends with its own;
-one that you don't name shows a bar late on a chart of hours. A close of exactly 24 hours that a
-file names itself can't be told from a missing one, so the day ends with its date's hours, too.
-Any other bar without a close lasts its whole timeframe from its stamp on. That is right for a
+one that you don't name shows a bar late on a chart of hours. A day that opens on the evening before
+can hold the night in front of a day off, or the trading that the exchange joins with it. The file
+has no bar for that day off, so such a day ends with the last date ahead of its next bar. If you
+name the day off and its night didn't trade, it ends with its own date. A close of exactly 24
+hours that a file names itself can't be told from a missing one, so the day ends with its date's
+hours, too. Any other bar without a close lasts its whole timeframe from its stamp on. That is right for a
 market that never shuts, but a share's day then shows too late, on a chart of days by a whole
 day. So does every bar of a file that is stamped at the closes, since each counts as one that
 opens there. A whole day of `0400-2000` that is stamped on the evening before, such as at 18:00 or
