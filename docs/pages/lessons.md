@@ -30,6 +30,10 @@ Put your own bars beside it, under the name `ohlcv.csv`. The file can have one o
 - The file that TradingView writes with "Download chart data", as it is. Show the volume on
   the chart before you export it.
 
+A quotation mark that is opened and never closed would hide every row behind it. So the run
+refuses such a file and names the line and the column of the mark, unless it stands in the
+last cell of the file and hides nothing.
+
 If you have no prices at hand, the first block on
 [the image's page](https://github.com/pineforge-4pass/pineforge-release#see-a-backtest)
 fetches an example.

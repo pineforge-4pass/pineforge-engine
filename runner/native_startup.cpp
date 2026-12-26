@@ -2,6 +2,7 @@
 #include "native_startup.hpp"
 #include "capabilities.hpp"
 #include "transport.hpp"
+#include "../src/open_quote.hpp"
 #include "../src/timezone.hpp"
 
 #include <pineforge/bar.hpp>
@@ -450,6 +451,7 @@ bool no_volume(std::string_view cell) {
 // a line whose end has not come yet is kept.
 class WarmupRows {
     std::size_t columns_ = 0;  // of the header, which comes first
+    std::uint64_t line_ = 0;
     std::string begun_;
     std::vector<pf_bar_t> bars_;
 
@@ -493,6 +495,19 @@ class WarmupRows {
         if (bars_.size() >= static_cast<std::size_t>(INT_MAX))
             throw std::runtime_error("too many warmup rows");
     }
+    // A warmup holds no quotation marks. The refusal of a line that leaves one open says where it stands.
+    void line(std::string_view text) {
+        ++line_;
+        try {
+            row(text);
+        } catch (...) {
+            const auto mark = pineforge::open_quote(text);
+            if (mark == text.npos)
+                throw;
+            throw std::runtime_error("warmup" + pineforge::open_quote_text(
+                line_, pineforge::column_behind(text.substr(0, mark))));
+        }
+    }
 
 public:
     void reserve(std::size_t rows) { bars_.reserve(rows); }
@@ -507,10 +522,10 @@ public:
                 return;
             }
             if (begun_.empty()) {
-                row(piece);
+                line(piece);
             } else {
                 begun_.append(piece);
-                row(begun_);
+                line(begun_);
                 begun_.clear();
             }
             text.remove_prefix(end + 1);
@@ -518,7 +533,7 @@ public:
     }
     std::vector<pf_bar_t> finish() {
         if (!begun_.empty())
-            row(begun_);
+            line(begun_);
         if (!columns_)
             throw std::runtime_error("empty warmup");
         if (bars_.empty())

@@ -3867,7 +3867,7 @@ def _parse_ohlcv_timestamp(cell: str | None) -> int:
     return stamp
 
 
-class _OhlcvTimestampError(ValueError):
+class _OhlcvFileError(ValueError):
     pass
 
 
@@ -3875,13 +3875,13 @@ def _ohlcv_timestamp_at(cell: str | None, path: Path, line: int) -> int:
     try:
         return _parse_ohlcv_timestamp(cell)
     except ValueError:
-        raise _OhlcvTimestampError(
+        raise _OhlcvFileError(
             f"OHLCV CSV {path} line {line}: {_OHLCV_TIMESTAMP_ERROR}, got {cell!r}"
         ) from None
 
 
 def _ohlcv_dict_rows(stream, path: Path):
-    reader = csv.DictReader(stream)
+    reader = _price_rows(stream, path)
     for row in reader:
         # DictReader may skip a blank record without updating its own count.
         yield row, _ohlcv_timestamp_at(row["timestamp"], path, reader.reader.line_num)
@@ -3978,9 +3978,9 @@ def _read_ohlcv(stream, path: Path, room: int, start_ms, end_ms, *,
     # Bounds keep an unknown part of the rows, so their array grows as well.
     packed = bytearray(0 if bounded else room * size)
     hasher = _new_source_feed_hasher()
-    replay = _np is None
-    if _np is not None:
-        for rows in _numpy_ohlcv(_np, stream, warn_empty=warn_empty):
+    replay = _np is None or not stream.seekable()  # nobody can count the lines of a pipe ahead
+    if not replay:
+        for rows in _each_line_a_row(_numpy_ohlcv(_np, stream, warn_empty=warn_empty), stream, room):
             if rows is None:
                 hasher, used, found, replay = _new_source_feed_hasher(), 0, False, True
                 break
@@ -4525,7 +4525,7 @@ def _trim_ohlcv_csv(ohlcv_path: Path, start_ms: int | None, end_ms: int | None) 
                 tempfile.NamedTemporaryFile(mode="w", newline="", suffix=".csv",
                                             prefix="pf_ohlcv_", delete=False) as fout:
             out = Path(fout.name)
-            r = csv.DictReader(fin)
+            r = _price_rows(fin, ohlcv_path)
             w = csv.DictWriter(fout, fieldnames=r.fieldnames)
             w.writeheader()
             for row in r:
@@ -4948,7 +4948,7 @@ def _feed_timestamps(csv_path: Path, *, ohlcv_start_ms: int | None = None,
     with csv_path.open(newline="", encoding="utf-8") as f:
         if _np is not None:
             # _load_bars already warns about an empty feed for the run.
-            for ts in _numpy_ohlcv(_np, f, timestamps_only=True):
+            for ts in _each_line_a_row(_numpy_ohlcv(_np, f, timestamps_only=True), f, 0):
                 if ts is None:
                     out.clear()
                     break
@@ -6416,6 +6416,33 @@ def _read_by_library(library, stream, start_ms, end_ms, *, whole=None):
     return (BarC * count).from_buffer(read[0]), count, read[1], True
 
 
+def _price_rows(stream, path: Path):
+    """csv.DictReader over a price file, which refuses a quotation mark that is never closed (price_rows in
+    the harness folder's pf_bars.py). Plain csv.DictReader if that folder has no such function."""
+    if HARNESS_DIR is not None and str(HARNESS_DIR) not in sys.path:
+        sys.path.insert(0, str(HARNESS_DIR))
+    try:
+        from pf_bars import price_rows
+    except ImportError:
+        return csv.DictReader(stream)
+    return price_rows(stream, lambda why: _OhlcvFileError(f"OHLCV CSV {path}{why}"))
+
+
+def _each_line_a_row(pieces, stream, lines):
+    """The pieces of _numpy_ohlcv. If they hold fewer rows than the file has ``lines`` (0: not known), a cell
+    has swallowed some. It can be a cell of several lines, or a quotation mark is open; NumPy does not tell,
+    but csv does. So the last piece is None then, with the stream at its start again, and csv reads the file."""
+    try:
+        for rows in pieces:
+            yield rows
+            lines -= len(rows)  # nobody asks for more behind None
+    except csv.Error:  # a name in the header is too long for csv, and that can be such a cell as well
+        lines = 1
+    if lines > 0:
+        stream.seek(0)
+        yield None
+
+
 def _trade_rows(trades, count):
     """The fields of each trade of the report, in the order of TradeC."""
     if not count:
@@ -6498,7 +6525,7 @@ def _tv_numbers(numbers, bits):
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except _OhlcvTimestampError as error:
+    except _OhlcvFileError as error:
         sys.exit(f"error: {error}")
     except (RuntimeError, LotGridError) as error:
         # The run-failure code precedes the traceback; keep the original text.

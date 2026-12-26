@@ -250,7 +250,7 @@ docker/pf_bars.py:69).
 
 | CSV property | Chart (`--chart`) | Feed (`--feed`) | Source |
 |---|---|---|---|
-| Encoding/parser | UTF-8, no BOM stripping. | UTF-8-sig, initial BOM stripped. | `_csv_rows` docker/pf_bars.py:174; `encoding` docker/pf_bars.py:178; `DictReader` docker/pf_bars.py:179 |
+| Encoding/parser | UTF-8, no BOM stripping. | UTF-8-sig, initial BOM stripped. | `_csv_rows` docker/pf_bars.py:174; `encoding` docker/pf_bars.py:178; `price_rows` docker/pf_bars.py:179 |
 | Column names | Required `timestamp,open,high,low,close`; optional `volume`; case-sensitive. | Required `timestamp,open,high,low,close`; optional `volume,time_close`. | `values` docker/pf_bars.py:201; `row.get` docker/pf_bars.py:202; `missing` docker/pf_bars.py:182; `row.get` docker/pf_bars.py:195; `row.get` docker/pf_bars.py:197 |
 | Column order / extras | Named lookup permits reordered columns and ignores extras. | Same. | `row` docker/pf_bars.py:201; `row` docker/pf_bars.py:194 |
 | Open timestamp | Parsed by Python `int()`, Unix milliseconds, inclusive `[-2**63, 2**63-1]`. | Parsed by `int()`, Unix milliseconds, inclusive `[-(2**53-1), 2**53-1]`; close must also fit. | `int` docker/pf_bars.py:202; `values` docker/pf_bars.py:210; `timestamp` docker/pf_bars.py:193; `STAMP_MAX` docker/pf_bars.py:219 |

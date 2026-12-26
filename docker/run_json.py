@@ -1600,7 +1600,7 @@ def _load_bars_legacy(csv_path: Path, source: _CsvFile, *, auxiliary=False):
     feed_hasher = _new_source_feed_hasher()
     try:
         with source.text(encoding) as f:
-            reader = csv.DictReader(f)
+            reader = _price_rows(f, lambda why: _bars_unreadable(f"{option}: {csv_path}{why}", "value"))
             columns, opened = _price_columns(reader.fieldnames or [], timestamp)
             for row in reader:
                 try:
@@ -3201,7 +3201,7 @@ def _load_symbol_feed(path: Path, symbol: str, tf: str) -> dict:
             with suppress(OSError):  # the rows below meet the same error in their turn
                 source.count()
             bars, closes = _Records(BarC, source.rows), _Records(ctypes.c_int64, source.rows)
-            reader = csv.DictReader(source.text("utf-8-sig"))
+            reader = _price_rows(source.text("utf-8-sig"), lambda why: SymbolFeedsError(where + why, "feed_not_utf8_csv"))
             header = reader.fieldnames or []
             columns, opened = _price_columns(header, int)
             missing = [c for c in ("timestamp", "open", "high", "low", "close")
@@ -10050,6 +10050,13 @@ def _reading_library(so_path):
         return ctypes.CDLL(_strategy_load_path(so_path))
     except (OSError, RunFailure):
         return None
+
+
+def _price_rows(stream, refusal):
+    """The rows of a price file, which hides none of them behind an open quotation mark (pf_bars.price_rows)."""
+    import pf_bars
+
+    return pf_bars.price_rows(stream, refusal)
 
 
 def _read_csv_file(csv_path, file, library, *, auxiliary=False):

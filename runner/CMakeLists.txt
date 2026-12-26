@@ -1656,6 +1656,18 @@ if(TARGET batch_aux_security_strategy AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     endforeach()
 endif()
 
+# A quotation mark that is never closed, in every reader of a price file.
+if(TARGET batch_aux_security_strategy)
+    add_test(NAME test_open_quote_batch
+        COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_open_quote.py
+            batch $<TARGET_FILE:pineforge-run-test> $<TARGET_FILE:batch_aux_security_strategy>)
+endif()
+if(PINEFORGE_BUILD_TESTS AND TARGET native_live_example)
+    add_test(NAME test_open_quote_live
+        COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_open_quote.py
+            live $<TARGET_FILE:pineforge-live> $<TARGET_FILE:native_live_example>)
+endif()
+
 # The rows of a report go from the engine's file into the report as they stand, in both programs.
 if(TARGET pineforge-run AND TARGET report_rows_strategy AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT PINEFORGE_LIVE_TSAN)
     # Each strategy also in a library that leaves the rows to the program.
