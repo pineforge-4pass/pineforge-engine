@@ -838,7 +838,7 @@ the `ordinal` of its `PF_NATIVE_EVENT_ACCEPTED` event. With one number in every
 order, for example 1, all orders of the run are one batch.
 
 `on_native_bar_open` fires at the modeled opening, before that point's matching
-pass (`native_execution_consumer.cpp:11813`). A market order sent from it takes
+pass (`native_execution_consumer.cpp:11855`). A market order sent from it takes
 part in that pass. An order at a price has its first turn behind it, where the
 bar's way begins, at the same price. In a run fed by prints both take part in the
 pass of the print that opens the bar: a limit or a stop that the print has reached
@@ -846,7 +846,7 @@ trades there, and a close at a price comes behind all market orders of that prin
 With sub-bars it is the first sub-bar's open, also if the chart
 gives another one (see *Sub-bars* below). **Lookahead warning:** the
 `Bar` it receives is the *complete* script bar — the consumer has already set
-`engine.current_bar_ = open_view` (`native_execution_consumer.cpp:11804-11805`), the
+`engine.current_bar_ = open_view` (`native_execution_consumer.cpp:11846-11847`), the
 complete bar unless the spec asks for `NativeOpenBarView::OpenOnly` — so its
 high, low and close are the finished bar's, not what is known at the open. A
 host that must decide on open-only information reads
@@ -1428,12 +1428,12 @@ the lot's opening price before counting the working level.
 
 Under one exit ID a script takes units from a lot once (`terms`,
 `include/orders/call.hpp:66-71`). The machine keeps the ID of a partial exit
-with its lot (`spend`, `src/order_machine.cpp:5524-5529`). Changing the
+with its lot (`spend`, `src/order_machine.cpp:5535-5540`). Changing the
 percentage or cancelling the remaining legs does not give that ID a fresh
 bracket on the same lot. When the caller repeats the exit, the machine looks
-up the ID before it reserves units (`own_exit`, `src/order_machine.cpp:5540-5556`).
+up the ID before it reserves units (`own_exit`, `src/order_machine.cpp:5551-5567`).
 An exit cancelled before it fills can still be replaced.
-The ID leaves with its lot (`forget`, `src/order_machine.cpp:5531-5536`).
+The ID leaves with its lot (`forget`, `src/order_machine.cpp:5542-5547`).
 Native hosts choose their own bracket policy.
 
 ### From strategy.exit to submit_bracket
@@ -2360,7 +2360,7 @@ traded at once by itself, and the script isn't calculated for it.
 
 One walk along the bar's way matches a script's orders and a program's requests.
 The order machine
-finds the next crossing in `next` (`src/order_machine.cpp:6356-6358`). How a
+finds the next crossing in `next` (`src/order_machine.cpp:6367-6369`). How a
 script's trail starts, rides its best price and trades is rule 12 of
 `docs/order-machine.md`. A touch reaches a `Stop`, and a touch reaches the stop of
 a trail. That holds for a script's trail without a distance, too: TradingView books
@@ -2464,7 +2464,7 @@ forming; a D/W/M bar holds whole days, so all four are true. Every callback of
 one script bar carries the same four, fills and fill recalculations included,
 and a C host reads the first three from `pf_native_decision_v1`'s session bytes
 (`native_c_api.h:1603`). The kernel resolves each session day once through
-`native_calendar::session_day_at` (`native_calendar.hpp:583`), which a host
+`native_calendar::session_day_at` (`native_calendar.hpp:587`), which a host
 may call too. The private test `test_native_session_day_facts` holds them against
 recordings of TradingView's flags. The context is a presentation snapshot,
 read by const reference while the callback runs: writing to a copy cannot move
@@ -2670,7 +2670,7 @@ default, set while no run is active — because each row is a full
 the live state, not the run's length: the closed rows enter through a running
 digest). With the switch on,
 one row follows each point, after the extremes that point just folded
-(`record_script_report_point`, `native_execution_consumer.cpp:12887-12915`), so
+(`record_script_report_point`, `native_execution_consumer.cpp:12929-12957`), so
 
 ```text
 broker_state_hash_len == equity_curve_len == script_bars_processed
@@ -3017,7 +3017,7 @@ Windows joined by a comma lie on one grid: a day's bars count from the start of 
 first one, over the break,
 and the run's settings show the comma as `U`, which a program may write
 itself. A night part, most of it before midnight, with a day part no shorter
-than the break between them (`1500-0500,0845-1345`) keeps the comma, and each
+than the break between them (`0845-1345,1500-0500`) keeps the comma, and each
 counts from its own start. Split by a comma and without named days, each window
 opens on its own days, Monday to Friday. An evening in front of a day part opens
 on Friday and on Sunday alike, and both belong to Monday. A program's day, week
@@ -3405,7 +3405,7 @@ requests do. Six things change:
 - A bar that a break cuts comes with the first input behind the break
   (`LazyComplete`): with `0900-1130U1230-1500` the `"60"` bucket of 11:00 comes on
   the bar of 12:30, not on its own. Where each part of the day counts from its own
-  start, as in `1500-0500,0845-1345`, the grid itself ends at the break, and the
+  start, as in `0845-1345,1500-0500`, the grid itself ends at the break, and the
   bucket comes with its last input all the same.
 - Under the word `"regular"` a night apart from the day counts on every date, also where
   the hours name their days: with `1500-0500,0845-1345:23456` the bars of a Saturday that
@@ -3941,7 +3941,7 @@ over, so this recipe has no lookahead. In `on_native_bar_open` or in
 `on_native_applied`, `last_daily_` can already hold the close of the bar that is
 being walked. It is the same class the kernel's own subscription evaluator
 aggregates with, and the one that the Pine scheduler walks its input span with
-(`ScriptBucketCursor::next` `native_execution_consumer.cpp:20936-20981`). What it does
+(`ScriptBucketCursor::next` `native_execution_consumer.cpp:20983-21028`). What it does
 **not** give you is what a
 declared subscription does: an `authoritative_bars` feed, the `gaps` and
 `lookahead` delivery rules, the lazy-seal chronology, a C spelling, and the
@@ -4681,10 +4681,10 @@ A native C++ host can submit or replace a `BindOpenings` close with either an
 inline list or an external reader. The order core freezes the accepted handles
 in canonical order. The continuation hash includes the same count and handles
 in either form, both for the request owner (`hash_owner`,
-`src/native_execution_consumer.cpp:2207-2244`) and for its authority (`hash_authority`,
-`src/native_execution_consumer.cpp:2298-2350`). Two such closes share a sibling claim
+`src/native_execution_consumer.cpp:2228-2265`) and for its authority (`hash_authority`,
+`src/native_execution_consumer.cpp:2319-2371`). Two such closes share a sibling claim
 only when their cycles and canonical lists match (`same_reduction_scope`,
-`src/native_execution_consumer.cpp:2098-2139`). If a required handle cannot be read,
+`src/native_execution_consumer.cpp:2119-2160`). If a required handle cannot be read,
 the hash or sizing call reports the failure without returning a partial result.
 The host builds its opening observations from the supplied handles. C callers
 pass them as an array of opening incarnation numbers in `owner_incarnations`

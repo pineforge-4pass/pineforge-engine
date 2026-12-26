@@ -19943,7 +19943,7 @@
    "symbol": "nights",
    "scope": [
     "namespace pineforge #1",
-    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input , std :: optional < int64_t > first_price_ms ) #1"
+    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input , std :: optional < int64_t > first_price_ms , std :: optional < int64_t > until ) #1"
    ],
    "cls": "decl",
    "spelling": "std :: vector < Bar >",
@@ -19954,7 +19954,7 @@
    "symbol": "bars",
    "scope": [
     "namespace pineforge #1",
-    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input , std :: optional < int64_t > first_price_ms ) #1",
+    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input , std :: optional < int64_t > first_price_ms , std :: optional < int64_t > until ) #1",
     "if ( aux_security_feed_enabled ( ) && input_bars ! = nullptr && n_input > 0 ) #1",
     ") ) #1"
    ],
@@ -19967,7 +19967,7 @@
    "symbol": "native_security_feeds_",
    "scope": [
     "namespace pineforge #1",
-    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input , std :: optional < int64_t > first_price_ms ) #1",
+    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input , std :: optional < int64_t > first_price_ms , std :: optional < int64_t > until ) #1",
     "if ( aux_security_feed_enabled ( ) && input_bars ! = nullptr && n_input > 0 ) #1",
     ") ) #1"
    ],
@@ -19980,7 +19980,7 @@
    "symbol": "nights",
    "scope": [
     "namespace pineforge #1",
-    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input , std :: optional < int64_t > first_price_ms ) #1",
+    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input , std :: optional < int64_t > first_price_ms , std :: optional < int64_t > until ) #1",
     "if ( aux_security_feed_enabled ( ) && input_bars ! = nullptr && n_input > 0 ) #1",
     ") ) #1"
    ],
@@ -19993,7 +19993,7 @@
    "symbol": "keys",
    "scope": [
     "namespace pineforge #1",
-    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input , std :: optional < int64_t > first_price_ms ) #1"
+    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input , std :: optional < int64_t > first_price_ms , std :: optional < int64_t > until ) #1"
    ],
    "cls": "decl",
    "spelling": "std :: vector < std :: optional < internal :: NativeFeedPeriod > >",
@@ -20004,7 +20004,7 @@
    "symbol": "keys",
    "scope": [
     "namespace pineforge #1",
-    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input , std :: optional < int64_t > first_price_ms ) #1"
+    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input , std :: optional < int64_t > first_price_ms , std :: optional < int64_t > until ) #1"
    ],
    "cls": "grow",
    "spelling": "keys . reserve ( . . . )",
@@ -20015,7 +20015,7 @@
    "symbol": "keys",
    "scope": [
     "namespace pineforge #1",
-    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input , std :: optional < int64_t > first_price_ms ) #1"
+    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input , std :: optional < int64_t > first_price_ms , std :: optional < int64_t > until ) #1"
    ],
    "cls": "grow",
    "spelling": "keys . push_back ( . . . )",
@@ -20026,7 +20026,7 @@
    "symbol": "periods",
    "scope": [
     "namespace pineforge #1",
-    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input , std :: optional < int64_t > first_price_ms ) #1"
+    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input , std :: optional < int64_t > first_price_ms , std :: optional < int64_t > until ) #1"
    ],
    "cls": "assign",
    "spelling": "periods = . . .",
@@ -20037,7 +20037,7 @@
    "symbol": "evenings",
    "scope": [
     "namespace pineforge #1",
-    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input , std :: optional < int64_t > first_price_ms ) #1"
+    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input , std :: optional < int64_t > first_price_ms , std :: optional < int64_t > until ) #1"
    ],
    "cls": "assign",
    "spelling": "evenings = . . .",
@@ -20048,7 +20048,7 @@
    "symbol": "evenings",
    "scope": [
     "namespace pineforge #1",
-    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input , std :: optional < int64_t > first_price_ms ) #1"
+    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input , std :: optional < int64_t > first_price_ms , std :: optional < int64_t > until ) #1"
    ],
    "cls": "decl",
    "spelling": "std :: optional < std :: vector < int64_t > >",
@@ -20059,7 +20059,7 @@
    "symbol": "labels",
    "scope": [
     "namespace pineforge #1",
-    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input , std :: optional < int64_t > first_price_ms ) #1",
+    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input , std :: optional < int64_t > first_price_ms , std :: optional < int64_t > until ) #1",
     "for ( auto & state : security_eval_states_ ) #1"
    ],
    "cls": "alloc",
@@ -20071,7 +20071,7 @@
    "symbol": "bars",
    "scope": [
     "namespace pineforge #1",
-    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input , std :: optional < int64_t > first_price_ms ) #1",
+    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input , std :: optional < int64_t > first_price_ms , std :: optional < int64_t > until ) #1",
     "for ( auto & state : security_eval_states_ ) #1",
     "+ + i ) #1"
    ],
@@ -20084,9 +20084,10 @@
    "symbol": "evenings",
    "scope": [
     "namespace pineforge #1",
-    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input , std :: optional < int64_t > first_price_ms ) #1",
+    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input , std :: optional < int64_t > first_price_ms , std :: optional < int64_t > until ) #1",
     "for ( auto & state : security_eval_states_ ) #1",
-    "+ + i ) #2"
+    "+ + i ) #2",
+    "if ( ! several_days ) #1"
    ],
    "cls": "assign",
    "spelling": "evenings = . . .",
@@ -20097,7 +20098,7 @@
    "symbol": "behind",
    "scope": [
     "namespace pineforge #1",
-    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input , std :: optional < int64_t > first_price_ms ) #1",
+    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input , std :: optional < int64_t > first_price_ms , std :: optional < int64_t > until ) #1",
     "for ( auto & state : security_eval_states_ ) #1",
     "+ + i ) #2"
    ],
@@ -20110,7 +20111,7 @@
    "symbol": "opened",
    "scope": [
     "namespace pineforge #1",
-    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input , std :: optional < int64_t > first_price_ms ) #1",
+    "void BacktestEngine :: prepare_native_security_feeds ( const Bar * input_bars , int n_input , std :: optional < int64_t > first_price_ms , std :: optional < int64_t > until ) #1",
     "for ( auto & state : security_eval_states_ ) #1",
     "+ + row ) #1"
    ],
@@ -25103,19 +25104,6 @@
   },
   {
    "file": "src/native_calendar.cpp",
-   "symbol": "hours",
-   "scope": [
-    "namespace pineforge :: native_calendar #1",
-    "inline namespace native_calendar_v2 #1",
-    "namespace #3",
-    "template < class ReadDay > CivilDate counted_date ( const SessionCalendar & cal , const CivilDate & trading_date , const ReadDay & read_day ) #1"
-   ],
-   "cls": "assign",
-   "spelling": "hours = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/native_calendar.cpp",
    "symbol": "days",
    "scope": [
     "namespace pineforge :: native_calendar #1",
@@ -25872,6 +25860,32 @@
    "scope": [
     "namespace pineforge :: native_calendar #1",
     "inline namespace native_calendar_v2 #1",
+    "namespace #4",
+    "void put_night_in_front ( WindowText & text ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "windows = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/native_calendar.cpp",
+   "symbol": "at",
+   "scope": [
+    "namespace pineforge :: native_calendar #1",
+    "inline namespace native_calendar_v2 #1",
+    "namespace #4",
+    "void put_night_in_front ( WindowText & text ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "at = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/native_calendar.cpp",
+   "symbol": "windows",
+   "scope": [
+    "namespace pineforge :: native_calendar #1",
+    "inline namespace native_calendar_v2 #1",
     "bool read_windows ( std :: string_view text , WindowText & result ) #1",
     "while ( pos < = body . size ( ) ) #1",
     "if ( dash > = 4 && start > = 0 && end > = 0 ) #1"
@@ -26142,6 +26156,41 @@
    ],
    "cls": "grow",
    "spelling": "hours . insert ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/native_calendar.cpp",
+   "symbol": "dates_by_day_session",
+   "scope": [
+    "namespace pineforge :: native_calendar #1",
+    "inline namespace native_calendar_v2 #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: optional < std :: string >",
+   "ordinal": 1
+  },
+  {
+   "file": "src/native_calendar.cpp",
+   "symbol": "args",
+   "scope": [
+    "namespace pineforge :: native_calendar #1",
+    "inline namespace native_calendar_v2 #1",
+    "std :: optional < std :: string > dates_by_day_session ( const std :: string & hours , const SessionHolidays & off , const SessionCorrections & own ) #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: string",
+   "ordinal": 1
+  },
+  {
+   "file": "src/native_calendar.cpp",
+   "symbol": "args",
+   "scope": [
+    "namespace pineforge :: native_calendar #1",
+    "inline namespace native_calendar_v2 #1",
+    "std :: optional < std :: string > dates_by_day_session ( const std :: string & hours , const SessionHolidays & off , const SessionCorrections & own ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "args . push_back ( . . . )",
    "ordinal": 1
   },
   {
@@ -27102,6 +27151,18 @@
   },
   {
    "file": "src/native_calendar.cpp",
+   "symbol": "named",
+   "scope": [
+    "namespace pineforge :: native_calendar #1",
+    "inline namespace native_calendar_v2 #1",
+    "std :: optional < BarBeforeClose > bar_before_close ( const SessionCalendar & calendar , const SymInfo & symbol , const Timeframe & timeframe , int64_t ms , SessionDayMemo & memo ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "named = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/native_calendar.cpp",
    "symbol": "hours",
    "scope": [
     "namespace pineforge :: native_calendar #1",
@@ -27405,6 +27466,17 @@
    ],
    "cls": "decl",
    "spelling": "std :: string",
+   "ordinal": 1
+  },
+  {
+   "file": "src/native_calendar_memo.hpp",
+   "symbol": "dates_by_day_session",
+   "scope": [
+    "namespace pineforge :: native_calendar #1",
+    "inline namespace native_calendar_v2 #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: optional < std :: string >",
    "ordinal": 1
   },
   {
@@ -30897,6 +30969,20 @@
   },
   {
    "file": "src/native_execution_consumer.cpp",
+   "symbol": "args",
+   "scope": [
+    "namespace pineforge #2",
+    "inline namespace engine_script_run_v23 #1",
+    "void NativeExecutionConsumer :: name_live_input ( const char * code , const char * hint , std :: int64_t at , const double * price ) noexcept #1",
+    "try #1",
+    "record_live_run_warning ( - 1 , code , [ & ] ( const auto & write ) #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: string",
+   "ordinal": 1
+  },
+  {
+   "file": "src/native_execution_consumer.cpp",
    "symbol": "<temp:vector>",
    "scope": [
     "namespace pineforge #2",
@@ -32402,7 +32488,8 @@
    "scope": [
     "namespace pineforge :: engine_script_run_v23 #2",
     "void NativeExecutionConsumer :: begin_run_warnings ( ) noexcept #1",
-    "try #1"
+    "try #1",
+    "if ( evenings ) #1"
    ],
    "cls": "decl",
    "spelling": "std :: string",
@@ -32414,7 +32501,8 @@
    "scope": [
     "namespace pineforge :: engine_script_run_v23 #2",
     "void NativeExecutionConsumer :: begin_run_warnings ( ) noexcept #1",
-    "try #1"
+    "try #1",
+    "if ( evenings ) #1"
    ],
    "cls": "grow",
    "spelling": "args . push_back ( . . . )",
@@ -32514,6 +32602,53 @@
    "cls": "temp",
    "spelling": "std :: to_string ( . . . )",
    "ordinal": 3
+  },
+  {
+   "file": "src/native_execution_consumer.cpp",
+   "symbol": "words",
+   "scope": [
+    "namespace pineforge :: engine_script_run_v23 #2",
+    "std :: optional < bool > NativeExecutionConsumer :: take_beside_close ( NativeStrategyHost & engine , const Bar & bar ) #1",
+    "const auto refuse = [ & ] ( bool second ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "words = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/native_execution_consumer.cpp",
+   "symbol": "text",
+   "scope": [
+    "namespace pineforge :: engine_script_run_v23 #2",
+    "std :: optional < bool > NativeExecutionConsumer :: take_beside_close ( NativeStrategyHost & engine , const Bar & bar ) #1",
+    "const auto refuse = [ & ] ( bool second ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "text = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/native_execution_consumer.cpp",
+   "symbol": "<temp:string>",
+   "scope": [
+    "namespace pineforge :: engine_script_run_v23 #2",
+    "std :: optional < bool > NativeExecutionConsumer :: take_beside_close ( NativeStrategyHost & engine , const Bar & bar ) #1",
+    "const auto refuse = [ & ] ( bool second ) #1"
+   ],
+   "cls": "temp",
+   "spelling": "std :: string",
+   "ordinal": 1
+  },
+  {
+   "file": "src/native_execution_consumer.cpp",
+   "symbol": "held",
+   "scope": [
+    "namespace pineforge :: engine_script_run_v23 #2",
+    "bool NativeExecutionConsumer :: hold_row ( NativeStrategyHost & engine , const Bar & row , std :: int64_t told ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "held = . . .",
+   "ordinal": 1
   },
   {
    "file": "src/native_execution_consumer.hpp",
@@ -36778,6 +36913,18 @@
   },
   {
    "file": "src/order_machine.cpp",
+   "symbol": "met",
+   "scope": [
+    "namespace pineforge :: order_machine #1",
+    "struct Machine :: Round #1",
+    "void still_met ( Ticket old , Ticket place ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "met . insert ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/order_machine.cpp",
    "symbol": "collected",
    "scope": [
     "namespace pineforge :: order_machine #1",
@@ -38141,31 +38288,6 @@
    ],
    "cls": "grow",
    "spelling": "queue . push_back ( . . . )",
-   "ordinal": 1
-  },
-  {
-   "file": "src/order_machine.cpp",
-   "symbol": "met",
-   "scope": [
-    "namespace pineforge :: order_machine #1",
-    "bool Machine :: act ( const Group & group , Ticket team , const Turn * filled , Round * round , Withdrawals * withdrawals , const Affected & affected ) #1",
-    "for ( const auto & member : queue ) #1"
-   ],
-   "cls": "assign",
-   "spelling": "met = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/order_machine.cpp",
-   "symbol": "met",
-   "scope": [
-    "namespace pineforge :: order_machine #1",
-    "bool Machine :: act ( const Group & group , Ticket team , const Turn * filled , Round * round , Withdrawals * withdrawals , const Affected & affected ) #1",
-    "for ( const auto & member : queue ) #1",
-    "if ( const auto met = round -> met . find ( old ) ) #1"
-   ],
-   "cls": "grow",
-   "spelling": "met . insert ( . . . )",
    "ordinal": 1
   },
   {
@@ -43512,6 +43634,45 @@
   },
   {
    "file": "src/selected_capacity_csv_reader.cpp",
+   "symbol": "twins_",
+   "scope": [
+    "namespace pineforge :: detail :: selected_capacity #1",
+    "CsvRead CsvReader :: read_header ( ) #1",
+    "+ + column ) #1",
+    "+ + i ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "twins_ . push_back ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/selected_capacity_csv_reader.cpp",
+   "symbol": "refusal_",
+   "scope": [
+    "namespace pineforge :: detail :: selected_capacity #1",
+    "bool CsvReader :: twins_agree ( unsigned seen , CsvRead & result ) #1",
+    ") #1",
+    "const auto differs = [ & ] ( const Twin & other ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "refusal_ = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/selected_capacity_csv_reader.cpp",
+   "symbol": "token",
+   "scope": [
+    "namespace pineforge :: detail :: selected_capacity #1",
+    "CsvRead CsvReader :: next ( ) #1",
+    "+ + column ) #1",
+    "if ( twin ! = twins_ . end ( ) && twin -> column = = column ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "token = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/selected_capacity_csv_reader.cpp",
    "symbol": "token",
    "scope": [
     "namespace pineforge :: detail :: selected_capacity #1",
@@ -43521,6 +43682,17 @@
    ],
    "cls": "assign",
    "spelling": "token = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/selected_capacity_csv_reader.hpp",
+   "symbol": "twins_",
+   "scope": [
+    "namespace pineforge :: detail :: selected_capacity #1",
+    "class CsvReader #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: vector < Twin >",
    "ordinal": 1
   },
   {
@@ -56419,6 +56591,19 @@
   },
   {
    "file": "src/source/pine_security_eval.cpp",
+   "symbol": "dates",
+   "scope": [
+    "namespace pineforge #1",
+    "namespace #2",
+    "void warn_of_requested_hours ( const BacktestEngine & host , const SymInfo & symbol ) noexcept #1",
+    "try #1"
+   ],
+   "cls": "assign",
+   "spelling": "dates = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_security_eval.cpp",
    "symbol": "args",
    "scope": [
     "namespace pineforge #1",
@@ -60940,6 +61125,17 @@
   },
   {
    "file": "src/source/pine_strategy_host.cpp",
+   "symbol": "days",
+   "scope": [
+    "namespace pineforge #1",
+    "void source :: PineStrategyHost :: scheduler_prepare_security_sequence ( PineScheduler :: InputView bars ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "days = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_strategy_host.cpp",
    "symbol": "declared",
    "scope": [
     "namespace pineforge #1",
@@ -61246,6 +61442,19 @@
    ],
    "cls": "append",
    "spelling": "args + = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_strategy_host.cpp",
+   "symbol": "date",
+   "scope": [
+    "namespace pineforge #1",
+    "void source :: PineStrategyHost :: warn_of_stamps_on_another_date ( ) const noexcept #1",
+    "try #1",
+    "for ( const auto & row : rows ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "date = . . .",
    "ordinal": 1
   },
   {
@@ -62138,6 +62347,54 @@
    "cls": "grow",
    "spelling": "rates . push_back ( . . . )",
    "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_strategy_host.cpp",
+   "symbol": "args",
+   "scope": [
+    "namespace pineforge #2",
+    "void source :: PineStrategyHost :: warn_of_missing_account_rate ( ) const noexcept #1",
+    "try #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: string",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_strategy_host.cpp",
+   "symbol": "args",
+   "scope": [
+    "namespace pineforge #2",
+    "void source :: PineStrategyHost :: warn_of_missing_account_rate ( ) const noexcept #1",
+    "try #1"
+   ],
+   "cls": "append",
+   "spelling": "args + = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_strategy_host.cpp",
+   "symbol": "args",
+   "scope": [
+    "namespace pineforge #2",
+    "void source :: PineStrategyHost :: warn_of_missing_account_rate ( ) const noexcept #1",
+    "try #1"
+   ],
+   "cls": "append",
+   "spelling": "args + = . . .",
+   "ordinal": 2
+  },
+  {
+   "file": "src/source/pine_strategy_host.cpp",
+   "symbol": "args",
+   "scope": [
+    "namespace pineforge #2",
+    "void source :: PineStrategyHost :: warn_of_missing_account_rate ( ) const noexcept #1",
+    "try #1"
+   ],
+   "cls": "append",
+   "spelling": "args + = . . .",
+   "ordinal": 3
   },
   {
    "file": "src/source/pine_strategy_host.cpp",
@@ -66104,6 +66361,60 @@
    ],
    "cls": "temp",
    "spelling": "std :: to_string ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/twin_columns.hpp",
+   "symbol": "twin_columns_text",
+   "scope": [
+    "namespace pineforge #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: string",
+   "ordinal": 1
+  },
+  {
+   "file": "src/twin_columns.hpp",
+   "symbol": "std::to_string",
+   "scope": [
+    "namespace pineforge #1",
+    "inline std :: string twin_columns_text ( std :: uint64_t line , std :: uint64_t one , std :: uint64_t other , std :: string_view name ) #1"
+   ],
+   "cls": "temp",
+   "spelling": "std :: to_string ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/twin_columns.hpp",
+   "symbol": "std::to_string",
+   "scope": [
+    "namespace pineforge #1",
+    "inline std :: string twin_columns_text ( std :: uint64_t line , std :: uint64_t one , std :: uint64_t other , std :: string_view name ) #1"
+   ],
+   "cls": "temp",
+   "spelling": "std :: to_string ( . . . )",
+   "ordinal": 2
+  },
+  {
+   "file": "src/twin_columns.hpp",
+   "symbol": "std::to_string",
+   "scope": [
+    "namespace pineforge #1",
+    "inline std :: string twin_columns_text ( std :: uint64_t line , std :: uint64_t one , std :: uint64_t other , std :: string_view name ) #1"
+   ],
+   "cls": "temp",
+   "spelling": "std :: to_string ( . . . )",
+   "ordinal": 3
+  },
+  {
+   "file": "src/twin_columns.hpp",
+   "symbol": "<temp:string>",
+   "scope": [
+    "namespace pineforge #1",
+    "inline std :: string twin_columns_text ( std :: uint64_t line , std :: uint64_t one , std :: uint64_t other , std :: string_view name ) #1"
+   ],
+   "cls": "temp",
+   "spelling": "std :: string",
    "ordinal": 1
   },
   {
