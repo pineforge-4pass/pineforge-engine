@@ -2833,6 +2833,9 @@ private:
     // Warns once where the script has asked for the date or the clock of a chart bar of days, weeks or months, and by
     // the exchange's clock most of these bars are stamped on another date than the one on which they open.
     void warn_of_stamps_on_another_date() const noexcept;
+    // Says once that a file of weeks or months bears dates and no times, and not that of the first day of what each bar
+    // holds (NativeSecurityFeed::dated_elsewhere).
+    void warn_of_dated_periods(const NativeSecurityFeed& feed) const noexcept;
     // Warns once of dates on which the chart can have shown another symbol from after its own market had closed, since
     // nobody told the run of an early close or a day off that the rows show.
     void warn_beside_untold_days(const ForeignSecuritySite& site) const noexcept;

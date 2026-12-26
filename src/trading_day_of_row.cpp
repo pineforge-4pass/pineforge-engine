@@ -3,11 +3,16 @@
 #include <pineforge/native_calendar.hpp>
 
 #include "engine_internal.hpp"
+#include "native_calendar_memo.hpp"
+#include "period_by_prices.hpp"
 #include "timezone.hpp"
 
 #include <algorithm>
+#include <cmath>
+#include <cstdio>
 #include <ctime>
 #include <iterator>
+#include <map>
 
 namespace pineforge::internal {
 
@@ -207,6 +212,234 @@ std::vector<std::int64_t> days_without_bar(const std::vector<std::int64_t>& give
             openings.push_back(*opens);
     }
     return openings;
+}
+
+std::optional<DatedElsewhere> dated_elsewhere(const std::vector<Bar>& file, const std::vector<Bar>& laid, bool at_ends,
+                                              CalendarPeriod unit, const FinerBars& finer, const std::string& tz,
+                                              const std::string& session) {
+    // Round the clock the run takes such dates for ends where the prices tell it, and reads the file rightly then.
+    const auto* const hours = native_calendar::kept_calendar(session, tz);
+    if (hours && hours->all_day()) return std::nullopt;
+    const auto all = [&](const auto& is_one) { return std::all_of(file.begin(), file.end(), is_one); };
+    const bool by_utc = all([](const Bar& bar) { return bar.timestamp % whole_day == 0; });
+    const auto midnight = [&](const Bar& bar) { return by_clock(bar.timestamp, tz).time == 0; };
+    const auto outside = [&](const Bar& bar) {
+        return session_covered_instant_ms(bar.timestamp, tz, session) != bar.timestamp;
+    };
+    if (file.empty() || !finer.count || (!by_utc && !all(midnight) && (at_ends || !all(outside)))) return std::nullopt;
+    std::vector<std::int64_t> dates;
+    dates.reserve(file.size());
+    for (const Bar& bar : file) dates.push_back(by_utc ? bar.timestamp / whole_day : by_clock(bar.timestamp, tz).date);
+    const auto period_of = [&](std::int64_t date) { return joined_period(date, unit, 1); };
+    const auto beside = [&](const DatePeriod& its, int steps) {  // the one so many steps behind it
+        return !steps ? its : period_of(steps < 0 ? its.first - 1 : its.last + 1);
+    };
+
+    // A row of a day counts by its date, wherever it is stamped. To ask for a date costs far more than to look at a
+    // row, so only the rows at the ends of the periods are asked, and each of them once.
+    const bool of_days = finer.ms == 0;
+    const Bar *const rows = finer.bars, *const rows_end = rows + finer.count;
+    const auto from_stamp = [&](std::int64_t ms) {
+        return std::lower_bound(rows, rows_end, ms, [](const Bar& row, std::int64_t at) { return row.timestamp < at; });
+    };
+    std::map<std::int64_t, std::int64_t> known;  // the dates of rows, by their stamps
+    const auto date_of = [&](const Bar& row) {
+        const auto [kept, is_new] = known.try_emplace(row.timestamp);
+        if (!is_new) return kept->second;
+        const auto at = by_clock(row.timestamp, tz);
+        if (of_days && finer.stamps == RowStamps::plain && at.named) return kept->second = *at.named;
+        const auto day = trading_day_of_row(row.timestamp, finer.stamps, tz, session);
+        return kept->second = day ? day->date : at.date;
+    };
+    const auto from_date = [&](std::int64_t date) {  // of rows of a day, the first one with this date or a later one
+        const Bar* row = from_stamp(date * whole_day);
+        while (row != rows_end && date_of(*row) < date) ++row;
+        while (row != rows && date <= date_of(row[-1])) --row;
+        return row;
+    };
+    const auto trades = [&](std::int64_t date, std::int64_t until) {  // on one of these dates
+        if (of_days) return from_date(date) != from_date(until);
+        const auto first = trading_day_behind(date - 1, tz, session), last = trading_day_behind(until - 1, tz, session);
+        return first && last && from_stamp(first->opens) != from_stamp(last->opens);
+    };
+    // Whether a bar that opens on this date does so with the first trading day of its period, with a later one or with
+    // one in front of that. Of a date inside of it the run's rows say this, if they have the days before.
+    enum class Opens { rightly, later, sooner };
+    const auto first_date = date_of(*rows), last_date = date_of(rows_end[-1]);
+    const auto opens_on = [&](std::int64_t date, const DatePeriod& its) -> std::optional<Opens> {
+        if (date == its.first) return Opens::rightly;
+        if (date < its.first) {
+            const auto day = trading_day_behind(date - 1, tz, session);
+            return day && day->date >= its.first ? Opens::rightly : Opens::sooner;
+        }
+        const bool inside = date <= its.last;
+        if (inside && (its.first < first_date || last_date < date)) return std::nullopt;
+        return inside && !trades(its.first, date) ? Opens::rightly : Opens::later;
+    };
+    // What the bars hold: so many periods behind the one with the bar's date, or by bar the one whose first trading day
+    // has this date.
+    int steps = 0;
+    std::vector<std::int64_t> opened;
+    const auto held = [&](std::size_t bar) {
+        return opened.empty() ? beside(period_of(dates[bar]), steps) : period_of(opened[bar]);
+    };
+    // The first bar that opens otherwise. A single one can open later for a reason of its own, as where the exchange
+    // counts one day for the next, so most of them have to. But one that opens too soon shows a price that nobody
+    // knows yet.
+    const auto first_other = [&](const auto& opens) {
+        std::optional<std::size_t> first;
+        std::size_t asked = 0, others = 0;
+        bool sooner = false;
+        for (std::size_t bar = 0; bar < file.size(); ++bar) {
+            const std::optional<Opens> its = opens(bar);
+            asked += its.has_value();
+            if (!its || *its == Opens::rightly) continue;
+            sooner = sooner || *its == Opens::sooner;
+            if (!others++) first = bar;
+        }
+        return sooner || 2 * others > asked ? first : std::nullopt;
+    };
+    const auto by_date = [&](std::size_t bar) { return opens_on(dates[bar], held(bar)); };
+
+    // No more of the two is laid side by side than the prices are asked for. A bar of the file counts there if the run
+    // has its period and the two beside it, and twenty of these are enough for one answer.
+    constexpr std::size_t one_answer = 22;
+    const auto begin = of_days ? std::lower_bound(dates.begin(), dates.end(), first_date) - dates.begin()
+        : std::lower_bound(file.begin(), file.end(), rows->timestamp,
+                           [](const Bar& bar, std::int64_t at) { return bar.timestamp < at; }) - file.begin();
+    const auto place = static_cast<std::size_t>(begin), count = std::min(file.size() - place, 3 * one_answer);
+    const Bar* const part = file.data() + place;
+    const auto ask = [&](const NamedPeriod& named, std::size_t from = 0) {
+        const auto behind = [&](std::size_t bar, int step) { return named(bar + from, step); };
+        return period_by_prices(part + from, count - from, rows, finer.count, behind);
+    };
+    const auto dated = [&](std::int64_t date, std::int64_t until) -> std::optional<PeriodSpan> {  // rows of days
+        if (date < first_date) return std::nullopt;
+        const Bar *const first = from_date(date), *const behind = from_date(until);
+        return behind == rows_end ? std::nullopt : std::optional(PeriodSpan{first->timestamp, behind->timestamp});
+    };
+    std::map<std::int64_t, std::optional<PeriodSpan>> spans;  // by the first date: three bars ask for each
+    const auto span = [&](const DatePeriod& its) {
+        const auto [kept, is_new] = spans.try_emplace(its.first);
+        if (!is_new) return kept->second;
+        if (of_days) return kept->second = dated(its.first, its.last + 1);
+        const auto first = trading_day_behind(its.first - 1, tz, session);
+        const auto last = trading_day_before(its.last + 1, tz, session);
+        if (first && last && first->date <= last->date) kept->second = PeriodSpan{first->opens, last->closes};
+        return kept->second;
+    };
+    // The bars can also begin on another day of the week and be right as they stand, or be too few for an answer. The
+    // closes show it then, and three bars are enough: from one to the next they move as those of the rows do at the
+    // ends that the run gives them.
+    const auto opens_with = [&](std::size_t bar) {
+        const auto stamp = laid[bar].timestamp;
+        const auto day = of_days ? trading_day_of_row(stamp, RowStamps::plain, tz, session) : std::nullopt;
+        return day ? from_date(day->date) : from_stamp(stamp);
+    };
+    const auto read_rightly = [&] {
+        double apart = 0, moved = 0;
+        int asked = 0;
+        for (auto bar = std::max<std::size_t>(place, 1); bar + 1 < file.size(); ++bar) {
+            const Bar *const from = opens_with(bar), *const until = opens_with(bar + 1);
+            if (until == rows_end) break;
+            if (from == rows) continue;
+            const double own = until[-1].close / from[-1].close;
+            apart += std::abs(file[bar].close / file[bar - 1].close - own);
+            moved += std::abs(own - 1);
+            ++asked;
+        }
+        return asked > 1 && 4 * apart < moved;
+    };
+    const auto untold = [&]() -> std::optional<DatedElsewhere> {
+        steps = 0;
+        opened.clear();
+        const auto other = first_other(by_date);
+        return other && !read_rightly() ? std::optional(DatedElsewhere{*other, false}) : std::nullopt;
+    };
+    if (!count) return untold();
+
+    // A date that names the period beside its bar's own one lies at that end of it where the two meet. If one doesn't,
+    // the file has dates of more than one kind.
+    const auto meets = [&](std::int64_t date, int step) {
+        const auto its = beside(period_of(date), step);
+        if (!step || date == (step > 0 ? its.first - 1 : its.last + 1)) return true;
+        const auto next = step > 0 ? trading_day_behind(date, tz, session) : trading_day_before(date, tz, session);
+        return next && (step > 0 ? its.first <= next->date : next->date <= its.last);
+    };
+    const auto named = [&](std::size_t bar, int step) { return span(beside(period_of(dates[place + bar]), step)); };
+    const auto told = ask(named);
+    // Nearly every file bears the dates of first days, and its bars hold what these name.
+    if (told == 0) {
+        auto bar = place;
+        while (bar < place + count && by_date(bar).value_or(Opens::rightly) == Opens::rightly) ++bar;
+        if (bar == place + count) return std::nullopt;
+    }
+    const bool one_kind = told
+        && std::all_of(dates.begin(), dates.end(), [&](std::int64_t date) { return meets(date, *told); });
+    // The dates of the openings can lie on both sides. Such a period opens in front of its own first date, or on that
+    // date as behind a day off. By the hours alone: whether it holds, the prices say.
+    const auto opened_on = [&](const std::vector<Bar>& some) {
+        auto found = dates_of_openings(some, unit, 1, tz, session, false, {}, {});
+        for (auto& stamp : found) stamp = by_clock(stamp, tz).date;
+        return found;
+    };
+    const auto there = one_kind && *told ? std::vector<std::int64_t>{} : opened_on({part, part + count});
+    const auto by_opening = [&](std::size_t bar, int step) { return span(beside(period_of(there[bar]), step)); };
+    bool ahead = false;
+    for (std::size_t bar = 0; bar < there.size(); ++bar)
+        ahead = ahead || period_of(there[bar]).first != period_of(dates[place + bar]).first;
+    if (ahead && ask(by_opening) == 0) {
+        opened = opened_on(file);
+        if (opened.empty()) return untold();
+    } else {
+        // Where the dates are those of first days already, it takes a second answer to say that the bars hold others.
+        const bool sure = one_kind && (!*told || first_other(by_date)
+                                       || (count > one_answer && ask(named, one_answer) == told));
+        if (!sure) return untold();
+        steps = *told;
+    }
+    // How the run opens a bar by now: with the first of its own rows that isn't ahead of the stamp. Beside them nothing
+    // shows it. If the bars of the file end at their stamps, the last day has to be over there, else the next one opens
+    // too soon.
+    const auto as_laid = [&](std::size_t bar) -> std::optional<Opens> {
+        const auto its = held(bar);
+        if (at_ends) {
+            const auto next = trading_day_behind(dates[bar] - 1, tz, session);
+            return next && its.last < next->date ? Opens::rightly : Opens::sooner;
+        }
+        const auto stamp = laid[bar].timestamp;
+        const Bar* const first = from_stamp(stamp);
+        return stamp < rows->timestamp || first == rows_end ? std::nullopt : opens_on(date_of(*first), its);
+    };
+    const auto other = first_other(as_laid);
+    if (!other || !first_other(by_date)) return std::nullopt;
+    // A clock can have cut the file at these midnights. What trades from one stamp up to the next comes nearer then,
+    // and no bar holds such a period. Where nobody trades around the midnight both have the same rows and tell nothing.
+    const auto cut = ask([&](std::size_t bar, int step) -> std::optional<PeriodSpan> {
+        const auto its = span(beside(held(place + bar), std::min(step, 0)));
+        if (step || !its || bar + 1 == count) return step ? its : std::nullopt;
+        const auto next = of_days ? dated(dates[place + bar], dates[place + bar + 1])
+                                  : std::optional(PeriodSpan{part[bar].timestamp, part[bar + 1].timestamp});
+        const bool same = next && from_stamp(next->from) == from_stamp(its->from)
+            && from_stamp(next->until) == from_stamp(its->until);
+        return same ? std::nullopt : next;
+    });
+    return cut == 0 ? std::nullopt : std::optional(DatedElsewhere{*other, true});
+}
+
+std::int64_t date_of_stamp(std::int64_t stamp, const std::string& tz) {
+    const auto at = by_clock(stamp, tz);
+    return at.named.value_or(at.date);
+}
+
+std::string time_text(std::int64_t ms, const std::string& tz) {
+    const auto at = by_clock(ms, tz);
+    const auto date = native_calendar::native_civil_date(at.date);
+    const auto minutes = static_cast<int>(at.time / 60'000);
+    char text[64];
+    std::snprintf(text, sizeof text, "%04lld-%02d-%02d %02d:%02d", static_cast<long long>(date.year), date.month,
+                  date.day, minutes / 60, minutes % 60);
+    return text;
 }
 
 }  // namespace pineforge::internal

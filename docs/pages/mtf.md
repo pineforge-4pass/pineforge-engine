@@ -336,7 +336,10 @@ is read as the day on which the bar begins: on a chart of days a request shows a
 about a week or a month late, never one from the future. But a month that bears the date of the evening
 on which it opens can show a day too early. No month begins with the last trading day of a calendar
 month. So where the run takes two months or more from such a day on, it warns (`days_cut_elsewhere`).
-Of a week no warning comes.
+Many files date a week by the Sunday behind it, as pandas' `resample("W")` does, and a month by its last
+day. Where the prices of the chart's bars show that the bars of a file hold other weeks or months than
+those that begin at their dates, or where most dates are no first days, the run says so
+(`bars_carry_dates_alone`, @ref report_schema) and still reads each date as the first day.
 
 A chart of several days, of weeks or of months goes by such stamps in every run: a finer
 request with lookahead shows the last bar that isn't stamped behind the chart bar's own

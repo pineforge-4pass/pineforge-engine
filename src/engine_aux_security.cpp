@@ -1533,8 +1533,19 @@ void BacktestEngine::open_native_feeds(const Bar* rows, int n, bool carry_on, bo
     }
     for (auto& feed : native_security_feeds_) {
         if (of_days(feed)) continue;
+        const auto unit = calendar_period_for(feed.tf);
+        const auto came = feed.bars;
         price_as_rows(feed);
         lay_by_dates(feed);
+        // Its weeks or months can bear other dates than those of their first days, and the prices of shorter rows show
+        // it. Nothing moves for that, but the run says it.
+        if (unit < CalendarPeriod::WEEK || tf_multiplier(feed.tf) != 1 || row_unit >= CalendarPeriod::WEEK
+            || (row_unit == CalendarPeriod::DAY && tf_multiplier(input_tf_) != 1)) continue;
+        const internal::TradingCalendarScope known(nullptr, &daily_stamp_calendar_, &syminfo_);
+        const NativeDayPartitionScope by_hours(nullptr);
+        if (const auto its = internal::dated_elsewhere(came, feed.rows(), feed.ends_at_stamps, unit, finer,
+                                                       syminfo_.timezone, syminfo_.session))
+            feed.dated_elsewhere = NativeSecurityFeed::DatedElsewhere{its->bar, came[its->bar].timestamp, its->told};
     }
     // Among rows of a day the stamps alone tell in which week of the file a Sunday's short day lies. Other files are
     // cut where the days are, and these can also come beside rows of weeks or months.

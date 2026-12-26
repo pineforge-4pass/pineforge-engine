@@ -121,4 +121,28 @@ std::vector<std::int64_t> days_without_bar(const std::vector<std::int64_t>& give
                                            const std::vector<Bar>& opened, const Bar* rows, std::size_t count,
                                            const std::string& tz, const std::string& session);
 
+// A file of single weeks or months can bear dates and no times. The run reads each date as the first day of what its bar
+// holds. But many files date a week by its last day or by the Sunday behind it, and a month by its last day. Others
+// have the date of the evening on which the period opens, and that can lie in the one before. No date tells these kinds
+// apart. The prices of the run's `finer` rows do (period_by_prices), within the day or a day each. A stamp outside the
+// hours, as some minutes behind the close, says no more than its date.
+//
+// `file`: its bars with the stamps that they came with, `laid`: the same where the run opens them, and `at_ends`:
+// whether it takes each of them to end at its stamp. None where the run reads the file rightly, where its dates are
+// those of first days, where a stamp lies in the hours, and where the weeks begin on another day and bear its date.
+struct DatedElsewhere {
+    std::size_t bar;  // the first one that the run doesn't open with the first day of what it holds
+    // Whether the prices say so of most bars, or of one that opens too soon. If they say nothing, it is the first bar
+    // whose date isn't that of a first day, where most dates aren't.
+    bool told;
+};
+std::optional<DatedElsewhere> dated_elsewhere(const std::vector<Bar>& file, const std::vector<Bar>& laid, bool at_ends,
+                                              CalendarPeriod unit, const FinerBars& finer, const std::string& tz,
+                                              const std::string& session);
+
+// For the words of a warning: the date that a stamp names, if it is a midnight as above, else the one on which it lies,
+// and a time by the exchange's clock, such as 2030-01-06 17:00.
+std::int64_t date_of_stamp(std::int64_t stamp, const std::string& tz);
+std::string time_text(std::int64_t ms, const std::string& tz);
+
 }  // namespace pineforge::internal

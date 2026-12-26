@@ -5228,6 +5228,8 @@ void source::PineStrategyHost::scheduler_prepare_security_sequence(
     if (std::any_of(native_security_feeds_.begin(), native_security_feeds_.end(),
                     [](const auto& feed) { return feed.cut == internal::FileCut::left_out; }))
         validate_security_timeframes(security_input_tf_);
+    for (const auto& feed : native_security_feeds_)
+        if (feed.dated_elsewhere) warn_of_dated_periods(feed);
     // The run says this code once. A price that can be wrong comes ahead of an opening that can.
     if (native_aggregates_input_bars() && chart_bars_.empty()) warn_of_open_days(script_tf_);
     for (const auto& state : security_eval_states_)
@@ -6477,6 +6479,42 @@ void source::PineStrategyHost::warn_of_stamps_on_another_date() const noexcept {
             + "\",\"hint\":\"by the exchange's clock the chart's bars are stamped on another date than the one on which"
               " they open, so the weekday, the date, the hour and time in the script are not those of the opening."
               " Stamp each bar at its opening\"}");
+    } catch (...) {
+        NativeExecutionConsumer::mark_run_warnings_unavailable(const_cast<PineStrategyHost&>(*this));
+    }
+}
+
+void source::PineStrategyHost::warn_of_dated_periods(const NativeSecurityFeed& feed) const noexcept {
+    try {
+        const auto &tz = syminfo_.timezone, &session = syminfo_.session;
+        const internal::TradingCalendarScope known(nullptr, &symbol_calendar_, &syminfo_);
+        const NativeDayPartitionScope by_hours(nullptr);
+        const auto& its = *feed.dated_elsewhere;
+        const auto day = internal::trading_day_of_row(its.came, internal::RowStamps::plain, tz, session);
+        if (!day) return;
+        const std::string unit = calendar_period_for(feed.tf) == CalendarPeriod::WEEK ? "week" : "month";
+        const bool dated = internal::TradingPeriod::only_a_date(its.came, tz);  // else outside the hours
+        std::string args = "{\"bar\":\"" + date_text(internal::date_of_stamp(its.came, tz)) + "\",\"hint\":\"The " + unit
+            + "ly bars " + (dated ? "carry a date and no time" : "are stamped outside the trading hours") + ", and "
+            + (its.told ? "by the prices of the shorter bars most of them hold another " + unit
+                    + " than the one that begins at their date."
+                        : "most of these dates aren't the first day of a " + unit + ". The prices of the shorter bars"
+                          " don't tell which " + unit + " each one holds.")
+            + " The run reads each date as the first day of its " + unit + " all the same, so a request shows the bars"
+              " about a " + unit + " late, or too early. Date each " + unit + " by its first day.\"";
+        args += ",\"opens\":\"" + internal::time_text(day->opens, tz) + "\",\"timeframe\":";
+        internal::canonical_json::append_json_string(args, feed.tf);
+        args += ",\"trading_day\":\"" + date_text(day->date) + "\"}";
+        // The run keeps one word of a kind for each request, and a second file has its own at the first one that asks
+        // for its bars.
+        auto& run = NativeExecutionConsumer::bound(*this);
+        const std::string code = "bars_carry_dates_alone";
+        const auto asks = [&](const auto& state) {
+            return internal::native_feed_period(state.tf) == internal::native_feed_period(feed.tf);
+        };
+        const auto request = std::find_if(security_eval_states_.begin(), security_eval_states_.end(), asks);
+        const bool second = run.has_run_warning(-1, code) && request != security_eval_states_.end();
+        run.record_live_run_warning(second ? request->sec_id : -1, code, args);
     } catch (...) {
         NativeExecutionConsumer::mark_run_warnings_unavailable(const_cast<PineStrategyHost&>(*this));
     }

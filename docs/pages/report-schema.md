@@ -971,6 +971,20 @@ gives no warning. `args` holds `first_day`
 chart that the run joins from shorter bars doesn't give it, because the run stamps those bars itself,
 nor do the hours `24x7`.
 
+`bars_carry_dates_alone` appears once in a historical or live run when a file of the exchange's weeks or
+months (#strategy_set_native_security_feed) carries dates and no times, each stamp a midnight of the
+exchange or of UTC, or stamps that all lie outside the trading hours, as some minutes behind the close,
+and by the prices of the chart's bars most of its bars hold another week or month than the one that begins
+at their date, such as in a file that dates a week by its Friday or by the Sunday behind it. It also
+appears where most dates aren't first days and the prices don't tell it, as with too few of the bars
+beside the chart. The run reads each date as the first day of its week or month all the same, so a request
+shows the bars about a week or a month late, or too early. Where the hours are `24x7` it never appears:
+the run can take such a date for the end of the bar there. `args` holds `bar` (string,
+`yyyy-mm-dd`), the date that the first such bar carries; `trading_day` (string, `yyyy-mm-dd`), the day
+with which it begins in the run; `opens` (string, `yyyy-mm-dd hh:mm`), where that day opens by the
+exchange's clock; `hint` (string), what to do; and `timeframe` (string), that of the file. A second such
+file has its word at the site of the first request for its bars.
+
 `days_cut_elsewhere` appears once when a request for days, weeks or months reads the exchange's own
 bars (#strategy_set_native_security_feed), the midnight of another place cuts them, inside a
 trading date of the market, or only their dates are written by that place's clock, and the run
