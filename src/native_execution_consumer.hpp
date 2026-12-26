@@ -4478,6 +4478,10 @@ private:
     bool give_held_row(NativeStrategyHost&);
     // Gives a finished live row to the run. `told`: how late it is with it, where the row doesn't say it by itself.
     bool take_live_row(NativeStrategyHost&, const Bar& row, std::optional<std::int64_t> told = std::nullopt);
+    // When the newest row is over, a finished one that the caller has stamped so. The hours' own bars tell it, unless
+    // the list of all trading days opens the day beside them, as an evening at 18:00 behind hours from 9:15 on. A row
+    // lasts as long as every other one then, up to the close of that day.
+    std::int64_t end_of_newest_row(const NativeStrategyHost&, std::int64_t stamp) const;
     // Whether the usual hours trade at `ms` though the day is over there, by hours of its own or by the list of all
     // trading days. No bar is due then, but one that comes is taken.
     bool beside_own_hours(const SessionDates& trading_days, std::int64_t ms) const;

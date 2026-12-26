@@ -822,10 +822,7 @@ void PineScheduler::tick(const Bar& bar, const NativeTickContext& context,
         so_far.volume += bar.volume;
     }
     so_far.timestamp = interval.open_ms;
-    struct FormingRow {
-        const Bar*& held;
-        ~FormingRow() { held = nullptr; }
-    } forming{row_so_far};
+    struct FormingRow { const Bar*& held; ~FormingRow() { held = nullptr; } } forming{row_so_far};
     row_so_far = &so_far;
     const auto& script = context.decision.script_interval;
     // When the row behind this one is due, and whether the chart's bar ends with this one.
@@ -876,6 +873,9 @@ void PineScheduler::tick(const Bar& bar, const NativeTickContext& context,
     host.scheduler_release_held_requests(false);  // the slot before is over
     last_stream_input_open_ms_ = interval.open_ms;
     const auto [next, complete] = row_end();
+    // The list can have a day trade on behind its hours. There these don't tell when the next row comes.
+    const auto* const day = dated_session(host.symbol_calendar_, interval.open_ms);
+    const bool goes_on = day && interval.next_period_open_ms < day->second && day->second < interval.next_input_open_ms;
     // The row has the time of its input, as over history, however late its first trade comes. One of a day or
     // longer has the time of that trade, which tells the date that trades. But what trades behind a close
     // for which the hours go on belongs to the input before it, with its time.
@@ -883,7 +883,7 @@ void PineScheduler::tick(const Bar& bar, const NativeTickContext& context,
     if (internal::tf_is_shorter_than_day(host.input_tf_) || detail::run_consumer(host).extends_input(bar.timestamp))
         first.timestamp = interval.open_ms;
     host.scheduler_feed_security_input(first, script.open_ms, prior_input_script_open_ms_ != script.open_ms, next,
-                                       interval.next_input_open_ms, complete);
+                                       goes_on ? std::nullopt : std::optional(interval.next_input_open_ms), complete);
     prior_input_script_open_ms_ = script.open_ms;
 }
 

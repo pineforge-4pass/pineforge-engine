@@ -15005,7 +15005,7 @@ bool NativeExecutionConsumer::admit_stream_interval(
         const auto missing = native_calendar::missing_bar(calendar_, engine.syminfo_, input_tf_,
             last_accepted_input_->open_ms, bar.timestamp, calendar_memo_, quiet, days);
         const bool print = !missing && native_calendar::trading_ends_at(
-            calendar_, engine.syminfo_, bar.timestamp, calendar_memo_);
+            calendar_, engine.syminfo_, bar.timestamp, calendar_memo_, days);
         if (print && spec_ptr()->closing_prints) return true;
         processing_input_ = false;
         present_refusal(engine, print ? kUnannouncedPrint
@@ -16955,8 +16955,8 @@ void NativeExecutionConsumer::pump_batch(NativeStrategyHost& engine, const Bar* 
         // carry into Realtime; only a complete batch ends its input here.
         // A bucket whose trading is over by its last input has nothing to wait for.
         const auto* running = std::get_if<NativeRunning>(&state_);
-        if (running && running->phase == NativeRunPhase::Warmup && last_accepted_input_
-            && !end_traded_bar(engine, last_accepted_input_->next_period_open_ms,
+        if (running && running->phase == NativeRunPhase::Warmup && last_accepted_input_ && n > 0
+            && !end_traded_bar(engine, end_of_newest_row(engine, bars[n - 1].timestamp),
                                NativeCompletionKind::LazyComplete)) return;
         const bool session_closed = n > 0 && final_script_session_closed(true, bars[n - 1].timestamp);
         if (running && running->phase == NativeRunPhase::Batch
@@ -17309,7 +17309,7 @@ bool NativeExecutionConsumer::take_live_row(NativeStrategyHost& engine, const Ba
     select_input_mode(InputMode::ConfirmedBars);
     // A finished bar also tells the time of its own end. A batch completes the chart's
     // bar with its next input, so this one says the same: LazyComplete.
-    if (!end_traded_bar(engine, last_accepted_input_->next_period_open_ms,
+    if (!end_traded_bar(engine, end_of_newest_row(engine, row.timestamp),
                         NativeCompletionKind::LazyComplete)) return false;
     // The close can cut the bar short of its nominal end. Then it tells the time of the close.
     const auto& input = *last_accepted_input_;
@@ -17856,7 +17856,7 @@ bool NativeExecutionConsumer::beside_hours(const NativeStrategyHost& engine,
     note_inside(at);
     const auto& symbol = engine.syminfo_;
     const auto ends_at = [&](std::int64_t ms) {
-        return native_calendar::trading_ends_at(calendar_, symbol, ms, calendar_memo_);
+        return native_calendar::trading_ends_at(calendar_, symbol, ms, calendar_memo_, &engine.daily_stamp_calendar_);
     };
     if (ends_at(at) || (spec_ptr()->closing_prints && ends_at(slot.open_ms))
         || native_calendar::in_extension(calendar_, at, calendar_memo_)) return false;
@@ -21288,7 +21288,15 @@ bool NativeExecutionConsumer::on_open_weekend(const native_calendar::NativeInter
 }
 
 bool NativeExecutionConsumer::ends_trading(const NativeStrategyHost& engine, std::int64_t ms) const {
-    return native_calendar::trading_ends_at(calendar_, engine.syminfo_, ms, calendar_memo_);
+    return native_calendar::trading_ends_at(calendar_, engine.syminfo_, ms, calendar_memo_,
+                                            &engine.daily_stamp_calendar_);
+}
+
+std::int64_t NativeExecutionConsumer::end_of_newest_row(const NativeStrategyHost& engine, std::int64_t stamp) const {
+    const auto by_hours = last_accepted_input_->next_period_open_ms;
+    const auto* const day = input_tf_.is_fixed() ? dated_session(engine.daily_stamp_calendar_, stamp) : nullptr;
+    return day ? std::max(by_hours, std::min(stamp + native_calendar::fixed_bucket_ms(input_tf_), day->second))
+               : by_hours;
 }
 
 // `of` as the state's number has it: the open chart bar that a live run joins, or what a callback or a price knows of
