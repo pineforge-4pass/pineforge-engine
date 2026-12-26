@@ -1447,7 +1447,8 @@ int64_t intraday_bucket_until(int64_t ms, int secs, const std::string& tz, const
 /// comes first: a night for which it names an earlier date than that of the day part is a day of
 /// its own, and a date with hours of its own opens with them. A date that goes on into the next one
 /// (TradingPeriod::goes_into) opens the trading day of that one. Beside a file (`by_file`) it keeps a
-/// stamp of its own, since the bars there say which of them holds it. The last stamp only ends the
+/// stamp of its own, since the bars there say which of them holds it. Hours of several entries take
+/// their days from the list of trading days that has seen these bars. The last stamp only ends the
 /// last day: a night with no day part yet, or the next session-day. Empty on others.
 PeriodStamps two_leg_trading_day_stamps(const std::string& tz, const std::string& session, const Bar* bars,
                                        int n, const std::string& directory = {}, bool by_file = false);

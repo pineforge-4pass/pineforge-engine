@@ -1911,6 +1911,8 @@ bool build_native_day_partition(NativeDayPartition& out,
     // Trade instants in one merge pass: the last input bar inside the hours
     // before the next stamp (before the last bound for the last stamp), the
     // stamp itself when no such bar lies in the period.
+    const auto* const text = native_calendar::kept_calendar(session, tz);
+    const bool several = text && text->dated();
     int j = 0;
     project_day_partition(p, [&](std::size_t k) {
         const int64_t stamp = stamps[k];
@@ -1934,7 +1936,11 @@ bool build_native_day_partition(NativeDayPartition& out,
         const int64_t last_bar = j > 0 ? std::max(stamp, input_bars[j - 1].timestamp) : stamp;
         const bool by_night = in_opening_night(last_bar, tz, session);
         const auto named = by_night ? day_by_hours(last_in_period, tz, session) : std::nullopt;
-        int64_t shown = named.value_or(session_day_index_nominal(last_in_period, tz, session));
+        // By the text of several entries a night counts for the date that it names, and the list of all trading days
+        // can have it for an earlier one.
+        const auto* const listed = several ? dated_session(days, last_in_period) : nullptr;
+        int64_t shown = listed ? internal::session_trading_date(listed->second, tz, session)
+                               : named.value_or(session_day_index_nominal(last_in_period, tz, session));
         // Where the file goes on, it can tell the day that no input shows: of a bar without any, and of the one in
         // which they end with a night or with a date that the hours leave out, such as a Saturday. A stamp at
         // midnight carries the date, and from the openings the next bar tells it.
@@ -4675,12 +4681,68 @@ int64_t trading_day_until(int64_t ms, const std::string& tz, const std::string& 
     return std::min(until, window.second);
 }
 
+// two_leg_trading_day_stamps for hours of several entries: each day of the list (trading_day.hpp) that holds a row.
+// Such a text names the date of every night itself. But a single date can have hours of its own in between, such as a
+// Saturday that has taken the night of the Monday behind it.
+internal::PeriodStamps listed_day_stamps(const std::string& tz, const std::string& session, const Bar* bars, int n,
+                                         const std::string& directory) {
+    using Scope = internal::TradingCalendarScope;
+    SymInfo hours_alone;
+    hours_alone.timezone = tz;
+    hours_alone.session = session;
+    const auto* const symbol = Scope::symbol_in_force(tz, session);
+    // They show a day off of which nobody has told the run, and trading behind the hours of one. Two of them alone, as
+    // on both sides of a night, don't say how long they are. Rows of a day or longer show nothing.
+    const int width = n > 2 ? tf_to_seconds(detect_timeframe(bars, n)) : 0;
+    internal::RowsOfRun rows;
+    rows.take_history(bars, static_cast<std::size_t>(n),
+                      width < kSecPerDay ? int64_t{1000} * (width > 0 ? width : 60) : 0);
+    const Scope shown(nullptr, symbol ? Scope::days_in_force() : nullptr, symbol ? symbol : &hours_alone, nullptr,
+                      nullptr, nullptr, nullptr, nullptr, nullptr, false, nullptr, &rows);
+    const NativeDayPartitionScope by_list(nullptr);
+    internal::PeriodStamps stamps;
+    if (const auto& memory = detail::StoreMemory::current(); memory && memory->limited())
+        stamps.reserve(static_cast<std::size_t>(n) + 1, directory);
+    // Whether a row lies in a night, or in the pause behind it: the part of its day that has opened last by then does
+    // so ahead of the date, at the hour of a night or later.
+    const auto by_night = [&](const internal::TradingDay& of, int64_t ms) {
+        const auto* const behind = std::find_if(of.parts.begin(), of.parts.end(),
+                                                [ms](const auto& part) { return ms < part.from; });
+        if (behind == of.parts.begin() || wall_minute_ms(of.date * 1440, tz) <= behind[-1].from) return false;
+        const auto clock = calendar_clock_ms(behind[-1].from, tz, true);
+        const auto& hours = native_calendar::schedule_at(*native_calendar::kept_calendar(session, tz), ms);
+        return hours.origin_minutes() * int64_t{60000} <= clock - floor_div_day(clock) * kMsPerDay;
+    };
+    using By = internal::TradingDay::By;
+    std::optional<internal::TradingDay> day, next;
+    for (const Bar* bar = bars; bar != bars + n; ++bar) {
+        if (next && bar->timestamp < next->opens) continue;
+        const auto before = day;
+        day = internal::trading_day_at(bar->timestamp, tz, session);
+        next = day ? internal::trading_day_behind(day->date, tz, session) : std::nullopt;
+        if (!next || !session_grid_policy::night_leg_first(session, tz, bar->timestamp)) return {};
+        // Right behind a night the rows can go on by day on a later date. Nobody has traded between them, so the dates
+        // there were off, and the night counts for this one, unless the run was told of the night's own date.
+        const bool goes_on = before && before->by != By::own_hours && before->by != By::list
+            && by_night(*before, bar[-1].timestamp) && !by_night(*day, bar->timestamp);
+        if (!goes_on) stamps.push_back(day->opens);
+    }
+    // The last stamp ends the last day. No row shows yet for which day part a night at the end counts.
+    const auto last = bars[n - 1].timestamp, midnight = wall_minute_ms(day->date * 1440, tz);
+    if (std::any_of(day->parts.begin(), day->parts.end(),
+                    [&](const auto& part) { return midnight <= part.from && part.from <= last; }))
+        stamps.push_back(next->opens);
+    return stamps;
+}
+
 }  // namespace
 
 internal::PeriodStamps internal::two_leg_trading_day_stamps(const std::string& tz,
         const std::string& session, const Bar* bars, int n, const std::string& directory, bool by_file) {
     PeriodStamps stamps;
     if (bars == nullptr || n <= 0) return stamps;
+    if (const auto* const text = native_calendar::kept_calendar(session, tz); text && text->dated())
+        return listed_day_stamps(tz, session, bars, n, directory);
     // The night of a Monday lies before the weekend, and where it has no bar the hours say so.
     // If they open on Friday's evening and on Sunday's, the bars of another weekend tell which.
     struct Weekends {
