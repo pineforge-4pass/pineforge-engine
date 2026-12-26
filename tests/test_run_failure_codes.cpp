@@ -846,11 +846,13 @@ void stream_refusal_rows(const std::vector<pineforge::Bar>& minute) {
     CHECK_EQ("stream push of a print at noon", std::to_string(strategy_stream_push_bar(hours.s, morning + 3)), "-1");
     got = observe(hours.s);
     got.trades = -1;
+    // expectation corrected: "the feed's bars open at ... there" -> "by the run's hours the bars around it open at ...",
+    // because a feed's bars can open elsewhere, where the run was given other hours than the feed has.
     expect_row("stream_bar_beside_the_grid", got,
                {"stream_input_rejected", "{}",
                 "native confirmed bar timestamp is out of order or off the input grid: it opens at 2026-01-05 12:00 "
-                "(UTC), and the feed's bars open at 2026-01-05 11:30 (UTC) and at 2026-01-05 13:00 (UTC) there. A "
-                "closing print has to fit the feed's own bars: leave it out, or send shorter bars", 1, -1});
+                "(UTC), and by the run's hours the bars around it open at 2026-01-05 11:30 (UTC) and at 2026-01-05 "
+                "13:00 (UTC). A closing print has to fit the feed's own bars: leave it out, or send shorter bars", 1, -1});
 
     // The minute of the last warmup bar once more: the text names it.
     Handle again(rfc::kForged);

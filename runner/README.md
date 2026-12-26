@@ -1158,6 +1158,13 @@ the refusal of a bar at a close names it. With `--mode ticks`, and on hours such
 no refusal comes: the run takes what is stamped at the close, and the warning
 `live_input_at_a_close` names the first one.
 
+A print has to fit the feed's own bars. Bars of an hour that count from 9:30 have no place for
+one at 16:00: leave the prints out there, and don't set `closing_prints`, or hand in shorter bars.
+
+If your feed counts its bars of an hour from the full hour though the market opens at half past,
+as TradingView does for a share in Hong Kong, the hours have to say so: `0930-1200A0900U1300-1600`,
+not `0930-1200,1300-1600`. The refusal of such a history names the hours to write.
+
 **If you aren't sure about closing prints, leave every one out, of the feed and of the
 history file, and don't set `closing_prints`.** With a feed of finished bars
 `pineforge-live` then makes the trades of its backtest on every market and every chart that

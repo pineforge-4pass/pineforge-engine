@@ -441,6 +441,60 @@ void warmup_refusal_reasons() {
     }
 }
 
+// A bar beside the openings of the hours' bars: the refusal names it and where bars open there. "For a Hong Kong share
+// write `0930-1200A0900U1300-1600`" (docs/pages/upgrading-2.0.md): TradingView counts its bars of an hour from the full
+// hour. If every bar of the history opens so, the refusal has these hours, and with them the history is taken. "A closing
+// print has to fit the feed's own bars" (docs/pages/streaming.md), and the refusal of one says so. The dates are made up.
+void a_warmup_beside_the_grid() {
+    auto n = complete_native();
+    n.input_tf = n.script_tf = "60";
+    const auto refusal = [&](const std::string& session, const std::vector<int>& opens) -> std::string {
+        n.session = session;
+        std::vector<pf_bar_t> bars;
+        for (const int hhmm : opens)
+            bars.push_back(bar(utc(2035, 2, 5) + (hhmm / 100 * 60 + hhmm % 100) * std::int64_t{60000}));
+        try {
+            require_native_warmup(n, bars);
+            return {};
+        } catch (const std::runtime_error& e) {
+            return e.what();
+        }
+    };
+    const auto beside = [](const std::string& at, const std::string& before, const std::string& behind) {
+        return "native warmup bar is not aligned to the configured calendar; warmup must contain chart bars at the input "
+               "timeframe, labelled at session-aware opening times: it opens at 2035-02-" + at +
+               " (UTC), and by the run's hours the bars around it open at 2035-02-" + before + " (UTC) and at 2035-02-" +
+               behind + " (UTC)";
+    };
+    const std::string unfit = ". A closing print has to fit the feed's own bars: leave it out, ";
+    for (const bool native : {true, false}) {
+        n.present = native;
+        const auto hours = [](const std::string& text) {
+            return ". Every bar of this history fits the hours " + text +
+                   ", which count their bars from the full hour: give the run these";
+        };
+        const std::vector<int> full{930, 1000, 1100, 1300, 1400, 1500};
+        CHECK(refusal("0930-1200,1300-1600", full) == beside("05 10:00", "05 09:30", "05 10:30")
+              + hours("0930-1200A0900U1300-1600"));
+        CHECK(refusal("0930-1200A0900U1300-1600", full).empty());
+        CHECK(refusal("0915-1530:23456", {915, 1000, 1100}) == beside("05 10:00", "05 09:15", "05 10:15")
+              + hours("0915-1530A0900:23456"));
+        // One bar opens at neither grid, or it lies outside the hours: a chart with early and late bars.
+        CHECK(refusal("0930-1200,1300-1600", {930, 1000, 1110}) == beside("05 10:00", "05 09:30", "05 10:30"));
+        CHECK(refusal("0930-1600", {1000, 1100, 1200, 1300, 1400, 1500, 1600, 1700})
+              == beside("05 10:00", "05 09:30", "05 10:30"));
+        // A night beside the day keeps the way in which its hours are written.
+        CHECK(refusal("0845-1345,1500-0500", {845, 900, 1000}) == beside("05 09:00", "05 08:45", "05 09:45"));
+        // The print at a close within the last bar.
+        CHECK(refusal("0930-1600", {1430, 1530, 1600}) == beside("05 16:00", "05 15:30", "06 09:30") + unfit
+              + "or send shorter bars");
+        n.optional_mask |= PF_NATIVE_SPEC_OPTIONAL_CLOSING_PRINTS;
+        CHECK(refusal("0930-1600", {1430, 1530, 1600}) == beside("05 16:00", "05 15:30", "06 09:30") + unfit
+              + "and the setting closing_prints as well, or send shorter bars");
+        n.optional_mask = complete_native().optional_mask;
+    }
+}
+
 // True when startup admits the chart; the refusal is printed when it does not.
 bool admits(const std::function<void()>& startup) {
     try {
@@ -663,6 +717,7 @@ int main() {
     native_history_gaps();
     warmup_takes_what_history_takes();
     warmup_refusal_reasons();
+    a_warmup_beside_the_grid();
     daily_dst_continuity();
     timezone_identity();
     native_identity_changes();

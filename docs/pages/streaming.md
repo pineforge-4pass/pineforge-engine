@@ -140,7 +140,9 @@ This is left; every case that we know stands in
   `session_corrections` before its week or month is over, then both have them there. Else the
   run names the first of these bars in the warning `bars_in_no_chart_bar`.
 - A closing print has to fit the feed's own bars: with bars of 15 minutes one at 13:20 stops
-  the run, with bars of 1 or 5 minutes it goes through.
+  the run, with bars of 1 or 5 minutes it goes through. Bars of an hour that count from 9:30
+  have no place for one at 16:00: leave the prints out there, and `closing_prints` as well, or
+  hand in shorter bars.
 - On hours round the clock, such as `1700-1700`, a chart of single days made of shorter bars
   gives Friday's closing print a bar of its own. If the strategy requests a week there, the
   live run can part from its backtest: leave the print out.

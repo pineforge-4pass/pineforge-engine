@@ -331,6 +331,32 @@ def refusals(root, runner, oracle, library):
         assert not ledger.exists()
 
 
+def hour_refusals(root, runner, library):
+    """Bars of an hour from 9:30 on have no place for a print at a close at 16:00: "A closing print has to fit the feed's
+    own bars" (docs/pages/streaming.md). The refusal says what to do. It names no setting that stops the run again."""
+    opens = [int(datetime(2035, 2, day, hour, 30, tzinfo=ZoneInfo("UTC")).timestamp() * 1000)
+             for day in (5, 6, 7) for hour in range(9, 16)]
+    bars = [dict(ts_open=stamp, o=100, h=102, l=99, c=101, v=4) for stamp in (*opens, opens[-1] + 1800000)]
+    warmup, feed = root / "hour.csv", root / "hour.jsonl"
+    write_csv(warmup, bars[:-2])
+    write_events(feed, [dict(type="bar", bar=bar) for bar in bars[-2:]])
+    unfit = ". A closing print has to fit the feed's own bars: leave it out, "
+    for name, told, text in (
+            ("untold", [], "input bar cadence must follow the configured input timeframe and session calendar: the "
+             f"market is closed at timestamp {bars[-1]['ts_open']}{unfit}or send shorter bars"),
+            ("told", ["--syminfo", "closing_prints=last"], "native stream refused: native confirmed bar timestamp is "
+             "out of order or off the input grid: it opens at 2035-02-07 16:00 (UTC), and by the run's hours the bars "
+             f"around it open at 2035-02-07 15:30 (UTC) and at 2035-02-08 09:30 (UTC){unfit}and the setting "
+             "closing_prints as well, or send shorter bars")):
+        ledger = root / f"hour-{name}.sqlite"
+        command = [runner, "run", "--strategy", library, "--warmup", warmup, "--feed", feed, "--ledger", ledger,
+                   "--mode", "bars", *config_args({**config_for("60"), "session": "0930-1600"}), *told]
+        result = subprocess.run(list(map(str, command)), text=True, capture_output=True)
+        require_refusal(result, "pineforge-live: " + text)
+        with sqlite3.connect(ledger) as database:
+            assert database.execute("SELECT COUNT(*) FROM inputs").fetchone()[0] == 1, name
+
+
 def minute_refusals(root, runner, library):
     """A chart of one minute keeps the rule of every other chart (runner/README.md, "Pine strategies use
     chart-timeframe input"), and the refusal names the first minute of the closed market."""
@@ -375,8 +401,11 @@ def minute_refusals(root, runner, library):
              f"{cadence}the first missing bar opens at 2025-01-01 00:22 (UTC). If the market was closed, call "
              "stream_advance_time with the opening time of your next bar, or add a day off to the run's "
              "session_holidays, or a short day with its hours to its session_corrections."),
+            # expectation corrected: "timestamp ... does not follow ..." with two numbers -> the time of the bar and those
+            # of the bars around it, because the library's own refusal of a live bar names these.
             ("early-feed", False, around[:22], [early],
-             f"{cadence}timestamp {early['ts_open']} does not follow {around[21]['ts_open']}")):
+             f"{cadence}it opens at 2025-01-01 00:21:30 (UTC), and by the run's hours the bars around it open at "
+             "2025-01-01 00:21 (UTC) and at 2025-01-01 00:22 (UTC)")):
         ledger, result = run(name, session, warm, live)
         require_refusal(result, "pineforge-live: " + text)
         if live:
@@ -547,8 +576,11 @@ def quiet_time(root, runner, library):
         assert database.execute("SELECT COUNT(*) FROM inputs").fetchone()[0] == 1 + len(live)
     write_events(feed, [said, dict(type="bar", bar=rows[23])])
     result = subprocess.run(list(map(str, base + [root / "before-the-time.sqlite"])), text=True, capture_output=True)
+    # expectation corrected: "timestamp ... does not follow ..." with two numbers -> the time of the bar and the one that
+    # the run was told, because this one is the reason.
     require_refusal(result, "pineforge-live: input bar cadence must follow the configured input timeframe and session "
-                            f"calendar: timestamp {rows[23]['ts_open']} does not follow {rows[21]['ts_open']}")
+                            "calendar: it opens at 2025-01-01 00:23 (UTC), ahead of the time that the run was told already, "
+                            "2025-01-01 00:24 (UTC)")
     # On finer bars the time can be said inside a chart bar. The strategy then has the same chart bars as from a
     # feed of them: the one before that time without its last part, the one behind it without its first. The one
     # before it ends with the time event itself: the chart bars and the trades are the same there, too.
@@ -914,6 +946,7 @@ def main():
         if not args.engine_only:
             refusals(root, args.runner, args.oracle, args.library)
             minute_refusals(root, args.runner, args.library)
+            hour_refusals(root, args.runner, args.library)
             rows_behind_a_close(root, args.runner, args.oracle, args.library)
             prove_prices_and_volumes(root, args.runner, args.oracle, args.library)
             quiet_time(root, args.runner, args.library)

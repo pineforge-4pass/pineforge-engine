@@ -14902,7 +14902,8 @@ bool NativeExecutionConsumer::admit_stream_label(
             processing_input_ = false;
             present_refusal(engine, native_calendar::misplaced_bar_text(
                 "native confirmed bar timestamp is out of order or off the input grid", calendar_, engine.syminfo_,
-                input_tf_, previous, bar.timestamp, calendar_memo_).c_str(), RunFailureCode::stream_input_rejected);
+                input_tf_, previous, bar.timestamp, spec_ptr()->closing_prints, calendar_memo_).c_str(),
+                RunFailureCode::stream_input_rejected);
             return false;
         }
         for (std::int64_t missing = expected; missing < bar.timestamp;) {

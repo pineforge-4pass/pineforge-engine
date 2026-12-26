@@ -1038,10 +1038,22 @@ std::string gap_text(const char* words, const char* outside, const SessionCalend
 // The refusal of a second bar with the time `ms`. At a close a feed's own print can meet one that was handed in.
 std::string second_bar_text(const char* words, const SessionCalendar& calendar, const SymInfo& symbol, int64_t ms,
                             SessionDayMemo& memo);
-// The refusal of a bar at `ms` that opens ahead of the newest one, at `previous`, or beside the openings of the bars of
-// `timeframe`. A closing print that is a bar of its own does so where the close cuts the feed's last bar short.
+// What to do with a closing print, a bar of its own, that opens beside the openings of the feed's bars: the close cuts
+// the last of these short. With `prints` the run was told that its feed sends such prints.
+std::string unfit_print_text(bool prints);
+// What a refusal says of a bar at `ms` that opens beside the openings of the bars of `timeframe`: its time and theirs,
+// and for a closing print what to do with it. Empty for a bar that opens with one of them.
+std::string beside_bars_text(const SessionCalendar& calendar, const SymInfo& symbol, const Timeframe& timeframe,
+                             int64_t ms, bool prints, SessionDayMemo& memo);
+// The same hours with their bars counted from the full hour ahead of the opening, as some feeds count them:
+// 0930-1200A0900U1300-1600 for 0930-1200,1300-1600. Empty for hours that open at a full hour or say otherwise from when
+// they count, and for those with a night, with days ahead of their date or with several entries.
+std::string hours_from_full_hour(const SessionCalendar& calendar);
+// The refusal of a live bar at `ms` that opens ahead of the newest one, at `previous`, or of the time that the run was
+// told last, or beside the openings of the feed's bars.
 std::string misplaced_bar_text(const char* words, const SessionCalendar& calendar, const SymInfo& symbol,
-                               const Timeframe& timeframe, int64_t previous, int64_t ms, SessionDayMemo& memo);
+                               const Timeframe& timeframe, int64_t previous, int64_t ms, bool prints,
+                               SessionDayMemo& memo, int64_t told = kNothingSaid);
 
 }  // inline namespace native_calendar_v2
 }  // namespace pineforge::native_calendar

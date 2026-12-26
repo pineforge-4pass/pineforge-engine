@@ -612,6 +612,32 @@ std::string early_and_late_advice(const std::string& session, const std::string&
            " --market-profile us-shares-extended has them";
 }
 
+namespace {
+
+// The hours whose bars count from the full hour ahead of the opening, if every bar of the history opens with one of
+// them. TradingView's bars of an hour do in Hong Kong. `times` is what the history was judged by.
+std::string hours_that_fit(pineforge::NativeRunSpec times, bool native, const pineforge::Bar* rows, int count) {
+    namespace calendar = pineforge::native_calendar;
+    const auto given = calendar::parse_session(times.session, times.timezone);
+    times.session = given ? calendar::hours_from_full_hour(*given) : std::string();
+    const auto hours = times.session.empty() ? std::nullopt : calendar::parse_session(times.session, times.timezone);
+    if (!hours) return {};
+    // A chart with early and late bars needs longer hours. A bar at a close can be the feed's print.
+    calendar::SessionDayMemo memo;
+    memo.own_hours(*hours, times.session_corrections);
+    if (!std::all_of(rows, rows + count, [&](const pineforge::Bar& bar) {
+            return calendar::in_session(*hours, bar.timestamp, memo)
+                || calendar::in_session(*hours, bar.timestamp - 1, memo);
+        })) return {};
+    constexpr auto labels = pineforge::NativeInputPolicy::Batch;  // a bar that is missing is another matter
+    const auto result = native ? pineforge::preflight_native_inputs(times, rows, count, labels)
+                               : pineforge::preflight_native_inputs(times, rows, count, labels, calendar::as_written);
+    return result.ok() ? ". Every bar of this history fits the hours " + times.session
+                             + ", which count their bars from the full hour: give the run these" : std::string();
+}
+
+}  // namespace
+
 void require_native_warmup(const NativeConfigValues& spec, const std::vector<pf_bar_t>& bars, bool advises) {
     if (bars.empty())
         throw std::runtime_error("warmup requires at least one bar");
@@ -641,12 +667,12 @@ void require_native_warmup(const NativeConfigValues& spec, const std::vector<pf_
     // A script's row behind a close where the hours go on for a while is in the last bar in front of it. The engine
     // joins the two in the same way, and it gets the rows as they are.
     std::vector<pineforge::Bar> joined;
+    pineforge::SymInfo symbol;
+    symbol.timezone = spec.timezone;
+    symbol.session = spec.session;
+    symbol.session_corrections = spec.session_corrections;
+    symbol.session_holidays = spec.session_holidays;
     if (!spec.present && input->is_fixed()) {
-        pineforge::SymInfo symbol;
-        symbol.timezone = spec.timezone;
-        symbol.session = spec.session;
-        symbol.session_corrections = spec.session_corrections;
-        symbol.session_holidays = spec.session_holidays;
         if (const auto behind = pineforge::native_calendar::rows_behind_close(rows, bars.size(), *input, symbol)) {
             joined.resize(behind->count);
             behind->copy(rows, bars.size(), joined.data());
@@ -677,15 +703,24 @@ void require_native_warmup(const NativeConfigValues& spec, const std::vector<pf_
         const auto calendar = pineforge::native_calendar::parse_session(spec.session, spec.timezone);
         pineforge::native_calendar::SessionDayMemo memo;
         if (calendar) memo.own_hours(*calendar, spec.session_corrections);
-        if (result.error == pineforge::NativeInputPreflightError::OffGridLabel)
-            throw std::runtime_error(
-                calendar && input->is_fixed() && pineforge::native_calendar::in_extension(*calendar, timestamp, memo)
-                    ? pineforge::native_calendar::behind_close_text(alignment, *calendar, timestamp)
-                    : std::string(alignment));
+        const bool prints = (spec.optional_mask & PF_NATIVE_SPEC_OPTIONAL_CLOSING_PRINTS) != 0;
+        if (result.error == pineforge::NativeInputPreflightError::OffGridLabel) {
+            if (calendar && input->is_fixed() && pineforge::native_calendar::in_extension(*calendar, timestamp, memo))
+                throw std::runtime_error(
+                    pineforge::native_calendar::behind_close_text(alignment, *calendar, timestamp));
+            // Its neighbours open by the hours as the judge above has read them.
+            const auto judge = spec.present ? calendar
+                : pineforge::native_calendar::parse_session(spec.session, spec.timezone,
+                                                            pineforge::native_calendar::as_written);
+            pineforge::native_calendar::SessionDayMemo its;
+            if (judge) its.own_hours(*judge, spec.session_corrections);
+            throw std::runtime_error(alignment + (judge ? pineforge::native_calendar::beside_bars_text(
+                *judge, symbol, *input, timestamp, prints, its) : std::string())
+                + hours_that_fit(times, spec.present, rows, count));
+        }
         const auto trades = [&](std::int64_t ms) {
             return calendar && pineforge::native_calendar::in_session(*calendar, ms, memo);
         };
-        const bool prints = (spec.optional_mask & PF_NATIVE_SPEC_OPTIONAL_CLOSING_PRINTS) != 0;
         // No interval of the calendar holds an unaligned bar. A gap can point
         // to an interval with no trading, even if earlier bars are missing. In
         // Monday's night on Sunday's evening the market trades beside the hours.

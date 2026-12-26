@@ -5813,23 +5813,60 @@ std::string second_bar_text(const char* words, const SessionCalendar& calendar, 
         + (trading_ends_at(calendar, symbol, ms, memo) ? ". Send one bar at a close, your own or the feed's" : "");
 }
 
-std::string misplaced_bar_text(const char* words, const SessionCalendar& calendar, const SymInfo& symbol,
-                               const Timeframe& timeframe, int64_t previous, int64_t ms, SessionDayMemo& memo) {
-    const auto time_of = [&](int64_t at) {
-        std::tm local{};
-        decompose_ms_local(at, calendar.timezone(), local);
-        return clock_text(calendar, local);
-    };
-    auto text = std::string(words) + ": it opens at " + time_of(ms);
-    if (ms <= previous) return text + ", ahead of the run's newest bar, which opened at " + time_of(previous);
+static std::string clock_text(const SessionCalendar& calendar, int64_t ms) {
+    std::tm local{};
+    decompose_ms_local(ms, calendar.timezone(), local);
+    return clock_text(calendar, local);
+}
+
+static bool opens_a_bar(const std::optional<NativeInterval>& slot, int64_t ms) {
+    return slot && (ms == slot->open_ms || ms == slot->eligible_open_ms);
+}
+
+std::string unfit_print_text(bool prints) {
+    return std::string(". A closing print has to fit the feed's own bars: leave it out, ")
+        + (prints ? "and the setting closing_prints as well, " : "") + "or send shorter bars";
+}
+
+std::string beside_bars_text(const SessionCalendar& calendar, const SymInfo& symbol, const Timeframe& timeframe,
+                             int64_t ms, bool prints, SessionDayMemo& memo) {
     const auto slot = interval_containing(calendar, timeframe, ms, memo);
-    if (!slot || ms == slot->open_ms || ms == slot->eligible_open_ms)
-        return text + ", and the run's newest bar opened at " + time_of(previous);
-    text += ", and the feed's bars open at " + time_of(slot->open_ms) + " and at " + time_of(slot->next_input_open_ms)
-        + " there";
-    if (trading_ends_at(calendar, symbol, ms, memo))
-        text += ". A closing print has to fit the feed's own bars: leave it out, or send shorter bars";
-    return text;
+    if (!slot || opens_a_bar(slot, ms)) return {};
+    return ": it opens at " + clock_text(calendar, ms) + ", and by the run's hours the bars around it open at "
+        + clock_text(calendar, slot->open_ms) + " and at " + clock_text(calendar, slot->next_input_open_ms)
+        + (trading_ends_at(calendar, symbol, ms, memo) ? unfit_print_text(prints) : "");
+}
+
+std::string hours_from_full_hour(const SessionCalendar& calendar) {
+    auto text = calendar.literal();
+    if (text.find('-') != 4 || text.compare(2, 2, "00") == 0 || text.find_first_of("AF|#") != text.npos) return {};
+    int closed = 0;
+    for (const SessionWindow& window : calendar.windows()) {
+        if (window.start_day_offset() || window.end_day_offset() || window.start_minutes() < closed) return {};
+        closed = window.end_minutes();
+    }
+    const auto days = std::min(text.find(':'), text.size());
+    std::replace(text.begin(), text.begin() + static_cast<std::ptrdiff_t>(days), ',', 'U');
+    return text.insert(9, 'A' + text.substr(0, 2) + "00");  // behind the first close
+}
+
+std::string misplaced_bar_text(const char* words, const SessionCalendar& calendar, const SymInfo& symbol,
+                               const Timeframe& timeframe, int64_t previous, int64_t ms, bool prints,
+                               SessionDayMemo& memo, int64_t told) {
+    const auto opened = " opened at " + clock_text(calendar, previous);
+    const auto opens = std::string(words) + ": it opens at " + clock_text(calendar, ms);
+    if (ms <= previous) return opens + ", ahead of the run's newest bar, which" + opened;
+    if (ms < told) return opens + ", ahead of the time that the run was told already, " + clock_text(calendar, told);
+    const auto beside = beside_bars_text(calendar, symbol, timeframe, ms, prints, memo);
+    if (beside.empty()) return opens + ", and the run's newest bar" + opened;
+    // A feed can count its bars from the full hour ahead of the opening.
+    const auto counted = trading_ends_at(calendar, symbol, ms, memo) ? std::string() : hours_from_full_hour(calendar);
+    const auto hours = counted.empty() ? std::nullopt : parse_session(counted, calendar.timezone(), as_written);
+    SessionDayMemo its;
+    const auto fits = [&](int64_t at) { return opens_a_bar(interval_containing(*hours, timeframe, at, its), at); };
+    if (!hours || !fits(previous) || !fits(ms)) return words + beside;
+    return words + beside + ". If all of the feed's bars open so, write the hours as " + counted
+        + ", which count them from the full hour";
 }
 
 }  // inline namespace native_calendar_v2

@@ -1557,13 +1557,19 @@ void apply(Strategy &s, const Config &c, Cursor &cursor, const Json &frame) {
                 throw InputGap(pineforge::native_calendar::behind_close_text(words.c_str(), *c.input_calendar,
                                                                              b.timestamp));
             if (!missing) {  // It came before the next bar is due.
-                const auto at = "timestamp " + std::to_string(b.timestamp);
-                words += pineforge::native_calendar::in_session(*c.input_calendar, b.timestamp, c.input_calendar_memo)
-                        || pineforge::native_calendar::trades_beside_own_hours(*c.input_calendar, b.timestamp,
-                                                                               c.input_calendar_memo)
-                    ? ": " + at + " does not follow " + std::to_string(cursor.bar_timestamp)
-                    : ": the market is closed at " + at;
-                if (print && !c.closing_prints) words += closing_prints_advice(c.native.present);
+                const bool beside = !pineforge::native_calendar::beside_bars_text(*c.input_calendar, c.input_symbol,
+                    *c.input_clock, b.timestamp, c.closing_prints, c.input_calendar_memo).empty();
+                if (pineforge::native_calendar::in_session(*c.input_calendar, b.timestamp, c.input_calendar_memo)
+                    || pineforge::native_calendar::trades_beside_own_hours(*c.input_calendar, b.timestamp,
+                                                                           c.input_calendar_memo)) {
+                    words = pineforge::native_calendar::misplaced_bar_text(words.c_str(), *c.input_calendar,
+                        c.input_symbol, *c.input_clock, cursor.bar_timestamp, b.timestamp, c.closing_prints,
+                        c.input_calendar_memo, cursor.quiet_until);
+                } else {
+                    words += ": the market is closed at timestamp " + std::to_string(b.timestamp);
+                    if (print && beside) words += pineforge::native_calendar::unfit_print_text(c.closing_prints);
+                }
+                if (print && !beside) words += closing_prints_advice(c.native.present);
                 if (!c.native.present && c.market_profile.empty())
                     words += early_and_late_advice(c.session, c.timezone, b.timestamp);
             }
