@@ -96,7 +96,10 @@ std::vector<std::int64_t> dates_of_openings(const std::vector<Bar>& rows, Calend
         };
         const auto next = trading_day_behind(*named, tz, session);
         const bool held = !dates.empty() && begins(dates.back()) >= begins(*named);  // by the row in front
-        const bool own = !held && !begins_there(next) && begins_there(trading_day_of(*named, tz, session));
+        // Both days can begin there. The row of a week or a month that has both opens with the first one.
+        const bool together = next && begins(next->date) == begins(*named);
+        const bool own = !held && (together || !begins_there(next))
+            && begins_there(trading_day_of(*named, tz, session));
         const auto date = own || !next ? *named + !own : next->date;
         // By the hours two rows can open in front of one day, as beside a Saturday that trades without a word to the
         // run. The date of the first one lies right behind its opening then.
@@ -112,6 +115,36 @@ std::vector<std::int64_t> dates_of_openings(const std::vector<Bar>& rows, Calend
 
 bool names_opening(std::int64_t stamp, std::int64_t opens, const std::string& tz) {
     return by_clock(stamp, tz).named == by_clock(opens, tz).date;
+}
+
+std::vector<std::int64_t> days_without_bar(const std::vector<std::int64_t>& given, const std::vector<Bar>& dated,
+                                           const std::vector<Bar>& opened, const Bar* rows, std::size_t count,
+                                           const std::string& tz, const std::string& session) {
+    // The first row from `ms` on, if it comes ahead of `until`.
+    const auto first_row = [&](std::int64_t ms, std::int64_t until) -> std::optional<std::int64_t> {
+        const auto opens_before = [](const Bar& row, std::int64_t at) { return row.timestamp < at; };
+        const auto* const row = std::lower_bound(rows, rows + count, ms, opens_before);
+        return row != rows + count && row->timestamp < until ? std::optional(row->timestamp) : std::nullopt;
+    };
+    const auto trades_by_day = [&](std::int64_t date) {
+        const auto midnight = wall_minute_ms(date * 1440, tz);
+        const auto day = trading_day_of(date, tz, session);
+        if (!day) return first_row(midnight, midnight + whole_day).has_value();
+        const auto* const part = std::find_if(day->parts.begin(), day->parts.end(),
+                                              [midnight](const TradingDay::Part& one) { return one.from >= midnight; });
+        return first_row(part != day->parts.end() ? part->from : midnight, day->closes).has_value();
+    };
+    std::vector<std::int64_t> openings;
+    for (std::size_t bar = 1; bar < dated.size(); ++bar) {
+        const auto day = trading_day_before(by_clock(dated[bar].timestamp, tz).date, tz, session);
+        if (!day) continue;
+        auto front = by_clock(dated[bar - 1].timestamp, tz).date;  // the last date of the bar in front
+        while (front < day->date && !trades_by_day(front)) front = trading_day_behind(front, tz, session)->date;
+        const auto opens = front < day->date ? first_row(day->opens, day->closes) : std::nullopt;
+        if (opens && *opens < opened[bar].timestamp && names_opening(given[bar], *opens, tz))
+            openings.push_back(*opens);
+    }
+    return openings;
 }
 
 }  // namespace pineforge::internal

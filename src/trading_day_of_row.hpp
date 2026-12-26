@@ -76,4 +76,16 @@ std::vector<std::int64_t> dates_of_openings(const std::vector<Bar>& rows, Calend
 // Whether a stamp is no more than the date on which its day `opens`.
 bool names_opening(std::int64_t stamp, std::int64_t opens, const std::string& tz);
 
+// Two days can open on one date, as Monday's in the morning and Tuesday's in the evening. A file of days with one bar
+// for each date lacks one of them then, and it lacks no other day. Gives when the run's `rows` open these days. But
+// the bar with that date can open with the first of these rows, at its price. Then it holds the day, too.
+//
+// `given`: the stamps of the file, `dated`: its bars at the midnights of their trading dates (dates_of_openings), and
+// `opened`: the same bars where the run opens them. By the hours a day off that nobody has told seems to be another
+// day without a bar: what trades in front of it opens the next one, and the bar of that one has the date of the day
+// off. So each bar lasts up to the first date that trades by day.
+std::vector<std::int64_t> days_without_bar(const std::vector<std::int64_t>& given, const std::vector<Bar>& dated,
+                                           const std::vector<Bar>& opened, const Bar* rows, std::size_t count,
+                                           const std::string& tz, const std::string& session);
+
 }  // namespace pineforge::internal

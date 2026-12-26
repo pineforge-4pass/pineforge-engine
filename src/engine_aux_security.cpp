@@ -1353,6 +1353,9 @@ void BacktestEngine::open_native_feeds(const Bar* rows, int n, bool carry_on, bo
             dates = internal::dates_of_openings(feed.bars, calendar_period_for(feed.tf), tf_multiplier(feed.tf),
                                                 syminfo_.timezone, syminfo_.session);
         }
+        // Such dates tell exactly which days a file lacks. On a chart of weeks these stay in the days in front of them.
+        const bool tells_days = !dates.empty() && below_weeks
+            && internal::native_feed_period(feed.tf) == internal::daily_feed_period;
         if (dates.empty()) dates = internal::dates_of_stamps(feed.bars, *its, syminfo_.timezone);
         if (dates.empty()) return;
         apart = its;
@@ -1360,6 +1363,12 @@ void BacktestEngine::open_native_feeds(const Bar* rows, int n, bool carry_on, bo
         for (std::size_t i = 0; i < dates.size(); ++i)
             feed.given.push_back(std::exchange(feed.bars[i].timestamp, dates[i]));
         lay(feed);
+        if (!tells_days) return;
+        const internal::TradingCalendarScope known(nullptr, &daily_stamp_calendar_, &syminfo_);
+        const NativeDayPartitionScope by_hours(nullptr);
+        feed.alone = internal::days_without_bar(feed.given, feed.bars, feed.rows(), rows,
+                                                static_cast<std::size_t>(std::max(n, 0)), syminfo_.timezone,
+                                                syminfo_.session);
     };
     // The daily bars come first. They say whether a date that the hours leave out, such as a Saturday, has a bar of
     // its own, and with one it doesn't begin the next week or month. Those that open inside other days don't say it.

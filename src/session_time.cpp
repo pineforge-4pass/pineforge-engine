@@ -5912,10 +5912,15 @@ bool internal::meet_at_stamps(const std::vector<Bar>& bars, CalendarPeriod unit,
         const auto stamp = bars[i].timestamp;
         if (stamp <= rows->timestamp || end[-1].timestamp < stamp) continue;
         const auto opens = cut_session(stamp, unit, tz, session);
+        const auto* const there = std::lower_bound(rows, end, stamp, stamped_before);
+        // A stamp inside a later session can just be the date on whose evening the bar opens. Neither price is there
+        // then, and the file isn't cut at its stamps.
+        others += !opens && session_covered_instant_ms(stamp, tz, session) == stamp
+            && session_period_open_ms(stamp, tz, session, CalendarPeriod::DAY) < stamp
+            && bars[i - 1].close != there[-1].close && bars[i].open != there->open;
         // Where Monday opens on Friday's evening, a whole bar can be stamped at the same time on Sunday's.
         if (!opens || (stamp - *opens) % kMsPerDay == 0) continue;
         const auto* const first = std::lower_bound(rows, end, *opens, stamped_before);
-        const auto* const there = std::lower_bound(first, end, bars[i].timestamp, stamped_before);
         // The session has rows on both sides of the stamp, and the bar before has some of its own.
         if (first == rows || first == there || there == end || first[-1].timestamp < bars[i - 1].timestamp) continue;
         const auto between = [&](const Bar* row) {
