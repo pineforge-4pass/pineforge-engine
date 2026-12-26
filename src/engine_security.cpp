@@ -161,6 +161,33 @@ static std::optional<std::size_t> day_without_row(const std::vector<Bar>& days, 
     return std::nullopt;
 }
 
+// The same between rows of several days each, by the bars on file where the run opens them (`opened`): from the one row
+// to the next more of them open than it holds. The dates don't tell it there. A row says when its first day is, but not
+// its last one, and where the file has the days' closes or the dates in front, a bar beside a day off has another date.
+static std::optional<std::size_t> day_without_row_of_several(const std::vector<Bar>& opened, RowStamps day_stamps,
+                                                             int64_t held, int64_t at, int64_t next,
+                                                             RowStamps row_stamps, const std::string& timezone,
+                                                             const std::string& session) {
+    const auto from = [&](int64_t ms) {
+        return std::lower_bound(opened.begin(), opened.end(), ms,
+                                [](const Bar& day, int64_t stamp) { return day.timestamp < stamp; });
+    };
+    const auto opens = [&](int64_t stamp, RowStamps how) {
+        return TradingPeriod::row_instant(stamp, CalendarPeriod::DAY, timezone, session, how);
+    };
+    const auto behind = from(next);
+    auto day = from(at);
+    if (behind - day <= held) return std::nullopt;
+    // The file can stamp the first day of a row ahead of it, as at midnight, and that of the next row, too.
+    const auto first = opens(at, row_stamps), until = opens(next, row_stamps);
+    while (day != opened.begin() && first <= opens(day[-1].timestamp, day_stamps)) --day;
+    for (day += std::min<std::ptrdiff_t>(held, behind - day); day != behind; ++day) {
+        const auto its = opens(day->timestamp, day_stamps);
+        if (day->volume > 0 && first <= its && its < until) return static_cast<std::size_t>(day - opened.begin());
+    }
+    return std::nullopt;
+}
+
 std::optional<int64_t> BacktestEngine::next_for_request(const TimeframeAggregator& aggregator, int64_t at,
         std::optional<int64_t> next, const std::function<std::optional<int64_t>()>& later) const {
     // The next row lies further off than a day mostly over a weekend alone. Rows of weeks and months hold no fixed number
@@ -172,11 +199,17 @@ std::optional<int64_t> BacktestEngine::next_for_request(const TimeframeAggregato
         if (const int file = days_on_file_for(CalendarPeriod::WEEK); file >= 0) {
             const auto& feed = native_security_feeds_[static_cast<std::size_t>(file)];
             const auto days = feed.ends_at_stamps ? RowStamps::own_close : RowStamps::plain;
-            const auto rows = NativeExecutionConsumer::bound(*this).read_row_stamps().value_or(RowStamps::plain);
-            if (const auto day = day_without_row(feed.bars, days, width / kSecPerDay, at, *next, rows,
-                                                 syminfo_.timezone, syminfo_.session))
-                return TradingPeriod::row_instant(feed.rows()[*day].timestamp, CalendarPeriod::DAY, syminfo_.timezone,
-                                                  syminfo_.session, days);
+            const auto &tz = syminfo_.timezone, &session = syminfo_.session;
+            const auto& run = NativeExecutionConsumer::bound(*this);
+            const auto rows = run.read_row_stamps().value_or(RowStamps::plain);
+            const int64_t held = width / kSecPerDay;
+            // Single days that have come with their closes are at their openings here.
+            const auto day = held > 1
+                ? day_without_row_of_several(feed.rows(), days, held, at, *next, rows, tz, session)
+                : day_without_row(feed.bars, days, held, at, *next, run.rows_end_at_stamps() ? RowStamps::plain : rows,
+                                  tz, session);
+            if (day)
+                return TradingPeriod::row_instant(feed.rows()[*day].timestamp, CalendarPeriod::DAY, tz, session, days);
         }
     }
     if (!next || counts_for_request(aggregator, *next)) return next;

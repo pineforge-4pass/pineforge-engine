@@ -18,7 +18,8 @@
 //
 // On a chart of an hour and on one of days, on hours with a night in front of the day and without one, with files that
 // are stamped at the openings and with dates, and with the prices of another seller. The hours, the dates and the
-// prices are made up. A chart of several days with such a hole is in tests/test_calendar_answers_agree.cpp.
+// prices are made up. A chart of several days with such a hole is in tests/test_calendar_answers_agree.cpp. Here one of
+// two days each lacks the bar in front of a Monday off, and the run is told of that day.
 //
 // A file can also give each day the date in front, as the midnights of a place east of Greenwich have in UTC. Monday's
 // bar has a Sunday's date then and Tuesday's the Monday's. Where Monday's night trades on the Friday, Tuesday's bar
@@ -45,8 +46,9 @@ struct Market {
 constexpr Market markets[]{{"a share", "Etc/GMT+5", "0930-1600:23456", "stock", -300, false},
                            {"a night ahead of the day", "Etc/GMT-8", "1500-0500,0845-1345:23456", "futures", 480, true}};
 constexpr const char* asked[]{"1W", "2W", "1M"};
-enum class Stamps { openings, dates, dates_in_front };
-constexpr const char* files_with[]{"files at the openings", "files with dates", "files with the dates in front"};
+enum class Stamps { openings, dates, dates_in_front, closes };
+constexpr const char* files_with[]{"files at the openings", "files with dates", "files with the dates in front",
+                                   "files at the closes"};
 
 struct Script final : source::PineStrategyHost {
     std::vector<std::array<double, 3>> looks;  // the close of each request on each chart bar
@@ -65,8 +67,12 @@ private:
 };
 
 // Without a lost day only the months are asked. They end on a Monday once, the 30th of September. The lost day can be
-// `off`: then nobody trades on it, the chart has the date of each day, and weeks and months are asked.
-bool check(const Market& market, Stamp lost, bool of_days, Stamps stamps, bool other_seller, bool off = false) {
+// `off`: then nobody trades on it, the chart has the date of each day, and weeks and months are asked. A chart of
+// `pairs` of days lacks that of the lost Thursday and its Friday, and the Monday behind them is off. There the bar in
+// front of the hole is asked for its week.
+bool check(const Market& market, Stamp lost, bool of_days, Stamps stamps, bool other_seller, bool off = false,
+           bool pairs = false) {
+    const Stamp told = pairs ? lost + 4 : 0;
     const double factor = other_seller ? 1.03 : 1, beside = other_seller ? 0.4 : 0;
     std::vector<Bar> chart, days, weeks, months;
     std::vector<Stamp> dates;                   // of each chart bar
@@ -74,13 +80,14 @@ bool check(const Market& market, Stamp lost, bool of_days, Stamps stamps, bool o
     std::array<std::vector<Stamp>, 3> last;     // the last day of each period that the requests name
     Stamp week = 0, month = 0, in_front = data_from - 3;  // the last trading day
     double price = 200;
+    bool second = false;  // of a pair
     std::uint64_t seed = 20300125;
     const auto step = [&seed] {  // from -1 to 1
         seed = seed * 6364136223846793005ULL + 1442695040888963407ULL;
         return static_cast<double>(seed >> 40) / static_cast<double>(1 << 23) - 1;
     };
     for (Stamp date = data_from; date <= (lost ? on(3, 29) : on(11, 29)); ++date) {
-        if (weekday(date) > 4 || (off && date == lost)) continue;
+        if (weekday(date) > 4 || (off && date == lost) || date == told) continue;
         std::vector<Bar> hours;
         const auto trade = [&](Stamp from, int count) {
             for (int hour = 0; hour < count; ++hour) {
@@ -96,7 +103,15 @@ bool check(const Market& market, Stamp lost, bool of_days, Stamps stamps, bool o
         day.close = hours.back().close;
         day.volume = static_cast<double>(hours.size());
         last_day_of[day.close] = date;
-        if (date != lost) {
+        const bool joins = pairs && std::exchange(second, !second);
+        if (joins && date != lost + 1) {
+            Bar& pair = chart.back();
+            pair.high = std::max(pair.high, day.high);
+            pair.low = std::min(pair.low, day.low);
+            pair.close = day.close;
+            pair.volume += day.volume;
+            dates.back() = date;
+        } else if (date != lost && !joins) {
             if (of_days) chart.push_back(day);
             else chart.insert(chart.end(), hours.begin(), hours.end());
             if (off) chart.back().timestamp = date * whole_day;
@@ -108,8 +123,10 @@ bool check(const Market& market, Stamp lost, bool of_days, Stamps stamps, bool o
             one.close += beside;
             one.high += beside;
             one.timestamp = stamps == Stamps::openings ? day.timestamp
+                : stamps == Stamps::closes ? (date * 1440 + (market.night ? 825 : 960) - market.ahead) * minute
                 : (stamps == Stamps::dates ? date : date - 1) * whole_day;
             if (first) return bars.push_back(one);
+            if (stamps == Stamps::closes) bars.back().timestamp = one.timestamp;
             bars.back().high = std::max(bars.back().high, one.high);
             bars.back().low = std::min(bars.back().low, one.low);
             bars.back().close = one.close;
@@ -136,14 +153,19 @@ bool check(const Market& market, Stamp lost, bool of_days, Stamps stamps, bool o
     script.set_syminfo_type(market.type);
     script.set_syminfo_timezone(market.zone);
     script.set_syminfo_session(market.hours);
-    const char* const timeframe = of_days ? "1D" : "60";
+    const char* const timeframe = pairs ? "2D" : of_days ? "1D" : "60";
     const auto lend = [&](const char* of, const std::vector<Bar>& bars) {
         return script.set_native_security_feed(of, bars.data(), static_cast<int>(bars.size()));
     };
-    const bool taken = lend("1D", days) && lend("1W", weeks) && lend("1M", months);
+    const auto monday = nc::native_civil_date(told);
+    const bool taken = lend("1D", days) && lend("1W", weeks) && lend("1M", months)
+        && (!told || script.add_session_holiday(static_cast<std::int32_t>(monday.year * 10000 + monday.month * 100
+                                                                          + monday.day)));
     if (taken) script.run(chart.data(), static_cast<int>(chart.size()), timeframe, timeframe);
-    const auto name = std::string("[") + market.name + (of_days ? ", a chart of days" : ", a chart of an hour")
-        + (!lost ? "" : lost == on(1, 25) ? " without Friday, 25 January" : " without Thursday, 31 January")
+    const auto name = std::string("[") + market.name
+        + (pairs ? ", a chart of two days" : of_days ? ", a chart of days" : ", a chart of an hour")
+        + (!lost ? "" : pairs ? " without 24 and 25 January, Monday off"
+                      : lost == on(1, 25) ? " without Friday, 25 January" : " without Thursday, 31 January")
         + (off ? ", a day off, " : ", ") + files_with[static_cast<std::size_t>(stamps)]
         + (other_seller ? ", another seller] " : "] ");
     if (!taken || !script.last_error().empty() || script.looks.size() != chart.size()) {
@@ -155,9 +177,10 @@ bool check(const Market& market, Stamp lost, bool of_days, Stamps stamps, bool o
         return date ? std::to_string(civil.month) + '/' + std::to_string(civil.day) : std::string("none");
     };
     bool ok = true;
-    for (std::size_t id = lost ? 0 : 2; id < 3; id += off ? 2 : 1) {
+    for (std::size_t id = lost ? 0 : 2; id < (pairs ? 1 : 3); id += off ? 2 : 1) {
         for (std::size_t bar = 0; bar < chart.size(); ++bar) {
             if (dates[bar] < on(1, 14)) continue;  // each request has a period of the data before it by then
+            if (pairs && dates[bar] != lost - 1) continue;
             const bool ends = bar + 1 == chart.size() || dates[bar + 1] != dates[bar];
             Stamp right = 0;
             for (const Stamp day : last[id])
@@ -186,5 +209,7 @@ int main() {
                     if (of_days) ok &= check(market, lost, true, stamps, false, true);
                 }
     ok &= check(markets[1], 0, true, Stamps::dates_in_front, false);
+    ok &= check(markets[0], on(1, 24), true, Stamps::closes, false, false, true);
+    for (const bool other : {false, true}) ok &= check(markets[1], on(1, 24), true, Stamps::dates, other, false, true);
     return ok ? 0 : 1;
 }
