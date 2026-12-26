@@ -2061,9 +2061,9 @@ protected:
     // that a feed of days lacks, and that lie in another week or month than its bar before them. And the openings of
     // the other dates that it lacks (NativeSecurityFeed::alone).
     std::vector<int64_t> evenings_beside_days(std::size_t feed, const Bar* input_bars, int n_input) const;
-    // The place of the exchange's days that make a week, a month or several days (`unit`) without bars of their own, or
-    // -1: where the run's weeks or months end with days that it counts for the next one (rows_end_with_short_days),
-    // for several days beside longer rows, and where a clock has cut the file's days: they aren't the exchange's dates.
+    // The place of the exchange's days that make a week or a month (`unit`) without bars of its own, or -1. The run's
+    // rows can be weeks or months themselves and end with days of the file that it counts for the next one
+    // (internal::rows_end_with_short_days). Then these days make none of them, and several are made of the rows.
     int days_on_file_for(CalendarPeriod unit) const;
     // The time by which such a day counts for a week or a month. It is its stamp among the rows. But the weeks and the
     // months can last by the stamps on file themselves (TimeframeAggregator::own_period), and then a day lies in the
@@ -2085,7 +2085,7 @@ protected:
     // lacks one of them.
     std::optional<Bar> joined_months(std::size_t file, const TimeframeAggregator& request, int64_t ms) const;
     void prepare_native_security_feeds(const Bar* input_bars, int n_input);
-    void prepare_native_security_feeds(const Bar*, int, std::optional<int64_t> from, std::optional<int64_t> until);
+    void prepare_native_security_feeds(const Bar*, int, std::optional<int64_t> first_price_ms);
     void prepare_chart_day_partition(const Bar* input_bars, int n_input);
     bool substitute_native_security_bar(SecurityEvalState& state, Bar& bar,
                                         bool count_miss = true);

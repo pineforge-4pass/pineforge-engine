@@ -5163,13 +5163,11 @@ void source::PineStrategyHost::scheduler_prepare_security_sequence(
     const auto chart = request_chart();
     const Bar* const rows = chart.rows.empty() ? nullptr : chart.rows.data();
     const int count = static_cast<int>(chart.rows.size());
-    // The exchange's days are put together by the count of several days, so that one comes first.
-    for (auto& state : security_eval_states_) install_trading_periods(state.aggregator, state.tf);
-    const int days = days_on_file_for(CalendarPeriod::DAY);
-    prepare_native_security_feeds(rows, count, security_data_start_ms_, days < 0 ? std::nullopt
-        : data_end_on_file(native_security_feeds_[static_cast<std::size_t>(days)].rows()));
-    for (auto& state : security_eval_states_)
+    prepare_native_security_feeds(rows, count, security_data_start_ms_);
+    for (auto& state : security_eval_states_) {
+        install_trading_periods(state.aggregator, state.tf);
         if (!pine_security_state(state.sec_id).lookahead_on) install_late_ends(state.aggregator, state.tf);
+    }
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
     // The data can end ahead of the first bar of a chart that the run joins. Then no chart bar reads the feed.
     if (aux_security_feed_enabled() && (count || !cuts_requests_by_chart_bars())) {

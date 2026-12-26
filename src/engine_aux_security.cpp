@@ -1925,11 +1925,11 @@ void BacktestEngine::prepare_native_security_feeds(const Bar* input_bars,
         const internal::TradingCalendarScope dates(nullptr, nullptr, &syminfo_);
         open_native_feeds(input_bars, n_input);
     }
-    prepare_native_security_feeds(input_bars, n_input, std::nullopt, std::nullopt);
+    prepare_native_security_feeds(input_bars, n_input, std::nullopt);
 }
 
 void BacktestEngine::prepare_native_security_feeds(const Bar* input_bars, int n_input,
-                                                  std::optional<int64_t> first_price_ms, std::optional<int64_t> until) {
+                                                  std::optional<int64_t> first_price_ms) {
     diag_native_security_substitutions_ = 0; native_security_feeds_changed_ = false;
     diag_native_security_misses_ = 0;
     // As recorded on TradingView, request.security(tickerid, <the chart's
@@ -2151,21 +2151,17 @@ void BacktestEngine::prepare_native_security_feeds(const Bar* input_bars, int n_
         // opens (a holiday Monday leaves both on Tuesday). Periods the daily
         // feed only partly covers yield partial buckets, exactly as a partly
         // covered chart would. Not so a script's last one (open_native_feeds).
-        // Several days are made of them as well, by the count that they have already.
         const CalendarPeriod period = state.aggregator.calendar_period();
-        const bool several_days = state.aggregator.several_days();
-        if (period < CalendarPeriod::WEEK && !several_days) continue;
+        if (period != CalendarPeriod::WEEK && period != CalendarPeriod::MONTH) {
+            continue;
+        }
         // Nor do they make several weeks beside rows of weeks that hold other days than the run counts for them.
         for (std::size_t i = 0; i < native_security_feeds_.size(); ++i) {
             if (static_cast<int>(i) != days_on_file_for(period)) continue;
-            // The chart's own days beside a second feed are no file of the exchange.
-            if (several_days && pushed_chart_feed && i + 1 == native_security_feeds_.size()) break;
-            if (!several_days) {
-                if (!evenings) evenings = evenings_beside_days(i, input_bars, n_input);
-                const auto& np = periods(i, *evenings);
-                state.aggregator.set_native_periods(np.stamps, np.trade_instants,
-                                                    CalendarPeriod::DAY, directory, np.evenings);
-            }
+            if (!evenings) evenings = evenings_beside_days(i, input_bars, n_input);
+            const auto& np = periods(i, *evenings);
+            state.aggregator.set_native_periods(np.stamps, np.trade_instants,
+                                                CalendarPeriod::DAY, directory, np.evenings);
             const auto& file = native_security_feeds_[i];
             // A day of the file and the opening of its period: by the list, else by the file's own stamps.
             struct Filed {
@@ -2174,9 +2170,7 @@ void BacktestEngine::prepare_native_security_feeds(const Bar* input_bars, int n_
             };
             const auto filed = [&](int64_t stamp, int64_t at) -> Filed {
                 const auto bounds = scheduled(stamp);
-                return {at, bounds ? bounds->open : several_days ? state.aggregator.price_label_ms(at)
-                                                                 : state.aggregator.bucket_open_ms(at),
-                        bounds.has_value()};
+                return {at, bounds ? bounds->open : state.aggregator.bucket_open_ms(at), bounds.has_value()};
             };
             // The list can end inside a week that the file begins later than the list does. Then the two openings
             // differ, and the file says that its days are of one week.
@@ -2208,8 +2202,6 @@ void BacktestEngine::prepare_native_security_feeds(const Bar* input_bars, int n_
             };
             for (std::size_t k = 0; k < file.rows().size(); ++k) {
                 const Bar& day = file.rows()[k];
-                // The file can go on behind the end of the data. Several days end with them.
-                if (several_days && until && *until <= day.timestamp) break;
                 const auto stamp = counted_from(state.aggregator, file, k, input_bars,
                                                 static_cast<std::size_t>(n_input));
                 // A Sunday's short day counts with the next session, and the data can begin behind its stamp with it. A
@@ -2228,7 +2220,7 @@ void BacktestEngine::prepare_native_security_feeds(const Bar* input_bars, int n_
                 if (last && !goes_on) file_bar();
                 last = now;
                 if (!goes_on) {
-                    label = now.listed ? now.open : state.aggregator.price_label_ms(at);
+                    label = now.listed ? now.open : state.aggregator.bar_label_ms(at);
                     opens_on_list = now.listed || !of_weeks ? std::nullopt : opening_on_list(stamp);
                     bucket = day;
                     bucket.timestamp = label;
@@ -2364,7 +2356,7 @@ bool BacktestEngine::substitute_native_security_bar(SecurityEvalState& state,
         : native_calendar::parse_timeframe(state.tf);
     const auto bounds = requested ? internal::requested_period(state.aggregator, daily_stamp_calendar_,
         bar.timestamp, *requested, syminfo_.timezone, syminfo_.session) : std::nullopt;
-    const int64_t label = bounds ? bounds->open : state.aggregator.price_label_ms(bar.timestamp);
+    const int64_t label = bounds ? bounds->open : state.aggregator.bar_label_ms(bar.timestamp);
     const auto found = state.native_bars_by_label.find(label);
     if (!found) {
         if (count_miss) ++diag_native_security_misses_;
@@ -2401,12 +2393,6 @@ int BacktestEngine::days_on_file_for(CalendarPeriod unit) const {
         [](const auto& one) { return internal::native_feed_period(one.tf) == internal::daily_feed_period; });
     if (feed == native_security_feeds_.end()
         || (feed->short_days_end_rows && calendar_period_for(input_tf_) == unit)) return -1;
-    if (unit == CalendarPeriod::DAY) {
-        const auto& rows = security_input_tf_.empty() ? input_tf_ : security_input_tf_;
-        const auto of_rows = calendar_period_for(rows);
-        if (feed->own_periods || feed->cut_days || of_rows >= CalendarPeriod::WEEK
-            || (of_rows == CalendarPeriod::DAY && tf_multiplier(rows) > 1)) return -1;
-    }
     return static_cast<int>(feed - native_security_feeds_.begin());
 }
 
@@ -2436,8 +2422,8 @@ void BacktestEngine::apply_request_calendar(TimeframeAggregator& aggregator) con
     // with each input whose next one is known.
     aggregator.set_early_close_completes(!requests_wait_for_close());
     // Bars of the requested timeframe come first, and for several weeks or months the exchange's single ones that last
-    // up to their next stamps. Any other week or month is made of the exchange's days, and so are several days, which
-    // last by their dates. In its own timeframe a chart that the run joins from days has its own bars.
+    // up to their next stamps. Any other week or month is made of the exchange's days, and several days are made of the
+    // run's own rows. In its own timeframe a chart that the run joins from days has its own bars.
     const NativeSecurityFeed *exact = nullptr, *single = nullptr, *daily = nullptr;
     const SessionDates* late = nullptr;  // the single ones on file that close with trading on a day off
     const auto unit = aggregator.calendar_period();
@@ -2456,15 +2442,7 @@ void BacktestEngine::apply_request_calendar(TimeframeAggregator& aggregator) con
     const bool ends_short = std::any_of(native_security_feeds_.begin(), native_security_feeds_.end(),
         [&](const auto& feed) { return feed.short_days_end_rows && calendar_period_for(feed.tf) == unit; });
     aggregator.set_days_laid(!of_chart && !ends_short && NativeExecutionConsumer::bound(*this).days_laid_by_date());
-    if (aggregator.several_days()) {
-        const bool own_bars = of_chart || std::any_of(native_security_feeds_.begin(), native_security_feeds_.end(),
-            [&](const auto& feed) {
-                return calendar_period_for(feed.tf) == unit && tf_multiplier(feed.tf) == asked
-                    && feed.cut != internal::FileCut::left_out;
-            });
-        const int place = own_bars ? -1 : days_on_file_for(unit);
-        if (place >= 0) daily = &native_security_feeds_[static_cast<std::size_t>(place)];
-    } else if (unit != CalendarPeriod::NONE)
+    if (unit != CalendarPeriod::NONE && !aggregator.several_days())
         for (const auto& feed : native_security_feeds_) {
             const int count = calendar_period_for(feed.tf) == unit ? tf_multiplier(feed.tf) : 0;
             if (!exact && count == asked && feed.cut != internal::FileCut::left_out) exact = &feed;
@@ -2482,8 +2460,8 @@ void BacktestEngine::apply_request_calendar(TimeframeAggregator& aggregator) con
         const auto over = file ? file->over_listed : nullptr;
         if (!over) return aggregator.set_own_periods(nullptr);
         if (file == exact) return aggregator.set_own_periods(over, false);
-        const auto requested = native_calendar::parse_timeframe(std::to_string(asked)
-            + (unit == CalendarPeriod::DAY ? "D" : unit == CalendarPeriod::WEEK ? "W" : "M"));
+        const auto requested = native_calendar::parse_timeframe(
+            std::to_string(asked) + (unit == CalendarPeriod::WEEK ? "W" : "M"));
         return aggregator.set_own_periods(!requested ? nullptr : internal::joined_over_listed(
             *over, *requested, daily_stamp_calendar_, syminfo_.timezone, syminfo_.session), false);
     }

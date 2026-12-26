@@ -275,7 +275,7 @@ Always set, with documented defaults in the header:
   days before it belong to the last bar of the year before, and months from its
   January. The last bar of a year can then be shorter. Only `true` affects the
   spec digest. A Pine run sets it when its input or its chart has such bars and
-  the two counts differ. Bars of several days, such as `"2D"`, begin anew with each 1 January either way, and they count every date, also those without trading: one of two days can hold a Friday and a Saturday. A script counts the dates that trade instead.
+  the two counts differ.
 - `max_unfilled_orders`: `100000` (default, `order_machine::kDefaultMaxUnfilledOrders`;
   C: the `max_unfilled_orders` tail of `pf_native_run_spec_ext_v1` under
   `PF_NATIVE_SPEC_EXT_MAX_UNFILLED_ORDERS`). Native and script orders count
@@ -3288,7 +3288,7 @@ TradingView-calibrated, and a host that supplies them inherits its rules:
   **daily** bars of the same run — first session's daily open, the daily
   extremes, last session's daily close, summed volume — not from a
   re-aggregation of the intraday input. It has the time of the first of them,
-  also where the run's own bars begin on a later day of that week or month. A series of several days, such as `"2D"`, has the prices and the volume of the daily bars of its dates in the same way, with the time of its first day that has an input. It keeps the run's own prices beside daily bars that a clock has cut inside the hours, for these are not the exchange's dates.
+  also where the run's own bars begin on a later day of that week or month.
 - The bars of an installed feed become that series' periods. Each opens with
   the session that its stamp stands for, also where the file stamps its days
   at midnight or at their own close. A session with no stamp of its own (an

@@ -4414,17 +4414,6 @@ int64_t TimeframeAggregator::bar_label_ms(int64_t ms) const {
     return own ? own->first : behind_own_periods(counted_label_ms(ms));
 }
 
-int64_t TimeframeAggregator::price_label_ms(int64_t ms) const {
-    if (!several_days() || has_native_periods() || own_period(ms)) return bar_label_ms(ms);
-    const native_calendar::CalendarUse use(calendar_, anchor_session_, anchor_tz_);
-    // As feed() joins the inputs: a date that the run lists counts by itself.
-    const auto listed = internal::TradingCalendarScope::corrected_day(ms, anchor_tz_, anchor_session_);
-    const auto at = listed ? usual_opening_ms(listed->date, anchor_tz_, anchor_session_) : ms;
-    const auto* const hours = native_calendar::kept_calendar(anchor_session_, anchor_tz_);
-    const auto whole = hours ? native_calendar::interval_containing(*hours, *periods_->target, at) : std::nullopt;
-    return whole ? whole->open_ms : ms;
-}
-
 int64_t TimeframeAggregator::counted_label_ms(int64_t ms) const {
     const native_calendar::CalendarUse use(calendar_, anchor_session_, anchor_tz_);
     switch (mode_) {

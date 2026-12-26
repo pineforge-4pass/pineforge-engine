@@ -1954,10 +1954,10 @@ PF_API int strategy_set_aux_security_feed(pf_strategy_t s,
  *  stamp for D/W/M, the grid open for intraday) instead of the aggregate;
  *  bucket TIMING -- when the bar completes relative to the chart -- and every
  *  other timeframe's request are unchanged, and so are chart OHLCV, broker
- *  fills and bar_index. A "W", "M" or "2D" request with no feed of its own
- *  reads the daily feed's bars, put together for that week, month or run of
- *  days (TradingView makes them of the native daily bars, never of intraday
- *  prints), keyed by its first session-day. Such a week or month isn't over before the
+ *  fills and bar_index. A "W" / "M" request with no feed of its own reads
+ *  the daily feed's bars aggregated per week / month (TradingView builds its
+ *  W/M bars from the native daily bars, never from intraday prints), keyed by
+ *  the period's first session-day. Such a week or month isn't over before the
  *  last chart bar that its native bars cover, also on a Saturday that the
  *  hours leave out. A completed bucket with no native bar
  *  keeps its aggregate (counted, not fatal). Bars must be strictly

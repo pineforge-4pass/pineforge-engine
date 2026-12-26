@@ -118,18 +118,9 @@ Where they are weeks or months stamped at closes, the prices of the chart's bars
 such a bar ends at its stamp or begins behind it. Where they don't, a request that the script
 makes while it runs keeps the chart's own bar.
 
-A week, a month or a run of several days, such as `2D`, can have no such bars of its own. If you
-hand in the exchange's days, it is made of these: it opens with the first one and closes with the
-last one, and it has the highest high, the lowest low and the volume of all. So `2D` on a future
-closes at the settlement of its second day then and not at the last trade. On TradingView `2D` and
-`3D` do the same. Longer runs, such as `4D`, are made in the same way here.
-Without the exchange's days the chart's own bars make it. They make several days also where a
-clock has cut the days of the file elsewhere than the exchange does (see below), and where the run
-has nothing shorter than bars of several days, weeks or months.
-
 Such bars of the exchange can end before the chart does. From there on the chart's own
-bars tell the days, weeks and months, and they alone make the week, the month and the several
-days in which the exchange's daily bars end. The `time` of that week or month is its opening,
+bars tell the days, weeks and months, and they alone make the week and the month in
+which the exchange's daily bars end. The `time` of that week or month is its opening,
 whatever stamp those daily bars carry, unless the run has a list of all trading days
 (`symbol_calendar_days`). There is one exception: on a chart of daily bars whose hours have
 a night apart from the day, such as `1500-0500,0845-1345`, that week and that month hold the
@@ -144,8 +135,7 @@ that of a holiday which the exchange joins with the day behind it. Where no rows
 divide the requested timeframe, the request keeps its last value.
 
 They can also go on behind the chart's end. With lookahead on, the week and the month in
-which the chart ends then hold those later days, too, as recorded on TradingView. Several
-days, such as `2D`, hold none of them.
+which the chart ends then hold those later days, too, as recorded on TradingView.
 
 Between two chart bars they can have a day, a week or a month in which the chart has no bar,
 as while a share is halted. It is a bar of a longer request all the same. As recorded on

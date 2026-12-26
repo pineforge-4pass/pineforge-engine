@@ -1300,11 +1300,6 @@ public:
     /// a week that begins the period itself names it by its own opening.
     int64_t bar_label_ms(int64_t ms) const;
 
-    /// By which time a bar of this request finds its prices among the exchange's own bars: the label of
-    /// the one that holds `ms`. Several days that no partition counts go by the civil dates, and the
-    /// first of these can have no input. There it is the time at which the calendar opens the bar.
-    int64_t price_label_ms(int64_t ms) const;
-
     /// Whether each input of a day or longer counts by its date: in weeks, in months
     /// and in several trading days that an installed partition counts.
     bool dates_inputs() const {

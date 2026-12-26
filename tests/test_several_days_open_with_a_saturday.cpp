@@ -29,16 +29,14 @@ constexpr int trades_until = 11, listed_until = 25;                      // of J
 constexpr double official_close(int date) { return 5000 + date; }
 
 // Two days are the 1st and the 2nd, the 3rd and the 4th, the Saturday and the 7th, the 8th and the 9th, and the 10th
-// and the 11th. Five of them end with the Saturday and with the 11th.
-// expectation corrected: five days close with their last row, 30 and 60 -> with the official close of their last date,
-// because a run of days is made of the exchange's days on file, as a week is.
+// and the 11th. Five of them end with the Saturday, whose last row is the 30th, and with the 11th, row 60.
 constexpr const char* requests[]{"D", "D in 2D", "5D in 2D"};
 using Closes = std::array<double, std::size(requests)>;
-const std::vector<Closes> expected{{official_close(1), official_close(1), official_close(5)},
-                                   {official_close(3), official_close(3), official_close(5)},
-                                   {official_close(5), official_close(5), official_close(5)},
-                                   {official_close(8), official_close(8), official_close(11)},
-                                   {official_close(10), official_close(10), official_close(11)}};
+const std::vector<Closes> expected{{official_close(1), official_close(1), 30},
+                                   {official_close(3), official_close(3), 30},
+                                   {official_close(5), official_close(5), 30},
+                                   {official_close(8), official_close(8), 60},
+                                   {official_close(10), official_close(10), 60}};
 
 struct Script final : source::PineStrategyHost {
     const bool during;          // whether the requests are made while the script runs
