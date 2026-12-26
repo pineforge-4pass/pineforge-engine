@@ -12,7 +12,7 @@
 // entry_fee_reserve, order_calculations, order_link_default_size,
 // order_link_margin, order_link_programs), and the us_equity_captures
 // directory with the four files that four more *_private rows read.
-// dirs: 2722
+// dirs: 2725
 // The series-origin tape reader also requires its feed and bounds, which
 // adds two files and two paths. So do the feeds of the two rows that read the
 // tapes under qty_step_mincontract/btc60 and requested_bar_grid/btc60. The list
@@ -23,9 +23,10 @@
 // ltf_lookahead_first_bucket). The cells of limit_fill_penetration add a
 // directory and a file. So do the numbers of close_first_admission,
 // high_value_price_admission, percent_limit_stock_shape, pooc_money_admission
-// and pyramiding_bracket_admission.
-// files: 10270
-// paths: 12992
+// and pyramiding_bracket_admission, the cases of explicit_market_price_admission
+// and the scenes of margin_call_long_tick_mark and margin_call_zero.
+// files: 10273
+// paths: 12998
 D tests/fixtures/add_sibling_margin
 D tests/fixtures/add_sibling_margin/tailb-adds-mkt-c0s0
 D tests/fixtures/add_sibling_margin/tailb-adds-mkt-c10s2
@@ -602,6 +603,7 @@ D tests/fixtures/explicit_market_admission
 D tests/fixtures/explicit_market_admission/tailc-b-admission-a-slip2
 D tests/fixtures/explicit_market_admission/tailc-b-admission-b-fee
 D tests/fixtures/explicit_market_admission/tailc-b-admission-c-control
+D tests/fixtures/explicit_market_price_admission
 D tests/fixtures/explicit_qty_floor
 D tests/fixtures/explicit_qty_floor/computed-risk-1d
 D tests/fixtures/explicit_qty_floor/computed-risk-split-1d
@@ -910,6 +912,7 @@ D tests/fixtures/magnifier_intrabars/mi-ltf-eth-60
 D tests/fixtures/magnifier_intrabars/mi-ltf-us_eq_b-1D
 D tests/fixtures/magnifier_intrabars/mi-ltf-nifty-15
 D tests/fixtures/magnifier_intrabars/w9mag-fx-eth-15-off
+D tests/fixtures/margin_call_long_tick_mark
 D tests/fixtures/margin_call_rules
 D tests/fixtures/margin_call_rules/admit
 D tests/fixtures/margin_call_rules/admit/admit-eth-half-s1-m1n
@@ -1209,6 +1212,7 @@ D tests/fixtures/margin_call_rules/stopband/stopband-stop-m10u
 D tests/fixtures/margin_call_rules/stopband/stopband-stop-p001
 D tests/fixtures/margin_call_rules/stopband/stopband-stop-p100u
 D tests/fixtures/margin_call_rules/stopband/stopband-stop-p10u
+D tests/fixtures/margin_call_zero
 D tests/fixtures/margin_entry_bar
 D tests/fixtures/margin_entry_bar/hm-m7a-eth-m20-k4-1010
 D tests/fixtures/margin_entry_bar/hm-m7a-eth-m5-k16-0621
@@ -5536,6 +5540,7 @@ F tests/fixtures/explicit_market_admission/tailc-b-admission-c-control/meta.json
 F tests/fixtures/explicit_market_admission/tailc-b-admission-c-control/metrics.json
 F tests/fixtures/explicit_market_admission/tailc-b-admission-c-control/strategy.pine
 F tests/fixtures/explicit_market_admission/tailc-b-admission-c-control/tv_trades.csv
+F tests/fixtures/explicit_market_price_admission/cases.hpp
 F tests/fixtures/explicit_qty_floor/README.md
 F tests/fixtures/explicit_qty_floor/cases.hpp
 F tests/fixtures/explicit_qty_floor/computed-risk-1d/bars.csv
@@ -6730,6 +6735,7 @@ F tests/fixtures/magnifier_intrabars/w9mag-fx-eth-15-off/meta.json
 F tests/fixtures/magnifier_intrabars/w9mag-fx-eth-15-off/metrics.json
 F tests/fixtures/magnifier_intrabars/w9mag-fx-eth-15-off/strategy.pine
 F tests/fixtures/magnifier_intrabars/w9mag-fx-eth-15-off/tv_trades.csv
+F tests/fixtures/margin_call_long_tick_mark/scenes.hpp
 F tests/fixtures/margin_call_rules/README.md
 F tests/fixtures/margin_call_rules/admit/admit-eth-half-s1-m1n/meta.json
 F tests/fixtures/margin_call_rules/admit/admit-eth-half-s1-m1n/metrics.json
@@ -8141,6 +8147,7 @@ F tests/fixtures/margin_call_rules/stopband/stopband-stop-p10u/metrics.json
 F tests/fixtures/margin_call_rules/stopband/stopband-stop-p10u/parameters.json
 F tests/fixtures/margin_call_rules/stopband/stopband-stop-p10u/strategy.pine
 F tests/fixtures/margin_call_rules/stopband/stopband-stop-p10u/tv_trades.csv
+F tests/fixtures/margin_call_zero/scene.hpp
 F tests/fixtures/margin_entry_bar/README.md
 F tests/fixtures/margin_entry_bar/bars.inc
 F tests/fixtures/margin_entry_bar/hm-m7a-eth-m20-k4-1010/meta.json
