@@ -4329,11 +4329,24 @@ std::vector<Bar> internal::opened_rows(const std::vector<Bar>& bars, CalendarPer
         bool late;  // the stamp lies behind this opening, and the rows show nothing in between
         bool usual = false;  // the usual hours open a day at the stamp itself
     };
+    // A Monday can have hours of its own that open on its Saturday. If the first of the month is the Sunday in between, a
+    // month that is stamped there at the usual opening lies in a pause of that Monday, and begins with it.
+    const auto* const symbol = unit == day ? nullptr : TradingCalendarScope::symbol_in_force(tz, session);
+    const auto opening_of_monday = [&](int64_t stamp) -> std::optional<int64_t> {
+        if (!symbol) return std::nullopt;
+        const auto told = told_alone(*symbol, nullptr);
+        const auto its = trading_day_at(stamp, tz, session);
+        const bool inside = its && its->by == TradingDay::By::own_hours && its->opens < stamp && stamp < its->closes;
+        return inside ? std::optional<int64_t>(its->opens) : std::nullopt;
+    };
     const auto place = [&](int64_t stamp) -> Place {
         // Nearly every stamp is one, and then nothing else has to be known. But a list can leave out
         // the date that opens there, and what trades on a day off opens with each part of the hours.
         if (days.empty() && !TradingCalendarScope::corrected_day(stamp, tz, session)
-            && session_period_open_ms(stamp, tz, session, day) == stamp) return {stamp, false, true};
+            && session_period_open_ms(stamp, tz, session, day) == stamp) {
+            const auto monday = opening_of_monday(stamp);
+            return {monday.value_or(stamp), false, !monday};
+        }
         if (!shown) show_days();
         if (const auto date = date_by_label(stamp, tz)) {
             if (const auto open = shown_from(*date)) return {*open, false};
