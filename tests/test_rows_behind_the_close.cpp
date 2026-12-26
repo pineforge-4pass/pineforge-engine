@@ -66,6 +66,7 @@ struct Scene {
     const char* extended_hours = "0400-2000";
     int short_day = 0;  // named, from 9:30 to 13:00
     int evening = 0;    // from this clock up to 23:00 there are rows, too
+    bool on_fridays = true;
 };
 
 const std::vector<Scene> scenes{
@@ -101,6 +102,11 @@ const std::vector<Scene> scenes{
     // From 15:00 on the next day trades. At 13:45 there is a print.
     {"hours with a night", "1500-0500,0930-1345", 15, 12, {0, 930, 1400}, {},
      {{2, {"never", 0, 0}, nothing}, {12, {"never", 0, 0}, {"never", 0, 0}}}, "0400-2000", 0, 1500},
+    // Round the clock the next day opens at the close, so only behind a Friday's can a print stand. The third one tells
+    // a live run that the fourth will come.
+    {"round the clock, a print at each Friday's close", "1700-1700:23456", 60, 26, {0, 0, 1700},
+     {{5, 0, 1800}, {12, 0, 1800}, {19, 0, 1800}, {26, 0, 1800}},
+     {{19, {"never", 0, 0}, nothing}, {26, {"never", 0, 0}, {"never", 0, 0}}}, "0400-2000", 0, 1700, false},
 };
 
 std::vector<Bar> rows_of(const Scene& scene) {
@@ -114,7 +120,7 @@ std::vector<Bar> rows_of(const Scene& scene) {
         for (const auto& other : scene.others)
             if (other.day == day) its = other;
         add(at(day, its.from), at(day, its.until));
-        if (scene.evening) add(at(day, scene.evening), at(day, 2300));
+        if (scene.evening && (scene.on_fridays || (day - 1) % 7 != 4)) add(at(day, scene.evening), at(day, 2300));
     }
     return rows;
 }

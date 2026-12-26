@@ -105,13 +105,13 @@ bool named(const SessionCalendar& hours, std::int64_t date) {
 }
 
 // Round the clock a date opens where the one before it closes, and when the first row there comes live, nobody knows
-// yet whether a second one follows. Whether it is trading: in front of a date that the hours name, unless the feed has
-// sent a print at the last close that nobody traded behind, as at a Friday's.
+// yet whether a second one follows. Whether it is trading: in front of a date that the hours name, unless the run was
+// told of prints, or the feed has sent one at the last close that nobody traded behind, as at a Friday's.
 bool goes_on_live(const RowsOfRun& rows, const TradingDay& before, const TradingDay& day, const SessionCalendar& hours,
                   const std::string& tz) {
     const bool live = !rows.live.empty() && rows.live.front().first <= before.closes;
-    if (!live || day.parts.front().from != before.closes || day.date != before.date + 1 || !named(hours, day.date))
-        return false;
+    if (!live || rows.prints || day.parts.front().from != before.closes) return false;
+    if (day.date != before.date + 1 || !named(hours, day.date)) return false;
     const auto close = clock_of(before.closes, tz);
     for (int back = 1; back <= 7; ++back) {
         const auto at = wall_minute_ms((close.date - back) * day_minutes + close.minute, tz);
@@ -185,6 +185,7 @@ struct Beside {
     bool early = false;                  // a row ahead of the opening
     bool shows = false;                  // early or late trading
     std::optional<std::int64_t> behind;  // how far behind the close the last one opens, if that isn't in the hours
+    bool pause = true;                   // whether one can lie there. Round the clock the next day opens at the close
 };
 // `is_over`: all rows of the date count. Else only its early ones do.
 Beside beside_hours(const RowsOfRun& rows, const TradingOnDate& on, bool is_over) {
@@ -215,6 +216,7 @@ Beside beside_hours(const RowsOfRun& rows, std::int64_t date, const std::string&
     const auto next = day ? trading_day_behind(date, tz, session) : std::nullopt;
     const auto last = next ? last_before(rows, next->opens) : std::nullopt;
     if (last && day->closes <= *last) its.behind = *last - day->closes;
+    its.pause = next && day->closes < next->opens;
     return its;
 }
 }  // namespace
@@ -329,6 +331,7 @@ ShownBesideHours shown_beside_hours(std::int64_t date, const TradingOnDate* on, 
         auto all = known.dates.empty() ? UpTo{} : known.dates.back();
         all.date = of;
         all.show += its.shows;
+        all.pauses += its.pause;
         if (its.behind) {
             all.twice = std::max(all.twice, std::min(all.most, *its.behind));
             all.most = std::max(all.most, *its.behind);
@@ -357,8 +360,10 @@ ShownBesideHours shown_beside_hours(std::int64_t date, const TradingOnDate* on, 
     shown.once = show > 0;
     shown.often = show > 0 && dates <= show * 20;
     if (all.twice > 0) shown.late = all.twice + rows->width_ms;
-    if (3 <= all.often_times && static_cast<std::int64_t>(count) <= all.often_times * 2)
+    if (3 <= all.often_times && all.pauses <= all.often_times * 2)
         shown.last_row = ShownBesideHours::Row{all.often, all.often + rows->width_ms};
+    else if (rows->prints)
+        shown.last_row = ShownBesideHours::Row{0, rows->width_ms};
     return shown;
 }
 

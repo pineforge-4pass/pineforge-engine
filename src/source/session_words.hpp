@@ -12,7 +12,8 @@
 // that second one (SessionFlags::begins).
 //
 // A PRINT AT THE CLOSE with a bar of its own is the last one of the day, and the bar in front of it is not. Recorded on
-// TradingView. A live run can't know that one will come. It waits for it where most dates before have had one.
+// TradingView. A live run can't know that one will come. It waits for it where most dates before have had one, or where
+// it was told so with closing_prints.
 //
 // EARLY AND LATE TRADING lies on the date of hours that keep within one date (trading_on_date.hpp), from 04:00 to 20:00
 // if nobody told `extended_hours`. On a chart that has it the whole day ends with it, and only the pair with _regular

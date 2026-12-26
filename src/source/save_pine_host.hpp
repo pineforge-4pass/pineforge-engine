@@ -149,8 +149,8 @@ PF_SAVED_NOT(internal::EarlyOpenings, days_on_file, "from the start, where the r
 PF_SAVED_NOT(internal::EarlyOpenings, answers, "answers of the calendar that are kept to spare a question");
 PF_SAVED(internal::RowsOfRun::Stretch, first, last);
 PF_SAVED(internal::RowsOfRun, live, until, alone);
-PF_SAVED_NONE(internal::RowsOfRun, "a view of the history, which whoever loads has", history, count, width_ms, nights,
-              beside, looked_at);
+PF_SAVED_NONE(internal::RowsOfRun, "a view of the history, which whoever loads has", history, count, width_ms, prints,
+              nights, beside, looked_at);
 PF_SAVED_NOT(internal::RowsOfRun, mark, "a number of its own in each run");
 // The trading days that only the live bars have shown. Whoever counts days asks for them.
 PF_SAVED(source::multi_day_detail::HeldDay, ordinal, value);

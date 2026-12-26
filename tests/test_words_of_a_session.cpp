@@ -85,6 +85,7 @@ struct Scene {
     const char* kind = "regular";
     const char* extended_hours = "";
     bool comes_live = true;
+    bool closing_prints = false;  // told, too
 };
 
 const std::vector<Part> share{{0, 930, 1600}}, corn{{-1, 1900, 3145}, {0, 830, 1320}},
@@ -126,6 +127,11 @@ const std::vector<Scene> scenes{
            {{{0, 930, "1010"}, {0, 1545, "0101"}}}}}}},
     {"a print at each close", "0930-1600", 15,
      {share, {{0, 930, 1615}}, {{0, 930, "1010"}, {0, 1600, "0101"}}}, {}},
+    // Only the last date of its history had one, so nothing but the setting can tell the live run that they come.
+    {"prints from the day before the first live one on, and the run was told of them", "0930-1600", 15,
+     {share, {{0, 930, 1615}}, {{0, 930, "1010"}, {0, 1600, "0101"}}},
+     {{1, regular_share}, {2, regular_share}, {3, regular_share}, {4, regular_share}}, {}, {},
+     "regular", "", true, true},
     {"a short day where no day is named", "0930-1600", 15, regular_share,
      {{12, {share, half, {{0, 930, "1010"}, {0, 1245, "0101"}}}}}, {}, {}, "regular", "", false},
     {"a short day behind a holiday that is named", "0930-1600", 15, regular_share,
@@ -215,6 +221,7 @@ public:
         set_syminfo_session(scene.hours);
         told = set_syminfo_string("session_kind", scene.kind)
             && (!*scene.extended_hours || set_syminfo_string("extended_hours", scene.extended_hours));
+        if (scene.closing_prints) set_syminfo_metadata("closing_prints", 1);
         for (const int date : scene.off) told = told && add_session_holiday(yyyymmdd(date));
         for (const auto& [date, hours] : scene.own) told = told && add_session_correction(yyyymmdd(date), hours);
     }

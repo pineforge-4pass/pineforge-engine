@@ -1617,6 +1617,7 @@ struct RowsOfRun {
     const Bar* history = nullptr;  // in order of time. Whoever hands them in keeps them
     std::size_t count = 0;
     int64_t width_ms = 0;  // of each of them. 0 for those of a day or longer, which show nothing here
+    bool prints = false;   // whether the run was told that a print comes at each last close (closing_prints)
     // The rows that came later. A live run doesn't keep them, so the first one and the last one stand for all of them
     // between two moments at which the hours open or close, or a midnight. The newest stretch ends at `until`.
     struct Stretch {
@@ -1634,7 +1635,8 @@ struct RowsOfRun {
     struct BesideHours {
         struct UpTo {
             int64_t date = 0;
-            int64_t show = 0;  // so many of them have early or late trading
+            int64_t show = 0;    // so many of them have early or late trading
+            int64_t pauses = 0;  // and so many a pause behind the close
             // How far behind the close the last row opens: at most, on two of them, and on most of them, so many times.
             int64_t most = 0, twice = 0, often = 0, often_times = 0;
         };

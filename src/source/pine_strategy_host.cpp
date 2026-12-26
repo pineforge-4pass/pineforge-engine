@@ -9123,6 +9123,7 @@ internal::RowsOfRun& source::PineStrategyHost::rows_of_run() const {
     const bool within_a_day = internal::tf_is_shorter_than_day(timeframe);
     rows.take_history(history.data(), history.size(),
                       within_a_day ? std::int64_t{1000} * internal::tf_to_clock_seconds(timeframe) : 0);
+    rows.prints = get_syminfo_metadata("closing_prints") > 0;
     return rows;
 }
 

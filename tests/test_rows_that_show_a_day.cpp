@@ -78,6 +78,7 @@ struct Scene {
     bool by_later_ones = false;  // whether only rows behind the date show the last answer: none does so live
     Parts parts = {};            // of this date, where its night lies on another evening
     bool goes_on_live = false;   // whether a live run takes the single row at its opening for trading
+    bool prints = false;         // whether the run was told that its feed sends them
 };
 
 const std::vector<Scene> scenes{
@@ -107,6 +108,9 @@ const std::vector<Scene> scenes{
      nothing, false, {}, true},
     {"a row alone at Tuesday's close and one at Friday's", whole_days, 60,
      {{18, 1700, 4200}, {21, 1700, 4100}, {22, 1700, 4100}, {23, 1700, 1800}, {24, 1700, 1900}}, 24, {}, true, no},
+    {"a row alone at Tuesday's close in a run that was told of prints", whole_days, 60,
+     {{18, 1700, 4100}, {21, 1700, 4100}, {22, 1700, 4100}, {23, 1700, 1800}, {24, 1700, 1900}}, 24, {}, true, no, {},
+     nothing, false, {}, false, true},
     {"a night in front of a day off", night, 60,
      {{23, 845, 1345}, {23, 1500, 2900}, {24, 1500, 2900}, {25, 845, 1345}}, 24, {0}, true, no},
     {"a row between the night and the day", night, 60, {{23, 845, 945}, {24, 800, 900}, {25, 845, 945}}, 24, {1}, true,
@@ -211,9 +215,10 @@ SymInfo symbol_with(const Hours& hours) {
 // The rows of a scene, of which `known` are the history.
 class Market {
 public:
-    Market(const Hours& hours, const Parts& stretches, int width, std::size_t known)
+    Market(const Hours& hours, const Parts& stretches, int width, std::size_t known, bool prints = false)
         : hours_(hours), symbol_(symbol_with(hours)), bars_(rows_of(stretches, width)) {
         rows_.take_history(bars_.data(), known ? known : bars_.size(), width * minute);
+        rows_.prints = prints;
     }
     const std::vector<Bar>& bars() const { return bars_; }
     void comes(const Bar& row) { rows_.note(row.timestamp, zone, hours_.text); }
@@ -238,7 +243,7 @@ void shows_what_the_rows_tell(const Scene& scene) {
     const Market history(scene.hours, scene.rows, scene.width, 0);
     hold(std::string(scene.name) + ", history", history.asked_for(day).first, text(right(scene, false)));
 
-    Market live(scene.hours, scene.rows, scene.width, 1);
+    Market live(scene.hours, scene.rows, scene.width, 1, scene.prints);
     const auto next_opens = by_the_hours(scene.hours, scene.date + 1).opens;
     auto before = live.asked_for(day);
     for (std::size_t place = 1; place < live.bars().size(); ++place) {
