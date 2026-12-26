@@ -61,14 +61,17 @@ class ErrorLogGradesNa(unittest.TestCase):
         self.assertEqual(compare.label_of(g), "excellent")
 
     def test_a_list_is_judged_in_the_steps_of_the_market(self) -> None:
-        # Half a tick is 0.005 and half a quantity step 0.00005.
-        for old, new, label in ((",3390,1,", ",3390.005,1,", "excellent"), (",3390,1,", ",3390.02,1,", "strong"),
-                                (",3390,1,3390,", ",3390,1.00005,3390,", "excellent"),
-                                (",3390,1,3390,", ",3390,1.0002,3390,", "weak")):
+        # Excellent is the same list of trades. Below it, half a tick is 0.005 and half a quantity step 0.00005:
+        # the last column says whether the difference lies inside the first limits.
+        for old, new, label, inside in ((",3390,1,", ",3390.005,1,", "strong", True),
+                                        (",3390,1,", ",3390.02,1,", "strong", False),
+                                        (",3390,1,3390,", ",3390,1.00005,3390,", "strong", True),
+                                        (",3390,1,3390,", ",3390,1.0002,3390,", "weak", False)):
             with self.subTest(new):
                 (self.slot / "pineforge_trades.csv").write_text(TAPE.replace(old, new))
                 self.setUp_scratch()
-                self.assertEqual(compare.label_of(self.grade("PineForge", "pineforge_trades.csv")), label)
+                g = self.grade("PineForge", "pineforge_trades.csv")
+                self.assertEqual((compare.label_of(g), g.result.entry_ok and g.result.qty_ok), (label, inside))
 
     def test_pineforge_error_log_grades_na(self) -> None:
         (self.slot / "_pineforge_error.log").write_text(

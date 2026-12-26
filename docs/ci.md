@@ -1133,11 +1133,11 @@ tapes, because those cannot go stale: every probe the corpus commits must
 produce a file, and its header must be the tape's header, optionally plus a
 column declared in `ALLOWED_EXTRA_COLUMNS`. An undeclared column is drift.
 
-The two gates are not redundant. A price one tick off in one trade of twenty
-moves a probe's baseline hash while `verify_corpus.py` still reports
-`excellent=312, strong=0`: the tier verifier grades prices and profits against the
-TradingView tape at each strategy's 90th percentile, so it cannot see a regression
-in fewer trades than one in ten. The baseline can.
+The two gates ask different things. The tiers hold every trade against the TradingView
+tape: one price a tick off in one trade takes `excellent` from its probe, and the verifier
+names the trade. What it doesn't compare it cannot see: the excursions, the cumulative
+profit, a profit that moves by less than half a cent, the engine's own columns, the order
+of the rows, and how a number is printed. Each of these moves a probe's baseline hash.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
@@ -1803,7 +1803,7 @@ The contract admits `macos-26` for five jobs only, none with a credential: `buil
 `release.yml` may have two further sets of jobs, each whole or not at all: `prebuilt-macos` and `upload-macos` with the input `mac_build_fails`, and `prebuilt-live-x86` (`ubuntu-22.04`), `prebuilt-live-arm` (`ubuntu-22.04-arm`) and `upload-live` with the input `live_build_fails`. The contract pins each of their steps, and no other job may wait for them.
 It may also have the box `counted`, whole or not at all: the input, its variable in the build step of `prebuilt-x86`, and the last argument of `scripts/build_prebuilt_bookworm.sh`.
 
-`play` of `macos-parity.yml` answers whether a Mac gives the same trades as Linux. On `macos-26` and on `ubuntu-24.04` it turns every strategy of the validation corpus into C++ with a fixed commit of the converter, builds and runs it (`scripts/macos_parity.py`), and `compare` then compares the two trade lists of each byte for byte. It ends red when one list differs. `mac-archive` builds the release's Mac archive and the converter's package from the same sources, and `guide`, on a fresh Mac, runs every block of [the Mac guide](pages/mac-without-docker.md) with them as a reader would.
+`play` of `macos-parity.yml` answers whether a Mac gives the same trades as Linux. On `macos-26` and on `ubuntu-24.04` it turns every strategy of the validation corpus into C++ with a fixed commit of the converter, builds and runs it (`scripts/macos_parity.py`), and `compare` then compares the two trade lists of each byte for byte. It ends red when one list differs. The comparison of the trade lists starts by hand alone until it can read the corpus with its key. `mac-archive` builds the release's Mac archive and the converter's package from the same sources, and `guide`, on a fresh Mac, runs every block of [the Mac guide](pages/mac-without-docker.md) with them as a reader would.
 
 The four post build checks are `build (ubuntu-24.04, Release)`,
 `build (ubuntu-24.04, Debug)`, `build (ubuntu-24.04-arm, Release)` and

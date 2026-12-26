@@ -894,7 +894,7 @@ which fetches an exchange's public prices and writes them in the [feed format](#
 You need no compiler:
 
 ```sh
-V=2.0.3           # the release you want
+V=2.0.2           # the release you want
 P=linux-x86_64    # or linux-aarch64
 A=pineforge-live-v$V-$P
 curl -LO https://github.com/pineforge-4pass/pineforge-engine/releases/download/v$V/$A.tar.gz

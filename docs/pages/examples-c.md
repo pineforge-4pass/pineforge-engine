@@ -11,15 +11,15 @@ No Python, no scripting, no extra deps beyond `libc`. Total: ~120 lines.
 ## What you'll build
 
 ```
-$ ./macd_runner ./strategy.so btcusdt_15m_7d.csv
+$ ./macd_runner ./strategy.so made_up_15m_7d.csv
 PineForge <version> (<sha>) — 672 bars
-trades: 46  net pnl: 584.48
-  L 75806.0100 -> 76043.0200  pnl=+237.01  qty=1.0000
-  S 76043.0200 -> 76344.2300  pnl=-301.21  qty=1.0000
+trades: 49  net pnl: 33.51
+  S 1004.1100 -> 1005.9300  pnl=-1.82  qty=1.0000
+  L 1005.9300 -> 1008.1500  pnl=+2.22  qty=1.0000
   ...
 ```
 
-This is the tutorial's strategy on the tutorial's prices. The last of the 46 trades is
+This is the tutorial's strategy on the tutorial's made-up prices. The last of the 49 trades is
 still open when the data end: `open_at_end` is set on it, and `net_profit` doesn't count it.
 
 ## Source: macd_runner.c
@@ -76,7 +76,7 @@ static int load_strategy(const char *path, struct strategy_so *out)
 
 /* Minimal CSV reader: timestamp,open,high,low,close,volume per row.
  * Match this against your actual CSV column order — the tutorial's
- * btcusdt_15m_7d.csv puts timestamp first. */
+ * made_up_15m_7d.csv puts timestamp first. */
 static pf_bar_t *load_csv(const char *path, int *out_n)
 {
     FILE *f = fopen(path, "r");

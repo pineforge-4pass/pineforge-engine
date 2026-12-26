@@ -59,8 +59,8 @@ Closes load(const char* path) {
     }
     if (!input.eof()) reject("feed read", "I/O error", "end of file");
     if (count != bars) reject("feed bars", count, bars);
-    if (result.front() != 75150.37) reject("first close", result.front(), 75150.37);
-    if (result.back() != 81459.65) reject("last close", result.back(), 81459.65);
+    if (result.front() != 999.75) reject("first close", result.front(), 999.75);
+    if (result.back() != 1029.02) reject("last close", result.back(), 1029.02);
     return result;
 }
 

@@ -135,7 +135,7 @@ def main() -> int:
 
     rows.sort(key=lambda x: -x["net_pnl"])
 
-    print(f"MACD sweep on BTCUSDT 15m — {n} bars, "
+    print(f"MACD sweep on {OHLCV.name} — {n} bars, "
           f"{len(rows)} configs (commission 0.04% each side)")
     print()
     print(f"{'fast':>4} {'slow':>4} {'qty':>3}  {'trades':>6} "

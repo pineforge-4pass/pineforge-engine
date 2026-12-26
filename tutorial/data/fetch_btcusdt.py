@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Refresh tutorial/data/btcusdt_15m_7d.csv with the latest 7 days of
-Binance BTCUSDT 15m klines (672 bars, no auth required).
+"""Fetch the latest 7 days of Binance's BTCUSDT bars of 15 minutes (672 bars,
+no auth required) into tutorial/data/btcusdt_15m_7d.csv, for a run of the
+tutorial on real prices.
 
 Usage:
     python3 tutorial/data/fetch_btcusdt.py [--symbol BTCUSDT] [--limit 672]
+    python3 tutorial/run.py tutorial/data/btcusdt_15m_7d.csv
 """
 from __future__ import annotations
 

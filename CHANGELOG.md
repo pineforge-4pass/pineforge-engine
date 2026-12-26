@@ -6,9 +6,8 @@ over the surfaces the [public contract](docs/pages/public-contract.md) lists.
 
 ## Unreleased
 
-## 2.0.3 — 2026-12-26
-
-- Released with converter 2.0.3, because the two are used as [pairs](https://github.com/pineforge-4pass/pineforge-codegen-oss#engine-pairing) of the same version. The code is that of 2.0.2; only the number is new.
+- The tutorial runs on a made-up week of prices, `tutorial/data/made_up_15m_7d.csv`: the same 672 bars for everybody. The week of real prices, `btcusdt_15m_7d.csv`, is no longer in the repository. If a script of yours loads it from `main`, take the new file, or let `tutorial/data/fetch_btcusdt.py` fetch such a week.
+- Changed: a strategy is graded `excellent` only if its list of trades is TradingView's list: every trade with the same side, the same bars, the same prices and the same size, none missing and none extra, and each profit to half a cent. Until now the prices and profits of nine trades in ten were enough. All 11,080 comparisons recorded for 2.0.0 are excellent by the new rule, too. `scripts/verify_corpus.py` says how many trades differ and names the first with both values, `--show-diffs N` the first N. The engine's trades are unchanged by this.
 
 ## 2.0.2 — 2026-12-25
 

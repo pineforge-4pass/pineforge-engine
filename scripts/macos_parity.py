@@ -1,18 +1,24 @@
 #!/usr/bin/env python3
-"""Do the public strategies give the same trades on a Mac as on Linux?
+"""Do the strategies of the corpus give the same trades on a Mac as on Linux?
 
 ``play`` takes one part of corpus/validation. It turns every strategy.pine into
 C++ with a checkout of the converter (pineforge-codegen-oss), builds the library
-and those strategies as scripts/run_corpus.sh does, runs them with
-scripts/run_strategy.py, and writes the trade lists and what it used. The
-committed generated.cpp and engine_trades.csv are removed first, so a strategy
-that fails leaves no list behind.
+and those strategies as scripts/run_corpus.sh does, and runs them with
+scripts/run_strategy.py. The committed generated.cpp and engine_trades.csv are
+removed first, so a strategy that fails leaves no list behind.
 
-``compare`` reads what the two systems wrote and compares the two lists of each
-strategy byte for byte.
+Anybody can read what a workflow prints and keeps. So a strategy is a number
+here, the place of its folder in name order from 1 on, and ``play`` prints and
+writes to --out no name, no message and no row: only how each strategy ended and
+the sums of its C++ and of its trade list. The names with their messages are in
+build-macos-parity/details.json, which stays on the machine.
+
+``compare`` holds the sums of the two systems against each other. It names the
+strategies whose lists differ, with the first line and the columns that do, and
+those that have no list on one side.
 
   python3 scripts/macos_parity.py play --codegen DIR --part 1 --parts 4 --out DIR
-  python3 scripts/macos_parity.py compare --runs DIR --out DIR
+  python3 scripts/macos_parity.py compare --runs DIR
 
 .github/workflows/macos-parity.yml runs both. ``compare`` exits 0 when every
 strategy has the same list on both systems and was turned into the same C++,
@@ -22,17 +28,20 @@ from __future__ import annotations
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+import contextlib
 import csv
 import hashlib
+import hmac
 import io
+from itertools import zip_longest
 import json
 import os
 from pathlib import Path
 import platform
 import re
-import shutil
 import subprocess
 import sys
+from types import TracebackType
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
@@ -46,7 +55,8 @@ BUILD = ROOT / 'build-macos-parity'
 LINUX, MAC = 'Linux', 'Darwin'  # platform.system()
 NAMES = {LINUX: 'Linux', MAC: 'the Mac'}
 LIBRARIES = ('strategy.so', 'strategy.dylib')
-MANIFEST = 'play.json'
+SUMS = 'sums.json'
+DETAILS = 'details.json'
 SAME_FLAG = '-ffp-contract=off'
 
 
@@ -83,16 +93,20 @@ def transpile_all(names: list[str], codegen: Path, strategies: dict) -> None:
         folder = VALIDATION / name
         target = folder / 'generated.cpp'
         target.unlink(missing_ok=True)
+        said = io.StringIO()  # a warning of the converter can hold a line of the strategy
         try:
             source = (folder / 'strategy.pine').read_text(encoding='utf-8')
-            produced = transpile(source, filename='strategy.pine').encode('utf-8')
-        except Exception as error:  # every failure belongs in the report
+            with contextlib.redirect_stdout(said), contextlib.redirect_stderr(said):
+                produced = transpile(source, filename='strategy.pine').encode('utf-8')
+        except Exception as error:  # every failure belongs in the details
             strategies[name] = {'status': 'transpile failed',
                                 'message': tail(f'{type(error).__name__}: {error}')}
             continue
         target.write_bytes(produced)
         strategies[name] = {'status': 'transpiled',
                             'cpp_sha256': hashlib.sha256(produced).hexdigest()}
+        if said.getvalue():
+            strategies[name]['said'] = tail(said.getvalue())
 
 
 def build(names: list[str], strategies: dict, jobs: int, log: Path) -> None:
@@ -116,8 +130,6 @@ def build(names: list[str], strategies: dict, jobs: int, log: Path) -> None:
             if returncode:
                 break
     text = log.read_text(errors='replace')
-    if returncode:
-        print(tail(text, 60))
     for name in names:
         found = [library for library in LIBRARIES if (VALIDATION / name / library).is_file()]
         if found:
@@ -129,7 +141,19 @@ def build(names: list[str], strategies: dict, jobs: int, log: Path) -> None:
                                     message=tail('\n'.join(errors[:8])) or tail(text))
 
 
-def run_one(name: str, library: str, trades_out: Path) -> tuple[str, dict]:
+def derive_feeds() -> None:
+    """Once, before the runs: two processes must not write the derived feeds.
+
+    What it says can name a price file, so it goes into a log of the build folder."""
+    log = BUILD / 'feeds.log'
+    with log.open('wb') as out:
+        result = subprocess.run([sys.executable, '-B', 'scripts/derive_corpus_feeds.py'],
+                                cwd=ROOT, stdout=out, stderr=subprocess.STDOUT)
+    if result.returncode:
+        raise RuntimeError(f'the feeds were not derived, see {BUILD.name}/{log.name}')
+
+
+def run_one(name: str, library: str) -> tuple[str, dict]:
     """Run one strategy as scripts/run_corpus.sh runs it: from the bar before
     the first recorded trade where nothing says when the recorded run began, and
     with the finer bars for the bar magnifier unless its notes set the samples."""
@@ -149,9 +173,26 @@ def run_one(name: str, library: str, trades_out: Path) -> tuple[str, dict]:
         return name, {'status': 'run failed',
                       'message': tail(result.stdout + result.stderr)
                       or f'exit {result.returncode}'}
-    (trades_out / name).mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(trades, trades_out / name / 'engine_trades.csv')
     return name, {'status': 'ok'}
+
+
+def list_sums(folder: Path) -> dict:
+    """The sum of a trade list, and one for each of its lines and columns.
+
+    A line is short enough to be guessed from its sum. So these are keyed with the
+    strategy's own source, and say nothing to somebody who does not have it."""
+    trades = folder / 'engine_trades.csv'
+    text = trades.read_text(encoding='utf-8')
+    key = (folder / 'strategy.pine').read_bytes()
+
+    def keyed(value: str) -> str:
+        return hmac.new(key, value.encode('utf-8'), hashlib.sha256).hexdigest()[:12]
+
+    columns = zip_longest(*csv.reader(io.StringIO(text)), fillvalue='')
+    return {'trades_sha256': hashlib.sha256(trades.read_bytes()).hexdigest(),
+            'digest': trades_digest(text),
+            'lines': [keyed(line) for line in text.splitlines()],
+            'columns': [[column[0], keyed('\n'.join(column))] for column in columns]}
 
 
 def versions() -> dict[str, str]:
@@ -196,6 +237,7 @@ def strategy_commands(names: list[str]) -> dict[str, str]:
 def play(args: argparse.Namespace) -> int:
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
+    BUILD.mkdir(parents=True, exist_ok=True)
     everything = corpus_strategies()
     asked = choose(everything, args.part, args.parts, args.limit)
     if not asked:
@@ -206,205 +248,156 @@ def play(args: argparse.Namespace) -> int:
     transpile_all(asked, args.codegen.resolve(), strategies)
     transpiled = [name for name in asked if strategies[name]['status'] == 'transpiled']
     if transpiled:
-        build(transpiled, strategies, jobs, out / 'build.log')
+        build(transpiled, strategies, jobs, BUILD / 'build.log')
     built = [name for name in asked if strategies[name]['status'] == 'built']
     if built:
-        # Once, before the runs: two processes must not write the derived feeds.
-        subprocess.run([sys.executable, '-B', 'scripts/derive_corpus_feeds.py'],
-                       cwd=ROOT, check=True)
+        derive_feeds()
         with ThreadPoolExecutor(jobs) as pool:
             for name, result in pool.map(
-                    lambda name: run_one(name, strategies[name]['library'], out / 'trades'),
-                    built):
+                    lambda name: run_one(name, strategies[name]['library']), built):
                 strategies[name].update(result)
     commands = strategy_commands(built)
-    manifest = {
+    numbers = {name: number for number, name in enumerate(everything, 1)}
+    (BUILD / DETAILS).write_text(json.dumps(
+        {'numbers': {numbers[name]: name for name in asked},
+         'strategies': strategies, 'compile_commands': commands}, indent=1) + '\n')
+    sums = {}
+    for name in asked:
+        entry = strategies[name]
+        sums[numbers[name]] = {'status': entry['status'],
+                               'cpp_sha256': entry.get('cpp_sha256', '')}
+        if entry['status'] == 'ok':
+            sums[numbers[name]].update(list_sums(VALIDATION / name))
+    pinned = read_baseline()[0]
+    kept = {
         'system': platform.system(),
-        'part': args.part,
-        'parts': args.parts,
         'limit': args.limit,
         'engine': first_line('git', '-C', str(ROOT), 'rev-parse', 'HEAD'),
         'converter': first_line('git', '-C', str(args.codegen), 'rev-parse', 'HEAD'),
         'corpus': first_line('git', '-C', str(CORPUS), 'rev-parse', 'HEAD'),
         'versions': versions(),
-        'compile_command': next(iter(commands.values()), ''),
         'flag_checked': len(commands),
-        'without_flag': sorted(name for name, command in commands.items()
-                               if SAME_FLAG not in command),
-        'corpus_strategies': everything,
-        'strategies': strategies,
+        'without_flag': sum(SAME_FLAG not in command for command in commands.values()),
+        'corpus_strategies': len(everything),
+        'not_baseline': [
+            numbers[name] for name in asked if strategies[name]['status'] == 'ok'
+            and pinned.get(f'validation/{name}/engine_trades.csv') != sums[numbers[name]]['digest']],
+        'strategies': sums,
     }
-    (out / MANIFEST).write_text(json.dumps(manifest, indent=1, sort_keys=True) + '\n')
+    (out / SUMS).write_text(json.dumps(kept) + '\n')
     ran = [name for name in asked if strategies[name]['status'] == 'ok']
     print(f'macos_parity: {len(ran)} of {len(asked)} strategies ran '
           f'(part {args.part} of {args.parts}, {len(everything)} in the corpus)')
     for name in asked:
-        entry = strategies[name]
-        if entry['status'] != 'ok':
-            print(f'  {name}: {entry["status"]}: {tail(entry.get("message", ""), 2)}')
+        if strategies[name]['status'] != 'ok':
+            print(f'  number {numbers[name]}: {strategies[name]["status"]}')
+    if len(ran) < len(asked):
+        print(f'  names and messages: {BUILD.name}/{DETAILS}')
     return 0 if ran else 1
 
 
-def trade_count(text: str) -> int:
-    return len({row[0] for row in csv.reader(io.StringIO(text)) if row} - {'Trade #'})
-
-
-def first_difference(left: str, right: str) -> tuple[str, str, str, str]:
-    """(trade, column, value on the left, value on the right) where two lists part."""
-    one = list(csv.reader(io.StringIO(left)))
-    two = list(csv.reader(io.StringIO(right)))
-    header = one[0] if one else []
-    for index, (a, b) in enumerate(zip(one, two)):
-        if a == b:
-            continue
-        for column in range(max(len(a), len(b))):
-            x = a[column] if column < len(a) else ''
-            y = b[column] if column < len(b) else ''
-            if x != y:
-                trade = 'header' if index == 0 else (a or b)[0]
-                name = header[column] if column < len(header) else f'column {column + 1}'
-                return trade, name, x, y
-    if len(one) != len(two):
-        longer = one if len(one) > len(two) else two
-        row = longer[min(len(one), len(two))]
-        return (row[0] if row else ''), '(one list ends here)', str(len(one)), str(len(two))
-    return '', '(line ends or quoting)', '', ''
-
-
 def new_side() -> dict:
-    return {'strategies': {}, 'corpus': set(), 'corpus_commits': set(), 'limit': 0,
-            'versions': [], 'commands': [], 'flag_checked': 0, 'without_flag': set()}
+    return {'strategies': {}, 'versions': [], 'flag_checked': 0, 'without_flag': 0,
+            'not_baseline': []}
 
 
-def load_runs(runs: Path) -> dict[str, dict]:
-    """What each system wrote, its parts put together."""
-    systems: dict[str, dict] = {}
-    for path in sorted(runs.rglob(MANIFEST)):
-        data = json.loads(path.read_text())
-        side = systems.setdefault(data['system'], new_side())
-        for name, entry in data['strategies'].items():
-            entry['trades'] = path.parent / 'trades' / name / 'engine_trades.csv'
-            side['strategies'][name] = entry
-        side['corpus'].update(data['corpus_strategies'])
-        side['corpus_commits'].add(data['corpus'])
-        side['limit'] = max(side['limit'], data['limit'])
-        side['flag_checked'] += data['flag_checked']
-        side['without_flag'].update(data['without_flag'])
-        for key, value in (('versions', data['versions']), ('commands', data['compile_command'])):
-            if value and value not in side[key]:
-                side[key].append(value)
-    return systems
+def where_they_part(linux: dict, mac: dict) -> tuple[int, str]:
+    """The first line in which two lists differ, and every column that does."""
+    pairs = zip_longest(linux['lines'], mac['lines'])
+    first = next((line for line, (one, two) in enumerate(pairs, 1) if one != two), 0)
+    one, two = dict(linux['columns']), dict(mac['columns'])
+    return first, ', '.join(title for title in {**one, **two} if one.get(title) != two.get(title))
 
 
 def cell(value: object) -> str:
     return ' '.join(str(value).split())
 
 
-def table(headings: list[str], rows: list[tuple], most: int = 60) -> list[str]:
-    out = ['| ' + ' | '.join(headings) + ' |', '|' + ' --- |' * len(headings)]
-    out += ['| ' + ' | '.join(cell(value).replace('|', '\\|')[:200] for value in row) + ' |'
-            for row in rows[:most]]
-    if len(rows) > most:
-        out.append(f'\n{len(rows) - most} more rows are in the kept files.')
-    return out
-
-
-def write_tsv(path: Path, headings: list[str], rows: list[tuple], first: str = '') -> None:
-    lines = ([f'# {first}'] if first else []) + ['\t'.join(headings)]
-    lines += ['\t'.join(cell(value) for value in row) for row in rows]
-    path.write_text('\n'.join(lines) + '\n')
+def table(headings: list[str], rows: list[tuple]) -> list[str]:
+    out = ['', '| ' + ' | '.join(headings) + ' |', '|' + ' --- |' * len(headings)]
+    return out + ['| ' + ' | '.join(cell(value) for value in row) + ' |' for row in rows]
 
 
 def compare(args: argparse.Namespace) -> int:
-    out = args.out.resolve()
-    out.mkdir(parents=True, exist_ok=True)
-    systems = load_runs(args.runs.resolve())
-    sides = {system: systems.get(system) or new_side() for system in (LINUX, MAC)}
-    sampled = any(side['limit'] for side in sides.values())
-    corpus = sorted(set().union(*(side['corpus'] for side in sides.values())))
-    asked = sorted(set().union(*(side['strategies'] for side in sides.values())))
-    expected = asked if sampled else corpus
-    pinned, pinned_corpus = read_baseline()
-    same, differences, cpp, failures, unusual = [], [], [], [], []
-    for name in expected:
-        entries = {system: side['strategies'].get(name) for system, side in sides.items()}
-        for system, entry in entries.items():
-            if entry is None:
-                failures.append((name, NAMES[system], 'not played', ''))
-            elif entry['status'] != 'ok':
-                failures.append((name, NAMES[system], entry['status'], entry.get('message', '')))
-        linux, mac = entries[LINUX], entries[MAC]
-        if (linux and mac and linux.get('cpp_sha256') and mac.get('cpp_sha256')
-                and linux['cpp_sha256'] != mac['cpp_sha256']):
-            cpp.append((name, linux['cpp_sha256'], mac['cpp_sha256']))
-        if linux and linux['status'] == 'ok':
-            digest = trades_digest(linux['trades'].read_text(encoding='utf-8'))
-            if pinned.get(f'validation/{name}/engine_trades.csv') != digest:
-                unusual.append((name,))
+    sides = {LINUX: new_side(), MAC: new_side()}
+    sources, corpus, limit = set(), 0, 0
+    for path in sorted(args.runs.resolve().rglob(SUMS)):
+        part = json.loads(path.read_text())
+        side = sides[part['system']]
+        side['strategies'].update(
+            {int(number): entry for number, entry in part['strategies'].items()})
+        side['flag_checked'] += part['flag_checked']
+        side['without_flag'] += part['without_flag']
+        side['not_baseline'] += part['not_baseline']
+        if part['versions'] not in side['versions']:
+            side['versions'].append(part['versions'])
+        sources.add((part['engine'], part['converter'], part['corpus']))
+        corpus, limit = max(corpus, part['corpus_strategies']), max(limit, part['limit'])
+    asked = set().union(*(side['strategies'] for side in sides.values()))
+    expected = sorted(asked) if limit else list(range(1, corpus + 1))
+    same, differences, cpp, missing = [], [], [], []
+    for number in expected:
+        linux, mac = (sides[system]['strategies'].get(number) for system in (LINUX, MAC))
+        for system, entry in ((LINUX, linux), (MAC, mac)):
+            if entry is None or entry['status'] != 'ok':
+                missing.append((number, NAMES[system], entry['status'] if entry else 'not played'))
+        if linux and mac and linux['cpp_sha256'] != mac['cpp_sha256']:
+            cpp.append((number,))
         if linux and mac and linux['status'] == 'ok' and mac['status'] == 'ok':
-            left, right = linux['trades'].read_bytes(), mac['trades'].read_bytes()
-            if left == right:
-                same.append(name)
+            if linux['trades_sha256'] == mac['trades_sha256']:
+                same.append(number)
             else:
-                one, two = left.decode('utf-8'), right.decode('utf-8')
-                differences.append((name, trade_count(one), trade_count(two),
-                                    *first_difference(one, two)))
+                differences.append((number, *where_they_part(linux, mac)))
+    without = len({row[0] for row in missing})
     headline = (f'{len(same)} of {len(expected)} strategies have the same trade list '
                 'on Linux and on the Mac')
-    scope = (f'A sample: {len(expected)} of the {len(corpus)} strategies of the corpus were played.'
-             if sampled else f'All {len(corpus)} strategies of the corpus were asked for.')
-    failed_names = sorted({row[0] for row in failures})
-    columns = ['strategy', 'trades on Linux', 'trades on the Mac', 'first trade that differs',
-               'column', 'value on Linux', 'value on the Mac']
-    write_tsv(out / 'differences.tsv', columns, differences, headline)
-    write_tsv(out / 'cpp-differences.tsv',
-              ['strategy', 'C++ sha256 on Linux', 'C++ sha256 on the Mac'], cpp)
-    write_tsv(out / 'failures.tsv', ['strategy', 'system', 'what', 'message'], failures)
-    write_tsv(out / 'linux-not-baseline.tsv', ['strategy'], unusual)
-    report = ['## Trade lists on Linux and on a Mac', '', f'**{headline}.** {scope}', '',
+    report = [f'**{headline}**, {len(differences)} have another one, '
+              f'{without} have none on one side.', '',
               f'- strategies whose C++ differs between the two systems (must be none): {len(cpp)}',
-              f'- strategies that failed to build or to run: {len(failed_names)}',
-              f'- Linux lists that differ from scripts/corpus_parity_baseline.txt: {len(unusual)}']
-    commits = sorted(set().union(*(side['corpus_commits'] for side in sides.values())))
-    if pinned_corpus not in commits or len(commits) != 1:
-        report.append(f'- the baseline is of corpus {pinned_corpus}, the play of {", ".join(commits)}')
+              '- Linux lists that differ from scripts/corpus_parity_baseline.txt: '
+              f'{len(sides[LINUX]["not_baseline"])}']
+    if limit:
+        report.append(f'- a sample: {len(expected)} of the {corpus} strategies of the corpus')
+    if len(sources) != 1:
+        report.append(f'- the parts are of {len(sources)} different sources (must be one)')
+    pinned = read_baseline()[1]
+    if any(commit != pinned for _, _, commit in sources):
+        report.append(f'- that baseline is of another corpus: {pinned}')
     for system, side in sides.items():
         report.append(f'- strategies compiled on {NAMES[system]} without {SAME_FLAG}: '
-                      f'{len(side["without_flag"])} of {side["flag_checked"]} checked')
+                      f'{side["without_flag"]} of {side["flag_checked"]} checked')
     if differences:
-        report += ['', '### Lists that differ', ''] + table(columns, differences)
+        report += table(['another list', 'first line', 'columns'], differences)
     if cpp:
-        report += ['', '### C++ that differs', ''] + table(['strategy', 'Linux', 'Mac'], cpp)
-    if failures:
-        report += ['', '### Failed', ''] + table(['strategy', 'system', 'what', 'message'], failures)
-    if unusual:
-        report += ['', '### Linux lists that are not the baseline\'s', '',
-                   ', '.join(row[0] for row in unusual[:60])]
-    report += ['', '### What played', '']
+        report += table(['another C++'], cpp)
+    if missing:
+        report += table(['no list', 'system', 'what'], missing)
+    report.append('')
+    for engine, converter, commit in sorted(sources):
+        report.append(f'- engine {engine}, converter {converter}, corpus {commit}')
     for system, side in sides.items():
         for found in side['versions']:
-            report.append(f'- {NAMES[system]}: ' + ', '.join(cell(v) for v in found.values()))
-    for system, side in sides.items():
-        if side['commands']:
-            report += ['', f'A strategy\'s compile command on {NAMES[system]}:', '',
-                       '```', side['commands'][0], '```']
-    text = '\n'.join(report) + '\n'
-    (out / 'report.md').write_text(text)
+            report.append(f'- {NAMES[system]}: ' + ', '.join(cell(value) for value in found.values()))
+    text = '\n'.join(['## Trade lists on Linux and on a Mac', '', *report]) + '\n'
+    print(text, end='')
     summary = os.environ.get('GITHUB_STEP_SUMMARY')
     if summary:
         with open(summary, 'a', encoding='utf-8') as handle:
             handle.write(text)
-    print(headline)
-    print(f'C++ differs: {len(cpp)}; failed: {len(failed_names)}; '
-          f'Linux not the baseline: {len(unusual)}')
-    for row in differences[:40]:
-        print('  differs: ' + ' | '.join(cell(value) for value in row))
-    for row in failures[:40]:
-        print('  failed: ' + ' | '.join(cell(value)[:200] for value in row))
-    return 0 if expected and len(same) == len(expected) and not cpp else 1
+    return 0 if expected and len(same) == len(expected) and not cpp and len(sources) == 1 else 1
+
+
+def tell_kind_and_place(kind: type, error: BaseException, trace: TracebackType) -> None:
+    """For a machine whose log is public: the text of an error can hold a name."""
+    while trace.tb_next:
+        trace = trace.tb_next
+    place = Path(trace.tb_frame.f_code.co_filename).name
+    print(f'macos_parity: {kind.__name__} in line {trace.tb_lineno} of {place}', file=sys.stderr)
 
 
 def main() -> int:
+    if os.environ.get('GITHUB_ACTIONS'):
+        sys.excepthook = tell_kind_and_place
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest='command', required=True)
@@ -418,7 +411,6 @@ def main() -> int:
     two = commands.add_parser('compare', help='compare what Linux and the Mac wrote')
     two.add_argument('--runs', type=Path, required=True,
                      help='folder that holds what the plays wrote')
-    two.add_argument('--out', type=Path, required=True)
     args = parser.parse_args()
     return play(args) if args.command == 'play' else compare(args)
 

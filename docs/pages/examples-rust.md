@@ -11,15 +11,15 @@ the report.
 ```
 $ cargo run --release -- path/to/strategy.so path/to/ohlcv.csv
 loaded 672 bars
-46 trades, net pnl: +1345.30
-  L pnl= +237.01  qty=1.0
-  S pnl= -301.21  qty=1.0
+49 trades, net pnl: +31.79
+  S pnl=   -1.82  qty=1.0
+  L pnl=   +2.22  qty=1.0
   ...
 ```
 
-This is the tutorial's strategy on the tutorial's prices. The program adds up the `pnl` of
-every trade, also of the last one, which is still open when the data end. The other examples
-print the report's `net_profit`. It counts closed trades alone: +584.48.
+This is the tutorial's strategy on the tutorial's made-up prices. The program adds up the `pnl`
+of every trade, also of the last one, which is still open when the data end. The other examples
+print the report's `net_profit`. It counts closed trades alone: +33.51.
 
 ## Cargo.toml
 

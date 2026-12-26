@@ -1241,12 +1241,10 @@ private repository of the maintainers. Whoever may read it runs
 against `libpineforge.a` and diff each probe's `engine_trades.csv`
 against the TradingView export shipped beside it;
 `python3 scripts/verify_corpus.py --all` grades the shipped trade lists by
-the canonical rubric: no trade missing or extra, every size the same, the entry and the
-exit price at most half a price step off, and the profit at most what half a step is
-worth for the size of the trade
-([Grading profiles and sweep limits](#grading-profiles-and-sweep-limits)).
-The entry, exit and P&L gates are graded per strategy at the 90th percentile, not every trade.
-A folder with a
+the canonical rubric. `excellent` means that the engine's list of trades is TradingView's
+list: every trade with the same side, the same bars, the same prices and the same size,
+none missing and none extra, and each profit to half a cent
+([Grading profiles and sweep limits](#grading-profiles-and-sweep-limits)). A folder with a
 strategy of your own is graded by the same rule: run it on TradingView, export its list of
 trades, and put that list beside the one that PineForge writes.
 
@@ -1316,43 +1314,73 @@ each removed row on both sides.
 There is one rule, with a trailing stop or without. The verifier in this repository,
 [`scripts/verify_corpus.py`](../scripts/verify_corpus.py), grades the corpus and any
 folder of your own by it, and so does the judge of the sweep behind the
-[scoreboard](../README.md#validation-scoreboard). It counts in steps of the market: a
-price step is the smallest change of its price, a quantity step the smallest change of a
-size. A strategy is `excellent` within these limits:
+[scoreboard](../README.md#validation-scoreboard).
 
-| What is compared | Limit |
-| ---------------- | ----- |
-| Trades | none missing, none extra |
-| Size of every trade | at most half a quantity step apart |
-| Entry price, p90 | at most half a price step apart |
-| Exit price, p90 | at most half a price step apart |
-| P&L, p90 | at most what half a price step is worth for the size of the trade |
+**A strategy is `excellent` if the engine's list of trades is TradingView's list.** Both are
+compared as they are printed, trade by trade, before anything is joined or trimmed:
 
-Both prices and the P&L have to keep their limit at each strategy's 90th percentile
-(p90), not in every trade. The verifier computes p90 by sorting the deltas and linearly
-interpolating at index `(n - 1) * 0.90`. P&L deltas include its rounding,
-quantity-normalization and exit-drift adjustments.
+| What is compared | What `excellent` asks for |
+| ---------------- | ------------------------- |
+| Trades | none missing, none extra; a trade that stands twice counts twice |
+| Side, entry bar, exit bar | the same |
+| Entry price, exit price, size | the same number |
+| Profit | at most half a cent apart; above about 130,000 the same as a 32-bit number |
+
+- "The same number" is the same decimal number: 1.50 is 1.5. The noise of a floating-point
+  number doesn't count: 3085.7400000000002 is 3085.74.
+- TradingView prints whole cents, hence the half cent. Its lists show a profit as a 32-bit
+  number holds it, and from about 130,000 on such a number has no room for every cent. There
+  both profits have to be the same 32-bit number.
+- A position with which TradingView's run ends has no exit yet. Its side, entry bar, entry
+  price and size count; its closing price, time and profit don't.
+- The engine's trades outside the range of TradingView's run aren't compared. The verifier
+  says how many there are.
+- The numbers of the trades and the order of the rows don't matter.
+
+So a run has to begin and end where TradingView's did. The runner takes both ends from the
+stored range above, or from a price file that begins and ends with TradingView's run. If
+your prices begin later than that run, its first trades are missing in yours; the verifier
+says so and names both dates. A run that goes on behind a position with which TradingView's
+list ends closes it later or at another price, and the lists differ; the verifier then names
+the bar behind which to cut the file.
+
+One trade that isn't the same takes `excellent` from a strategy. The verifier then says how
+many differ and names the first, by TradingView's number of the trade and with both values;
+`--show-diffs N` names the first N.
+
+The grades below say how far such a list is from TradingView's. For them the verifier pairs
+the entries by time and side, joins the parts of a split trade, trims both lists to their
+common window, and counts in steps of the market: a price step is the smallest change of its
+price, a quantity step the smallest change of a size. Prices and the P&L are taken at each
+strategy's 90th percentile (p90), by sorting the deltas and linearly interpolating at index
+`(n - 1) * 0.90`. P&L deltas include rounding, quantity-normalization and exit-drift
+adjustments.
 
 A strategy of the corpus takes the steps from its `market.json`. One that
 runs on other prices names all three in its `inputs.json`, as `mintick`, `point_value` and
 `qty_step`. If one is missing there, or if a strategy on the corpus's prices names another
 step than `market.json`, the check stops and names the strategy.
 
-A folder of your own names its steps in the same way. A corpus without that file, and a
-folder outside a corpus, are judged in percent where a step is missing, and the result
-says so: prices less than 0.01% apart, the P&L less than 1%, and only equal sizes are the
-same.
+A folder of your own names its steps in the same way. In a corpus without that file, and
+in a folder outside a corpus, a step can be missing. `excellent` doesn't need it; the grades
+below are then judged in percent, and the result says so.
 
-`parity_profile` in `inputs.json`, `strict` or `production`, is a name only now; both
-have these limits. Up to 1.16.0 the limits were in percent for every market, and
-`production`, the profile of a strategy with a trailing stop, had 0.02% for its exits.
+`parity_profile` in `inputs.json`, `strict` or `production`, is a name only now: the rule is
+the same for both. Up to 2.0.2 prices and the P&L had to keep a limit at the 90th percentile
+only, in nine trades out of ten: from 2.0.0 on half a price step and what it is worth, up to
+1.16.0 0.01% of the price and 1% of the profit for every market, with 0.02% for the exits of
+`production`, the profile of a strategy with a trailing stop.
 
 308 strategies of the corpus are among the sweep's probes, too.
 
-One probe, `corpus/validation/anomaly-equity-mirror-strategy-equity-01`,
-declares `expected_tier: anomaly` in its `inputs.json`: it pins the 1× equity
-margin boundary, where TradingView's own admissions are not deterministic,
-and grades `anomaly` instead of failing the sweep.
+No probe is excused from its grade. One,
+`corpus/validation/anomaly-equity-mirror-strategy-equity-01`, still carries
+`expected_tier: anomaly` in its `inputs.json`; the verifier no longer reads that
+word. Our list of its trades is TradingView's, and it grades `excellent` like the
+others.
+
+`verify_corpus.py` ends with 0 when no strategy is below `strong`. A release asks for
+more: `scripts/check_corpus_parity.sh` fails as soon as one isn't `excellent`.
 
 The benchmark under [benchmarks/](../benchmarks/) grades PineForge, [PyneCore](https://github.com/PyneSys/pynecore)
 and vectorbt with the verifier's rubric; [PineTS](https://github.com/LuxAlgo/PineTS)

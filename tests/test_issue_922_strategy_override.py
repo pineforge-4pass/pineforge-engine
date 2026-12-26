@@ -9,7 +9,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 ISSUE_JSON = '{"strategy_overrides": {"process_orders_on_close": true}}'
 ISSUE_PARAMS = {"strategy_overrides": {"process_orders_on_close": True}}
-CHART = ROOT / "tutorial/data/btcusdt_15m_7d.csv"
+CHART = ROOT / "tutorial/data/made_up_15m_7d.csv"
 CHART_SPAN = (672, 1777486500000, 1778090400000)
 HANDLE = 7
 KEY = b"process_orders_on_close"

@@ -2,8 +2,8 @@
 # PineForge tutorial — one-shot build + run.
 #
 # Configures CMake (if needed), builds the tutorial MACD strategy.so,
-# and runs the Python harness against the checked-in 7-day BTCUSDT 15m
-# OHLCV. Re-runs are incremental (CMake skips up-to-date targets).
+# and runs the Python harness against the checked-in week of
+# made-up 15-minute prices. Re-runs are incremental (CMake skips up-to-date targets).
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

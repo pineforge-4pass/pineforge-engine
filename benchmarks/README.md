@@ -194,10 +194,9 @@ On equal terms the released image translates and runs `strategy.pine` itself, `p
 
 It does not re-implement the grader: it calls [`scripts/verify_corpus.py`](../scripts/verify_corpus.py)'s `analyze_strategy`, the rubric the corpus sweep uses, on each engine's CSV. The rubric:
 
-- aligns trades, then trims both lists to their common match window;
-- consolidates fragments and pairs range-end marks;
-- requires the exact trade count and at least 99 % coverage for *excellent*;
-- judges every strategy by one rule, in steps of the market, 0.01 for a price and 0.0001 for a quantity ([the limits](../docs/coverage.md#grading-profiles-and-sweep-limits));
+- compares both lists trade by trade as they are printed, and grades *excellent* only if every trade is the same ([the exact rule](../docs/coverage.md#grading-profiles-and-sweep-limits));
+- for the grades below, aligns trades, trims both lists to their common match window, consolidates fragments and pairs range-end marks;
+- judges these grades in steps of the market, 0.01 for a price and 0.0001 for a quantity, by one rule for every strategy;
 - honours the slot's `inputs.json` overrides.
 
 A slot where an engine produced no trade list, or whose run left an `_<engine>_error.log`, reads `n/a`, with the compile or runtime error that explains why.

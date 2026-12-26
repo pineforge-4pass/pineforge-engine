@@ -1,11 +1,13 @@
 name: macOS parity
 
-# Do the public strategies give the same trades on a Mac as on Linux? Every
-# strategy of corpus/validation is turned into C++ with the converter, built and
-# run on both systems, and the two trade lists of each are compared byte for
-# byte (scripts/macos_parity.py). Two more jobs build the release's Mac archive
-# and run every block of the page on running a strategy on a Mac without Docker
-# with it, on a fresh Mac. These jobs hold no secret.
+# Do the strategies of the corpus give the same trades on a Mac as on Linux?
+# Every strategy of corpus/validation is turned into C++ with the converter,
+# built and run on both systems, and the two trade lists of each are compared
+# byte for byte (scripts/macos_parity.py). The comparison of the trade lists
+# starts by hand alone until it can read the corpus with its key. Two more jobs
+# build the release's Mac archive and run every block of the page on running a
+# strategy on a Mac without Docker with it, on a fresh Mac, whenever one of the
+# files below changes. These jobs hold no secret.
 on:
   pull_request:
     paths:
@@ -24,7 +26,7 @@ concurrency:
 jobs:
   play:
     name: play (${{ matrix.runner }}, part ${{ matrix.part }})
-    if: ${{ github.event_name == 'workflow_dispatch' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.repo.fork == false) }}
+    if: ${{ github.event_name == 'workflow_dispatch' }}
     strategy:
       fail-fast: false
       matrix:
@@ -199,6 +201,9 @@ jobs:
                   arg="file://${RUNNER_TEMP}/made/releases/${arg#*/releases/download/}" ;;
                 https://raw.githubusercontent.com/pineforge-4pass/pineforge-engine/v"${page_version}"/*)
                   arg="file://${GITHUB_WORKSPACE}/${arg#*/pineforge-engine/v"${page_version}"/}" ;;
+                # The page takes the tutorial's made-up week from main until a release has it: don't rename it before.
+                https://raw.githubusercontent.com/pineforge-4pass/pineforge-engine/main/*)
+                  arg="file://${GITHUB_WORKSPACE}/${arg#*/pineforge-engine/main/}" ;;
               esac
               args+=("${arg}")
             done

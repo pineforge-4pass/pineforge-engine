@@ -99,7 +99,7 @@ End-to-end, runnable examples that go beyond the MACD tutorial.
 
 | Example | Use case |
 | --- | --- |
-| [Tutorial: MACD on BTCUSDT](@ref tutorial_macd) | The 60-second backtest. Start here. |
+| [Tutorial: MACD on a made-up week](@ref tutorial_macd) | The 60-second backtest. Start here. |
 | [Pure C harness](@ref examples_c) | One file, no Python, `dlopen` + run. |
 | [Parameter sweep in Python](@ref examples_python_sweep) | Re-run one `.so` over a 2-D grid; sticky configuration; walk-forward variant. |
 | [Multi-strategy harness](@ref examples_multi) | Load N `.so` files; rank by net PnL; thread-pool execution. |
@@ -235,7 +235,7 @@ Build the generated strategy module with the repository recipe (or
 | [Getting Started](@ref getting_started) | Build, test, install and link. |
 | [Install](@ref install) | What `cmake --install` puts where, and the package layout. |
 | [CMake integration](@ref integration_cmake) | `find_package(PineForge)` in a downstream project. |
-| [Tutorial: MACD on BTCUSDT](@ref tutorial_macd) | One strategy from `.pine` to a graded trade list. |
+| [Tutorial: MACD on a made-up week](@ref tutorial_macd) | One strategy from `.pine` to a graded trade list. |
 
 **Driving a compiled strategy**
 

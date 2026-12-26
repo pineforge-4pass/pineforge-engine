@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Tutorial backtest: load tutorial/macd/strategy.so, run it against
-tutorial/data/btcusdt_15m_7d.csv, print summary stats."""
+tutorial/data/made_up_15m_7d.csv, a week of made-up prices, or against the
+price file that you name, and print summary stats."""
 from __future__ import annotations
 
 import csv
@@ -12,7 +13,7 @@ from pathlib import Path
 
 ROOT  = Path(__file__).resolve().parent
 SO    = ROOT / "macd" / "strategy.so"
-OHLCV = ROOT / "data" / "btcusdt_15m_7d.csv"
+OHLCV = ROOT / "data" / "made_up_15m_7d.csv"
 
 
 # ctypes mirrors of <pineforge/pineforge.h>
@@ -206,11 +207,12 @@ def run_error(lib: ctypes.CDLL, state) -> str | None:
     return " ".join(part for part in (text, f"({code})" if code else "") if part)
 
 
-def main() -> int:
+def main(prices: Path | None = None) -> int:
     if not SO.exists():
         sys.exit(f"strategy.so missing — run `bash tutorial/run.sh` first")
 
-    with OHLCV.open(newline="") as f:
+    prices = prices or OHLCV
+    with prices.open(newline="") as f:
         rows = list(csv.DictReader(f))
     n = len(rows)
     bars = (BarC * n)()
@@ -253,7 +255,7 @@ def main() -> int:
         cum += p; peak = max(peak, cum); max_dd = min(max_dd, cum - peak)
 
     fmt = lambda ms: datetime.fromtimestamp(ms / 1000, tz=timezone.utc).strftime("%Y-%m-%d %H:%M")
-    print(f"MACD(12,26,9) on BTCUSDT 15m — {n} bars, "
+    print(f"MACD(12,26,9) on {prices.name} — {n} bars, "
           f"{fmt(bars[0].timestamp)} → {fmt(bars[-1].timestamp)} UTC")
     print(f"  trades:    {report.trades_len}  "
           f"({wins}W / {losses}L, {wins/report.trades_len*100 if report.trades_len else 0:.1f}% win)")
@@ -268,4 +270,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(*(Path(name) for name in sys.argv[1:2])))
