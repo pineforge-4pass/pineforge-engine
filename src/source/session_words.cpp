@@ -125,6 +125,8 @@ const SessionWords::Stretch& SessionWords::around(const Asked& bar, const SymInf
     here.last_row = shown.last_row;
     here.print = shown.print;
     here.early = shown.early;
+    // Ahead of the opening the first early row of a live date can still come, so the next bar looks again.
+    if (!here.early && bar.open < parts.front().from) here.width = 0;
     if (!here.one_date) return here;
 
     // A day that closes sooner than usual ends its late trading as much sooner.

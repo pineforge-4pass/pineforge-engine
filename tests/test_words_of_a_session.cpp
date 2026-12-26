@@ -134,6 +134,12 @@ const std::vector<Scene> scenes{
      {{9, {share, {{0, 930, 1615}}, regular_share.marks}}}},
     {"a print at each close", "0930-1600", 15,
      {share, {{0, 930, 1615}}, {{0, 930, "1010"}, {0, 1600, "0101"}}}, {}},
+    // The first of the two lies ahead of 04:00 and is no early one. The other one is, and then so is the bar at the
+    // close a late one.
+    {"a print at each close, and two rows ahead of the hours on one date", "0900-1330", 15,
+     {{{0, 900, 1330}}, {{0, 900, 1345}}, {{0, 900, "1010"}, {0, 1330, "0101"}}},
+     {{9, {{{0, 900, 1330}}, {{0, 300, 315}, {0, 800, 815}, {0, 900, 1345}},
+           {{0, 800, "1000"}, {0, 900, "0010"}, {0, 1315, "0001"}, {0, 1330, "0100"}}}}}},
     // Only the last date of its history had one, so nothing but the setting can tell the live run that they come.
     {"prints from the day before the first live one on, and the run was told of them", "0930-1600", 15,
      {share, {{0, 930, 1615}}, {{0, 930, "1010"}, {0, 1600, "0101"}}},
@@ -269,6 +275,7 @@ std::vector<Row> rows_of(const Scene& scene) {
                 };
                 const auto& first = day->parts.front();
                 const char* const part = std::any_of(day->parts.begin(), day->parts.end(), holds) ? " regular"
+                    : ms < at(date + first.day, 400)                                              ? ""
                     : ms < at(date + first.day, first.from)                                       ? " early"
                                                                                                   : " late";
                 const auto flags = [&](const std::vector<Mark>& marks) {
