@@ -5463,9 +5463,8 @@ std::optional<BarBeforeClose> bar_before_close(const SessionCalendar& calendar, 
     return BarBeforeClose{bar->open_ms, *close, bar->last_traded_close_ms};
 }
 
-// Whether a day on the list still trades at `ms`, behind the last of its hours. Hours of the date's own lead.
-static bool trades_on_by_list(const SessionCalendar& calendar, const SymInfo& symbol, int64_t ms, SessionDayMemo& memo,
-                              const SessionDates* trading_days) {
+bool trades_on_by_list(const SessionCalendar& calendar, const SymInfo& symbol, int64_t ms, SessionDayMemo& memo,
+                       const SessionDates* trading_days) {
     const auto* const listed = trading_days ? dated_session(*trading_days, ms) : nullptr;
     if (!listed || in_session(calendar, ms, memo)
         || next_trading(calendar, symbol, ms, listed->second, memo, trading_days) < listed->second) return false;

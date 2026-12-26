@@ -15104,8 +15104,8 @@ bool NativeExecutionConsumer::consume_confirmed_input(NativeStrategyHost& engine
         if (input_context.completes_script_interval && slot.next_input_open_ms > slot.next_period_open_ms) {
             const auto next = subscription_next_input_ms(index);
             if (!next) {
-                input_context.completes_script_interval =
-                    !print_due(engine, slot.open_ms, interval.next_period_open_ms);
+                input_context.completes_script_interval = !goes_on_at(engine, slot, interval.next_period_open_ms)
+                    && !print_due(engine, slot.open_ms, interval.next_period_open_ms);
             } else if (*next < slot.next_input_open_ms) {
                 const auto owner = script_interval_at(*next);
                 if (owner && owner->open_ms == slot.open_ms)
@@ -17765,7 +17765,7 @@ bool NativeExecutionConsumer::end_traded_bar(NativeStrategyHost& engine, int64_t
     const auto slot = has_forming_ ? input_interval_resolved(last_print_time_ms_) : std::nullopt;
     auto bar = script_.has_data ? std::optional(script_.interval)
         : slot ? script_calendar_interval(slot->open_ms) : std::nullopt;
-    if (!bar || (!ends_run && print_due(engine, bar->open_ms, told))) return true;
+    if (!bar || goes_on_at(engine, *bar, told) || (!ends_run && print_due(engine, bar->open_ms, told))) return true;
     bar = native_calendar::ended_by_list(calendar_, *bar, active_bar_views_.trading_days);
     if (script_period_.source)
         bar = native_calendar::without_shut_evening(calendar_, script_tf_, input_tf_, *bar, calendar_memo_);
@@ -21285,6 +21285,14 @@ bool NativeExecutionConsumer::on_open_weekend(const native_calendar::NativeInter
     const auto close = native_calendar::close_on_any_day(calendar_, stamp, script.open_ms, script.next_period_open_ms,
                                                          calendar_memo_);
     return close && stamp < *close;
+}
+
+bool NativeExecutionConsumer::goes_on_at(const NativeStrategyHost& engine, const native_calendar::NativeInterval& bar,
+                                         std::int64_t ms) const {
+    if (!run_is_stream_ || ms < bar.next_period_open_ms || !native_calendar::trades_on_by_list(
+            calendar_, engine.syminfo_, ms, calendar_memo_, &engine.daily_stamp_calendar_)) return false;
+    const auto holder = script_calendar_interval(ms);
+    return holder && holder->open_ms == bar.open_ms;
 }
 
 bool NativeExecutionConsumer::ends_trading(const NativeStrategyHost& engine, std::int64_t ms) const {

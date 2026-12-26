@@ -807,6 +807,9 @@ std::optional<NativeInterval> early_day(const SessionCalendar& calendar, const T
 // feed's closing print lies there. With `trading_days`, the list of them all, it is so at each close there, too.
 bool trading_ends_at(const SessionCalendar& calendar, const SymInfo& symbol, int64_t ms, SessionDayMemo& memo,
                      const SessionDates* trading_days = nullptr);
+// Whether a day on the list still trades at `ms`, behind the last of its hours. Hours of the date's own lead.
+bool trades_on_by_list(const SessionCalendar& calendar, const SymInfo& symbol, int64_t ms, SessionDayMemo& memo,
+                       const SessionDates* trading_days);
 // Whether the usual last close of a trading day lies at `ms`: where the last part of its hours ends, by the clock as
 // on any date. So not in front of a break, not behind a night that opens the day, also over a weekend, and not at an
 // early close. What trades on a day off counts for the next date, so no day ends there. The run lists the days off,

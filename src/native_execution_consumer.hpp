@@ -4485,6 +4485,10 @@ private:
     // Whether the usual hours trade at `ms` though the day is over there, by hours of its own or by the list of all
     // trading days. No bar is due then, but one that comes is taken.
     bool beside_own_hours(const SessionDates& trading_days, std::int64_t ms) const;
+    // Whether the chart's bar `bar` still goes on at `ms`, behind its end by the hours. Hours with a comma, or in
+    // several entries, end the last bar of a day at their close. What the list of all trading days lets trade there
+    // belongs to it all the same, up to where the next bar opens on the grid.
+    bool goes_on_at(const NativeStrategyHost&, const native_calendar::NativeInterval& bar, std::int64_t ms) const;
 
 public:
     // The first close from the newest input on, within a week, behind which the hours go on and where nothing waits
