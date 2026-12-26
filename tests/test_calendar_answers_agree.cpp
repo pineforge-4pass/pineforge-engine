@@ -1,5 +1,6 @@
 #include <pineforge/na.hpp>
 #include <pineforge/native_calendar.hpp>
+#include <pineforge/pineforge.h>
 #include <pineforge/session_time.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 #include <pineforge/ta.hpp>
@@ -8,10 +9,12 @@
 #include "../src/engine_internal.hpp"
 #include "../src/native_calendar_memo.hpp"
 #include "../src/timezone.hpp"
+#include "../src/trading_day.hpp"
 #include "calendar_answers_known.hpp"
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -25,6 +28,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -56,6 +60,12 @@ using Stamp = std::int64_t;
 constexpr Stamp minute = 60'000, day_ms = 1440 * minute;
 constexpr Stamp nothing = std::numeric_limits<Stamp>::min();  // na
 
+// The price of a row is its number. A script's answer has it in ticks, a quarter each, so that a price of the
+// exchange's own can lie one tick beside it.
+constexpr Stamp ticks = 4;
+Stamp in_ticks(double price) { return static_cast<Stamp>(std::llround(price * static_cast<double>(ticks))); }
+constexpr double tick = 1.0 / static_cast<double>(ticks);
+
 // A date is a day of January 2029, whose first one is a Monday, and it counts on behind the month's end: 32 is the
 // first of February, 0 the last of December. A clock reads such as 1830, and past 2400 it is one of the next day.
 constexpr Stamp before_january = native_calendar::native_civil_days(2028, 12, 31);
@@ -69,7 +79,8 @@ struct Zone {
     int ahead;  // of UTC, in minutes, in winter
     enum Summer { none, american, european } summer;  // by whose Sundays its clocks go ahead by an hour
 };
-constexpr Zone new_york{"America/New_York", -300, Zone::american}, berlin{"Europe/Berlin", 60, Zone::european},
+constexpr Zone new_york{"America/New_York", -300, Zone::american}, chicago{"America/Chicago", -360, Zone::american},
+    berlin{"Europe/Berlin", 60, Zone::european},
     utc{"UTC", 0, Zone::none}, kolkata{"Asia/Kolkata", 330, Zone::none}, dubai{"Asia/Dubai", 240, Zone::none},
     kuala_lumpur{"Asia/Kuala_Lumpur", 480, Zone::none}, tokyo{"Asia/Tokyo", 540, Zone::none};
 
@@ -99,13 +110,17 @@ std::string name_of(Stamp date) {
         + two(civil.month) + '-' + two(civil.day);
 }
 
+// By this zone's clock, since the midnight that began 700 days before 31 December. No time here lies further back.
+Stamp minutes_on(const Zone& zone, Stamp time) {
+    const Stamp minutes = time / minute - before_january * 1440 + zone.ahead;
+    return minutes + (is_summer(zone, minutes) ? 60 : 0) + 700 * 1440;
+}
+int date_at(const Zone& zone, Stamp time) { return static_cast<int>(minutes_on(zone, time) / 1440 - 700); }
+
 std::string when(const Zone& zone, Stamp time) {
-    Stamp minutes = time / minute - before_january * 1440 + zone.ahead;
-    if (is_summer(zone, minutes)) minutes += 60;
-    constexpr Stamp weeks_before = 100 * 7 * 1440;  // no time here lies further back
-    const Stamp shifted = minutes + weeks_before;
-    if (shifted < 0) return std::to_string(time);
-    return name_of(shifted / 1440 - 700) + ' ' + two(shifted / 60 % 24) + ':' + two(shifted % 60);
+    const Stamp minutes = minutes_on(zone, time);
+    if (minutes < 0) return std::to_string(time);
+    return name_of(date_at(zone, time)) + ' ' + two(minutes / 60 % 24) + ':' + two(minutes % 60);
 }
 
 std::int32_t yyyymmdd(int date) {
@@ -124,14 +139,25 @@ constexpr char off[] = "a day off";
 struct Special {
     enum How {
         as_a_day,
-        without_a_row,   // round the clock a date without one counts for several days all the same
+        without_a_row,   // several days count it all the same; without parts of its own it has the usual ones
         in_the_evening,  // behind its hours alone: several days leave it out
+        on_file_alone,   // it is no trading date, but the exchange's file has a bar for it
     };
     int date;
     Parts parts = {};            // without any it is no trading date
     const char* told = nullptr;  // `off`, or hours of its own
     How how = as_a_day;
     std::set<std::size_t> idle = {};  // the places of those parts in which nobody trades
+    // The exchange's own bar of this date, where it isn't as usual.
+    enum Filed {
+        as_it_trades,
+        behind_its_first_part,  // stamped at the usual opening, on an evening on which nobody trades
+        without_its_first_day,  // the file has lost the bar of the day before, whose trading comes first here
+        flat,                   // the price of the day before, for a date without trading
+        twice,                  // a flat one behind it, stamped at the usual opening: there the exchange settled
+    };
+    Filed filed = as_it_trades;
+    bool open_times = false;  // nothing tells the run when this day opens and when it is over
 };
 
 // What happens, and what the run is told. Wednesday, 24 January, is off, or it ends early. Monday, 29 January, opens
@@ -141,11 +167,27 @@ struct Special {
 // nobody says so. Each Friday ends with a bar that opens at its close and has a single price, the print there, and so
 // does the day in front of Wednesday, 14 February, if this one is off. The data end on another day of their last week.
 // Thursday, 25 January, opens on Tuesday's evening, for the Wednesday is off. Monday, 12 February, opens on the evening
-// of a Friday off, and nobody trades then. The weekend in front of the year's first day has no trading.
+// of a Friday off, and nobody trades then. The weekend in front of the year's first day has no trading. The week from
+// 12 February on is off as a whole, or the year's first day. Nobody trades on Tuesday, 6 February, and nobody names it,
+// though the run is told of another day off. And nobody names Friday, 9 February, whose evening counts for Monday. Each
+// day ends with a print, or each part of it does, and the run is told that they come. The night of Monday, 12 February,
+// lies on Friday's evening, where all others lie on the evening right before the day.
+//
+// The others are of the exchange's own days, and the run is told nothing. "A date that the exchange's file passes over
+// has no day: what trades on it belongs to the next one that the file has." So it is with Monday, 12 February, with
+// Thursday and Friday before it, and with the evening of a day off. A date that the file has is a day if somebody
+// trades on it, and also without trading if the hours name it and nobody has told that it is off.
 enum Fact {
     plain, day_off, quiet_day, lone_evening, short_day, late_day, for_monday, quiet_saturday, saturday, all_days,
     lone_night, week_off, quiet_monday, quiet_new_year, prints, until_wednesday, until_thursday, print_ahead,
-    far_evening, idle_evening, idle_weekend
+    far_evening, idle_evening, idle_weekend, empty_week, new_year_off, lost_day, quiet_friday, day_prints, part_prints,
+    friday_evening,
+    monday_for_tuesday, two_for_monday, night_for_tuesday, evening_ahead, night_and_day_ahead, night_passed_over,
+    lost_bar, lost_bar_at_openings, saturday_on_file, hour_on_sunday, day_off_on_file, evening_on_file,
+    flat_day_off, flat_day, flat_saturday,
+    two_bars,    // a day behind a day off that TradingView didn't know has two of them on its own file
+    own_closes,  // such as those of an auction: each bar on file closes a tick beside the day's last row
+    named_evening_ahead, named_night_for_tuesday  // the same as above, but the run is told of the day off
 };
 constexpr const char* facts[]{"plain", "a day off", "a day off that nobody names",
                               "a day off that trades in its evening", "a short day", "a day that opens late",
@@ -156,14 +198,32 @@ constexpr const char* facts[]{"plain", "a day off", "a day off that nobody names
                               "a print at each Friday's close", "data that end on a Wednesday",
                               "data that end on a Thursday", "a print in front of a day off",
                               "a day that opens two evenings ahead", "an evening of a day off without trading",
-                              "a weekend without trading"};
+                              "a weekend without trading", "a week without any trading",
+                              "a year that begins with a named day off", "a date without a bar beside a named day off",
+                              "a Friday off that nobody names, behind an evening for Monday",
+                              "a print at each close, also of half days", "a print at each close and each break",
+                              "a Monday whose night lies on Friday's evening",
+                              "a Monday off that trades for Tuesday", "two days off in a row that trade for Monday",
+                              "a Monday off whose night trades for Tuesday", "a day off behind an evening of trading",
+                              "a day off that trades by night and by day for the next one",
+                              "a night alone that the file passes over", "a bar that the file has lost",
+                              "a bar that a file of openings has lost", "a Saturday with a bar on file",
+                              "an hour on a Sunday with a bar on file", "a day off that trades and has a bar on file",
+                              "an evening of a day off that has a bar on file", "a flat bar on file for a day off",
+                              "a flat bar on file for a weekday without trading",
+                              "a flat bar on file for a Saturday without trading",
+                              "two bars on file for one date", "closes of the exchange's own",
+                              "a named day off behind an evening of trading",
+                              "a named Monday off whose night trades for Tuesday"};
 struct Happens {
     Fact fact;
     std::vector<Special> dates;
+    int passed_over = nowhere;  // the first date on which somebody trades and that the exchange's days pass over
 };
 using Facts = std::vector<Happens>;
 
-enum Reach { on_rows, in_live_runs, on_ready_charts, in_every_way };  // in which ways hours are asked (Way)
+// In which ways hours are asked (Way).
+enum Reach { on_rows, in_live_runs, on_ready_charts, in_every_way, with_prints_alone, by_a_text_alone };
 
 struct Kind {
     const char *name, *hours;
@@ -173,6 +233,8 @@ struct Kind {
     Facts facts;  // of its own, those of `shared` come behind them
     Reach reach = on_rows;
     const char* same_hours = nullptr;  // another text that says the same
+    Facts of_files = {};               // what only the exchange's own days tell
+    Facts of_others = {};              // what happens where it is another symbol than the chart's
 };
 
 // What happens on all hours that have a weekend, where they don't say it for themselves.
@@ -181,7 +243,12 @@ const Facts shared{{day_off, {{24, {}, off}}},
                    {quiet_monday, {{43, {}, nullptr}}},
                    {quiet_new_year, {{1, {}, nullptr}}},
                    {all_days, {{24, {}, nullptr}}},
-                   {week_off, {{39, {}, off}, {40, {}, off}, {43, {}, off}, {44, {}, off}, {45, {}, off}}}};
+                   {week_off, {{39, {}, off}, {40, {}, off}, {43, {}, off}, {44, {}, off}, {45, {}, off}}},
+                   {empty_week, {{43, {}, off}, {44, {}, off}, {45, {}, off}, {46, {}, off}, {47, {}, off}}},
+                   {new_year_off, {{1, {}, off}}},
+                   // "Name the days off, and a weekday that is missing and isn't among them, such as one lost to a
+                   // storm, counts, as on TradingView" (docs/pages/timeframes.md, on `2D` and `3D`).
+                   {lost_day, {{24, {}, off}, {37, {}, nullptr, Special::without_a_row}}}};
 
 Parts weekdays(int date, const Parts& usual, const Parts& monday) {
     return weekday(date) > 4 ? Parts{} : weekday(date) ? usual : monday;
@@ -215,8 +282,37 @@ const Facts beside_nights{
     // "A trading day that loses its morning opens with the first of its hours, too, as recorded on TradingView."
     {idle_evening, {{39, {}, off}, {40, {}, off},
                     {43, {{-3, 1500, 2900}, {0, 845, 1345}}, "1500F3-0500F2,0845-1345", Special::as_a_day, {0}}}},
+    {quiet_friday, {{40}, {43, {{-4, 1500, 2900}, {0, 845, 1345}}}}},
     {until_wednesday, {}},
     {until_thursday, {}}};
+const Facts nights_on_file{
+    {night_for_tuesday, {{43}, {44, {{-4, 1500, 2900}, {0, 845, 1345}}}}, 43},
+    {evening_ahead, {{24}, {25, {{-2, 1500, 2900}, {0, 845, 1345}}}}, 24},
+    {night_and_day_ahead, {{24}, {25, {{-2, 1500, 2900}, {-1, 845, 1345}, {-1, 1500, 2900}, {0, 845, 1345}}}}, 24},
+    {two_for_monday, {{39}, {40}, {43, {{-5, 1500, 2900}, {-4, 845, 1345}, {-4, 1500, 2900}, {-3, 845, 1345},
+                                        {-3, 1500, 2900}, {0, 845, 1345}}}}, 39},
+    {night_passed_over, {{39}, {40}, {43}, {44}, {45},
+                         {46, {{-8, 1500, 2900}, {0, 845, 1345}}, nullptr, Special::as_a_day, {},
+                          Special::behind_its_first_part}}, 39},
+    {lost_bar, {{43}, {44, {{-4, 1500, 2900}, {-1, 845, 1345}, {-1, 1500, 2900}, {0, 845, 1345}}, nullptr,
+                       Special::as_a_day, {}, Special::without_its_first_day}}, 43},
+    {lost_bar_at_openings, {}, 43},
+    {saturday_on_file, {{48, {{-1, 1500, 2900}, {0, 845, 1345}}}, {50, {{-2, 1500, 2900}, {0, 845, 1345}}}}},
+    {day_off_on_file, {{24, {{-1, 1500, 2900}, {0, 845, 1145}}, off, Special::as_a_day, {}, Special::as_it_trades,
+                        true}}},
+    {evening_on_file, {{37, {{-1, 1500, 2900}}, off, Special::as_a_day, {}, Special::as_it_trades, true}, {38, {}, off},
+                       {39, {}, off}, {40, {}, off}, {43, {}, off}, {44, {}, off}, {45, {}, off}}},
+    {flat_day_off, {{24, {{-1, 1500, 2900}, {0, 845, 1345}}, off, Special::on_file_alone, {}, Special::flat}}},
+    {flat_day, {{24, {{-1, 1500, 2900}, {0, 845, 1345}}, nullptr, Special::without_a_row, {}, Special::flat}}},
+    {flat_saturday, {{48, {{0, 845, 1345}}, nullptr, Special::on_file_alone, {}, Special::flat}}},
+    {two_bars, {{24}, {25, {{-2, 1500, 2900}, {0, 845, 1345}}, nullptr, Special::as_a_day, {}, Special::twice}}},
+    {own_closes, {{24, {}, off}}}};
+const Facts nights_of_others{
+    {plain, {}},
+    {evening_ahead, {{24}, {25, {{-2, 1500, 2900}, {0, 845, 1345}}}}, 24},
+    {named_evening_ahead, {{24, {}, off}, {25, {{-2, 1500, 2900}, {0, 845, 1345}}}}},
+    {night_for_tuesday, {{43}, {44, {{-4, 1500, 2900}, {0, 845, 1345}}}}, 43},
+    {named_night_for_tuesday, {{43, {}, off}, {44, {{-4, 1500, 2900}, {0, 845, 1345}}}}}};
 
 // "`F` and a number after a time count the days before the trading date": this Monday trades on Saturday and on
 // Sunday, too.
@@ -231,6 +327,12 @@ const Facts beside_weekends{
                                   "1000F3-1800F3,1000F2-1800F2,1000F1-1800F1,0700-2200"}}},
     {saturday, {{48, {{0, 1000, 1800}}, "1000-1800"}, {50, {{-1, 1000, 1800}, {0, 700, 2200}}}}},
     {idle_weekend, {{1, {{-2, 1000, 1800}, {-1, 1000, 1800}, {0, 700, 2200}}, nullptr, Special::as_a_day, {0, 1}}}}};
+// The same where these hours begin on 22 January: the weekend without trading is the next one.
+Facts beside_later_weekends() {
+    auto facts = beside_weekends;
+    for (auto& special : facts.back().dates) special.date = 29;
+    return facts;
+}
 
 // Round the clock from Sunday to Friday: "a day ends where the next one opens".
 Parts round_the_clock(int date) { return weekdays(date, {{-1, 1700, 4100}}); }
@@ -251,11 +353,18 @@ const Facts beside_round_days{
     {prints, {}},
     {print_ahead, {{45, {}, off}}}};
 
+Parts united(int date) {
+    return weekdays(date, {{-1, 1500, 2900}, {0, 900, 1400}}, {{-3, 1500, 2900}, {0, 900, 1400}});
+}
+Parts with_a_noon(int date) { return weekdays(date, {{0, 930, 1200}, {0, 1300, 1600}}); }
+Parts every_hour(int) { return {{0, 0, 2400}}; }
+
 const std::vector<Kind> kinds{
     // The first ones have a night of their own: in one entry, by weekday as on TradingView, and with the day first.
-    {"night", "1500-0500,0845-1345:23456", kuala_lumpur, 60, night, beside_nights, in_every_way},
+    {"night", "1500-0500,0845-1345:23456", kuala_lumpur, 60, night, beside_nights, in_every_way, nullptr,
+     nights_on_file, nights_of_others},
     {"weekday_nights", "1500F-0500,0845-1345:3456|1500F3-0500F2,0845-1345:2", kuala_lumpur, 60, night, beside_nights,
-     in_every_way},
+     in_every_way, nullptr, nights_on_file, nights_of_others},
     {"behind", "0845-1345,1500-0500:23456", kuala_lumpur, 60, night, beside_nights, in_every_way,
      "1500-0500,0845-1345:23456"},
     {"one", "0930-1600:23456", new_york, 60, [](int date) { return weekdays(date, {{0, 930, 1600}}); },
@@ -271,9 +380,21 @@ const std::vector<Kind> kinds{
       {quiet_saturday, {{48, {{0, 930, 1600}}}}},
       {saturday, {{48, {{0, 930, 1600}}, "0930-1600"}}},
       {all_days, {{24, {}}, {48, {{0, 930, 1600}}}}}},
-     in_every_way},
-    {"clock", "24x7", utc, 60, [](int) { return Parts{{0, 0, 2400}}; },
-     {{quiet_day, {{24, {{0, 0, 2400}}, nullptr, Special::without_a_row}}}}, on_ready_charts},
+     in_every_way, nullptr,
+     {{monday_for_tuesday, {{43}, {44, {{-1, 930, 1200}, {0, 930, 1600}}}}, 43},
+      {two_for_monday, {{39}, {40}, {43, {{-4, 930, 1200}, {-3, 930, 1200}, {0, 930, 1600}}}}, 39},
+      {lost_bar, {{43}, {44, {{-1, 930, 1600}, {0, 930, 1600}}, nullptr, Special::as_a_day, {},
+                         Special::without_its_first_day}}, 43},
+      {lost_bar_at_openings, {}, 43},
+      {hour_on_sunday, {{49, {{0, 1330, 1430}}, nullptr, Special::as_a_day, {}, Special::as_it_trades, true}}},
+      {day_off_on_file, {{24, {{0, 930, 1300}}, off, Special::as_a_day, {}, Special::as_it_trades, true}}},
+      {evening_on_file, {{24, {{0, 1800, 1900}}, off, Special::as_a_day, {}, Special::as_it_trades, true}}},
+      {flat_day_off, {{24, {{0, 930, 1600}}, off, Special::on_file_alone, {}, Special::flat}}},
+      {flat_day, {{24, {{0, 930, 1600}}, nullptr, Special::without_a_row, {}, Special::flat}}},
+      {flat_saturday, {{48, {{0, 930, 1600}}, nullptr, Special::on_file_alone, {}, Special::flat}}},
+      {own_closes, {{24, {}, off}}}}},
+    {"clock", "24x7", utc, 60, every_hour, {{quiet_day, {{24, {{0, 0, 2400}}, nullptr, Special::without_a_row}}}},
+     on_ready_charts},
     {"joined", "1800-1700:23456", new_york, 60, [](int date) { return weekdays(date, {{-1, 1800, 4100}}); },
      {{lone_evening, {{24, {}, off}, {25, {{-2, 1800, 2200}, {-1, 1800, 4100}}}}},
       {short_day, {{24, {{-1, 1800, 3900}}, "1800-1500"}}},
@@ -283,7 +404,19 @@ const std::vector<Kind> kinds{
       {quiet_saturday, {{48, {{-1, 1800, 4100}}}}},
       {saturday, {{48, {{-1, 1800, 4100}}, "1800-1700"}}},
       {all_days, {{24, {}}, {48, {{-1, 1800, 4100}}}}}},
-     on_ready_charts},
+     on_ready_charts, nullptr,
+     {{monday_for_tuesday, {{43}, {44, {{-2, 1800, 3600}, {-1, 1800, 4100}}}}, 43},
+      {two_for_monday, {{39}, {40}, {43, {{-5, 1800, 3600}, {-4, 1800, 3600}, {-1, 1800, 4100}}}}, 39},
+      {lost_bar, {{43}, {44, {{-2, 1800, 4100}, {-1, 1800, 4100}}, nullptr, Special::as_a_day, {},
+                         Special::without_its_first_day}}, 43},
+      {lost_bar_at_openings, {}, 43},
+      {day_off_on_file, {{24, {{-1, 1800, 3600}}, off, Special::as_a_day, {}, Special::as_it_trades, true}}},
+      {flat_day_off, {{24, {{-1, 1800, 4100}}, off, Special::on_file_alone, {}, Special::flat}}},
+      {flat_day, {{24, {{-1, 1800, 4100}}, nullptr, Special::without_a_row, {}, Special::flat}}},
+      {flat_saturday, {{48, {{-1, 1800, 4100}}, nullptr, Special::on_file_alone, {}, Special::flat}}},
+      {own_closes, {{24, {}, off}}}},
+     // "Where each day is stamped at its opening, a day off moves nothing, and nothing warns" (docs/pages/mtf.md).
+     {{plain, {}}, {quiet_day, {{24}}}, {day_off, {{24, {}, off}}}}},
     {"pause", "0900-1130,1230-1500:23456", tokyo, 30,
      [](int date) { return weekdays(date, {{0, 900, 1130}, {0, 1230, 1500}}); },
      {{lone_evening, {{24, {{0, 1500, 1600}}, off, Special::in_the_evening}}},
@@ -325,7 +458,7 @@ const std::vector<Kind> kinds{
       {for_monday, {{40, {}, off}, {43, {{-4, 1900, 2300}, {-2, 1000, 1900}, {-1, 1000, 1900}, {0, 700, 1830}},
                                     "1900F4-2300F4,1000F2-1900F2,1000F1-1900F1,0700-1830"}}},
       {saturday, {{48, {{-1, 1900, 2300}, {0, 1000, 1900}}, "1900F-2300F,1000-1900"},
-                  {50, {{-1, 1000, 1900}, {0, 700, 1830}}}}},
+                  {50, {{-2, 1900, 2300}, {-1, 1000, 1900}, {0, 700, 1830}}}}},
       {idle_weekend, {{1, {{-3, 1900, 2300}, {-2, 1000, 1900}, {-1, 1000, 1900}, {0, 700, 1830}}, nullptr,
                        Special::as_a_day, {1, 2}}}}},
      in_every_way},
@@ -347,7 +480,7 @@ const std::vector<Kind> kinds{
       {all_days, {{24, {}}, {48, {{-1, 2100, 2330}, {0, 1000, 1800}}}}}}},
     // Other hours from a Monday on, which opens on its Saturday.
     {"changed", "0900-1700:23456#20290122/0700-2200:3456|1000F2-1800F2,1000F1-1800F1,0700-2200:2", dubai, 60,
-     [](int date) { return date < 22 ? weekdays(date, {{0, 900, 1700}}) : ahead(date); }, beside_weekends},
+     [](int date) { return date < 22 ? weekdays(date, {{0, 900, 1700}}) : ahead(date); }, beside_later_weekends()},
     // The close moves on a Monday, and back again on another one. An hourly row can hold the one and the other.
     {"moved", "0915-1530#20290122/0915-1515#20290226/0915-1530", berlin, 60,
      [](int date) { return weekdays(date, {{0, 915, date < 22 || date >= 57 ? 1530 : 1515}}); },
@@ -369,37 +502,80 @@ const std::vector<Kind> kinds{
          return weekdays(date, {{-1, 1500, 2000}, {-1, 2100, 2900}, {0, 845, 1345}},
                          {{-3, 1500, 2000}, {-3, 2100, 2900}, {0, 845, 1345}});
      }, {}},
+    // A `U` joins the night to the day behind it: the count of the bars goes on over the break. A Monday's night is on
+    // Friday's evening here, too. And the same with the day written first.
+    {"united", "1500-0500U0900-1400:23456", kuala_lumpur, 60, united, {{day_off, {{24, {}, off}}}}, in_live_runs},
+    {"united_behind", "0900-1400U1500-0500:23456", kuala_lumpur, 60, united, {{day_off, {{24, {}, off}}}},
+     in_live_runs, "1500-0500U0900-1400:23456"},
     // An evening that ends before midnight and stands behind the day belongs to the same date.
     {"evening_behind", "0845-1345,2100-2300:23456", kuala_lumpur, 60,
      [](int date) { return weekdays(date, {{0, 845, 1345}, {0, 2100, 2300}}); }, {}},
+    // A night in front of each day, and no days are named, in one entry and in two: "Friday's evening and Sunday's are
+    // then both open" (docs/pages/report-schema.md). A Monday's night lies on Sunday's here, but for one of them.
+    {"unnamed", "1500-0500,0845-1345", kuala_lumpur, 60,
+     [](int date) { return weekdays(date, {{-1, 1500, 2900}, {0, 845, 1345}}); },
+     {{friday_evening, {{43, {{-3, 1500, 2900}, {0, 845, 1345}}}}}}},
+    {"unnamed_entries", "1500-0500,0845-1345#20290122/1500-0500,0845-1245", kuala_lumpur, 60,
+     [](int date) { return weekdays(date, {{-1, 1500, 2900}, {0, 845, date < 22 ? 1345 : 1245}}); },
+     {{friday_evening, {{43, {{-3, 1500, 2900}, {0, 845, 1245}}}}}}},
+    // With prints. The last one has a Monday's night on Sunday's evening, which only its rows show.
+    {"noon", "0930-1200,1300-1600:23456", kuala_lumpur, 15, with_a_noon,
+     {{day_prints, {{24, {{0, 930, 1200}}, "0930-1200"}, {44, {{0, 930, 1200}}, "0930-1200"}}}}, with_prints_alone},
+    {"united_noon", "0930-1200U1300-1600:23456", kuala_lumpur, 15, with_a_noon, {{part_prints, {}}}, with_prints_alone},
+    {"sunday_night", "1900-0745,0830-1320:23456", chicago, 5,
+     [](int date) { return weekdays(date, {{-1, 1900, 3145}, {0, 830, 1320}}); }, {{part_prints, {}}},
+     with_prints_alone},
+    // Hours that a script names itself, on a chart round the clock and on one with a night.
+    {"own_hours", "24x7", utc, 60, every_hour, {{plain, {}}}, by_a_text_alone},
+    {"own_hours_by_night", "1500-0500,0900-1400:23456", kuala_lumpur, 60, united, {{plain, {}}}, by_a_text_alone},
 };
 
-// The exchange's own bars beside a chart: none, those of days, stamped where they open, or with these the weeks and
-// months, stamped at midnight in UTC of their first trading dates.
-enum File { no_file, by_opening, by_date };
-constexpr const char* files[]{"nothing", "days by opening", "all by date"};
+// Whether hours with a night in front of the day name no days, so that a Monday's can lie on Friday's evening or on
+// Sunday's. 2 January is a Tuesday.
+bool leaves_evenings_open(const Kind& kind) {
+    return kind.usual(2).front().day < 0 && std::string_view(kind.hours).find(':') == std::string_view::npos;
+}
+
+// The exchange's own bars beside a chart: none, or those of days, stamped where they open or where they close, at times
+// with the weeks and months beside them, stamped at midnight in UTC of their first trading dates. Or all are so.
+enum File { no_file, by_opening, by_date, by_close, days_by_opening };
+constexpr const char* files[]{"nothing", "days by opening", "all by date", "days by close",
+                              "days by opening and the others by date"};
+constexpr bool has_weeks(File file) { return file == by_date || file == days_by_opening; }
+// How the bars of a unit are stamped there: one of the first three.
+constexpr File stamps(File file, bool days) {
+    return file == days_by_opening ? (days ? by_opening : by_date) : file;
+}
 
 // How a market comes to a script. The chart is one of rows within the day, or the run joins its bars from them, with
 // nothing beside it or with the exchange's own bars. Or these are the chart itself. Or the rows from 5 February on come
-// one by one in a live run.
-enum Way { rows_alone, days_beside, all_beside, on_file, live };
-constexpr const char* ways[]{"rows", "days_beside", "all_beside", "on_file", "live"};
-constexpr File beside[]{no_file, by_opening, by_date, no_file, no_file};
+// one by one in a live run. Then come the facts that only the exchange's own days tell, with all of their files. Then
+// the market is another symbol than the chart's. Then it has prints at its closes, and three and four hours are
+// requested, finished and live. In the last way the script asks by hours of its own.
+enum Way { rows_alone, days_beside, all_beside, on_file, live, told_by_file, other_symbol, with_prints, by_a_text };
+constexpr const char* ways[]{"rows", "days_beside", "all_beside", "on_file", "live", "told_by_file", "other_symbol",
+                             "prints", "text"};
+constexpr File beside[]{no_file, by_opening, by_date, no_file, no_file, no_file, by_opening, no_file, no_file};
 constexpr int live_from = 36;  // 5 February
 
 std::string name(const Kind& kind, Way way) { return std::string(kind.name) + '/' + ways[way]; }
 
 std::vector<Way> ways_of(const Kind& kind) {
-    switch (kind.reach) {
-        case on_rows: return {rows_alone};
-        case in_live_runs: return {rows_alone, live};
-        case on_ready_charts: return {rows_alone, on_file};
-        case in_every_way: break;
-    }
-    return {rows_alone, days_beside, all_beside, on_file, live};
+    if (kind.reach == with_prints_alone) return {with_prints};
+    if (kind.reach == by_a_text_alone) return {by_a_text};
+    std::vector<Way> its{rows_alone};
+    if (kind.reach == in_every_way) its.insert(its.end(), {days_beside, all_beside});
+    if (kind.reach == on_ready_charts || kind.reach == in_every_way) its.push_back(on_file);
+    if (kind.reach == in_live_runs || kind.reach == in_every_way) its.push_back(live);
+    if (!kind.of_files.empty()) its.push_back(told_by_file);
+    if (!kind.of_others.empty()) its.push_back(other_symbol);
+    return its;
 }
 
-Facts facts_of(const Kind& kind) {
+Facts facts_of(const Kind& kind, Way way) {
+    if (way == told_by_file) return kind.of_files;
+    if (way == other_symbol) return kind.of_others;
+    if (way == with_prints || way == by_a_text) return kind.facts;
     auto all = kind.facts;
     if (all.size() > 1)
         for (const auto& one : shared)
@@ -409,18 +585,21 @@ Facts facts_of(const Kind& kind) {
     return all;
 }
 
-constexpr bool has_prints(Fact fact) { return fact == prints || fact == print_ahead; }
+constexpr bool prints_each_day(Fact fact) { return fact == day_prints || fact == part_prints; }
+constexpr bool has_prints(Fact fact) { return fact == prints || fact == print_ahead || prints_each_day(fact); }
 
 // Whether a script can know what is right there. No page says what the exchange's own bars and an evening alone have to
 // do with each other, nor what they do with a print. A live run knows of a date only what it is told.
 bool is_asked(const Kind& kind, const Happens& happens, Way way) {
-    if (way == rows_alone) return true;
+    if (way == rows_alone || way >= told_by_file) return true;
     const auto is_one_of = [&](std::initializer_list<Fact> ones) {
         return std::find(ones.begin(), ones.end(), happens.fact) != ones.end();
     };
     const auto alone = [](const Special& one) { return one.how == Special::in_the_evening; };
     if (std::any_of(happens.dates.begin(), happens.dates.end(), alone)) return false;
-    if (way == live) return !is_one_of({quiet_day, quiet_monday, quiet_new_year, quiet_saturday, lone_evening});
+    if (way == live)
+        return !is_one_of({quiet_day, quiet_monday, quiet_new_year, quiet_friday, quiet_saturday, lone_evening,
+                           lost_day});
     if (has_prints(happens.fact)) return false;
     // A few are enough for a second text beside bars that don't come from it.
     return way != on_file || !kind.same_hours
@@ -438,18 +617,20 @@ struct Day {
     bool knows_parts;  // whether each of its pieces is a window of its hours, with a first and a last bar
     bool told;         // whether the run knows these hours as its own
     std::vector<Piece> pieces;
+    bool usual = true;       // whether it is a day like all others of its weekday
+    bool open_times = false, flat = false;  // as in Special
+    std::size_t rows = 0;    // how many there are in front of what the exchange's own bar of it holds
+    Stamp stamp = 0;         // where the exchange stamps this bar
+    std::optional<Stamp> second = std::nullopt;  // and a flat one behind it, if it has two
     Stamp opens() const { return pieces.front().from; }
     Stamp closes() const { return pieces.back().to; }
-    // Where the exchange stamps its own bar. A part without trading opens it only if the day's own hours name it.
-    Stamp stamp() const {
-        const auto traded = std::find_if(pieces.begin(), pieces.end(), [](const Piece& one) { return !one.idle; });
-        return told || traded == pieces.end() ? opens() : traded->from;
-    }
 };
 
-enum Unit { one_day, two_days, three_days, week, month };
-constexpr const char* units[]{"D", "2D", "3D", "W", "M"};
-constexpr const char* charts[]{"1D", "2D", "3D", "1W", "1M"};
+enum Unit { one_day, two_days, three_days, week, two_weeks, month, one_hour, three_hours, four_hours };
+constexpr Unit all_units[]{one_day, two_days, three_days, week, two_weeks, month};  // of a day or longer
+constexpr const char* units[]{"D", "2D", "3D", "W", "2W", "M", "60", "180", "240"};
+constexpr const char* charts[]{"1D", "2D", "3D", "1W", "2W", "1M"};
+constexpr std::size_t count_of_units = std::size(all_units);
 
 enum class What {
     opening, end, next_bar, date, change, first_bar, last_bar, average, kept,
@@ -462,6 +643,7 @@ struct Asked {
     Unit unit;
     bool ahead;  // with lookahead
     std::string name;
+    std::string hours = {};  // those that the script names itself
 };
 constexpr bool is_request(What what) {
     return what == What::requested_time || what == What::requested_close || what == What::close_before;
@@ -474,7 +656,7 @@ std::string in(const char* before, Unit unit) { return std::string(before) + "(\
 
 std::vector<Asked> list_what_a_script_reads() {
     std::vector<Asked> asked;
-    for (const Unit unit : {one_day, two_days, three_days, week, month}) {
+    for (const Unit unit : all_units) {
         asked.push_back({What::opening, unit, false, in("time", unit)});
         asked.push_back({What::end, unit, false, in("time_close", unit)});
     }
@@ -485,9 +667,9 @@ std::vector<Asked> list_what_a_script_reads() {
     asked.push_back({What::first_bar, one_day, false, "session.isfirstbar"});
     asked.push_back({What::last_bar, one_day, false, "session.islastbar"});
     asked.push_back({What::average, one_day, false, "ta.vwap begins anew"});
-    for (const Unit unit : {one_day, two_days, three_days, week, month})
+    for (const Unit unit : all_units)
         asked.push_back({What::kept, unit, false, std::string("what was said of a ") + units[unit] + " that is over"});
-    for (const Unit unit : {one_day, two_days, three_days, week, month})
+    for (const Unit unit : all_units)
         for (const bool ahead : {false, true}) {
             const auto name = in("request", unit) + (ahead ? " with lookahead" : "");
             asked.push_back({What::requested_time, unit, ahead, name + ", time"});
@@ -505,9 +687,10 @@ std::vector<Asked> list_what_a_longer_bar_tells(Unit chart) {
                              {What::bar_close, chart, false, "the bar's close"},
                              {What::bar_volume, chart, false, "the bar's volume"},
                              {What::bars, chart, false, "the number of bars"}};
-    for (const Unit unit : {one_day, two_days, three_days, week, month}) {
+    for (const Unit unit : all_units) {
         const bool several = unit == two_days || unit == three_days;
         if (several && chart != one_day) continue;
+        if (unit == two_weeks && chart == month) continue;
         if (unit > chart) {
             asked.push_back({What::opening, unit, false, in("time", unit)});
             asked.push_back({What::end, unit, false, in("time_close", unit)});
@@ -524,10 +707,11 @@ std::vector<Asked> list_what_a_longer_bar_tells(Unit chart) {
 // What a script reads on each bar of a chart within the day, or of one of days or longer, in this order.
 const std::vector<Asked>& what_a_script_reads(std::optional<Unit> chart) {
     static const auto within_the_day = list_what_a_script_reads();
-    static const std::array<std::vector<Asked>, 5> longer{
-        list_what_a_longer_bar_tells(one_day), list_what_a_longer_bar_tells(two_days),
-        list_what_a_longer_bar_tells(three_days), list_what_a_longer_bar_tells(week),
-        list_what_a_longer_bar_tells(month)};
+    static const auto longer = [] {
+        std::array<std::vector<Asked>, count_of_units> lists;
+        for (const Unit unit : all_units) lists[unit] = list_what_a_longer_bar_tells(unit);
+        return lists;
+    }();
     return chart ? longer[*chart] : within_the_day;
 }
 
@@ -550,6 +734,7 @@ public:
     const Fact fact;
     const bool with_files;  // whether the exchange's own bars lie beside the rows or make the chart
     const int until;        // the last date with rows
+    const int passed_over;  // as in Happens
     std::vector<Day> days;  // they begin well before the rows and go on behind them
     std::vector<Row> rows;
     std::vector<Bar> bars;  // the price of each one is its number
@@ -560,7 +745,11 @@ public:
 
     Market(const Kind& hours, const Happens& happens, bool beside_files)
         : kind(hours), fact(happens.fact), with_files(beside_files),
-          until(last_date - (fact == until_wednesday ? 2 : fact == until_thursday ? 1 : 0)), specials_(happens.dates) {
+          until(fact == until_wednesday   ? last_date - 2
+                    : fact == until_thursday ? last_date - 1
+                    : fact == part_prints    ? live_from + 11  // rows of five minutes are many
+                                             : last_date),
+          passed_over(happens.passed_over), specials_(happens.dates) {
         for (const auto& special : specials_) {
             if (special.told == off) dates_off.push_back(special.date);
             else if (special.told) own_hours.emplace_back(special.date, special.told);
@@ -572,7 +761,7 @@ public:
             for (const auto& day : days) sessions.emplace_back(day.opens(), day.closes());
             list = SessionDates(std::move(sessions));
         }
-        for (const Unit unit : {one_day, two_days, three_days, week, month}) find_periods(unit);
+        for (const Unit unit : all_units) find_periods(unit);
     }
 
     // None for a date that this unit doesn't count.
@@ -593,15 +782,30 @@ public:
         return days[period.first].date <= date && date <= days[period.last].date;
     }
 
-    // The exchange's own bars, without the one that holds the date `lacks`.
-    std::vector<Bar> file(Unit unit, bool with_dates, int lacks = nowhere) const {
+    // The exchange's own bars, stamped so, without the one that holds the date `lacks`.
+    std::vector<Bar> file(Unit unit, File stamped, int lacks = nowhere) const {
         std::vector<Bar> made;
+        // One without rows is flat: it has the last price in front of it and no volume.
+        const auto add = [&](const Day& day, int date, std::size_t begin, std::size_t end, Stamp closes) {
+            const auto first = static_cast<double>(std::min(begin + 1, end));
+            const auto last = static_cast<double>(end) + (fact == own_closes ? tick : 0);
+            made.push_back({first, last, first, last, static_cast<double>(end - begin),
+                            stamped == by_date ? (before_january + date) * day_ms
+                                : stamped == by_close ? closes : day.stamp});
+        };
+        auto alone = on_file_alone_.begin();
         for (const auto& period : periods_[unit]) {
-            if (period.begin == period.end || holds(period, lacks)) continue;
             const Day& day = days[period.first];
-            const auto first = static_cast<double>(period.begin + 1), last = static_cast<double>(period.end);
-            made.push_back({first, last, first, last, last - first + 1,
-                            with_dates ? (before_january + day.date) * day_ms : day.stamp()});
+            for (; unit == one_day && alone != on_file_alone_.end() && alone->date < day.date; ++alone)
+                add(*alone, alone->date, alone->rows, alone->rows, alone->closes());
+            const bool flat = unit == one_day && day.flat, lost = day.rows > period.begin;
+            if ((period.begin == period.end && !flat) || holds(period, lacks)) continue;
+            // A week and a month still have the date whose own bar the file has lost.
+            if (unit == one_day) add(day, day.date, day.rows, period.end, day.closes());
+            else add(day, day.date - (lost ? 1 : 0), period.begin, period.end, days[period.last].closes());
+            const auto beside_it = made.back().close + tick;
+            if (unit == one_day && day.second)
+                made.push_back({beside_it, beside_it, beside_it, beside_it, 0, *day.second});
         }
         return made;
     }
@@ -621,13 +825,20 @@ public:
         const Period* const now = of(asked.unit, row.day);
         const bool known = now && now->whole && day.counts, begins = place == 0 || rows[place - 1].day != row.day;
         const bool ends_with_print = place + 1 < rows.size() && rows[place + 1].print;
+        const bool ends = place + 1 == rows.size() || rows[place + 1].day != row.day;
+        // Beside a file of openings that has lost a bar a requested close alone says something (compare_rows). And
+        // nobody says what the script's own words make of a night alone that the file gives to a day behind many days
+        // off.
+        if (fact == lost_bar_at_openings && (asked.what != What::requested_close || asked.ahead)) return std::nullopt;
+        if (fact == night_passed_over && !day.usual && !is_request(asked.what)) return std::nullopt;
+        if (fact == two_bars) return beside_two_bars(row, ends, asked);
         switch (asked.what) {
             case What::opening:
                 return known && knows_opening(asked.unit, *now) ? std::optional(days[now->first].opens())
                                                                 : std::nullopt;
             // On a chart within the day several days, a week and a month close where the next one opens.
             case What::end:
-                if (!known) return std::nullopt;
+                if (!known || (asked.unit == one_day && day.open_times)) return std::nullopt;
                 if (asked.unit == one_day) return day.closes();
                 return knows_opening(asked.unit, now[1]) ? std::optional(days[now[1].first].opens()) : std::nullopt;
             case What::next_bar: return opens_behind(row);
@@ -637,7 +848,8 @@ public:
                 return begins && of(asked.unit, rows[place - 1].day) != now ? 1 : 0;
             case What::first_bar:
             case What::last_bar:
-                if (!day.knows_parts || !day.counts || row.print || ends_with_print) return std::nullopt;
+                if (!day.knows_parts || !day.counts || day.open_times || row.print || ends_with_print)
+                    return std::nullopt;
                 return (asked.what == What::first_bar ? row.first : row.last) ? 1 : 0;
             case What::date: return day.counts ? std::optional<Stamp>(day.date) : std::nullopt;
             // It begins anew where timeframe.change("D") is true and nowhere else.
@@ -649,9 +861,12 @@ public:
                 if (!now) return std::nullopt;
                 // A live run doesn't know the final value yet.
                 if (asked.ahead && in_a_live_run && asked.what == What::requested_close && now->whole)
-                    return static_cast<Stamp>(place + 1);
-                // Nobody says whether the price in front of a print already ends the day.
-                if (!asked.ahead && ends_with_print) return std::nullopt;
+                    return static_cast<Stamp>(place + 1) * ticks;
+                // Nobody says whether the price in front of a print already ends the day, nor whether the last one does
+                // of a day whose end the run doesn't know. And a day whose bar on file has a later stamp than its first
+                // row may show from there on.
+                if (asked.ahead ? row.from < day.stamp : ends_with_print || (ends && day.open_times))
+                    return std::nullopt;
                 return requested(asked, asked.ahead ? now : over(asked.unit, row.day, row.to));
             default: return std::nullopt;
         }
@@ -668,9 +883,14 @@ public:
                 return known && knows_opening(asked.unit, *its) ? std::optional(days[its->first].opens())
                                                                 : std::nullopt;
             case What::bar_end:
-            case What::end: return known ? std::optional(days[its->last].closes()) : std::nullopt;
-            case What::bar_open: return static_cast<Stamp>(bar.begin + 1);
-            case What::bar_close: return static_cast<Stamp>(bar.end);
+            case What::end:
+                // No page says where it closes if nobody has traded on its last date.
+                if (fact == lost_day && its && std::all_of(days[its->last].pieces.begin(), days[its->last].pieces.end(),
+                                                           [](const Piece& one) { return one.idle; }))
+                    return std::nullopt;
+                return known && !days[its->last].open_times ? std::optional(days[its->last].closes()) : std::nullopt;
+            case What::bar_open: return static_cast<Stamp>(bar.begin + 1) * ticks;
+            case What::bar_close: return static_cast<Stamp>(bar.end) * ticks;
             case What::bar_volume: return static_cast<Stamp>(bar.end - bar.begin);
             case What::bars: return 1;
             case What::requested_close:
@@ -700,9 +920,10 @@ public:
             case What::close_before:
             case What::bar_open:
             case What::bar_close: {
-                const auto known = value > 0 && value <= static_cast<Stamp>(rows.size());
-                return "row " + std::to_string(value)
-                    + (known ? " (" + when(kind.zone, rows[static_cast<std::size_t>(value) - 1].from) + ')' : "");
+                const auto number = value / ticks;
+                const auto known = number > 0 && number <= static_cast<Stamp>(rows.size());
+                return "row " + std::to_string(number) + (value % ticks ? " and a tick" : "")
+                    + (known ? " (" + when(kind.zone, rows[static_cast<std::size_t>(number) - 1].from) + ')' : "");
             }
             case What::bar_volume:
             case What::bars: return std::to_string(value);
@@ -719,11 +940,12 @@ private:
 
     // "A chart of weeks or months that the run joins from shorter bars opens each bar on its first weekday, also if no
     // bar came on it." Elsewhere it opens with the first day that has traded. And no page names the opening of a day
-    // whose first hours went without trading, if the exchange's own bar begins behind them.
+    // whose first hours went without trading, if the exchange's own bar begins behind them, nor that of several days
+    // whose first one has only a flat bar.
     bool knows_opening(Unit unit, const Period& period) const {
         const Day& first = days[period.first];
-        return (unit == one_day || (fact != quiet_monday && fact != quiet_new_year))
-            && (!with_files || first.stamp() == first.opens());
+        return !first.open_times && (unit == one_day || (!first.flat && fact != quiet_monday && fact != quiet_new_year))
+            && (!with_files || first.stamp == first.opens());
     }
 
     // The bar that the calendar has behind this one, with trading or without. Of hours without trading the run knows
@@ -731,12 +953,33 @@ private:
     std::optional<Stamp> opens_behind(const Row& row) const {
         const Day &day = days[row.day], &next = days[row.day + 1];
         if (!day.counts || !next.counts || has_prints(fact)) return std::nullopt;
+        // Nor does it know beforehand what only the exchange's days tell.
+        if (tells_by_file() && !(day.usual && next.usual)) return std::nullopt;
         if (!row.last) return row.to;
         const auto behind = [&](const Piece& piece) { return piece.from >= row.to; };
         const auto its = std::find_if(day.pieces.begin(), day.pieces.end(), behind);
         if (its != day.pieces.end()) return its->from;
         const Piece& piece = next.pieces.front();
         return next.told || !piece.idle ? std::optional(piece.from) : std::nullopt;
+    }
+
+    bool tells_by_file() const { return fact >= monday_for_tuesday; }
+
+    // As on TradingView: from the day part on `D` shows the first of the two bars, with the day's last price,
+    // and with the day's last bar the second one. With lookahead the night has the first and the day part the second.
+    // Nothing else is asked beside them.
+    std::optional<Stamp> beside_two_bars(const Row& row, bool ends, const Asked& asked) const {
+        if (asked.what != What::requested_close || asked.unit == two_days || asked.unit == three_days)
+            return std::nullopt;
+        const auto* const now = of(asked.unit, row.day);
+        const auto* const shown = asked.ahead ? now : over(asked.unit, row.day, row.to);
+        const auto usual = requested(asked, shown);
+        if (asked.unit != one_day || !usual) return usual;
+        const Day& day = days[row.day];
+        if (!day.second) return *usual + (shown && days[shown->first].second ? 1 : 0);
+        const bool by_day = row.from >= day.pieces.back().from;
+        if (!asked.ahead && !by_day) return usual;
+        return static_cast<Stamp>(now->end) * ticks + (asked.ahead ? by_day : ends);
     }
 
     // Whether no other date follows at once.
@@ -749,7 +992,8 @@ private:
         const Special* special = nullptr;  // the last one of a date holds
         for (const auto& one : specials_)
             if (one.date == date) special = &one;
-        const Parts parts = special ? special->parts : kind.usual(date);
+        const bool as_usual = !special || (special->how == Special::without_a_row && special->parts.empty());
+        const Parts usual = kind.usual(date), parts = as_usual ? usual : special->parts;
         if (parts.empty()) return;
         const bool own = special && special->told && special->told != off;
         const std::string hours = own ? special->told : kind.hours;
@@ -761,9 +1005,30 @@ private:
             const bool idle = special && (special->how == Special::without_a_row || special->idle.count(part) > 0);
             day.pieces.push_back({at(kind.zone, date + before, from), at(kind.zone, date + before, to), idle});
         }
+        const auto filed = special ? special->filed : Special::as_it_trades;
+        day.usual = !special;
+        day.open_times = special && special->open_times;
+        day.flat = filed == Special::flat;
+        day.rows = rows.size();
+        // A part without trading opens the exchange's own bar only if the day's own hours name it.
+        const auto& all = day.pieces;
+        const auto traded = std::find_if(all.begin(), all.end(), [](const Piece& one) { return !one.idle; });
+        day.stamp = own || traded == all.end() ? day.opens() : traded->from;
+        if (filed == Special::behind_its_first_part || filed == Special::twice) {
+            const auto usually = at(kind.zone, date + usual.front().day, usual.front().from);
+            if (filed == Special::twice) day.second = usually;
+            else day.stamp = usually;
+        }
+        if (special && special->how == Special::on_file_alone) {
+            on_file_alone_.push_back(day);
+            return;
+        }
         days.push_back(day);
         if (date >= first_date && date <= until) add_rows(days.size() - 1);
         up_to_.push_back(rows.size());
+        if (filed != Special::without_its_first_day) return;
+        const auto its = day.pieces[day.pieces.size() - usual.size()].from;
+        while (rows[days.back().rows].from < its) ++days.back().rows;
     }
 
     void add_rows(std::size_t day) {
@@ -772,13 +1037,25 @@ private:
             const auto price = static_cast<double>(rows.size());
             bars.push_back({price, price, price, price, 1, row.from});
         };
-        for (const auto& piece : days[day].pieces)
+        const auto& pieces = days[day].pieces;
+        const bool prints_at_close = prints_each_day(fact) || (has_prints(fact) && pauses_behind(days[day].date));
+        for (const auto& piece : pieces) {
             for (Stamp from = piece.idle ? piece.to : piece.from; from < piece.to; from += kind.width * minute) {
                 const auto to = std::min(from + kind.width * minute, piece.to);
                 add({from, to, day, from == piece.from, to == piece.to, false});
             }
-        const auto closes = days[day].closes();
-        if (has_prints(fact) && pauses_behind(days[day].date)) add({closes, closes, day, false, false, true});
+            if (fact == part_prints || (prints_at_close && &piece == &pieces.back()))
+                add({piece.to, piece.to, day, false, false, true});
+        }
+    }
+
+    // As on TradingView for `2W`: pairs of calendar weeks, whether somebody trades in them or not, counted
+    // anew from each year's first Monday. A week belongs to the year of its Monday.
+    static Stamp pair_of_weeks(int monday) {
+        const Stamp its = before_january + monday, year = native_calendar::native_civil_date(its).year;
+        const Stamp first = native_calendar::native_civil_days(static_cast<int>(year), 1, 1);
+        const Stamp first_monday = first + (its - first) % 7;
+        return year * 100 + (its - first_monday) / 14;
     }
 
     // Several days are counted from the year's first trading date on, and the year before isn't known here.
@@ -794,6 +1071,7 @@ private:
                 if (date < 1 || !days[day].counts) continue;
                 number = counted++ / (unit == two_days ? 2 : 3);
             } else if (unit == week) number = (date + 699) / 7;
+            else if (unit == two_weeks) number = pair_of_weeks(date - weekday(date));
             else if (unit == month) number = civil.year * 12 + civil.month;
             const std::size_t begin = day ? up_to_[day - 1] : 0;
             if (periods.empty() || number != before) periods.push_back({day, day, begin, begin, date >= first_date});
@@ -808,7 +1086,8 @@ private:
     const Period* before(Unit unit, const Period* period) const {
         while (period != periods_[unit].data()) {
             --period;
-            if (period->begin < period->end || days[period->last].date < first_date) return period;
+            const Day& last = days[period->last];
+            if (period->begin < period->end || last.flat || last.date < first_date) return period;
         }
         return nullptr;
     }
@@ -828,19 +1107,78 @@ private:
         // The data begin with a whole day, and before it there is none.
         if (asked.unit == one_day && days[shown->first].date < first_date) return nothing;
         if (!shown->whole) return std::nullopt;
-        if (asked.what != What::requested_time) return static_cast<Stamp>(shown->end);
+        // Beside the exchange's own days each requested bar of a day or longer has their prices, several days as well.
+        if (asked.what != What::requested_time) return static_cast<Stamp>(shown->end) * ticks + (fact == own_closes);
         // A week and a month have the time of their first day with a bar, several days that of the first one that they
         // count. No page names the time of an evening alone.
-        const bool several = asked.unit == two_days || asked.unit == three_days;
+        const bool several = asked.unit == two_days || asked.unit == three_days || shown->begin == shown->end;
         const Day& first = days[several ? shown->first : rows[shown->begin].day];
-        const bool known = first.counts && (!with_files || first.stamp() == first.opens());
+        const bool known = first.counts && !first.open_times && (!with_files || first.stamp == first.opens());
         return known ? std::optional(first.opens()) : std::nullopt;
     }
 
     const std::vector<Special> specials_;
+    std::vector<Day> on_file_alone_;  // the dates that are no days, but have a bar on file
     std::vector<std::size_t> up_to_;  // the number of rows up to the end of each day
-    std::array<std::vector<Period>, 5> periods_;
-    std::array<std::vector<std::size_t>, 5> period_of_;
+    std::array<std::vector<Period>, count_of_units> periods_;
+    std::array<std::vector<std::size_t>, count_of_units> period_of_;
+};
+
+// Whether a `U` joins the parts of a day, so that the count of its bars goes on over a break.
+bool is_joined(const Kind& kind) { return std::string_view(kind.hours).find('U') != std::string_view::npos; }
+
+// The days of which a market is made, lent to the engine in place of those that it works out itself. What is still
+// wrong with them has another cause than the days.
+class DaysOfMarket final : public internal::TradingDaySource {
+public:
+    using TradingDay = internal::TradingDay;
+
+    explicit DaysOfMarket(const Market& market) {
+        using Begins = TradingDay::Part::Begins;
+        const auto year = [](Stamp date) { return native_calendar::native_civil_date(date).year; };
+        int counted = 0;
+        for (const auto& day : market.days) {
+            TradingDay made;
+            made.date = before_january + day.date;
+            made.opens = day.opens();
+            made.closes = day.closes();
+            if (day.told) made.by = TradingDay::By::own_hours;
+            if (days_.empty() || year(days_.back().date) != year(made.date)) counted = 0;
+            if (day.counts) made.number = ++counted;
+            for (const auto& piece : day.pieces) {
+                const bool goes_on = is_joined(market.kind) && !made.parts.empty();
+                made.parts.push_back({piece.from, piece.to, piece.to, goes_on ? made.opens : piece.from,
+                                      goes_on ? Begins::counting : Begins::anew});
+            }
+            days_.push_back(std::move(made));
+        }
+    }
+
+    std::optional<TradingDay> at(Stamp ms) const override {
+        const auto next = std::partition_point(days_.begin(), days_.end(),
+                                               [ms](const TradingDay& day) { return day.opens <= ms; });
+        return next != days_.begin() ? std::optional(next[-1]) : std::nullopt;
+    }
+    std::optional<TradingDay> of(Stamp date) const override {
+        const auto day = from(date);
+        return day != days_.end() && day->date == date ? std::optional(*day) : std::nullopt;
+    }
+    std::optional<TradingDay> behind(Stamp date) const override {
+        const auto day = from(date + 1);
+        return day != days_.end() ? std::optional(*day) : std::nullopt;
+    }
+    std::optional<TradingDay> before(Stamp date) const override {
+        const auto day = from(date);
+        return day != days_.begin() ? std::optional(day[-1]) : std::nullopt;
+    }
+
+private:
+    std::vector<TradingDay>::const_iterator from(Stamp date) const {
+        return std::partition_point(days_.begin(), days_.end(),
+                                    [date](const TradingDay& day) { return day.date < date; });
+    }
+
+    std::vector<TradingDay> days_;
 };
 
 class Script final : public source::PineStrategyHost {
@@ -861,15 +1199,19 @@ public:
     }
 
     bool tell(const Market& market, File file, bool in_a_live_run) {
-        // A live run can't see what follows a print. So it is told that they come.
-        if (in_a_live_run && has_prints(market.fact)) set_syminfo_metadata("closing_prints", 1);
+        // A live run can't see what follows a print. So it is told that they come, one at each close or at each break
+        // as well.
+        if (prints_each_day(market.fact) || (in_a_live_run && has_prints(market.fact)))
+            set_syminfo_metadata("closing_prints", market.fact == part_prints ? 2 : 1);
         bool taken = market.list.empty() || set_symbol_calendar(market.list);
         for (const int date : market.dates_off) taken = taken && add_session_holiday(yyyymmdd(date));
         for (const auto& [date, hours] : market.own_hours)
             taken = taken && add_session_correction(yyyymmdd(date), hours);
         for (const Unit unit : {one_day, week, month}) {
-            if (file == no_file || (file != by_date && unit != one_day)) continue;
-            const auto bars = market.file(unit, file != by_opening);
+            const bool days = unit == one_day;
+            if (file == no_file || (!days && !has_weeks(file))) continue;
+            const bool lacks = days && market.fact == lost_bar_at_openings;
+            const auto bars = market.file(unit, stamps(file, days), lacks ? market.passed_over : nowhere);
             taken = taken && set_native_security_feed(charts[unit], bars.data(), static_cast<int>(bars.size()));
         }
         return taken;
@@ -925,8 +1267,8 @@ private:
             const auto& given = is_request(asked.what) ? given_[request_of_[place]] : none;
             const auto count = given.size();
             switch (asked.what) {
-                case What::opening: now.push_back(pine_time(time, unit, "", "", chart, zone, hours)); break;
-                case What::end: now.push_back(pine_time_close(time, unit, "", "", chart, zone, hours)); break;
+                case What::opening: now.push_back(pine_time(time, unit, asked.hours, "", chart, zone, hours)); break;
+                case What::end: now.push_back(pine_time_close(time, unit, asked.hours, "", chart, zone, hours)); break;
                 case What::next_bar: now.push_back(pine_time_offset(time, -1, "", "", "", 0, false)); break;
                 case What::date: {
                     const auto date = pine_time_tradingday_calendar(time);
@@ -943,15 +1285,15 @@ private:
                 case What::kept: now.push_back(begins ? changed(asked.unit) : nothing); break;
                 case What::requested_time: now.push_back(count ? given.back().timestamp : nothing); break;
                 case What::requested_close:
-                    now.push_back(count ? static_cast<Stamp>(given.back().close) : nothing);
+                    now.push_back(count ? in_ticks(given.back().close) : nothing);
                     break;
                 case What::close_before:
-                    now.push_back(count > 1 ? static_cast<Stamp>(given[count - 2].close) : nothing);
+                    now.push_back(count > 1 ? in_ticks(given[count - 2].close) : nothing);
                     break;
                 case What::bar_time: now.push_back(time); break;
                 case What::bar_end: now.push_back(time_close()); break;
-                case What::bar_open: now.push_back(static_cast<Stamp>(bar.open)); break;
-                case What::bar_close: now.push_back(static_cast<Stamp>(bar.close)); break;
+                case What::bar_open: now.push_back(in_ticks(bar.open)); break;
+                case What::bar_close: now.push_back(in_ticks(bar.close)); break;
                 case What::bar_volume: now.push_back(static_cast<Stamp>(bar.volume)); break;
                 case What::bars: now.push_back(1); break;
             }
@@ -978,17 +1320,20 @@ struct Chart {
     std::vector<Bar> bars;
     std::string from, timeframe;
     File file;
-    bool with_dates = false;  // whether these stamps are dates
+    bool with_dates = false;  // whether these stamps are dates, or closes
     int lacks = nowhere;      // the chart has no bar for this date
+
+    bool is_ready() const { return unit && from == timeframe; }
 };
 
 // What a script has read on it, for a symbol with these hours.
 struct Played {
     std::vector<std::vector<Stamp>> reads;
-    std::string error;
+    std::string error, warnings = "";
 };
-Played play(const Market& market, const char* hours, const Chart& chart, bool in_a_live_run) {
-    Script script(market, hours, what_a_script_reads(chart.unit));
+Played play(const Market& market, const char* hours, const Chart& chart, const std::vector<Asked>& asked,
+            bool in_a_live_run) {
+    Script script(market, hours, asked);
     if (!script.tell(market, chart.file, in_a_live_run)) return {{}, "the run doesn't take what it is told"};
     const auto count = static_cast<int>(chart.bars.size());
     if (in_a_live_run) {
@@ -1003,7 +1348,7 @@ Played play(const Market& market, const char* hours, const Chart& chart, bool in
     }
     if (script.last_run_status() || !script.last_error().empty() || script.reads.empty())
         return {{}, "the run ends with '" + script.last_error() + "'"};
-    return {std::move(script.reads), ""};
+    return {std::move(script.reads), "", strategy_get_run_warnings(static_cast<BacktestEngine*>(&script))};
 }
 
 // A place inside the engine that answers one question about an instant.
@@ -1169,6 +1514,13 @@ struct Where {
     std::string chart;
 };
 
+// The words that can stand behind the test's first argument.
+struct Words {
+    bool each;    // it prints each value of a row of `known` as well
+    bool counts;  // it prints `counts` as it should be
+    bool lent;    // the engine gets the market's own days
+};
+
 class Report {
 public:
     // One value that is wrong on some bars, with the places of the text alone that have the same wrong answer.
@@ -1179,7 +1531,7 @@ public:
         std::map<std::string, std::size_t> witnesses;  // on how many of those
     };
 
-    explicit Report(bool each) : each_(each) {}
+    explicit Report(const Words& words) : words_(words) {}
 
     void plays(const std::string& market) { played_.insert(market); }
     void compared() { ++compared_; }
@@ -1204,7 +1556,7 @@ public:
                 sum->second += wrong.bars;
             }
             for (const auto& [name, bars] : wrong.witnesses) found.witnesses[name] += bars == wrong.looked_at;
-            if (!each_) return;
+            if (!words_.each) return;
         } else {
             ok_ = false;
         }
@@ -1230,6 +1582,10 @@ public:
                 if (count.row == known[place].number && played_.count(count.market)) {
                     ++rows;
                     hold_against(place, count);
+                    const auto [values, bars] = found_[{place, count.market}].all;
+                    if (words_.counts && values)
+                        std::cout << '{' << count.row << ", \"" << count.market << "\", " << values << ", " << bars
+                                  << "},\n";
                 }
         std::cerr << compared_ << " charts compared, " << values_ << " values wrong, " << rows << " rows in the list\n";
         for (const auto& [name, tally] : witnesses_)
@@ -1263,9 +1619,12 @@ private:
     void hold_against(std::size_t place, const Count& count) {
         const auto& found = found_[{place, count.market}];
         const auto [values, bars] = found.all;
-        const bool same = values == count.values && bars == count.bars;
+        // With the market's own days a row shows whether it needs more than these. The list is of runs without them.
+        const bool same = words_.lent || (values == count.values && bars == count.bars);
         ok_ = ok_ && same;
-        const char* const todo = same                      ? ""
+        const char* const todo = words_.lent && values     ? ": stays with the market's own days"
+            : words_.lent                                  ? ": gone with the market's own days"
+            : same                                         ? ""
             : !values                                      ? ": take these hours out of `counts`"
             : values <= count.values && bars <= count.bars ? ": write the smaller numbers"
                                                            : ": something is worse than it was";
@@ -1279,7 +1638,7 @@ private:
             if (times) std::cerr << "    the text alone, " << name << ": the same in " << times << " values\n";
     }
 
-    const bool each_;  // whether each value of a row of `known` is printed as well
+    const Words words_;
     bool ok_ = true;
     std::set<std::string> played_;
     std::size_t compared_ = 0, values_ = 0;
@@ -1332,9 +1691,10 @@ private:
             case What::requested_close: break;
             default: return false;
         }
-        if (question != Place::day_ends || got < 1 || got > static_cast<Stamp>(rows.size())) return false;
+        const auto number = got / ticks;
+        if (question != Place::day_ends || number < 1 || number > static_cast<Stamp>(rows.size())) return false;
         // A price names the row with which the day ends that is shown.
-        const auto shown = static_cast<std::size_t>(got) - 1;
+        const auto shown = static_cast<std::size_t>(number) - 1;
         if (asked.ahead) return answer(place, row) == rows[shown].to;
         if (got > right) return answer(place, shown) == rows[shown].to && closes(shown) > rows[shown].to;
         return answer(place, row) > rows[row].to && closes(row) <= rows[row].to;
@@ -1346,31 +1706,48 @@ private:
 };
 
 // Compares what a script has got with what is right, value by value. `right` is empty where nobody has said it, and
-// `row` is the one that stands for the bar.
+// `row` is the one that stands for the bar. Where `is_latest` says so, an older value is as good as the right one.
 template <class Right, class Got, class Row>
 void compare(const Market& market, const Where& where, const std::vector<Asked>& asked, std::size_t bars,
-             const Right& right, const Got& got, const Row& row, Witnesses& witnesses, Report& report) {
+             const Right& right, const Got& got, const Row& row, Witnesses& witnesses, Report& report,
+             const std::function<bool(const Asked&)>& is_latest = {}) {
     for (std::size_t value = 0; value < asked.size(); ++value) {
+        const bool latest = is_latest && is_latest(asked[value]);
         Report::Wrong wrong;
         for (std::size_t bar = 0; bar < bars; ++bar) {
             const std::optional<Stamp> expected = right(bar, value);
             if (!expected) continue;
             ++wrong.of;
             const Stamp found = got(bar, value);
-            if (found == *expected) continue;
+            if (found == *expected || (latest && found < *expected)) continue;
             if (!wrong.bars++)
                 wrong.first = "first at " + when(market.kind.zone, market.rows[row(bar)].from) + ": expected "
-                    + market.text(asked[value].what, *expected) + ", got " + market.text(asked[value].what, found);
+                    + market.text(asked[value].what, *expected) + (latest ? " at the latest" : "") + ", got "
+                    + market.text(asked[value].what, found);
             witnesses.count(asked[value], row(bar), *expected, found, wrong);
         }
         report.tell(where, asked[value].name, wrong);
     }
 }
 
+// The same for a scene of its own, in which no place of the text is asked.
+template <class Right, class Row>
+void compare_alone(const Market& market, const Where& where, const std::vector<Asked>& asked, const Played& played,
+                   std::size_t bars, const Right& right, const Row& row, Report& report) {
+    if (played.reads.size() != bars)
+        return report.stops(where, "expected " + std::to_string(bars) + " bars, got "
+                                       + std::to_string(played.reads.size()) + "; " + played.error);
+    report.compared();
+    Witnesses nobody(market, {});
+    const auto got = [&played](std::size_t bar, std::size_t value) { return played.reads[bar][value]; };
+    compare(market, where, asked, bars, right, got, row, nobody, report);
+}
+
 // The chart of the rows themselves. `twin`: the same for the other text of these hours. `finished`: the finished run of
 // a live one.
-void compare_rows(const Market& market, const Where& where, bool in_a_live_run, const Played& played,
-                  const Played* twin, const Played* finished, Witnesses& witnesses, Report& report) {
+void compare_rows(const Market& market, const Where& where, const Chart& chart, bool in_a_live_run,
+                  const Played& played, const Played* twin, const Played* finished, Witnesses& witnesses,
+                  Report& report) {
     const auto& asked = what_a_script_reads(std::nullopt);
     const auto count = market.rows.size(), from = in_a_live_run ? market.history() : 0;
     for (const auto* const run : {&played, twin, finished})
@@ -1381,14 +1758,35 @@ void compare_rows(const Market& market, const Where& where, bool in_a_live_run, 
     const auto right = [&](std::size_t bar, std::size_t value) {
         if (bar < from) return std::optional<Stamp>();
         if (twin) return std::optional(twin->reads[bar][value]);
-        const auto& [what, unit, ahead, name] = asked[value];
+        const auto [what, unit, ahead] = std::tuple(asked[value].what, asked[value].unit, asked[value].ahead);
         const auto said = market.right_on(bar, asked[value], in_a_live_run);
         // Only a finished run knows whether a print follows, and by that which bar is the last one of its hours.
         const bool as_finished = finished && !ahead && (is_request(what) || is_time(what) || what == What::next_bar);
         return said || !as_finished ? said : std::optional(finished->reads[bar][value]);
     };
     const auto got = [&](std::size_t bar, std::size_t value) { return played.reads[bar][value]; };
-    compare(market, where, asked, count, right, got, [](std::size_t bar) { return bar; }, witnesses, report);
+    // Nobody can say for which day the trading counts whose bar a file of openings has lost. But no price may show
+    // early for it, and a week and a month on file end as they say.
+    const auto is_latest = [&](const Asked& one) {
+        const bool on_file = has_weeks(chart.file) && (one.unit == week || one.unit == month);
+        return market.fact == lost_bar_at_openings && !on_file;
+    };
+    const auto row = [](std::size_t bar) { return bar; };
+    compare(market, where, asked, count, right, got, row, witnesses, report, is_latest);
+}
+
+// The run has to say so once if somebody trades on a date that the exchange's days pass over: a row that is simply lost
+// looks to it just like a day off.
+void compare_warnings(const Market& market, const Where& where, const Chart& chart, const Played& played,
+                      Report& report) {
+    if (chart.is_ready() || !played.error.empty()) return;
+    const auto expect = [&](const char* what, const std::string& word) {
+        if (played.warnings.find(word) == std::string::npos)
+            report.tell(where, what, {1, 1, "expected a warning with " + word + ", got none", 0, {}});
+    };
+    if (market.passed_over != nowhere)
+        expect("the run's word on the date that is passed over", name_of(market.passed_over).substr(4));
+    if (leaves_evenings_open(market.kind)) expect("the run's word on hours without days", "session_days_not_named");
 }
 
 // A chart of days or longer. Each bar that is expected is compared with the chart bar that holds its first row. Where
@@ -1401,7 +1799,8 @@ void compare_longer(const Market& market, const Where& where, const Chart& chart
     report.compared();
     const auto& asked = what_a_script_reads(chart.unit);
     constexpr std::size_t open = 2, close = 3;  // among these values
-    const auto first_row = [](const std::vector<Stamp>& bar) { return static_cast<std::size_t>(bar[open]) - 1; };
+    const auto row_of = [](Stamp price) { return static_cast<std::size_t>(price / ticks); };
+    const auto first_row = [&](const std::vector<Stamp>& bar) { return row_of(bar[open]) - 1; };
 
     struct Expected {
         std::size_t begin, end;  // of its rows
@@ -1411,7 +1810,7 @@ void compare_longer(const Market& market, const Where& where, const Chart& chart
     const auto missing = [&](const Market::Period* bar) { return market.holds(*bar, chart.lacks); };
     whole.erase(std::remove_if(whole.begin(), whole.end(), missing), whole.end());
     if (twin)
-        for (const auto& bar : twin->reads) bars.push_back({first_row(bar), static_cast<std::size_t>(bar[close])});
+        for (const auto& bar : twin->reads) bars.push_back({first_row(bar), row_of(bar[close])});
     else
         for (const auto* const bar : whole) bars.push_back({bar->begin, bar->end});
     std::vector<std::size_t> found, begin_there;  // the chart bar of each one, and how many begin inside it
@@ -1423,14 +1822,15 @@ void compare_longer(const Market& market, const Where& where, const Chart& chart
         while (behind < played.reads.size() && first_row(played.reads[behind]) < bar.end) ++behind;
         begin_there.push_back(behind - next + (first_row(played.reads[found.back()]) == bar.begin ? 1 : 0));
     }
-    const bool joined = chart.from != chart.timeframe;
+    const bool joined = !chart.is_ready();
     const auto right = [&](std::size_t bar, std::size_t value) {
-        const auto& [what, unit, ahead, name] = asked[value];
+        const auto [what, unit, ahead] = std::tuple(asked[value].what, asked[value].unit, asked[value].ahead);
         if (twin) return std::optional(twin->reads[bar][value]);
         if (chart.with_dates && is_time(what)) return std::optional<Stamp>();
-        if (joined && what == What::bar_time && unit == one_day && chart.file == by_date) return std::optional<Stamp>();
+        if (joined && what == What::bar_time && unit == one_day && (chart.file == by_date || chart.file == by_close))
+            return std::optional<Stamp>();
         // On ready bars of a month a request can make no weeks from the days.
-        if (!joined && unit == week && unit < *chart.unit && chart.file != by_date) return std::optional<Stamp>();
+        if (!joined && unit == week && unit < *chart.unit && !has_weeks(chart.file)) return std::optional<Stamp>();
         return market.right_on(*whole[bar], whole.size() - 1 - bar, asked[value]);
     };
     const auto got = [&](std::size_t bar, std::size_t value) {
@@ -1468,8 +1868,11 @@ void compare_places(const Market& market, const Where& where, const std::vector<
         // The next period opens with the next date of the hours, also with one on which nobody trades. And nobody has
         // told these places of a day off with which a week or a month begins.
         const bool quiet = market.fact == quiet_monday || market.fact == quiet_new_year;
-        if (place.question >= Place::next_day) continue;
-        if (quiet && (place.question == Place::week_opens || place.question == Place::month_opens)) continue;
+        const bool longer_opens = place.question == Place::week_opens || place.question == Place::month_opens;
+        if (place.question >= Place::next_day || (quiet && longer_opens)) continue;
+        // Nor does a text without days say on which evening a Monday opens.
+        const bool opens = longer_opens || place.question == Place::day_opens;
+        if (opens && *knows && leaves_evenings_open(market.kind)) continue;
         const auto same = std::find_if(twins.begin(), twins.end(), [&place](const Place& other) {
             return other.question == place.question && other.name == place.name;
         });
@@ -1529,7 +1932,40 @@ void ask_inside(const Market& market, const Where& where, const std::vector<Inst
                    others ? ask(*others, kind.same_hours) : std::vector<Place>{}, "", report);
 }
 
+// With the files of the exchange's days beside them, in each way in which they can be stamped, or made of these days.
+std::vector<Chart> charts_told_by_file(const Market& market) {
+    const auto width = std::to_string(market.kind.width);
+    const auto fact = market.fact;
+    std::vector<File> beside_them{by_opening, by_date, by_close};
+    // What trades on the lost bar's date belongs to the next bar by dates and at closes. At openings the bar in front
+    // of it goes on. And no page says where a Saturday without trading would open.
+    if (fact == lost_bar) beside_them = {by_date, by_close};
+    if (fact == lost_bar_at_openings) beside_them = {by_opening, days_by_opening};
+    if (fact == flat_saturday) beside_them = {by_date};
+    if (fact == two_bars) beside_them = {by_opening};
+    if (fact == own_closes) beside_them = {by_opening, by_date};
+    const bool within_the_day_alone = fact == lost_bar_at_openings || fact == two_bars || fact == own_closes;
+    std::vector<Chart> made;
+    for (const File file : beside_them) {
+        const auto its = std::string(", beside it ") + files[file];
+        made.push_back({"a chart of hours" + its, std::nullopt, market.bars, width, width, file});
+        if (within_the_day_alone) continue;
+        for (const Unit unit : all_units)
+            made.push_back({charts[unit] + its, unit, market.bars, width, charts[unit], file});
+    }
+    if (within_the_day_alone || fact == lost_bar) return made;
+    if (fact == flat_day_off || fact == flat_day || fact == flat_saturday) return made;
+    for (const File file : beside_them)
+        for (const File its : {no_file, by_date}) {
+            const char* const how = file == by_opening ? "opening" : file == by_date ? "date" : "close";
+            made.push_back({std::string("1D by ") + how + ", beside it " + files[its], one_day,
+                            market.file(one_day, file), "1D", "1D", its, file != by_opening});
+        }
+    return made;
+}
+
 std::vector<Chart> charts_of(const Market& market, Way way) {
+    if (way == told_by_file) return charts_told_by_file(market);
     const auto width = std::to_string(market.kind.width);
     std::vector<Chart> made;
     if (way != on_file)
@@ -1537,7 +1973,7 @@ std::vector<Chart> charts_of(const Market& market, Way way) {
     if (way == live) return made;
     // On a chart of days or longer several days have an evening alone with the next date, and nobody asks that here.
     const bool alone = std::any_of(market.days.begin(), market.days.end(), [](const Day& day) { return !day.counts; });
-    for (const Unit unit : {one_day, two_days, three_days, week, month}) {
+    for (const Unit unit : all_units) {
         const std::string timeframe = charts[unit];
         if (way != on_file) {
             if (!alone || (unit != two_days && unit != three_days))
@@ -1546,9 +1982,13 @@ std::vector<Chart> charts_of(const Market& market, Way way) {
         }
         // Bars of several days tell nothing of the days in them without the file of these.
         const auto add = [&](bool with_dates, File file, int lacks = nowhere) {
+            // "A daily bar of its own doesn't show it: only the next bar could tell for which date it stands." No two
+            // weeks share a week, so there the bars tell it.
+            if (market.fact == quiet_friday && !with_dates && unit < week) return;
             made.push_back({timeframe + (with_dates ? " by date" : " by opening") + ", beside it " + files[file]
                                 + (lacks == nowhere ? "" : ", without the bar of " + name_of(lacks)),
-                            unit, market.file(unit, with_dates, lacks), timeframe, timeframe, file, with_dates, lacks});
+                            unit, market.file(unit, with_dates ? by_date : by_opening, lacks), timeframe, timeframe,
+                            file, with_dates, lacks});
         };
         add(false, unit == one_day ? no_file : by_opening);
         add(true, by_date);
@@ -1561,12 +2001,247 @@ std::vector<Chart> charts_of(const Market& market, Way way) {
     return made;
 }
 
-void check(const Kind& kind, Way way, const Happens& happens, Report& report) {
-    const Market market(kind, happens, way == on_file || beside[way] != no_file);
+// A chart round the clock, such as a coin's, that asks for the days of another symbol. Their file is stamped at the
+// openings and gives no ends, so each day ends with its hours: "a row ends with the last date that belongs to it".
+class AnotherChart final : public source::PineStrategyHost {
+public:
+    std::vector<std::array<Stamp, 4>> reads;  // of each chart bar: a close and its time, without lookahead and with it
+    bool taken = true;
+
+    AnotherChart(const Kind& kind, const Market& market) {
+        set_syminfo_type("crypto");
+        set_syminfo_timezone("UTC");
+        set_syminfo_session("24x7");
+        const auto tell = [&](const char* field, const std::string& value) {
+            taken = taken && set_symbol_facts(other, field, value);
+        };
+        tell("timezone", kind.zone.name);
+        tell("session", kind.hours);
+        tell("session_kind", "regular");
+        tell("type", "futures");
+        for (const int date : market.dates_off) tell("session_holidays", std::to_string(yyyymmdd(date)));
+        const auto days = market.file(one_day, by_opening);
+        std::vector<Stamp> ends;  // a whole day behind each stamp, which says nothing
+        for (const auto& day : days) ends.push_back(day.timestamp + day_ms);
+        taken = taken && set_symbol_feed(other, "1D", days.data(), ends.data(), static_cast<int>(days.size()));
+    }
+
+private:
+    static constexpr char other[] = "MADE:OTHER";
+    void configure_security_evaluators() override {
+        security_eval_states_.clear();
+        for (const bool ahead : {false, true})
+            register_security_eval(ahead ? 1 : 0, std::string(other), std::string("D"), input_tf_, ahead, false, false);
+    }
+    void evaluate_security(int id, const Bar& bar, bool) override {
+        now_[id == 0 ? 0 : 2] = in_ticks(bar.close);
+        now_[id == 0 ? 1 : 3] = bar.timestamp;
+    }
+    void on_source_bar(const Bar&) override { reads.push_back(now_); }
+
+    std::array<Stamp, 4> now_{nothing, nothing, nothing, nothing};
+};
+
+// "On each chart bar the site sees the last bar of the other symbol that has closed by the chart bar's close or that
+// opened by the chart bar's open."
+void check_as_another(const Market& market, const Where& where, Report& report) {
+    // The chart begins ahead of the other file, for a request has no bar from before the chart.
+    std::vector<Bar> hours;
+    for (Stamp from = at(utc, first_date - 4, 0); from < at(utc, market.until + 2, 0); from += 60 * minute)
+        hours.push_back({1, 1, 1, 1, 1, from});
+    AnotherChart chart(market.kind, market);
+    if (chart.taken) chart.run(hours.data(), static_cast<int>(hours.size()), "60", "60");
+    if (!chart.taken || chart.last_run_status() || chart.reads.size() != hours.size())
+        return report.stops(where, "expected " + std::to_string(hours.size()) + " bars, got "
+                                       + std::to_string(chart.reads.size()) + "; " + chart.last_error());
+    report.compared();
+    const auto days = market.whole_ones(one_day);
+    constexpr const char* asked[]{"request(\"D\"), close", "request(\"D\"), time",
+                                  "request(\"D\") with lookahead, close", "request(\"D\") with lookahead, time"};
+    for (std::size_t value = 0; value < 4; ++value) {
+        const bool ahead = value > 1, time = value % 2;
+        const auto what = time ? What::requested_time : What::requested_close;
+        Report::Wrong wrong;
+        std::size_t shown = 0;  // how many have closed or opened so far
+        for (std::size_t bar = 0; bar < hours.size(); ++bar) {
+            const auto from = hours[bar].timestamp, to = from + 60 * minute;
+            const auto shows = [&](const Day& day) { return ahead ? day.stamp <= from : day.closes() <= to; };
+            while (shown < days.size() && shows(market.days[days[shown]->first])) ++shown;
+            const Stamp right = !shown ? nothing
+                : time ? market.days[days[shown - 1]->first].stamp : static_cast<Stamp>(days[shown - 1]->end) * ticks;
+            const Stamp got = chart.reads[bar][value];
+            ++wrong.of;
+            if (got != right && !wrong.bars++)
+                wrong.first = "first at " + when(utc, from) + " UTC: expected " + market.text(what, right) + ", got "
+                    + market.text(what, got);
+        }
+        report.tell(where, asked[value], wrong);
+    }
+    // The run has to name the day off if nobody has told it, and no other date.
+    const std::string warnings = strategy_get_run_warnings(static_cast<BacktestEngine*>(&chart));
+    constexpr std::string_view code = "other_symbol_beside_unlisted_day", field = "\"first_day\":\"";
+    const auto day = warnings.find(code) == std::string::npos ? std::string::npos : warnings.find(field);
+    const auto named = day == std::string::npos ? "none" : warnings.substr(day + field.size(), 10);
+    const auto right = market.passed_over == nowhere ? "none" : name_of(market.passed_over).substr(4);
+    if (named != right)
+        report.tell(where, "the warning of a day off that nobody has named",
+                    {1, 1, "expected " + right + ", got " + named, 0, {}});
+}
+
+// Requests of three and four hours and of a day beside prints, on the rows and on a chart of an hour that the run
+// joins. "The chart's last bar in front of such a close then waits for the print [...] and holds the print, as in a run
+// over all bars at once. So does a requested bar that holds it, also where the print makes a chart bar of its own"
+// (docs/pages/streaming.md). So a request shows a bar as soon as it has all of its rows and the chart bar reaches its
+// end.
+void check_beside_prints(const Market& market, const std::function<Where(const std::string&)>& place, Report& report) {
+    static const auto asked = [] {
+        std::vector<Asked> its;
+        for (const Unit unit : {three_hours, four_hours, one_day})
+            its.push_back({What::requested_close, unit, false, in("request", unit) + ", close"});
+        return its;
+    }();
+    const auto& rows = market.rows;
+    struct Short {
+        std::size_t last;  // its last row
+        Stamp ends;
+        bool of_a_print = false;  // it opens where the count ends, with nothing but the print there
+    };
+    using Bars = std::vector<Short>;
+    // "A comma begins a new count", and "windows joined by `U` share one grid, and the break between them counts"
+    // (docs/pages/mtf.md). A bar in which the count ends is cut there. If it ends just there, the next has the print.
+    const bool joined = is_joined(market.kind);
+    const auto count_by = [&](Stamp width) {
+        Bars made;
+        Stamp from = 0, to = 0, number = 0;  // where this count begins and ends, and the bar in it
+        for (std::size_t row = 0; row < rows.size(); ++row) {
+            const auto& its = rows[row];
+            const auto& day = market.days[its.day];
+            const bool anew = its.from == day.opens() || (its.first && !joined);
+            if (anew) {
+                const auto holds = [&](const Piece& piece) { return piece.from == its.from; };
+                from = its.from;
+                to = joined ? day.closes() : std::find_if(day.pieces.begin(), day.pieces.end(), holds)->to;
+            }
+            const auto before = std::exchange(number, (its.from - from) / width);
+            const auto ends = from + (number + 1) * width;
+            const bool of_a_print = its.from == to;
+            if (anew || number != before) made.push_back({row, of_a_print ? ends : std::min(ends, to), of_a_print});
+            made.back().last = row;
+        }
+        return made;
+    };
+    Bars days;
+    for (std::size_t row = 0; row < rows.size(); ++row) {
+        if (row == 0 || rows[row].day != rows[row - 1].day) days.push_back({row, market.days[rows[row].day].closes()});
+        days.back().last = row;
+    }
+    const std::array<Bars, 3> requested{count_by(180 * minute), count_by(240 * minute), days};
+    const auto history = market.history();
+    const auto of_rows = std::to_string(market.kind.width);
+    for (const int width : {market.kind.width, 60}) {
+        const auto bars = count_by(width * minute);
+        const Chart chart{"", std::nullopt, market.bars, of_rows, std::to_string(width), no_file};
+        for (const bool is_live : {false, true}) {
+            const auto where = place(std::string(is_live ? "live" : "finished") + ", a chart of " + chart.timeframe);
+            const auto played = play(market, market.kind.hours, chart, asked, is_live);
+            const auto right = [&](std::size_t bar, std::size_t value) -> std::optional<Stamp> {
+                const Short& now = bars[bar];
+                if (is_live && now.last < history) return std::nullopt;
+                const auto& its = requested[value];
+                const auto is_over = [&now](const Short& one) { return one.last <= now.last && one.ends <= now.ends; };
+                const auto next = std::partition_point(its.begin(), its.end(), is_over);
+                // No page says whether a bar of a print alone shows at once or with the next session.
+                if (next != its.end() && next->of_a_print && next->last <= now.last) return std::nullopt;
+                return next == its.begin() ? nothing : static_cast<Stamp>(std::prev(next)->last + 1) * ticks;
+            };
+            const auto row = [&](std::size_t bar) { return bars[bar].last; };
+            compare_alone(market, where, asked, played, bars.size(), right, row, report);
+        }
+    }
+}
+
+// Hours that the script names itself, as in `time("D", "1500-2000,2100-0500,0900-1400")`. As on TradingView,
+// each part belongs to the date on which it ends, wherever it stands in the text. So this day opens at 21:00 of the
+// evening before and closes at 20:00. Outside its hours "D" and "60" are na. A week goes on there, up to the opening of
+// the next one, and this is where it closes. An end at 24:00 or above is still of the date on which the part begins,
+// also if it is written as 0000: `1500-2900` puts the night behind its day, and a Friday's has the Friday's date. A
+// text without days means Monday to Friday where the market rests at the weekend: the part behind 21:00 on a Friday is
+// na, and Monday opens on Sunday. No scene has one on a chart that trades then.
+void check_by_a_text(const Market& market, const Where& where, Report& report) {
+    struct Text {
+        const char* hours;
+        Parts its;  // of each trading date
+    };
+    const Parts by_night{{-1, 2100, 2900}, {0, 900, 1400}, {0, 1500, 2000}}, by_day{{0, 900, 1400}, {0, 1500, 2000}},
+        up_to_night{{0, 900, 1400}, {0, 1500, 2900}}, up_to_midnight{{0, 0, 500}, {0, 900, 1400}, {0, 1500, 2400}};
+    const Text texts[]{{"1500-2000,2100-0500,0900-1400", by_night},
+                       {"2100-0500,1500-2000,0900-1400", by_night},
+                       {"2100-0500,0900-1400,1500-2000", by_night},
+                       {"1500-2000,0900-1400", by_day},
+                       {"0900-1400,1500-2000", by_day},
+                       {"0900-1400,1500-2900", up_to_night},
+                       {"1500-2900,0900-1400", up_to_night},
+                       {"0900-1400,1500-0000,0000-0500", up_to_midnight},
+                       {"0000-0500,1500-2400,0900-1400", up_to_midnight},
+                       {"1500-0000", {{0, 1500, 2400}}}};
+    const Zone& zone = market.kind.zone;
+    const auto width = std::to_string(market.kind.width);
+    const Chart chart{"", std::nullopt, market.bars, width, width, no_file};
+    const bool rests = market.kind.usual(6).empty();  // on 6 January, a Saturday
+    for (const Text& text : texts)
+        for (const char* const its_days : {":1234567", ""}) {
+            if (!*its_days && !rests) continue;
+            const auto hours = std::string(text.hours) + its_days;
+            std::vector<Asked> asked;
+            for (const Unit unit : {one_day, week, one_hour}) {
+                const auto name = std::string("(\"") + units[unit] + "\", \"" + hours + "\")";
+                asked.push_back({What::opening, unit, false, "time" + name, hours});
+                asked.push_back({What::end, unit, false, "time_close" + name, hours});
+            }
+            const auto begins = [&](int date, const Part& part) { return at(zone, date + part.day, part.from); };
+            const auto ends = [&](int date, const Part& part) { return at(zone, date + part.day, part.to); };
+            const auto opens = [&](int date) { return begins(date, text.its.front()); };
+            const auto right = [&](std::size_t bar, std::size_t value) -> std::optional<Stamp> {
+                const Stamp from = market.rows[bar].from;
+                const int date = date_at(zone, from);
+                const auto unit = asked[value].unit;
+                const bool is_opening = asked[value].what == What::opening;
+                if (unit == week) {
+                    int monday = date - weekday(date) + 7;
+                    while (opens(monday) > from) monday -= 7;
+                    return opens(is_opening ? monday : monday + 7);
+                }
+                for (const int its : {date - 1, date, date + 1}) {
+                    const Stamp closes = ends(its, text.its.back());
+                    if ((!*its_days && weekday(its) > 4) || from < opens(its) || closes <= from) continue;
+                    const bool trades = std::any_of(text.its.begin(), text.its.end(), [&](const Part& part) {
+                        return begins(its, part) <= from && from < ends(its, part);
+                    });
+                    if (unit == one_hour) return !trades ? nothing : is_opening ? from : from + 60 * minute;
+                    // "D" between two parts of a day isn't asked.
+                    return trades ? std::optional(is_opening ? opens(its) : closes) : std::nullopt;
+                }
+                return nothing;
+            };
+            const auto played = play(market, market.kind.hours, chart, asked, false);
+            const auto row = [](std::size_t bar) { return bar; };
+            compare_alone(market, where, asked, played, market.rows.size(), right, row, report);
+        }
+}
+
+void check(const Kind& kind, Way way, const Happens& happens, bool lends, Report& report) {
+    const Market market(kind, happens, way == on_file || way == told_by_file || beside[way] != no_file);
+    const DaysOfMarket days(market);
+    std::optional<internal::TradingDayScope> lent, lent_to_twin;
+    if (lends) lent.emplace(days, kind.zone.name, kind.hours);
+    if (lends && kind.same_hours) lent_to_twin.emplace(days, kind.zone.name, kind.same_hours);
     const auto parsed = [&kind](const char* text) {
         return native_calendar::parse_session(text, kind.zone.name, native_calendar::as_written);
     };
     const auto place = [&](const std::string& chart) { return Where{name(kind, way), facts[market.fact], chart}; };
+    if (way == other_symbol) return check_as_another(market, place("a chart round the clock"), report);
+    if (way == with_prints) return check_beside_prints(market, place, report);
+    if (way == by_a_text) return check_by_a_text(market, place("a chart of hours"), report);
     const auto hours = parsed(kind.hours), others = parsed(kind.same_hours ? kind.same_hours : kind.hours);
     if (!hours || !others) return report.not_compared(place("each chart"), "the hours can't be read");
 
@@ -1577,9 +2252,10 @@ void check(const Kind& kind, Way way, const Happens& happens, Report& report) {
     };
     std::vector<Runs> runs;
     for (const auto& chart : charts_of(market, way)) {
-        runs.push_back({chart, play(market, kind.hours, chart, way == live), std::nullopt, std::nullopt});
-        if (kind.same_hours) runs.back().other = play(market, kind.same_hours, chart, way == live);
-        else if (way == live) runs.back().finished = play(market, kind.hours, chart, false);
+        const auto& asked = what_a_script_reads(chart.unit);
+        runs.push_back({chart, play(market, kind.hours, chart, asked, way == live), std::nullopt, std::nullopt});
+        if (kind.same_hours) runs.back().other = play(market, kind.same_hours, chart, asked, way == live);
+        else if (way == live) runs.back().finished = play(market, kind.hours, chart, asked, false);
     }
 
     // One scope of a run holds what the calendar keeps for these questions.
@@ -1598,8 +2274,10 @@ void check(const Kind& kind, Way way, const Happens& happens, Report& report) {
         const auto if_any = [](const std::optional<Played>& run) { return run ? &*run : nullptr; };
         for (const auto& [chart, its, other, finished] : runs) {
             const auto where = place(chart.name);
-            if (chart.unit) compare_longer(market, where, chart, its, if_any(other), witnesses, report);
-            else compare_rows(market, where, way == live, its, if_any(other), if_any(finished), witnesses, report);
+            const auto* const twin = if_any(other);
+            if (chart.unit) compare_longer(market, where, chart, its, twin, witnesses, report);
+            else compare_rows(market, where, chart, way == live, its, twin, if_any(finished), witnesses, report);
+            compare_warnings(market, where, chart, its, report);
         }
         // What goes by the text alone can't know that a date was special.
         if (way == rows_alone && market.fact == plain)
@@ -1613,19 +2291,23 @@ void check(const Kind& kind, Way way, const Happens& happens, Report& report) {
 }
 }  // namespace
 
-// Takes the name of a kind of hours, with a slash and the way in which it is asked. Without one everything is asked.
-// The word `each` behind it prints every value that is wrong, also those of `known`.
+// Takes the name of a kind of hours, with a slash and the way in which it is asked. Without one, or with an empty one,
+// everything is asked. Behind it the word `each` prints every value that is wrong, also those of `known`, and `counts`
+// prints what belongs into `counts`, line by line. With `lent` the engine gets the market's own days, wherever it asks
+// for them in src/trading_day.hpp, and each row of `known` says whether it stays.
 int main(int count, char** words) {
     const std::string only = count > 1 ? words[1] : "";
-    Report report(count > 2 && std::string_view(words[2]) == "each");
+    const std::set<std::string> also(words + std::min(count, 2), words + count);
+    const Words how{also.count("each") > 0, also.count("counts") > 0, also.count("lent") > 0};
+    Report report(how);
     bool found = false;
     for (const auto& kind : kinds)
         for (const Way way : ways_of(kind)) {
             if (!only.empty() && only != name(kind, way)) continue;
             found = true;
             report.plays(name(kind, way));
-            for (const auto& happens : facts_of(kind))
-                if (is_asked(kind, happens, way)) check(kind, way, happens, report);
+            for (const auto& happens : facts_of(kind, way))
+                if (is_asked(kind, happens, way)) check(kind, way, happens, how.lent, report);
         }
     if (!found) std::cerr << "FAIL no kind of hours and no way has this name\n";
     return report.finish() && found ? 0 : 1;

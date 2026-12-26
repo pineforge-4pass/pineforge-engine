@@ -22,7 +22,13 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
         test_calendar_answers_agree_morning morning/rows
         test_calendar_answers_agree_broken_night broken_night/rows
         test_calendar_answers_agree_two_evenings two_evenings/rows
+        test_calendar_answers_agree_united united/rows
+        test_calendar_answers_agree_united_live united/live
+        test_calendar_answers_agree_united_behind united_behind/rows
+        test_calendar_answers_agree_united_behind_live united_behind/live
         test_calendar_answers_agree_evening_behind evening_behind/rows
+        test_calendar_answers_agree_unnamed unnamed/rows
+        test_calendar_answers_agree_unnamed_entries unnamed_entries/rows
         test_calendar_answers_agree_one_on_file one/on_file
         test_calendar_answers_agree_clock_on_file clock/on_file
         test_calendar_answers_agree_joined_on_file joined/on_file
@@ -55,5 +61,17 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
         test_calendar_answers_agree_moved_live moved/live
         test_calendar_answers_agree_round_live round/live
         test_calendar_answers_agree_entries_live entries/live
-        test_calendar_answers_agree_late_sunday_live late_sunday/live)
+        test_calendar_answers_agree_late_sunday_live late_sunday/live
+        test_calendar_answers_agree_one_told_by_file one/told_by_file
+        test_calendar_answers_agree_joined_told_by_file joined/told_by_file
+        test_calendar_answers_agree_night_told_by_file night/told_by_file
+        test_calendar_answers_agree_weekday_nights_told_by_file weekday_nights/told_by_file
+        test_calendar_answers_agree_joined_other_symbol joined/other_symbol
+        test_calendar_answers_agree_night_other_symbol night/other_symbol
+        test_calendar_answers_agree_weekday_nights_other_symbol weekday_nights/other_symbol
+        test_calendar_answers_agree_noon_prints noon/prints
+        test_calendar_answers_agree_united_noon_prints united_noon/prints
+        test_calendar_answers_agree_sunday_night_prints sunday_night/prints
+        test_calendar_answers_agree_own_hours_text own_hours/text
+        test_calendar_answers_agree_own_hours_by_night_text own_hours_by_night/text)
 endif()
