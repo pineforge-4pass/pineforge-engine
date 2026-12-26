@@ -29,8 +29,6 @@ struct Cursor {
     std::uint64_t tick_seq = 0;
     bool seen_tick = false;
     std::int64_t bar_timestamp = -1;
-    std::optional<pf_bar_t> chart_bar; // the finer input bars that the strategy doesn't have yet, as one
-    std::string recorded_hash;         // in a replay the state's hash after this input, else empty
     // The last `time` event: nothing traded before it, so no bar is missing there.
     std::int64_t quiet_until = native_calendar::kNothingSaid;
 };

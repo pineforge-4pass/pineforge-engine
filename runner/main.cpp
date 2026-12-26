@@ -145,10 +145,6 @@ struct Config {
     std::string session = "24x7", timezone = "UTC", chart_timezone = "UTC", secret_env, feed_url,
                 subscribe_path, native_config, routes_path;
     std::string status_file, control_dir, trade_text_path;
-    // The timeframe of closed input bars that are finer than a Pine chart's, else empty. The runner
-    // cuts chart bars out of them, and `input_tf`, which the strategy is told, is the chart's.
-    // Empty on a chart of several days, too: there the strategy joins the finer bars itself.
-    std::string finer_tf;
     RoutingConfig routing;
     std::vector<std::pair<std::string, std::string>> inputs, overrides, syminfo;
     std::string symbol_file, market_profile;  // --syminfo FILE and --market-profile NAME; their facts go into `syminfo`
@@ -161,7 +157,6 @@ struct Config {
     NativeConfigValues native;
     std::uint32_t native_limit_fill_penetration_ticks = 0;
     std::optional<pineforge::native_calendar::Timeframe> input_clock;
-    std::optional<pineforge::native_calendar::Timeframe> chart_clock;  // only beside `finer_tf`
     std::optional<pineforge::native_calendar::SessionCalendar> input_calendar;
     mutable pineforge::native_calendar::SessionDayMemo input_calendar_memo;
     pineforge::SymInfo input_symbol;  // the hours of that calendar, and the dates that the run lists
@@ -595,12 +590,8 @@ Config args(int argc, char **argv) {
         if (pairing.pairing != calendar::TimeframePairing::Passthrough && !finer_bars)
             throw std::runtime_error("chart delivery refuses --input-tf " + c.input_tf + " with --script-tf " + c.script_tf +
                                      "; omit --input-tf or set it to " + c.script_tf + "; existing input-1 ledgers must redeploy with a new ledger");
-        // A chart of several days counts the dates that trade, and the engine alone counts them. So its
-        // strategy gets the finer bars themselves and joins them, as in a backtest.
-        if (!finer_bars || !calendar::counts_days(*script)) {
-            if (finer_bars) c.finer_tf = c.input_tf;
-            c.input_tf = c.script_tf;
-        }
+        // The strategy gets finer bars as they come and joins the chart's bars out of them, as in a backtest.
+        if (!finer_bars) c.input_tf = c.script_tf;
         if (c.chart_timezone.empty())
             c.chart_timezone = "UTC";
     }
@@ -1210,170 +1201,54 @@ class Strategy {
 
 struct InputGap : std::runtime_error { using std::runtime_error::runtime_error; };
 struct FinalLedgerError : std::runtime_error { using std::runtime_error::runtime_error; };
-// Every run asks the market's calendar where a bar opens and where it ends,
+// Every run asks the market's calendar where an input bar opens and where it ends,
 // whoever wrote the strategy.
-pineforge::native_calendar::NativeInterval interval_at(const Config& config,
-        const pineforge::native_calendar::Timeframe& clock, std::int64_t timestamp) {
+pineforge::native_calendar::NativeInterval input_slot(const Config& config, std::int64_t timestamp) {
     namespace calendar = pineforge::native_calendar;
     // A bar of days can have the usual opening of a date with hours of its own.
     const auto opens = calendar::named_opening(*config.input_calendar, *config.input_clock, timestamp,
                                                config.input_calendar_memo);
-    const auto interval = calendar::interval_containing(*config.input_calendar, clock, opens,
+    const auto interval = calendar::interval_containing(*config.input_calendar, *config.input_clock, opens,
                                                         config.input_calendar_memo);
     if (!interval)
         throw std::runtime_error("input bar is outside the configured calendar");
     return *interval;
 }
 std::int64_t input_close(const Config& config, std::int64_t timestamp) {
-    const auto slot = interval_at(config, *config.input_clock, timestamp);
+    const auto slot = input_slot(config, timestamp);
     if (slot.last_traded_close_ms > slot.eligible_open_ms) return slot.last_traded_close_ms;
     // Hours that name no days leave out the weekend. A bar there ends as on any other day.
     const auto any_day = pineforge::native_calendar::interval_containing(
         config.input_calendar->without_day_mask(), *config.input_clock, timestamp);
     return any_day ? any_day->last_traded_close_ms : slot.last_traded_close_ms;
 }
-// Trading on a listed day off belongs to the next day that trades, also when that one opens a bar of
-// several dates. The chart bar of both, when the finer input bar at `timestamp` lies on that day off.
-std::optional<pineforge::native_calendar::PeriodBounds> early_bar(const Config& config, std::int64_t timestamp) {
+// Whether a listed day off, or the early close of a listed day, lies right behind the inputs so far: by the usual hours
+// alone the next bar, or trade, would be due sooner.
+bool listed_day_behind(const Config& config, const Cursor& cursor) {
     namespace calendar = pineforge::native_calendar;
-    if (!calendar::joins_dates(*config.input_clock, *config.chart_clock)) return std::nullopt;
-    const auto holding = [&](std::int64_t at) {
-        return calendar::early_period(*config.input_calendar, config.input_symbol, *config.chart_clock, at,
-                                      config.input_calendar_memo, calendar::fixed_bucket_ms(*config.input_clock));
+    const auto clock = config.mode == "bars" ? *config.input_clock : *calendar::parse_timeframe("1");
+    const auto* const days = config.trading_days.empty() ? nullptr : &config.trading_days;
+    const auto due = [&](const pineforge::SymInfo& symbol,
+                         calendar::SessionDayMemo& memo) -> std::optional<std::int64_t> {
+        const auto opens = calendar::named_opening(*config.input_calendar, clock, cursor.bar_timestamp, memo);
+        const auto last = calendar::interval_containing(*config.input_calendar, clock, opens, memo);
+        if (!last) return std::nullopt;
+        return calendar::next_open_with_bars(*config.input_calendar, symbol, clock, last->next_input_open_ms,
+                                             cursor.bar_timestamp, std::numeric_limits<std::int64_t>::max(), memo,
+                                             cursor.quiet_until, days);
     };
-    const auto bar = holding(timestamp);
-    // A closing print lies behind the trading that it ends.
-    return bar || !config.closing_prints ? bar : holding(timestamp - 1);
+    pineforge::SymInfo usual;
+    usual.timezone = config.input_symbol.timezone;
+    usual.session = config.input_symbol.session;
+    calendar::SessionDayMemo usual_hours;
+    return due(config.input_symbol, config.input_calendar_memo) != due(usual, usual_hours);
 }
-// Where the chart bar that holds a finer input bar opens by the usual hours: its first traded instant.
-std::int64_t chart_open(const Config& config, std::int64_t timestamp) {
-    if (const auto early = early_bar(config, timestamp)) timestamp = early->next_open_ms - 1;
-    return interval_at(config, *config.chart_clock, timestamp).eligible_open_ms;
-}
-// Trading on a listed day off counts for the next date that trades. That can be a weekend day, which its
-// bars alone show. Whether the one at `timestamp` is such a bar, behind one at `begun` on the day off.
-bool behind_day_off(const Config& config, std::int64_t begun, std::int64_t timestamp) {
-    using Days = pineforge::internal::TradingCalendarScope;
-    if (!pineforge::native_calendar::joins_dates(*config.input_clock, *config.chart_clock)) return false;
-    pineforge::internal::EarlyOpenings openings;
-    openings.unit = pineforge::calendar_period_for(config.input_clock->literal());
-    Days::note_early_opening(begun, config.input_symbol, openings);
-    return Days::name_shown_date(timestamp, config.input_symbol, openings, false);
-}
-// Whether the finer input bar at `timestamp` goes on in the chart bar that began with the one at `begun`.
-// `before` is the one before it. On a daily chart the day off and such a weekend day are one bar. A bar of
-// several dates has begun with the day off by then and goes on.
-bool same_chart_bar(const Config& config, std::int64_t begun, std::int64_t before, std::int64_t timestamp) {
-    if (pineforge::native_calendar::single_days(*config.chart_clock) && behind_day_off(config, begun, before))
-        begun = before;
-    return behind_day_off(config, begun, timestamp) || chart_open(config, begun) == chart_open(config, timestamp);
-}
-// The label of the chart bar that begins with the finer input bar at `timestamp`. A bar of days, weeks
-// or months carries the opening of its first day that trades, by the listed days too.
-std::int64_t chart_label(const Config& config, std::int64_t timestamp) {
-    if (const auto early = early_bar(config, timestamp)) return early->open_ms;
-    using Days = pineforge::internal::TradingCalendarScope;
-    const auto slot = interval_at(config, *config.chart_clock, timestamp);
-    // Hours that name their days can put a Monday's night on Friday's evening. This bar can show it on Sunday's.
-    const bool moved = pineforge::native_calendar::in_moved_night(*config.input_calendar, timestamp,
-                                                                  config.input_calendar_memo);
-    if (config.chart_clock->is_fixed()) return moved ? slot.open_ms : slot.eligible_open_ms;
-    const auto& symbol = config.input_symbol;
-    pineforge::internal::EarlyOpenings openings;
-    openings.unit = pineforge::calendar_period_for(config.input_clock->literal());
-    openings.width_ms = pineforge::native_calendar::fixed_bucket_ms(*config.input_clock);
-    Days::note_early_opening(timestamp, symbol, openings);
-    const Days days(nullptr, nullptr, &symbol, &openings);
-    const auto opens = Days::first_traded_open(slot.eligible_open_ms, slot.next_period_open_ms, symbol.timezone,
-                                               symbol.session);
-    return moved ? pineforge::native_calendar::evening_by_row(*config.input_calendar, *config.input_clock, opens,
-                                                              timestamp, config.input_calendar_memo) : opens;
-}
-// Whether another input bar can come in the chart bar of the one at `timestamp`, by the usual hours,
-// the `listed` days and, if it was said, the time before which nothing traded. Where trading on a
-// weekend or on a listed day off ends, only that time tells.
-bool chart_bar_goes_on(const Config& config, const pineforge::SymInfo& listed, std::int64_t timestamp,
-                       std::int64_t quiet = pineforge::native_calendar::kNothingSaid) {
-    namespace calendar = pineforge::native_calendar;
-    const auto slot = interval_at(config, *config.input_clock, timestamp);
-    const auto opens = chart_open(config, timestamp);
-    // Behind a day off the bars of the next trading day still come.
-    const bool early = early_bar(config, timestamp).has_value();
-    if (early && quiet <= opens) return true;
-    bool print = false;  // whether this input bar is itself a closing print that the feed has announced
-    if (config.closing_prints) {
-        // The feed sends one at the last close of each trading day, and with prints_at_breaks at every end of
-        // trading. Until it comes, or a time behind that close is said, the bar waits for it.
-        const auto ends = [&](std::int64_t at) {
-            return calendar::trading_ends_at(*config.input_calendar, listed, at, config.input_calendar_memo)
-                && (config.prints_at_breaks || calendar::closes_trading_day(listed, config.trading_days, at));
-        };
-        print = !early && ends(timestamp);
-        const auto close = early ? interval_at(config, *config.chart_clock, opens).last_traded_close_ms
-                                 : slot.next_period_open_ms;
-        if (!print && quiet <= close && ends(close) && chart_open(config, close) == opens) return true;
-    }
-    // Monday's night on Sunday's evening goes on as every other one, though the hours are closed there.
-    if (const auto due = early ? std::nullopt : calendar::due_in_night(*config.input_calendar, listed,
-            *config.input_clock, timestamp, config.input_calendar_memo, quiet))
-        return chart_open(config, *due) == opens;
-    if (!early && !print && calendar::closed_until(*config.input_calendar, listed, slot.eligible_open_ms, timestamp,
-                                                   timestamp, config.input_calendar_memo)) {
-        const auto last = quiet == calendar::kNothingSaid ? std::nullopt : calendar::interval_containing(
-            config.input_calendar->without_day_mask(), *config.input_clock, quiet - 1);
-        return !last || chart_open(config, last->next_input_open_ms) == opens;
-    }
-    // A print ends its chart bar only if the hours open again in another one. A day goes on behind noon, and a week
-    // behind each of its days.
-    auto due = slot.next_input_open_ms;
-    while (chart_open(config, due) == opens) {
-        const auto next = calendar::next_open_with_bars(*config.input_calendar, listed, *config.input_clock, due,
-                                                        timestamp, due + 1, config.input_calendar_memo, quiet);
-        if (next == due) return true;
-        due = next;
-    }
-    // The next required bar may be in a later period. A bar on a day
-    // omitted by the default week can still belong to this one.
-    if (!calendar::joins_days(*config.input_clock, *config.chart_clock)) return false;
-    const auto last = calendar::interval_containing(config.input_calendar->without_day_mask(),
-        *config.input_clock, quiet == calendar::kNothingSaid ? timestamp : quiet - 1);
-    if (!last) return false;
-    const auto possible = last->next_input_open_ms;
-    return calendar::follows_on_any_day(*config.input_calendar, *config.input_clock, timestamp, possible,
-                                        config.input_calendar_memo, quiet) && chart_open(config, possible) == opens;
-}
-// The same for the chart bar `part`, whose last input bar so far is the one at `last`.
-bool part_goes_on(const Config& config, const pineforge::SymInfo& listed, const pf_bar_t& part, std::int64_t last,
-                  std::int64_t quiet = pineforge::native_calendar::kNothingSaid) {
-    // One of several dates that began with a day off ends with its week or month, not with such a weekend day.
-    const bool begins_early = pineforge::native_calendar::joins_days(*config.input_clock, *config.chart_clock)
-        && behind_day_off(config, part.timestamp, last);
-    return chart_bar_goes_on(config, listed, begins_early ? part.timestamp : last, quiet);
-}
-// Gives the input bars in `part` to the strategy as one chart bar.
-template <class Give>
-void hand_over(const Config& config, std::optional<pf_bar_t>& part, const Give& give) {
-    auto whole = *part;
-    whole.timestamp = chart_label(config, whole.timestamp);
-    part.reset();
-    give(whole);
-}
-// Cuts chart bars out of finer input bars. The strategy gets a chart bar with the last input bar
-// that is due in it, or else, and where it `waits`, with the first one of the next chart bar. The input
-// bar before this one was at `before`.
-template <class Waits, class Give>
-void gather(const Config& config, const pineforge::SymInfo& listed, std::optional<pf_bar_t>& part,
-            std::int64_t before, const pf_bar_t& bar, const Waits& waits, const Give& give) {
-    if (part && !same_chart_bar(config, part->timestamp, before, bar.timestamp)) hand_over(config, part, give);
-    if (part) {
-        part->high = std::max(part->high, bar.high);
-        part->low = std::min(part->low, bar.low);
-        part->close = bar.close;
-        part->volume += bar.volume;
-    } else {
-        part = bar;
-    }
-    if (!part_goes_on(config, listed, *part, bar.timestamp) && !waits()) hand_over(config, part, give);
+// Whether an input says times alone: nothing traded.
+bool says_times_alone(const Json& record) {
+    const auto type = record.at("type").text();
+    if (type != "batch") return type == "time";
+    const auto& events = record.at("events").items;
+    return std::all_of(events.begin(), events.end(), says_times_alone);
 }
 // A market that publishes no volume sends null, or leaves the field out.
 double volume_of(const Json &event, const char *field) {
@@ -1455,30 +1330,8 @@ void require_told_prints(const Config& config, const std::vector<pf_bar_t>& hist
     const auto question = config.last_print ? std::string() : prints_question(config, history.back().timestamp);
     if (!question.empty()) throw std::runtime_error(question);
 }
-// The strategy doesn't see an input bar that came too late for its chart bar, and a backtest has it in
-// that one. So the runner names the first, and the first print in front of a break.
-void name_late_bar(const Config& config, std::int64_t opens, bool at_break) {
-    static std::set<bool> named;
-    if (!named.insert(at_break).second) return;
-    std::tm local{};
-    pineforge::decompose_ms_local(opens, config.input_symbol.timezone, local);
-    const std::string setting = config.native.present ? "closing_prints in the native config"
-                                                      : "--syminfo closing_prints=";
-    std::cerr << "pineforge-live: notice: the bar of " << std::put_time(&local, "%Y-%m-%d %H:%M") << " ("
-              << config.input_symbol.timezone << ") came when its chart bar had gone to the strategy, at the ";
-    if (!at_break)
-        std::cerr << "end of the hours that session_corrections gives this date, so it is in none. If it is the "
-                     "closing print, set " << setting << (config.native.present ? " to \"last\"" : "last");
-    else if (config.prints_at_breaks)
-        std::cerr << "time that was told behind a break inside the trading day, so it is in none";
-    else
-        std::cerr << "end of the hours in front of a break inside the trading day, so it is in none. If the feed "
-                     "sends one there each time, set " << setting << (config.native.present ? " to \"all\"" : "all")
-                  << ", else leave this one out of the feed";
-    std::cerr << '\n';
-}
 // The first announced closing print that didn't come is named once: by the engine with its next input, or by the runner
-// where it joins the chart from finer bars and the engine doesn't see it. Whether nobody has named one yet.
+// where a library gives no warnings. Whether nobody has named one yet.
 bool first_missing_print() {
     static bool named = false;
     return !std::exchange(named, true);
@@ -1536,7 +1389,7 @@ class AnnouncedPrints {
         }
         if (!bar && !trade) return;
         at_ = time;
-        until_ = bar ? interval_at(config_, *config_.input_clock, time).next_period_open_ms : time;
+        until_ = bar ? input_slot(config_, time).next_period_open_ms : time;
         live_ = std::abs(now - until_) < 600'000;
         came_ = std::chrono::steady_clock::now();
     }
@@ -1638,17 +1491,6 @@ class EngineWarnings {
 };
 void apply(Strategy &s, const Config &c, Cursor &cursor, const Json &frame) {
     const LiveHeap::Work work;
-    const auto give = [&](const pf_bar_t& whole) {
-        // No finer bar is missing before this chart bar, so no chart bar is.
-        if (c.chart_clock && cursor.quiet_until != pineforge::native_calendar::kNothingSaid)
-            s.check(s.advance(s.state, whole.timestamp));
-        s.check(s.bar(s.state, &whole));
-    };
-    // A short day that was listed later ends a chart bar for which the recorded run still
-    // waited here: the strategy already has all that it had got by this input.
-    const auto waits = [&] {
-        return !cursor.recorded_hash.empty() && cursor.recorded_hash == std::to_string(s.state_hash());
-    };
     auto type = frame.at("type").text();
     if (type == "tick") {
         only_fields(frame, {"type", "ts", "seq", "price", "qty"});
@@ -1685,24 +1527,15 @@ void apply(Strategy &s, const Config &c, Cursor &cursor, const Json &frame) {
         b.close = j.at("c").real();
         b.volume = volume_of(j, "v");
         // The engine's calendar answers here as it did for the warmup.
-        // A chart bar already handed to the strategy cannot take another input. One that comes beside
-        // the hours that a single date has of its own is in no chart bar, nor is a print in front of a
-        // break inside the trading day.
-        const bool over = c.chart_clock && !cursor.chart_bar &&
-            chart_open(c, cursor.bar_timestamp) == chart_open(c, b.timestamp);
-        const bool at_break = over && c.closing_prints && ends_at_a_break(c, b.timestamp);
-        const bool in_none = at_break || (over && pineforge::native_calendar::trades_beside_own_hours(
-            *c.input_calendar, b.timestamp, c.input_calendar_memo));
-        const bool handed = over && !in_none;
         const auto* const days = c.trading_days.empty() ? nullptr : &c.trading_days;
-        const bool follows = !handed &&
+        const bool follows =
             pineforge::native_calendar::follows_without_gap(*c.input_calendar, c.input_symbol, *c.input_clock,
                 cursor.bar_timestamp, b.timestamp, c.input_calendar_memo, cursor.quiet_until, days);
         const bool print = !follows && b.timestamp >= cursor.quiet_until &&
             pineforge::native_calendar::closing_print_follows(*c.input_calendar, c.input_symbol, *c.input_clock,
                 cursor.bar_timestamp, b.timestamp, c.input_calendar_memo, cursor.quiet_until, days);
-        const bool second = b.timestamp == cursor.bar_timestamp && !in_none;
-        if (second || (!follows && (handed || !print || !c.closing_prints))) {
+        const bool second = b.timestamp == cursor.bar_timestamp;
+        if (second || (!follows && (!print || !c.closing_prints))) {
             std::string words = "input bar cadence must follow the configured input timeframe and session calendar";
             if (second)
                 throw InputGap(pineforge::native_calendar::second_bar_text(
@@ -1726,30 +1559,14 @@ void apply(Strategy &s, const Config &c, Cursor &cursor, const Json &frame) {
             }
             throw InputGap(pineforge::native_calendar::gap_text(words.c_str(), *c.input_calendar, *c.input_clock, missing, c.input_calendar_memo));
         }
-        if (!c.chart_clock) {
-            give(b);
-        } else {
-            // The strategy can't refuse a bar that it doesn't see.
-            if (b.high < std::max(b.open, b.close) || b.low > std::min(b.open, b.close) || b.volume < 0)
-                throw std::runtime_error("native confirmed bar has invalid OHLCV");
-            if (in_none) name_late_bar(c, b.timestamp, at_break);
-            else gather(c, c.input_symbol, cursor.chart_bar, cursor.bar_timestamp, b, waits, give);
-        }
+        s.check(s.bar(s.state, &b));
         cursor.bar_timestamp = b.timestamp;
     } else if (type == "time") {
         only_fields(frame, {"type", "ts"});
         auto ts = frame.at("ts").integer<std::int64_t>();
         if (ts < 0)
             throw std::runtime_error("negative time boundary");
-        // The time can lie inside a chart bar, whose opening the strategy would then refuse. So it
-        // hears of the time when the next chart bar comes. One that has ended by then it gets here.
-        if (!c.chart_clock)
-            s.check(s.advance(s.state, ts));
-        else if (ts < std::max(cursor.quiet_until, input_close(c, cursor.bar_timestamp)))
-            throw std::runtime_error("native stream refused: native time advance regresses the decision floor");
-        else if (cursor.chart_bar && !part_goes_on(c, c.input_symbol, *cursor.chart_bar, cursor.bar_timestamp, ts)
-                 && !waits())
-            hand_over(c, cursor.chart_bar, give);
+        s.check(s.advance(s.state, ts));
         cursor.quiet_until = ts;
     } else if (type == "stream_end") {
         only_fields(frame, {"type"});
@@ -2202,9 +2019,7 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
     if (original.refused) std::rethrow_exception(original.refused);
     auto& warmup = original.bars;
     // What the warmup and the feed hold: the chart's own bars, or finer ones.
-    const auto& bars_tf = c.finer_tf.empty() ? c.input_tf : c.finer_tf;
-    c.input_clock = pineforge::native_calendar::parse_timeframe(bars_tf);
-    if (!c.finer_tf.empty()) c.chart_clock = pineforge::native_calendar::parse_timeframe(c.script_tf);
+    c.input_clock = pineforge::native_calendar::parse_timeframe(c.input_tf);
     require_timezone_files(c.timezone, c.chart_timezone);
     // In a script's hours every comma starts a new grid. In a program's it joins two windows.
     c.input_calendar = c.native.present
@@ -2254,7 +2069,7 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
     const auto capabilities_receipt = strategy.capabilities();
     const auto confirmed_bar_receipt = strategy.capabilities(true);
     NativeConfigValues clock = c.native;
-    clock.input_tf = bars_tf;
+    clock.input_tf = c.input_tf;
     clock.script_tf = c.script_tf;
     clock.timezone = c.timezone;
     clock.chart_timezone = c.chart_timezone;
@@ -2314,35 +2129,13 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
         deployment = sha256_hex(deployment + ":ratio-interval-v1:" + std::to_string(c.ratio_interval));
     if (c.order_events)
         deployment = sha256_hex(deployment + ":order-events-v1");
+    // A runner before 1.4.0 named a ledger of one-minute input under a longer chart just so and filled its orders
+    // otherwise. The two must not be taken for one. Among the parts the settings hold both timeframes.
+    if (!c.native.present && c.input_tf != c.script_tf)
+        deployment = sha256_hex(deployment + ":finer-bars-v1");
     const auto warmup_end = warmup.back().timestamp;
     Cursor cursor;
     cursor.bar_timestamp = warmup_end;
-    if (c.chart_clock) {
-        // The strategy warms up on whole chart bars, and the rest of the rows waits for the feed.
-        // The usual hours alone tell the last one's end: a day listed later must not move it.
-        pineforge::SymInfo usual;
-        usual.timezone = c.input_symbol.timezone;
-        usual.session = c.input_symbol.session;
-        std::size_t whole = 0;
-        auto before = warmup.front().timestamp;
-        for (std::size_t i = 0; i < warmup.size(); ++i) {
-            const auto bar = warmup[i];
-            // The next row can belong to a chart bar that is over by the usual hours, as the print of a listed day that
-            // closes at noon does.
-            const auto goes_on = [&] {
-                if (i + 1 == warmup.size()) return false;
-                const auto next = warmup[i + 1].timestamp;
-                return same_chart_bar(c, cursor.chart_bar->timestamp, bar.timestamp, next)
-                    && !(c.closing_prints && ends_at_a_break(c, next));
-            };
-            gather(c, usual, cursor.chart_bar, before, bar, goes_on,
-                   [&](const pf_bar_t& chart) { warmup[whole++] = chart; });
-            before = bar.timestamp;
-        }
-        if (!whole)
-            throw std::runtime_error("warmup requires at least one bar");
-        warmup.resize(whole);
-    }
     OrderEventTracker order_event_tracker;
     // The state's hash, once the ledger has taken it and until the next input. A save takes this one.
     std::optional<std::uint64_t> taken_hash;
@@ -2501,6 +2294,10 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
                 [&](ReportByteSink& sink) { report_deltas.write_full(sink); });
     };
     const ReportPayloadSource whole_report = [&](ReportByteSink& sink) { report_deltas.write_full(sink); };
+    const std::string day_came_late = c.input_symbol.session_holidays.empty()
+            && c.input_symbol.session_corrections.empty() ? ""
+        : ". If session_holidays or session_corrections has a new day since the last start, it came too late for this "
+          "ledger: begin a new one";
     saved.begin_replay();
     if (strategy.has_current_engine_layout) {
         // The warm-up's trades, equity points and state hashes pass through one at
@@ -2511,9 +2308,24 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
         }, deployment, [&] { return *(taken_hash = strategy.state_hash()); }, saved.inputs());
         if (saved.loaded())
             saved.compare(saved.inputs() ? ledger.input(saved.inputs() - 1) : std::nullopt, whole_report);
-        if (!saved.inputs()) ledger.verify_first_report(
-            [&](pineforge::live::ReportByteSink& sink) { report_deltas.write_first(sink); },
-            [&] { return report_deltas.full_json(); });
+        if (!saved.inputs()) {
+            const auto first_report = [&] {
+                ledger.verify_first_report(
+                    [&](pineforge::live::ReportByteSink& sink) { report_deltas.write_first(sink); },
+                    [&] { return report_deltas.full_json(); });
+            };
+            try {
+                first_report();
+            } catch (const pineforge::live::ReportMismatch& mismatch) {
+                // As with the last inputs below: the history can end otherwise with the day behind it known.
+                if (recorded) throw std::runtime_error(with_other_facts(mismatch.what() + day_came_late));
+                if (!listed_day_behind(c, cursor)) throw;
+                ledger.forget_first_report();
+                first_report();
+                std::cerr << "pineforge-live: notice: the run knows the listed day behind its history only now, so "
+                             "the report of the history is recorded anew\n";
+            }
+        }
     } else {
         verify_report(0, std::nullopt);
     }
@@ -2553,6 +2365,18 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
     service.publish(recovering, true);
     bool ledger_final = false;
     Json last_feed_input;
+    // The run can have stopped in front of a day that nobody had named yet. With the day known, the last inputs end
+    // what they had left open, such as a chart bar that an early close cuts short. They are recorded anew then, as in
+    // a run that knew the day from the start. An input that has given an order away stays as it is.
+    std::vector<pineforge::live::RecordedInput> anew;
+    const auto ends_open = [&](std::uint64_t from) {
+        for (auto i = from; i < recorded; ++i) {
+            const auto row = ledger.input(i);
+            if (!row || !row->events.empty() || row->canonical_json == kStreamEndRecord
+                || (i > from && !says_times_alone(parse_json(row->canonical_json)))) return false;
+        }
+        return listed_day_behind(c, cursor);
+    };
     for (std::uint64_t i = saved.inputs(); i < recorded; ++i) {
         if (stopped)
             return 0;
@@ -2563,7 +2387,6 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
             ledger_final = row->canonical_json == kStreamEndRecord;
         auto parsed_input = parse_json(row->canonical_json);
         std::vector<Event> events;
-        cursor.recorded_hash = row->state_hash;
         taken_hash.reset();
         try {
             if (c.order_events) {
@@ -2580,20 +2403,25 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
         }
         const auto state_hash = strategy.state_hash();
         taken_hash = state_hash;
-        if (row->state_hash != std::to_string(state_hash) ||
-            events.size() != row->events.size()) {
-            const auto& listed = c.input_symbol;
-            const bool lists_days = !listed.session_holidays.empty() || !listed.session_corrections.empty();
-            throw std::runtime_error(with_other_facts(
-                std::string("native replay state/action count mismatch") + (lists_days
-                ? ". If session_holidays or session_corrections has a new day since the last start, it came too late "
-                  "for this ledger: begin a new one" : "")));
+        const bool same = row->state_hash == std::to_string(state_hash) && events.size() == row->events.size();
+        if (anew.empty() && !same && !ends_open(i))
+            throw std::runtime_error(with_other_facts("native replay state/action count mismatch" + day_came_late));
+        if (same && anew.empty()) {
+            for (std::size_t k = 0; k < events.size(); ++k)
+                if (events[k].id != row->events[k].id || events[k].payload != row->events[k].payload ||
+                    events[k].target_id != row->events[k].target_id ||
+                    events[k].delivery_id != row->events[k].delivery_id)
+                    throw std::runtime_error("native replay order-action mismatch");
+            verify_report(i + 1, state_hash, row->report_json, verified_report_checkpoint);
+        } else {
+            const bool last = c.ratio_interval > 1 && !row->report_json.empty()
+                && stored_report_ratio_cursor(row->report_json, true) == i + 1;
+            cumulative_report(strategy, deployment, i + 1, report_deltas, report_accumulator, state_hash, last,
+                [&](std::uint64_t hash, const std::string& payload) {
+                    anew.push_back({i, row->canonical_json, std::to_string(hash), payload, {}});
+                    for (const auto& event : events) anew.back().events.push_back({event, 0, 0});
+                });
         }
-        for (std::size_t k = 0; k < events.size(); ++k)
-            if (events[k].id != row->events[k].id || events[k].payload != row->events[k].payload ||
-                events[k].target_id != row->events[k].target_id || events[k].delivery_id != row->events[k].delivery_id)
-                throw std::runtime_error("native replay order-action mismatch");
-        verify_report(i + 1, state_hash, row->report_json, verified_report_checkpoint);
         strategy.clear(strategy.state);
         if (!ledger_final && recorded - i <= 2) last_feed_input = std::move(parsed_input);
         if (i + 1 > latest_report) {
@@ -2602,7 +2430,11 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
         }
         service.publish(recovering);
     }
-    cursor.recorded_hash.clear();
+    if (!anew.empty()) {
+        ledger.commit_last_inputs_anew(anew);
+        std::cerr << "pineforge-live: notice: the run knows the listed day behind its last bar only now. "
+                     "Inputs recorded anew: " << anew.size() << '\n';
+    }
     // Of a run that goes on from its saved state the last input isn't played again.
     const auto feed_inputs = ledger_final ? recorded - 1 : recorded;
     if (feed_inputs && saved.inputs() >= feed_inputs)

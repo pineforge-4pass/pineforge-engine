@@ -13554,8 +13554,8 @@ void NativeExecutionConsumer::name_live_input(const char* code, const char* hint
     }
 }
 
-void NativeExecutionConsumer::name_passed_input(std::int64_t at) noexcept {
-    name_live_input("bars_in_no_chart_bar",
+void NativeExecutionConsumer::name_passed_input(std::int64_t at, bool weekend) noexcept {
+    name_live_input("bars_in_no_chart_bar", weekend ? native_calendar::kWeekendInNoBarHint :
                     "its chart bar had been calculated at the end of the hours that session_corrections"
                     " gives this date, so it is in none; a run over history has it in that bar; if it is the closing"
                     " print, announce such prints before the run with closing_prints", at);
@@ -14939,8 +14939,7 @@ bool NativeExecutionConsumer::consume_confirmed_input(NativeStrategyHost& engine
     native_calendar::NativeInterval interval;
     if (!read_input_interval(bar.timestamp, interval)) {
         processing_input_ = false;
-        present_refusal(engine, "native input is not aligned",
-                        RunFailureCode::stream_input_rejected);
+        present_refusal(engine, "native input is not aligned", RunFailureCode::stream_input_rejected);
         return false;
     }
     const bool canonical_labels = !legacy_tolerant_slot_labels() || realtime_labels;
@@ -14963,8 +14962,7 @@ bool NativeExecutionConsumer::consume_confirmed_input(NativeStrategyHost& engine
         if (canonical_labels
             && interval.open_ms <= last_accepted_input_->open_ms) {
             processing_input_ = false;
-            present_refusal(engine, "native duplicate overlapping input slot",
-                            RunFailureCode::stream_input_rejected);
+            present_refusal(engine, "native duplicate overlapping input slot", RunFailureCode::stream_input_rejected);
             return false;
         }
         if (realtime_labels && !admit_stream_interval(engine, bar, calendar_successor)) return false;
@@ -14979,14 +14977,16 @@ bool NativeExecutionConsumer::consume_confirmed_input(NativeStrategyHost& engine
     }
     const int64_t script_open = script_slot.open_ms;
     // A chart's bar that has ended with its trading takes nothing more, and no other gets its time.
-    // Beside the hours that a single date has of its own a bar is taken all the same (pass_input).
-    // So is a print in front of a break, if the feed has said that it sends closing prints.
-    // On all other days such bars come every day, and the feed doesn't fit the hours.
-    bool in_none = false, at_break = false;
+    // Beside the hours that a single date has of its own a bar is taken all the same (pass_input). So is one of a
+    // weekend behind the end of its week, if the hours name no days, and a print in front of a break, if the feed has
+    // said that it sends them. On all other days such bars come every day, and the feed doesn't fit the hours.
+    bool in_none = false, at_break = false, weekend = false;
     if (realtime_labels && aggregates_input() && !script_.has_data && last_accepted_input_) {
         const auto ended = script_interval_at(last_accepted_input_->open_ms);
         in_none = ended && ended->open_ms == script_open;
-        if (in_none && !native_calendar::trades_beside_own_hours(calendar_, bar.timestamp, calendar_memo_)) {
+        weekend = in_none && on_open_weekend(script_slot, bar.timestamp);
+        if (in_none && !weekend
+            && !native_calendar::trades_beside_own_hours(calendar_, bar.timestamp, calendar_memo_)) {
             const bool told = spec_ptr()->closing_prints, print = native_calendar::trading_ends_at(
                 calendar_, engine.syminfo_, bar.timestamp, calendar_memo_);
             at_break = told && print && !native_calendar::closes_trading_day(
@@ -15075,7 +15075,7 @@ bool NativeExecutionConsumer::consume_confirmed_input(NativeStrategyHost& engine
     last_accepted_input_ = interval;
     last_price_ = bar.close;
     has_last_price_ = true;
-    if (in_none && !at_break) name_passed_input(interval.open_ms);
+    if (in_none && !at_break) name_passed_input(interval.open_ms, weekend);
     else if (realtime_labels && input_tf_.is_fixed()
              && (spec_ptr()->closing_prints || pairing_.pairing == native_calendar::TimeframePairing::Passthrough))
         name_input_at_a_close(engine, bar.timestamp);
@@ -21174,6 +21174,14 @@ void NativeExecutionConsumer::tell_late_ends() {
         windows.warnings.finish();
         late.told = late.days;
     }
+}
+
+// Whether the input at `stamp`, inside the bar `script`, comes on a weekend that trades though the hours name no days.
+bool NativeExecutionConsumer::on_open_weekend(const native_calendar::NativeInterval& script,
+                                              std::int64_t stamp) const {
+    const auto close = native_calendar::close_on_any_day(calendar_, stamp, script.open_ms, script.next_period_open_ms,
+                                                         calendar_memo_);
+    return close && stamp < *close;
 }
 
 }  // namespace pineforge::engine_script_run_v23

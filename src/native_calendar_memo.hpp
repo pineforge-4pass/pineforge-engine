@@ -817,6 +817,11 @@ inline constexpr char kMissingPrintHint[] =
     " prints, 1 (in pineforge-live the word last) if it sends one at the last close of each trading day alone. If one"
     " is missing, hand it in: one more bar, stamped at the close, with the last price and volume 0, in the feed and in"
     " the history file.";
+// What a live run says of the first bar of a weekend that comes when the week or the month of the chart is over.
+inline constexpr char kWeekendInNoBarHint[] =
+    "the hours name no days, so its chart bar was over with Friday's close, and it is in none; a run over history has"
+    " it in that bar; name such a date with its hours in session_corrections before its week or month is over, for this"
+    " one it is too late";
 // Whether `ms` lies behind a close that the hours extend, as in 0845-1345E0845-1346. The last minute
 // trades on there.
 bool in_extension(const SessionCalendar& calendar, int64_t ms, SessionDayMemo& memo);

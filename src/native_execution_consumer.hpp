@@ -2445,13 +2445,13 @@ private:
                           int index, InputContribution kind,
                           const native_calendar::NativeInterval* script_slot = nullptr,
                           std::optional<std::int64_t> next = std::nullopt);
-    // Behind the close of a date's own hours an input can come whose script bar has been calculated
-    // already. It lies in none. The history of the inputs, the hook and the series have it as ever.
+    // Behind the close of a date's own hours, or Friday's if a weekend trades, an input can come whose script bar has
+    // been calculated already. It lies in none. The history of the inputs, the hook and the series have it as ever.
     bool pass_input(NativeStrategyHost& engine, const Bar& bar,
                     const native_calendar::NativeInterval& interval, int index);
-    // A run over all bars at once has such an input in its script bar. So a warning names the first
-    // one, or the first print of that kind, by its time `at`. The list of warnings keeps no second one.
-    void name_passed_input(std::int64_t at) noexcept;
+    bool on_open_weekend(const native_calendar::NativeInterval& script, std::int64_t stamp) const;
+    // A run over all bars at once has such an input in its script bar. So a warning names the first by its time `at`.
+    void name_passed_input(std::int64_t at, bool weekend = false) noexcept;
     // The same for the first bar that is stamped where trading ends, or the first trade in that minute, if nobody has
     // said that the feed sends closing prints, or where the trading day goes on behind that close. The run takes it
     // like any other one, and one over history reads it otherwise in its requests.

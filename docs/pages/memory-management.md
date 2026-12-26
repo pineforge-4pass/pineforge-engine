@@ -1397,12 +1397,12 @@ of the newest input. Rows that a later input can no longer change are
 serialized once and appended to anonymous files beside the ledger
 (`SpooledReportArray` runner/report_spool.hpp:304), and a `--report-jsonl` line
 is written to stdout from those files (`write_cumulative_line`
-runner/main.cpp:1817) instead of being rebuilt from a retained document. The
+runner/main.cpp:1634) instead of being rebuilt from a retained document. The
 first report carries every trade the warm-up closed, every point of the equity
 curve and every state hash a module recorded: these rows go to those files one
 at a time (`begin` runner/report.hpp:347), and the ledger compares, hashes and
 stores the report from them (`verify_first_report`
-runner/store.cpp:1831). With
+runner/store.cpp:1899). With
 `--native-event-retention window` only, the
 curve for the exact ratios is the engine's binary curve scratch file, read
 through one 64 KiB window, and the points the reader has taken leave the
@@ -1427,7 +1427,7 @@ boundaries K, 2K, 4K, ... the checkpoints up to 2^m·K read (2^(m+1) − 1)·K
 rows in all, less than twice the last boundary's cursor. With `--native-event-retention
 window` (`LedgerOptions::stream_large_checkpoints`), a payload above the 1 MiB
 JSON frame is written into its row in pieces, at any cursor
-(`write_report_checkpoint` runner/store.cpp:746) and stored as a BLOB with the
+(`write_report_checkpoint` runner/store.cpp:772) and stored as a BLOB with the
 same bytes; under a ledger
 byte budget that write is admitted whole first and then lets SQLite spill its
 pages, so it does not wait in memory for its commit. Without the option the
@@ -1441,7 +1441,7 @@ one above 1 MiB is then written in pieces also without the option
 (`prepare_report_checkpoint` runner/store.cpp:645). A report that is longer than
 SQLite takes for one value, 1,000,000,000 bytes as it is usually built, lies in
 rows of 1 MiB in a table of its own, `report_parts` (`StoredReportWriter`
-runner/store.cpp:700), and takes no more memory than a shorter one. The rest of the ledger's
+runner/store.cpp:726), and takes no more memory than a shorter one. The rest of the ledger's
 schema is unchanged (the column is declared `TEXT` and SQLite keeps each
 value's own type), so `CAST(payload AS TEXT)` reads a BLOB payload as text.
 The spooling, the checkpoint fold from cursor 0 and the settled rows'

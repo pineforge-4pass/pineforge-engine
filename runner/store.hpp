@@ -115,6 +115,12 @@ struct RecordedInput {
     std::vector<StoredEvent> events;
 };
 
+// The report that the replay works out isn't the stored one.
+class ReportMismatch final : public std::runtime_error {
+public:
+    ReportMismatch() : std::runtime_error("native replay report mismatch") {}
+};
+
 struct DeliveryAttempt {
     StoredEvent event;
     std::uint32_t attempt = 0;
@@ -159,6 +165,13 @@ public:
     void commit_input(std::uint64_t index, const std::string& canonical_json,
                       std::uint64_t state_hash, const std::vector<Event>& events,
                       const std::string& report_json = {});
+    // Records the newest inputs anew, up to the last one: these states, events and reports take the place of their own.
+    // None may have an event yet, because one can have been sent. All in one transaction, so a process that dies in it
+    // leaves every input as it was.
+    void commit_last_inputs_anew(const std::vector<RecordedInput>& inputs);
+    // Takes the report of the history out while no input is recorded. verify_first_report() then stores a new one, as
+    // in a ledger that has just begun.
+    void forget_first_report();
     void verify_report(std::uint64_t cursor, const std::string& report_json,
                        const std::function<std::string()>& legacy_report = {});
     // verify_report(0, text) for a text that arrives in pieces: the same row

@@ -695,6 +695,32 @@ PreparedCheckpoint prepare_report_checkpoint(sqlite3* database, std::uint64_t cu
     return prepared;
 }
 
+// Nobody takes a report out of a ledger but take_reports_out(), which puts these back ahead of its commit.
+constexpr char report_guards[] =
+    "CREATE TRIGGER IF NOT EXISTS report_no_delete BEFORE DELETE ON report_snapshots BEGIN SELECT RAISE(ABORT,'reports are immutable'); END;"
+    "CREATE TRIGGER IF NOT EXISTS report_integrity_no_delete BEFORE DELETE ON report_integrity BEGIN SELECT RAISE(ABORT,'report integrity is immutable'); END;"
+    "CREATE TRIGGER IF NOT EXISTS report_checkpoint_no_delete BEFORE DELETE ON report_checkpoints BEGIN SELECT RAISE(ABORT,'report checkpoints are immutable'); END;";
+constexpr char report_part_guard[] =
+    "CREATE TRIGGER IF NOT EXISTS report_part_no_delete BEFORE DELETE ON report_parts BEGIN SELECT RAISE(ABORT,'reports are immutable'); END;";
+
+// Takes the reports from this cursor on out, with their digests and checkpoints, inside the caller's transaction.
+void take_reports_out(sqlite3* database, std::uint64_t from) {
+    const bool parts =
+        scalar(database, "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='report_parts'") != 0;
+    exec(database, "DROP TRIGGER IF EXISTS report_no_delete;DROP TRIGGER IF EXISTS report_integrity_no_delete;"
+                   "DROP TRIGGER IF EXISTS report_checkpoint_no_delete;DROP TRIGGER IF EXISTS report_part_no_delete");
+    const auto out = [&](const char* sql) {
+        Statement q(database, sql);
+        q.bind(1, from); q.done();
+    };
+    if (parts) out("DELETE FROM report_parts WHERE input_cursor>=?");
+    out("DELETE FROM report_checkpoints WHERE input_cursor>=?");
+    out("DELETE FROM report_integrity WHERE input_cursor>=?");
+    out("DELETE FROM report_snapshots WHERE input_cursor>=?");
+    exec(database, report_guards);
+    if (parts) exec(database, report_part_guard);
+}
+
 // Writes a streamed report of `bytes` in order: into the value that its row reserved with
 // bytes_in_row(), or into parts. So neither this process nor SQLite ever has it whole in memory.
 class StoredReportWriter final : public ReportByteSink {
@@ -707,8 +733,8 @@ public:
         exec(database,
             "CREATE TABLE IF NOT EXISTS report_parts (part_id INTEGER PRIMARY KEY,"
             "input_cursor INTEGER NOT NULL REFERENCES report_snapshots(input_cursor),payload BLOB NOT NULL);"
-            "CREATE TRIGGER IF NOT EXISTS report_part_no_update BEFORE UPDATE ON report_parts BEGIN SELECT RAISE(ABORT,'reports are immutable'); END;"
-            "CREATE TRIGGER IF NOT EXISTS report_part_no_delete BEFORE DELETE ON report_parts BEGIN SELECT RAISE(ABORT,'reports are immutable'); END;");
+            "CREATE TRIGGER IF NOT EXISTS report_part_no_update BEFORE UPDATE ON report_parts BEGIN SELECT RAISE(ABORT,'reports are immutable'); END;");
+        exec(database, report_part_guard);
         part_ = scalar(database, "SELECT COALESCE(MAX(part_id),0) FROM report_parts");
     }
     void write(std::string_view bytes) override {
@@ -848,6 +874,30 @@ StoredEvent read_routed_event(const Statement& query) {
     event.target_id = query.is_null(4) ? std::nullopt : std::optional<std::string>(query.text(4));
     event.delivery_id = query.text(5);
     return event;
+}
+
+// Writes the events and the report of an input whose own row is there, inside the caller's transaction.
+template <class Action>
+void write_events_and_report(sqlite3* database, std::uint64_t index, const std::vector<Action>& events,
+                             const std::string& report_json) {
+    auto ordinal = scalar(database, "SELECT COALESCE(MAX(ordinal),0) FROM events");
+    for (std::size_t i = 0; i < events.size(); ++i) {
+        Statement q(database, "INSERT INTO events(ordinal,input_index,input_position,event_id,payload,created_at_ms) "
+                              "VALUES(?,?,?,?,?,?)");
+        q.bind(1, ++ordinal); q.bind(2, index); q.bind(3, static_cast<std::uint64_t>(i));
+        q.bind(4, events[i].id); q.bind(5, events[i].payload); q.bind(6, commit_time()); q.done();
+        Statement route(database, "INSERT INTO event_routes(ordinal,target_id,delivery_id) VALUES(?,?,?)");
+        route.bind(1, ordinal);
+        if (events[i].target_id) route.bind(2, *events[i].target_id);
+        else route.bind_null(2);
+        route.bind(3, events[i].delivery_id.empty() ? events[i].id : events[i].delivery_id);
+        route.done();
+    }
+    if (report_json.empty()) return;
+    const auto cursor = index + 1;
+    Statement report(database, "INSERT INTO report_snapshots VALUES(?,?)");
+    report.bind(1, cursor); report.bind(2, report_json); report.done();
+    verify_report_integrity(database, cursor, report_json);
 }
 
 std::uint64_t file_bytes(const std::string& path) {
@@ -1463,14 +1513,11 @@ Ledger::Ledger(const std::string& path, const std::string& deployment_identity,
     exec(impl_->db,
         "CREATE TABLE IF NOT EXISTS report_snapshots (input_cursor INTEGER PRIMARY KEY CHECK(input_cursor>=0),payload TEXT NOT NULL);"
         "CREATE TRIGGER IF NOT EXISTS report_no_update BEFORE UPDATE ON report_snapshots BEGIN SELECT RAISE(ABORT,'reports are immutable'); END;"
-        "CREATE TRIGGER IF NOT EXISTS report_no_delete BEFORE DELETE ON report_snapshots BEGIN SELECT RAISE(ABORT,'reports are immutable'); END;"
         "CREATE TABLE IF NOT EXISTS report_integrity (input_cursor INTEGER PRIMARY KEY REFERENCES report_snapshots(input_cursor),digest TEXT NOT NULL);"
         "CREATE TRIGGER IF NOT EXISTS report_integrity_no_update BEFORE UPDATE ON report_integrity BEGIN SELECT RAISE(ABORT,'report integrity is immutable'); END;"
-        "CREATE TRIGGER IF NOT EXISTS report_integrity_no_delete BEFORE DELETE ON report_integrity BEGIN SELECT RAISE(ABORT,'report integrity is immutable'); END;"
         "CREATE TABLE IF NOT EXISTS report_checkpoints (input_cursor INTEGER PRIMARY KEY REFERENCES report_snapshots(input_cursor),"
         "report_integrity_digest TEXT NOT NULL,previous_integrity_digest TEXT NOT NULL,payload_hash TEXT NOT NULL,payload TEXT NOT NULL);"
         "CREATE TRIGGER IF NOT EXISTS report_checkpoint_no_update BEFORE UPDATE ON report_checkpoints BEGIN SELECT RAISE(ABORT,'report checkpoints are immutable'); END;"
-        "CREATE TRIGGER IF NOT EXISTS report_checkpoint_no_delete BEFORE DELETE ON report_checkpoints BEGIN SELECT RAISE(ABORT,'report checkpoints are immutable'); END;"
         "CREATE TABLE IF NOT EXISTS routing_configuration (singleton INTEGER PRIMARY KEY CHECK(singleton=1),document TEXT NOT NULL);"
         "CREATE TABLE IF NOT EXISTS event_routes (ordinal INTEGER PRIMARY KEY REFERENCES events(ordinal),"
         "target_id TEXT,delivery_id TEXT NOT NULL);"
@@ -1482,6 +1529,7 @@ Ledger::Ledger(const std::string& path, const std::string& deployment_identity,
         "CREATE INDEX IF NOT EXISTS delivery_results ON delivery_log(event_id,phase,log_id);"
         "CREATE TRIGGER IF NOT EXISTS delivery_log_no_update BEFORE UPDATE ON delivery_log BEGIN SELECT RAISE(ABORT,'delivery log is append-only'); END;"
         "CREATE TRIGGER IF NOT EXISTS delivery_log_no_delete BEFORE DELETE ON delivery_log BEGIN SELECT RAISE(ABORT,'delivery log is append-only'); END;");
+    exec(impl_->db, report_guards);
     // Only orders that an older runner wrote have no route, and looking for them reads every order.
     if (scalar(impl_->db, "SELECT COUNT(*) FROM events") != scalar(impl_->db, "SELECT COUNT(*) FROM event_routes"))
         exec(impl_->db,
@@ -1622,25 +1670,7 @@ void Ledger::commit_input(std::uint64_t index, const std::string& canonical_json
         Statement q(impl_->db, "INSERT INTO inputs(input_index,canonical_json,state_hash) VALUES(?,?,?)");
         q.bind(1, index); q.bind(2, canonical_json); q.bind(3, hash); q.done();
     }
-    auto ordinal = scalar(impl_->db, "SELECT COALESCE(MAX(ordinal),0) FROM events");
-    for (std::size_t i = 0; i < events.size(); ++i) {
-        Statement q(impl_->db, "INSERT INTO events(ordinal,input_index,input_position,event_id,payload,created_at_ms) "
-                               "VALUES(?,?,?,?,?,?)");
-        q.bind(1, ++ordinal); q.bind(2, index); q.bind(3, static_cast<std::uint64_t>(i));
-        q.bind(4, events[i].id); q.bind(5, events[i].payload); q.bind(6, commit_time()); q.done();
-        Statement route(impl_->db, "INSERT INTO event_routes(ordinal,target_id,delivery_id) VALUES(?,?,?)");
-        route.bind(1, ordinal);
-        if (events[i].target_id) route.bind(2, *events[i].target_id);
-        else route.bind_null(2);
-        route.bind(3, events[i].delivery_id.empty() ? events[i].id : events[i].delivery_id);
-        route.done();
-    }
-    if (!report_json.empty()) {
-        const auto cursor = index + 1;
-        Statement report(impl_->db, "INSERT INTO report_snapshots VALUES(?,?)");
-        report.bind(1, cursor); report.bind(2, report_json); report.done();
-        verify_report_integrity(impl_->db, cursor, report_json);
-    }
+    write_events_and_report(impl_->db, index, events, report_json);
     if (!report_json.empty() && report_checkpoint_boundary(index + 1, impl_->checkpoint_interval)) {
         try {
             // Read our uncommitted report state, serialize once, and charge
@@ -1657,6 +1687,44 @@ void Ledger::commit_input(std::uint64_t index, const std::string& canonical_json
     if (checkpoint_preparation_failed)
         impl_->try_note_checkpoint_write_failure(index + 1, CheckpointWriteFailureReason::build);
     if (checkpoint) impl_->try_report_checkpoint(index + 1, &*checkpoint, reserved_limit);
+}
+
+void Ledger::commit_last_inputs_anew(const std::vector<RecordedInput>& inputs) {
+    std::lock_guard<std::recursive_mutex> lock(impl_->mutex);
+    const auto count = input_count();
+    const auto first = count - std::min<std::uint64_t>(count, inputs.size());
+    auto index = first;
+    for (const auto& now : inputs) {
+        for (const auto& e : now.events) {
+            validate_bytes(e.id, "event id");
+            validate_bytes(e.payload, "event payload");
+        }
+        const auto old = input(index);
+        if (!old || now.index != index || old->canonical_json != now.canonical_json || !old->events.empty())
+            throw std::runtime_error("native ledger records its last inputs alone anew, and only without an event");
+        ++index;
+    }
+    Transaction tx(impl_->db, impl_->reserve());
+    take_reports_out(impl_->db, first + 1);
+    for (const auto& now : inputs) {
+        {
+            Statement q(impl_->db, "UPDATE inputs SET state_hash=? WHERE input_index=?");
+            q.bind(1, now.state_hash); q.bind(2, now.index); q.done();
+        }
+        write_events_and_report(impl_->db, now.index, now.events, now.report_json);
+    }
+    tx.commit();
+    for (const auto& now : inputs)
+        if (!now.report_json.empty() && report_checkpoint_boundary(now.index + 1, impl_->checkpoint_interval))
+            impl_->try_report_checkpoint(now.index + 1);
+}
+
+void Ledger::forget_first_report() {
+    std::lock_guard<std::recursive_mutex> lock(impl_->mutex);
+    if (input_count()) throw std::runtime_error("native ledger keeps its first report once an input is recorded");
+    Transaction tx(impl_->db, impl_->reserve());
+    take_reports_out(impl_->db, 0);
+    tx.commit();
 }
 
 void Ledger::verify_report(std::uint64_t cursor, const std::string& report_json,
@@ -1703,7 +1771,7 @@ void Ledger::verify_report(std::uint64_t cursor, const std::string& report_json,
         const auto old = parse_json(*stored);
         if (!legacy_report || !old.members.count("schema_version") ||
             old.at("schema_version").text() != "pineforge-native-report/v1" ||
-            *stored != legacy_report()) throw std::runtime_error("native replay report mismatch");
+            *stored != legacy_report()) throw ReportMismatch();
     }
     verify_report_integrity(queries, cursor, *stored, replay.get());
     transaction.commit();
@@ -1850,7 +1918,7 @@ void Ledger::verify_first_report(const ReportPayloadSource& report,
         }
         if (!same) {
             // A row of an earlier form or a mismatch: verify_report tells which. No earlier form has parts.
-            if (in_parts) throw std::runtime_error("native replay report mismatch");
+            if (in_parts) throw ReportMismatch();
             verify_report(0, whole(), legacy_report);
             return;
         }
