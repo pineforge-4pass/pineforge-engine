@@ -885,6 +885,21 @@ the first one; `hint` (string), what to do; and `timeframe` (string), that of th
 the volume, too, or hours are told and the run wouldn't leave the rows out by itself, the file is refused
 (`symbol_feeds_refused`). A row with a volume of its own is a day like the others.
 
+`file_refused_before` appears once for each file of the exchange's own bars of the chart (`own_feeds`)
+that version 2.0.2 refused and that `pineforge-run` and `docker/run_json.py` read now: one of its bars
+closes behind the opening of the next one. Without a column `time_close` a bar counts as long as its
+timeframe. So a week behind a day off, a month that begins on its first trading day, and a day that
+opens in the morning behind one that opened in the evening give the warning, too, although they are
+right. But a file whose bars are cut or dated by another clock than the market's, or stamped where they
+end, looks the same, and a request can show one of these a bar too early or too late. Compare a few bars
+with the chart, and stamp each one at its opening, a week or a month at that of its first trading day. If
+the bars are right, a column `time_close` with the time at which each of them closes ends the warning, and
+no value changes. `args` holds `bar` (integer), the number of the first such bar in the file, from 1 on;
+`hint` (string), what to do; `next_ms` (integer, Unix milliseconds), when the next bar opens; `time_ms`
+(integer), when this one does; and `timeframe` (string), that of the file. Version 2.0.2 also refused a
+file whose `time_close` lets a bar end at its opening or ahead of it. There the warning names the first
+such bar, and `args` has no `next_ms`.
+
 `other_symbol_beside_daily_bars` appears once when a run over history requests another symbol
 without lookahead, the chart's bars last longer than an hour, also if the run joins them from
 shorter ones, and nobody told the run about its days: no `session_holidays`, no
@@ -1044,8 +1059,8 @@ the screen (stderr) that tell of a wrong or untold day: `weekday_without_bars_co
 `bars_outside_named_hours`, `bars_stamped_at_their_end`, `bars_stamped_on_another_date`,
 `chart_bars_stamped_ahead`, `closing_print_before_day_off`, `dates_named_by_day_session`,
 `days_cut_elsewhere`, `days_missing_in_daily_file`, `days_off_not_named`, `days_stamped_at_a_close`,
-`days_without_last_bar`, `exchange_bars_stamped_at_a_close`, `filled_rows_on_days_off`,
-`holidays_counted_as_days`,
+`days_without_last_bar`, `exchange_bars_stamped_at_a_close`, `file_refused_before`,
+`filled_rows_on_days_off`, `holidays_counted_as_days`,
 `listed_days_begin_late`, `listed_days_end_early`, `bars_on_unlisted_day`, `bars_on_unnamed_day`,
 `no_bars_outside_regular_hours`, `other_symbol_beside_daily_bars`,
 `other_symbol_beside_unlisted_day`, `other_symbol_stamped_early`, `other_symbol_stamped_late`,

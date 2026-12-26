@@ -200,7 +200,7 @@ When a run has ended well, its warnings of a wrong or untold day
 `closing_print_before_day_off`, `dates_named_by_day_session`, `days_cut_elsewhere`,
 `days_missing_in_daily_file`, `days_off_not_named`,
 `days_stamped_at_a_close`, `days_without_last_bar`,
-`exchange_bars_stamped_at_a_close`, `filled_rows_on_days_off`, `holidays_counted_as_days`,
+`exchange_bars_stamped_at_a_close`, `file_refused_before`, `filled_rows_on_days_off`, `holidays_counted_as_days`,
 `listed_days_begin_late`, `listed_days_end_early`, `no_bars_outside_regular_hours`, `other_symbol_beside_daily_bars`,
 `other_symbol_beside_unlisted_day`, `other_symbol_stamped_early`,
 `other_symbol_stamped_late`, `session_cut_at_midnight`, `untold_days_without_bars`,
@@ -1136,6 +1136,13 @@ In a file of days, weeks or months, stamp each row at the time when its market o
 the opening of its first trading day. A file whose days, weeks or months are cut or stamped
 elsewhere can be read a bar early or late. Name your days off (`session_holidays`), and a weekend
 date that trades with its hours (`session_corrections`).
+
+Version 2.0.2 refused a file of your own instrument if one of its bars closed behind the opening of
+the next one. Without `time_close` a bar counts as long as its timeframe, so a week behind a day off
+was enough. The run reads these files now and says so once for each (`file_refused_before`): most of
+them are right, but one that is cut or dated by another clock than the market's, or stamped where
+its bars end, looks the same. Compare a few bars with the chart. If they are right, a column
+`time_close` with the time at which each of them closes ends the warning, and no value changes.
 
 A daily file that a program has filled up with the days on which the market is closed is
 refused, too. `resample("D").ffill()` in pandas makes such a file: its rows for Saturdays and

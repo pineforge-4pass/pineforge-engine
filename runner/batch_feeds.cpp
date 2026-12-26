@@ -184,6 +184,36 @@ static void load_feed(const Options& o, const Inputs& in, const string& frame, c
     feeds.push_back({frame, std::move(b), std::move(extras)});
 }
 
+// Says it of each file of the exchange's own bars that version 2.0.2 refused, because one of them closes behind the
+// opening of the next one, and that a run reads today (validate_feed). A week behind a day off, a month that begins on
+// its first trading day and a day behind an evening are right so. But bars that are cut or dated by another clock than
+// the market's, or stamped where they end, look the same. refused_before in docker/pf_bars.py has the same words for
+// run_json.py.
+static void tell_refused_before(Inputs& in, const Feed& feed) {
+    const auto& bars = feed.bars;
+    if (!bars.misfit) return;
+    const auto* const row = bars.data() + bars.misfit - 1;
+    const string refused = "Version 2.0.2 refused this file, because bar " + std::to_string(bars.misfit)
+        + odd_row_time(row->timestamp);
+    auto args = object({{"bar",bars.misfit}});
+    if (bars.ends()[bars.misfit - 1] <= row->timestamp) {
+        args["hint"] = refused + " doesn't close behind its own opening. The run reads it now and doesn't go by the "
+            "times at which the bars of this file close. Put the right ones into the column time_close, or take that "
+            "column out";
+    } else {
+        const auto next = row[1].timestamp;
+        args["hint"] = refused + " closes behind the opening of the next one" + odd_row_time(next) + ". The run reads "
+            "it now. If its bars are cut or dated by another clock than the market's, or stamped where they end, a "
+            "request can show one a bar too early or too late: compare a few of them with the chart, and stamp each "
+            "bar at its opening, a week or a month at that of its first trading day. If they are right, a column "
+            "time_close with the time at which each of them closes ends this warning";
+        args["next_ms"] = next;
+    }
+    args["time_ms"] = row->timestamp;
+    args["timeframe"] = feed.frame;
+    in.warnings.push_back(object({{"args",std::move(args)},{"code","file_refused_before"}}));
+}
+
 // Refuses the exchange's own days of the chart if they look as in a file that a program has filled up with the days on
 // which the market is closed, as ffill() in pandas does. Each of these rows is the bar in front once more, or one that
 // is flat at its close. The run would take it for a trading day: an average of twenty days would have such rows in it,
@@ -302,6 +332,7 @@ static void load_own_feeds(const Options& o, const Value& table, Inputs& in) {
         for (const auto& [frame, file] : files) {
             load_feed(o, in, frame, file, in.own_feeds, records);
             judge_feed(in, in.own_feeds.back(), Whose::OwnDays, file.string(), "own_feeds", at_zero);
+            tell_refused_before(in, in.own_feeds.back());
             if (frame == "1D") judge_filled_days(in, in.own_feeds.back().bars, file.string());
         }
     } catch (const FeedInputError& error) {

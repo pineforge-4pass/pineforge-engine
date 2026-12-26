@@ -439,16 +439,17 @@ void refuse_other_timeframe(const Bars& bars, const string& path, const string& 
 // exchange's own bars of the chart (`own`) a run gets none. Where their file gives none either, a bar counts as long
 // as its timeframe (end_time). That is too long for a week behind a day off, for a month that begins on its first
 // trading day, and for a day that opens in the morning behind one that opened in the evening. So there a close that
-// doesn't fit only brings the question whether the file holds bars of another timeframe.
-void validate_feed(const Bars& bars, const string& path, const string& frame, bool own) {
-    bool fit = true;
+// doesn't fit only brings the question whether the file holds bars of another timeframe. If it doesn't, the answer is
+// the number of the first such bar, from 1 on, for the warning of tell_refused_before. Without one it is 0.
+int validate_feed(const Bars& bars, const string& path, const string& frame, bool own) {
+    int misfit = 0;
     for (int i = 0; i < bars.count; ++i) {
         const auto start = bars.data()[i].timestamp, end = bars.ends()[i];
         const bool more = i + 1 < bars.count;
         if (more && bars.data()[i+1].timestamp <= start)
             throw Failure("timestamps must increase", "symbol_feeds_refused", object({{"reason","feed_not_increasing"}}));
         if (own) {
-            fit = fit && end > start && !(more && end > bars.data()[i+1].timestamp);
+            if (!misfit && (end <= start || (more && end > bars.data()[i+1].timestamp))) misfit = i + 1;
             continue;
         }
         if (end <= start)
@@ -459,7 +460,8 @@ void validate_feed(const Bars& bars, const string& path, const string& frame, bo
                           "timeframe is right, put the time at which each bar closes into a column time_close, in "
                           "Unix milliseconds", "symbol_feeds_refused", object({{"reason","feed_close_time_invalid"}}));
     }
-    if (!fit) refuse_other_timeframe(bars, path, frame);
+    if (misfit) refuse_other_timeframe(bars, path, frame);
+    return misfit;
 }
 
 // The columns of a price file that has `time` and no `timestamp`, as TradingView writes it:
@@ -739,7 +741,7 @@ Bars csv_bars(const string& path, std::size_t expected, const string& frame, Csv
     bars.rows = rows.keep();
     if (aux) {
         bars.closes = closes.keep();
-        validate_feed(bars, path, frame, own);
+        bars.misfit = validate_feed(bars, path, frame, own);
     }
     if (whole) bars.raw_digest = raw.hex_digest();
     bars.digest = hash.hex_digest();
@@ -828,7 +830,7 @@ Bars binary_bars(const string& path, bool verify, const string& frame, bool own)
                 throw Failure("timestamps must increase", "chart_bars_unreadable", object({{"reason","order"}}));
         }
     }
-    if (aux) validate_feed(b, path, frame, own);
+    if (aux) b.misfit = validate_feed(b, path, frame, own);
     if (verify && (meta.at("sha256").value != raw.hex_digest() ||
         (aux && meta.at("close_sha256").value != closes.hex_digest()))) bad_metadata();
     // Its rows are in order, so the last one tells of all.

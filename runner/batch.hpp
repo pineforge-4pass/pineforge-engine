@@ -232,6 +232,7 @@ struct Bars {
     int count = 0;
     std::size_t offset = 0;
     OddRows odd;  // what stands out in its rows
+    int misfit = 0;  // the first of the exchange's own bars, from 1 on, whose close doesn't fit (validate_feed)
 #ifdef PINEFORGE_TEST_PROGRAM
     std::uint64_t looked = 0;  // how many of its rows were looked at one by one behind the library's reader
 #endif

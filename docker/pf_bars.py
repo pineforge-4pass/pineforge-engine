@@ -963,9 +963,7 @@ class OddRows:
             _, place, _, stamp = kind
             place += ahead()
             line = None if binary else _line_of_bar(path, place)
-            moment = datetime(1970, 1, 1) + timedelta(milliseconds=max(stamp, -10**13))
-            return ((f"bar {place + 1}" if line is None else f"line {line}")
-                    + (f" ({moment:%Y-%m-%d %H:%M} UTC)" if moment.year > 1900 else f" ({stamp})"))
+            return (f"bar {place + 1}" if line is None else f"line {line}") + _time_text(stamp)
 
         def rows(kind):
             return f"{kind[0]} row{'s' * (kind[0] != 1)} of its file"
@@ -999,6 +997,12 @@ def _in_order(piece):
     return not (opened | high | low | close) & marks and all(
         (more + marks - less) & marks == marks
         for more, less in ((low, ones), (opened, low), (close, low), (high, opened), (high, close)))
+
+
+def _time_text(stamp):
+    """The time of a row, to stand behind its place, as odd_row_time in src/odd_rows.hpp writes it."""
+    moment = datetime(1970, 1, 1) + timedelta(milliseconds=min(max(stamp, -10**13), 10**14))
+    return f" ({moment:%Y-%m-%d %H:%M} UTC)" if 1900 < moment.year < 2900 else f" ({stamp})"
 
 
 def _odd_price(opened, high, low, close):
@@ -1065,6 +1069,30 @@ def other_timeframe(records, tf):
         if middle % unit == 0)
     return (f"its bars open {middle // unit} {name}{'s' * (middle != unit)} apart, so they are not bars of {tf}. "
             "Give it the name of its own timeframe")
+
+
+def refused_before(bars, closes, misfit, tf):
+    """What a warning says of a file with the exchange's own bars of a chart that version 2.0.2 refused, because one of
+    them closes behind the opening of the next one, and that a run reads today (other_timeframe). A week behind a day
+    off, a month that begins on its first trading day and a day behind an evening are right so. But bars that are cut
+    or dated by another clock than the market's, or stamped where they end, look the same. misfit: the number of the
+    first such bar, from 1 on. tell_refused_before in runner/batch_feeds.cpp has the same words for the C++ programs."""
+    opened = bars[misfit - 1].timestamp
+    refused = f"Version 2.0.2 refused this file, because bar {misfit}{_time_text(opened)}"
+    if closes[misfit - 1] <= opened:
+        return {"bar": misfit,
+                "hint": f"{refused} doesn't close behind its own opening. The run reads it now and doesn't go by the "
+                        "times at which the bars of this file close. Put the right ones into the column time_close, or "
+                        "take that column out",
+                "time_ms": opened, "timeframe": tf}
+    later = bars[misfit].timestamp
+    return {"bar": misfit,
+            "hint": f"{refused} closes behind the opening of the next one{_time_text(later)}. The run reads it now. If "
+                    "its bars are cut or dated by another clock than the market's, or stamped where they end, a request "
+                    "can show one a bar too early or too late: compare a few of them with the chart, and stamp each bar "
+                    "at its opening, a week or a month at that of its first trading day. If they are right, a column "
+                    "time_close with the time at which each of them closes ends this warning",
+            "next_ms": later, "time_ms": opened, "timeframe": tf}
 
 
 def _clock_of(zone):

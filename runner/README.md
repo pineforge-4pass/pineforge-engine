@@ -190,6 +190,14 @@ without their own feed can use the supplied daily bars. A period with no
 matching bar keeps its chart aggregate. `applied_runtime.own_feeds` records
 the count, first and last timestamps and values digest for each supplied timeframe.
 
+Version 2.0.2 refused a file in `own_feeds` if one of its bars closed behind the opening
+of the next one. Without `time_close` a bar counts as long as its timeframe, so a week
+behind a day off was enough. The run reads these files now and says so once for each
+(`file_refused_before`): most of them are right, but one that is cut or dated by another
+clock than the market's, or stamped where its bars end, looks the same. Compare a few bars
+with the chart. If they are right, a column `time_close` with the time at which each of
+them closes ends the warning, and no value changes.
+
 A daily file that a program has filled up with the days on which the market is
 closed is refused, such as one from `resample("D").ffill()` in pandas. On the same
 two days of the week it only repeats the bar in front of them, in three of four
