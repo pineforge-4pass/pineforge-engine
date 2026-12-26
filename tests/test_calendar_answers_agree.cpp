@@ -2047,7 +2047,7 @@ std::vector<Chart> charts_told_by_file(const Market& market) {
     if (within_the_day_alone || fact == lost_bar) return made;
     if (fact == flat_day_off || fact == flat_day || fact == flat_saturday) return made;
     for (const File file : beside_them)
-        for (const File its : {no_file, by_date}) {
+        for (const File its : {no_file, by_opening, by_date, by_close}) {
             const char* const how = file == by_opening ? "opening" : file == by_date ? "date" : "close";
             made.push_back({std::string("1D by ") + how + ", beside it " + files[its], one_day,
                             market.file(one_day, file), "1D", "1D", its, file != by_opening});
@@ -2081,10 +2081,11 @@ std::vector<Chart> charts_of(const Market& market, Way way) {
                             unit, market.file(unit, with_dates ? by_date : by_opening, lacks), timeframe, timeframe,
                             file, with_dates, lacks});
         };
-        add(false, unit == one_day ? no_file : by_opening);
-        add(true, by_date);
-        if (unit == one_day) add(true, no_file);
-        if (unit < week) add(false, by_date);
+        // The exchange's own bars can have the stamps of the chart or other ones.
+        for (const bool with_dates : {false, true}) {
+            if (unit == one_day) add(with_dates, no_file);
+            for (const File file : {by_opening, by_date}) add(with_dates, file);
+        }
         // A chart can lack the bar in which a week or a month ends.
         if (market.fact == plain && (unit == two_days || unit == three_days))
             for (const int lacks : {26, 31}) add(false, by_date, lacks);
