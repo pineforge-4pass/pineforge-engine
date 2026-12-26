@@ -6135,6 +6135,7 @@ void source::PineStrategyHost::hear_of_unnamed_day(std::int64_t ms) const noexce
     try {
         namespace nc = native_calendar;
         const auto &tz = syminfo_.timezone, &session = syminfo_.session;
+        const nc::CalendarUse hours_of_run(chart_clock_.symbol, session, tz);  // all live rows share one lookup
         const auto* const hours = nc::kept_calendar(session, tz);
         if (!hours || !session_flag_calendar_) return;
         auto& memo = nc::window_calendar_memo(*hours);
@@ -6363,6 +6364,8 @@ void source::PineStrategyHost::note_unnamed_day(std::int64_t at) {
     if (chart_clock_.unnamed_day || syminfo_.session_kind == "extended"
         || session_flag_calendar_->every_schedule([](const auto& hours) { return !hours.declared_days(); })) return;
     const auto &tz = syminfo_.timezone, &session = syminfo_.session;
+    // Each bar of such a window comes here, as those of a Monday's night on Sunday's evening. They share one lookup.
+    const nc::CalendarUse hours_of_run(chart_clock_.symbol, session, tz);
     const auto trading_days = scoped_trading_days();
     using Days = internal::TradingCalendarScope;
     // Trading on a day off counts for the next trading day. Where the run joins a bar of days that opens with it,
