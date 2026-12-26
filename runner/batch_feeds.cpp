@@ -633,6 +633,10 @@ static Value metadata(const Library& lib, pf_strategy_t state, const Inputs& in)
         const int until = runner::day_number(in.market.get("days_off_until").value);
         calls.emplace_back([=] { meta(state,"days_off_until",until); });
     }
+    // An empty list of the user's own says that the market has none. Then the run asks for none beside the daily file.
+    if (const auto& off = si.get("session_holidays"); meta && off.kind == Value::Kind::Array && off.items.empty()
+        && (in.market.null() || in.market.get("days_off").value == "own"))
+        calls.emplace_back([=] { meta(state,"no_days_off",1); });
     vector<CurrencyPair> pairs;
     if (const auto& rates = si.get("currency_rates"); !rates.null()) {
         try { pairs = currency_pairs(rates); }

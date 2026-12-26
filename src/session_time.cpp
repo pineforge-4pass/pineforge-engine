@@ -4959,6 +4959,191 @@ static bool holds_second_session(const Bar& bar, const Bar* first, const Bar* se
     return 2 * (bar.volume - volume) > later;
 }
 
+internal::DatesWithoutBar internal::dates_without_bar(const std::vector<Bar>& file, const FinerBars& read,
+                                                      const std::string& tz, const std::string& session,
+                                                      const std::string& scratch_directory) {
+    constexpr auto unit = CalendarPeriod::DAY;
+    DatesWithoutBar found;
+    const auto* const hours = native_calendar::kept_calendar(session, tz);
+    if (!hours || !read.bars || !read.count || read.ms <= 0 || file.size() < 2) return found;
+    const TradingCalendarScope usual(nullptr, nullptr, nullptr);
+    const NativeDayPartitionScope by_hours(nullptr);
+    const auto *const rows = read.bars, *const end = rows + read.count;
+    const auto row_from = [&](int64_t ms) { return std::lower_bound(rows, end, ms, stamped_before); };
+    // Only the bars beside the rows tell anything, and those of five weeks around them, for a clock cuts for weeks. So
+    // no others are asked of a much longer file. They are a copy, and the plan of a run's memory counts the file twice.
+    const auto bar_at = [&](int64_t ms) {
+        return static_cast<std::size_t>(std::lower_bound(file.begin(), file.end(), ms, stamped_before) - file.begin());
+    };
+    constexpr std::size_t weeks = 25;
+    const auto from = std::max(bar_at(rows->timestamp), weeks) - weeks;
+    const auto until = std::min(bar_at(end[-1].timestamp) + weeks, file.size());
+    const bool longer = 2 * (until - from) <= file.size();
+    const std::vector<Bar> part(file.data() + from, file.data() + (longer ? until : from));
+    const auto& days = longer ? part : file;
+    struct Date {
+        int64_t date;
+        const Bar *first, *until;  // what trades on it by the hours
+        bool by_day;               // whether that is more than a night
+        bool between;              // whether a date trades between this night and its day, as a Saturday
+        bool traded() const { return first != until; }
+    };
+    const auto rows_on = [&](int64_t date) -> Date {
+        const auto day = trading_day_of(date, tz, session);
+        if (!day) return {date, end, end, false, false};
+        const auto& parts = day->parts;
+        const auto from = wall_minute_ms(date * 1440, tz), next = wall_minute_ms((date + 1) * 1440, tz);
+        // The hours can write one night as two parts, up to midnight and from there on.
+        const auto ends_a_date = [&](const auto& one) { return one.to == from || one.to == next; };
+        const bool cut = parts.size() > 1
+            && std::any_of(parts.begin(), parts.end(), [&](const auto& one) { return one.from == from; })
+            && std::any_of(parts.begin(), parts.end(), ends_a_date);
+        const auto of_night = [&](const auto& one) {
+            return one.from < from || (cut && (one.from == from || one.to == next));
+        };
+        const auto trades = [&](const auto& one) { return row_from(one.from) < row_from(one.to); };
+        const auto* const part = std::find_if_not(parts.begin(), parts.end(), of_night);
+        const bool night = part != parts.begin() && part != parts.end();
+        const auto *const first = row_from(day->opens), *const until = row_from(day->closes);
+        return {date, first, until,
+                part == parts.end() ? first != until
+                                    : std::any_of(part, parts.end(), [&](const auto& one) {
+                                          return !of_night(one) && trades(one);
+                                      }),
+                night && row_from(part[-1].to) < row_from(part->from)};
+    };
+    // The date of each bar. If its stamp doesn't name that (`named`) but the opening, it is the first one that the bar
+    // can hold: one that opens with a day off has the date of this one here.
+    std::vector<int64_t> dates(days.size());
+    std::vector<bool> named(days.size());
+    // That of the day that has opened last by then. But a date can trade that the hours leave out, such as a Saturday:
+    // behind the Friday or, where the night of a Monday is Friday's evening, between this one and its own evening.
+    const auto date_at = [&](int64_t ms) {
+        const auto day = trading_day_at(ms, tz, session);
+        if (!day) return floor_div(ms, kMsPerDay);
+        if (ms < day->closes) {
+            const auto minutes = minutes_by_clock(ms, tz), date = floor_div(minutes, 1440);
+            const bool other = date < day->date && minutes % 1440 < minutes_by_clock(day->opens, tz) % 1440
+                && !day->trades_at(ms) && !named_by_hours(date, tz, session);
+            return other ? date : day->date;
+        }
+        if (named_by_hours(day->date + 1, tz, session)) return day->date;
+        const auto* const row = row_from(ms);
+        const auto next = row == end ? std::nullopt : trading_day_at(row->timestamp, tz, session);
+        const bool other = (next && next->date == day->date) || (row != rows && day->closes <= row[-1].timestamp);
+        return other ? day->date + 1 : day->date;
+    };
+    // The dates that the hours name between a bar and the next one. A bar with a date that they leave out, as a
+    // Saturday, has the rows up to its evening, also where they open the Monday on the Friday's: the evening of a date
+    // that trades is the night of the next one.
+    const auto dates_behind = [&](std::size_t bar) {
+        std::vector<Date> behind;
+        for (auto date = dates[bar] + 1; date < dates[bar + 1]; ++date)
+            if (named_by_hours(date, tz, session)) behind.push_back(rows_on(date));
+        const auto next = behind.empty() || named_by_hours(dates[bar], tz, session)
+            ? std::nullopt : trading_day_of(behind.front().date, tz, session);
+        if (!next) return behind;
+        const auto evening = minutes_by_clock(next->opens, tz) % 1440;
+        const auto* const over = row_from(wall_minute_ms(dates[bar] * 1440 + evening, tz));
+        for (Date& its : behind) its.first = std::max(its.first, std::min(over, its.until));
+        return behind;
+    };
+
+    // Nearly every file has a bar for each date with rows, and beside these its bare stamps show that.
+    const auto bar_from = [&](int64_t ms) {
+        return static_cast<std::size_t>(std::lower_bound(days.begin(), days.end(), ms, stamped_before) - days.begin());
+    };
+    const auto first = std::max<std::size_t>(bar_from(rows->timestamp), 1) - 1;
+    const auto last = std::min(bar_from(end[-1].timestamp) + 1, days.size() - 1);
+    for (auto i = first; i <= last; ++i) {
+        const auto label = date_by_label(days[i].timestamp, tz);
+        dates[i] = label ? *label : date_at(days[i].timestamp);
+    }
+    bool any = false;
+    for (auto i = first; i < last && !any; ++i) {
+        const auto behind = dates_behind(i);
+        any = std::any_of(behind.begin(), behind.end(), [](const Date& one) { return one.traded(); });
+    }
+    if (!any) return found;
+
+    const auto how = told_by_shorter_rows(days, unit, read, tz, session);
+    const bool ended = how == RowStamps::own_close;
+    const bool dated = how == RowStamps::plain && stamps_are_dates(days.data(), days.size(), tz, session);
+    // One that dates each day by the evening on which it opens has no bar for any Friday, and its dates aren't those of
+    // the trading days.
+    if (dated && passes_over_dates_without_opening(days, tz, session)) return found;
+    // Whether a bar is stamped where the hours open a day, or close it.
+    const auto at_edge = [&](const Bar& bar, bool close) {
+        const auto day = trading_day_at(bar.timestamp - close, tz, session);
+        return day && (close ? day->closes : day->opens) == bar.timestamp;
+    };
+    // Where the bars stand at closes and no price tells whether they end there, they can be those of the next dates.
+    if (how == RowStamps::plain && !dated) {
+        const auto closes = std::count_if(days.begin(), days.end(), [&](const Bar& bar) { return at_edge(bar, true); });
+        if (2 * closes > static_cast<std::ptrdiff_t>(days.size())) return found;
+    }
+    {
+        // A file from another source shows a cut by the rows that are nearest to its bars, and the run reads it by
+        // these. A stamp between two sessions stands for the one that opens next, and any other one can be a cut. The
+        // copy goes before the next one is made, for the plan of a run's memory counts the file twice.
+        std::optional<FileCut> cut;
+        auto asked = priced_as_rows(days, unit, read, tz, session, cut).value_or(std::vector<Bar>{});
+        if (cut == FileCut::at_stamps) return found;
+        if (asked.empty()) asked = days;
+        for (Bar& bar : asked)
+            if (!ended) bar.timestamp = session_covered_instant_ms(bar.timestamp, tz, session);
+        // But a clock cuts day after day, for weeks at least, until the clocks change. So fewer bars than a week has
+        // tell of none if they stand inside a date and the others beside them where the days open, or close. Such are
+        // those of a Saturday that trades and of the Monday behind it, which opens on this one's evening.
+        constexpr std::ptrdiff_t week = 5;
+        for (auto bar = asked.begin(); bar != asked.end();) {
+            const auto until = std::find_if(bar, asked.end(), [&](const Bar& one) { return at_edge(one, ended); });
+            const bool alone = until - bar < week && until - bar < asked.end() - asked.begin();
+            bar = alone ? asked.erase(bar, until) : until;
+            if (bar != asked.end()) ++bar;
+        }
+        int64_t inner_stamp = 0;
+        if (file_cut(asked, unit, rows, read.count, tz, session, SessionDates{}, inner_stamp) != FileCut::none)
+            return found;
+    }
+    const auto opened = dated ? std::vector<Bar>{}
+        : opened_rows(days, unit, tz, session, SessionDates{}, rows, static_cast<int>(read.count), scratch_directory,
+                      how);
+    for (std::size_t i = 0; i < days.size(); ++i) {
+        const auto stamp = days[i].timestamp, opens = opened.empty() ? stamp : opened[i].timestamp;
+        named[i] = dated || stamp_names_date(stamp, opens, ended, tz, session);
+        const auto label = named[i] && !ended ? date_by_label(stamp, tz) : std::nullopt;
+        dates[i] = label ? *label : date_at(ended ? stamp - 1 : opens);
+    }
+
+    const auto number = [](int64_t date) {
+        const auto civil = native_calendar::native_civil_date(date);
+        return static_cast<std::int32_t>(civil.year * 10000 + civil.month * 100 + civil.day);
+    };
+    for (std::size_t i = 0; i + 1 < days.size(); ++i) {
+        const auto own = rows_on(dates[i]);
+        const auto behind = dates[i + 1] - dates[i] > 1 ? dates_behind(i) : std::vector<Date>{};
+        const auto trades_by_day = [](const Date& one) { return one.by_day; };
+        auto its = std::find_if(behind.begin(), behind.end(), trades_by_day);
+        // No date trades by night alone: such a night is that of the next one that trades by day, and so is the bar
+        // that opens with it. But where a Saturday has traded by day behind it, it is the Saturday's.
+        const bool saturday = own.between && !own.by_day && own.until != end && !named[i];
+        const bool night = own.traded() && !own.by_day && !saturday && its != behind.end();
+        if ((saturday || night) && named_by_hours(own.date, tz, session)) found.untold.push_back(number(own.date));
+        for (const Date& one : behind)
+            if (one.traded() && !(night && one.date == its->date)) found.untold.push_back(number(one.date));
+        // A bar that is stamped where its own date opens can hold the next one as well.
+        const Date bar = night ? *its : own;
+        if (night) its = std::find_if(its + 1, behind.end(), trades_by_day);
+        if (its != behind.end() && bar.by_day && !named[i] && named_by_hours(bar.date, tz, session))
+            found.in_front[number(its->date)] = number(bar.date);
+    }
+    // Two bars can say it of one date: that of a Saturday, and the one whose night is the evening behind it.
+    std::sort(found.untold.begin(), found.untold.end());
+    found.untold.erase(std::unique(found.untold.begin(), found.untold.end()), found.untold.end());
+    return found;
+}
+
 std::shared_ptr<const SessionDates> internal::ends_of_joined_days(
         const std::vector<Bar>& bars, const std::vector<Bar>& opened, bool ended, const FinerBars& rows,
         const std::string& tz, const std::string& session, std::optional<int64_t> last_date) {

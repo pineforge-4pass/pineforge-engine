@@ -304,6 +304,16 @@ be holidays, whose bars the exchange counts for its next trading day, or days th
 (`yyyy-mm-dd`), and `hint`. Name the holidays with #strategy_add_syminfo_session_holiday and the early
 closes with #strategy_add_syminfo_session_correction.
 
+`days_missing_in_daily_file` appears once per historical run, at site -1, when nobody has told the run
+of a day off and rows shorter than a day trade on dates for which the exchange's own daily file has no
+bar. Nothing shows for certain whether these were days off or the file has lost their rows, and the
+run counts them as trading days. Its arguments are `dates`, up to five of these dates as `yyyy-mm-dd`
+in one string, the integer `days`, `hint`, and `dates_in_doubt`, all of them as an array of integers
+such as 20300115. Where the bar in front of such a date can be its own, the date on which that bar
+opens is among them as well, and `dates` has the two as `2030-01-04 or 2030-01-07`. A host whose user
+has given an empty list, so that the market has no day off, says so with `no_days_off` (1) in
+#strategy_set_syminfo_metadata. Then this one doesn't come.
+
 `whole_session_on_day_off` appears once per run, at site -1, when a date in the list of days off
 has a bar in every slot of its usual hours, or a daily bar with which a week or a month ends. The
 run counts these bars for the next trading day. Its arguments are the integer `days`, the earliest

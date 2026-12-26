@@ -76,6 +76,13 @@ std::vector<std::int64_t> dates_of_openings(const std::vector<Bar>& rows, Calend
 // Whether a stamp is no more than the date on which its day `opens`.
 bool names_opening(std::int64_t stamp, std::int64_t opens, const std::string& tz);
 
+// Whether a file of days has the dates of its openings, by these dates alone and whatever its prices are. Such a file
+// has nearly all of them and passes over others that trade: a market without a Friday's evening opens no day on a
+// Friday, and one that opens a Monday on the evening before does so on a Sunday. Only its last 260 bars are asked.
+// False where the days open on their own dates, or on so many of them that the two are alike but for days off.
+bool passes_over_dates_without_opening(const std::vector<Bar>& rows, const std::string& tz,
+                                       const std::string& session);
+
 // Two days can open on one date, as Monday's in the morning and Tuesday's in the evening. A file of days with one bar
 // for each date lacks one of them then, and it lacks no other day. Gives when the run's `rows` open these days. But
 // the bar with that date can open with the first of these rows, at its price. Then it holds the day, too.

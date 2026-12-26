@@ -125,6 +125,7 @@ PF_SAVED_NOT(PineStrategyHost, chart_bars_, "from the start, and none in a live 
 PF_SAVED_NOT(PineStrategyHost, chart_texts_, "a setting");
 PF_SAVED_NOT(PineStrategyHost, ended_row_, "a live run reads no bar of another symbol");
 PF_SAVED_NOT(PineStrategyHost, rows_of_dates_, "a live run reads no bar of another symbol");
+PF_SAVED_NOT(PineStrategyHost, without_bar_, "a live run has no daily file");
 PF_SAVED_NOT(PineStrategyHost, currency_pairs_, "a setting");
 PF_SAVED_NOT(PineStrategyHost, account_rates_from_pairs_, "from the start");
 PF_SAVED_NOT(PineStrategyHost, unused_rates_, "a setting");

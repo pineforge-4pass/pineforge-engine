@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <ctime>
+#include <iterator>
 
 namespace pineforge::internal {
 
@@ -115,6 +116,32 @@ std::vector<std::int64_t> dates_of_openings(const std::vector<Bar>& rows, Calend
 
 bool names_opening(std::int64_t stamp, std::int64_t opens, const std::string& tz) {
     return by_clock(stamp, tz).named == by_clock(opens, tz).date;
+}
+
+bool passes_over_dates_without_opening(const std::vector<Bar>& rows, const std::string& tz,
+                                       const std::string& session) {
+    std::vector<std::int64_t> named, trading, opening;  // the dates on file, those of the days, and where these open
+    for (std::size_t row = rows.size() - std::min<std::size_t>(rows.size(), 260); row < rows.size(); ++row) {
+        const auto date = by_clock(rows[row].timestamp, tz).named;
+        if (!date) return false;
+        if (named.empty() || named.back() < *date) named.push_back(*date);
+    }
+    if (named.empty()) return false;
+    for (auto day = trading_day_behind(named.front() - 1, tz, session); day;
+         day = trading_day_behind(day->date, tz, session)) {
+        const auto opens = by_clock(day->opens, tz).date;
+        if (opens > named.back()) break;
+        if (day->date <= named.back()) trading.push_back(day->date);
+        if (opens >= named.front() && (opening.empty() || opening.back() < opens)) opening.push_back(opens);
+    }
+    const auto apart_from = [&named](const std::vector<std::int64_t>& dates) {
+        std::vector<std::int64_t> apart;  // the dates that only one of the two has
+        std::set_symmetric_difference(named.begin(), named.end(), dates.begin(), dates.end(),
+                                      std::back_inserter(apart));
+        return apart.size();
+    };
+    const auto from_days = apart_from(trading), from_openings = apart_from(opening);
+    return from_days >= from_openings + 3 && from_days > 2 * from_openings;
 }
 
 std::vector<std::int64_t> days_without_bar(const std::vector<std::int64_t>& given, const std::vector<Bar>& dated,

@@ -1671,6 +1671,10 @@ private:
     };
 
     StagedConfiguration staged_configuration() const;
+    // For which dates the exchange's own daily file has no bar, though rows shorter than a day trade on them, in a run
+    // over history that nobody has told of a day off (internal::dates_without_bar). It only names them.
+    void look_for_dates_without_bar(const std::string& rows_tf);
+    void warn_of_dates_without_bar() const noexcept;
     void finish_settings();
     void install_metadata(const std::string&, double);
     template<class Row, class Set, class Tighten>
@@ -3244,6 +3248,7 @@ protected:
     // They are days, weeks or months that carry their dates alone, as at midnight (internal::stamps_are_dates). Asked
     // at the same place.
     bool rows_of_dates_ = false;
+    internal::DatesWithoutBar without_bar_;  // what look_for_dates_without_bar has found for this run
     struct BorrowedFeedSlot { const Bar* bars = nullptr; const std::int64_t* close_ms = nullptr; std::size_t size = 0; bool present = false; };
     ::pineforge::detail::NativeRows<BorrowedFeedSlot> symbol_feed_views_{
         CacheDefaults::NativeWindows{}.feed_window_bytes, {}, {}};

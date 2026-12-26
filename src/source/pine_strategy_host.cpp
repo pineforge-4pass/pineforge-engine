@@ -448,6 +448,29 @@ StagedConfiguration source::PineStrategyHost::staged_configuration() const {
     return staged;
 }
 
+void source::PineStrategyHost::look_for_dates_without_bar(const std::string& rows_tf) {
+    without_bar_ = {};
+    // Forex, a cfd and a coin count their dates by themselves, and so does a market whose days meet. Beside a chart
+    // with early and late trading the file has the regular hours alone. An empty list can be the user's word, too.
+    if (!syminfo_.session_holidays.empty() || get_syminfo_metadata("no_days_off") > 0 || next_run_has_calendar()
+        || !data_end_days() || days_meet() || syminfo_.session_kind == "extended" || rows_tf.empty()
+        || calendar_period_for(rows_tf) != CalendarPeriod::NONE) return;
+    const auto &tz = syminfo_.timezone, &session = syminfo_.session;
+    const auto rows = NativeExecutionConsumer::bound(*this).rows_so_far();
+    const auto shorter = internal::finer_bars(rows.first, rows.second, rows_tf, tz, session);
+    for (const auto& feed : native_security_feeds_)
+        if (internal::native_feed_period(feed.tf) == internal::daily_feed_period)
+            without_bar_ = internal::dates_without_bar(feed.bars, shorter, tz, session, report_scratch_directory());
+    // A date with hours of its own trades, whatever the file has.
+    auto &untold = without_bar_.untold;
+    auto &in_front = without_bar_.in_front;
+    for (const auto& told : syminfo_.session_corrections) {
+        untold.erase(std::remove(untold.begin(), untold.end(), told.first), untold.end());
+        for (auto one = in_front.begin(); one != in_front.end();)
+            one = one->second == told.first ? in_front.erase(one) : std::next(one);
+    }
+}
+
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
 namespace {
 
@@ -655,6 +678,7 @@ void source::PineStrategyHost::prepare_native_begin(const NativeBeginArgs& args)
         account_currency_fx_rates_.swap(other.second.account_per_quote);
         if (unused) unused_rates_ = std::move(other);
     }
+    look_for_dates_without_bar(effective_input);
     StagedConfiguration staged = staged_configuration();
 
     adapter_.reset_for_run();
@@ -5186,6 +5210,7 @@ void source::PineStrategyHost::scheduler_prepare_security_sequence(
         warn_of_unlisted_days();
     if (native_aggregates_input_bars()) warn_of_untold_days(script_tf_);
     for (const auto& state : security_eval_states_) warn_of_untold_days(state.tf);
+    warn_of_dates_without_bar();
     const bool told_days_off = !syminfo_.session_holidays.empty() && symbol_calendar_.empty();
     const bool makes_requests = runtime_contexts().history_enabled();
     if (row_period == CalendarPeriod::NONE && told_days_off
@@ -6201,6 +6226,43 @@ bool source::PineStrategyHost::profile_tells_of(std::int64_t date) const {
     if (!(until < 1e8) || static_cast<double>(day.year * 10'000 + day.month * 100 + day.day) > until) return false;
     const auto& named = told_days_off();
     return named.empty() || day.year >= *std::min_element(named.begin(), named.end()) / 10'000;
+}
+
+void source::PineStrategyHost::warn_of_dates_without_bar() const noexcept {
+    const auto& found = without_bar_;
+    if (found.untold.empty()) return;
+    try {
+        const auto text = [](std::int32_t date) {
+            return date_text(native_calendar::native_civil_days(date / 10000, date / 100 % 100, date % 100));
+        };
+        // One of two dates can be meant: the one without a bar, or that of the bar in front of it.
+        auto dates = found.untold;
+        std::string first, all;
+        std::size_t days = 0;
+        constexpr std::size_t shown = 5;
+        for (const auto date : found.untold) {
+            const auto either = found.in_front.find(date);
+            const bool two = either != found.in_front.end();
+            if (two) dates.push_back(either->second);
+            if (days++ < shown)
+                first += (first.empty() ? "" : ", ") + (two ? text(either->second) + " or " : "") + text(date);
+        }
+        std::sort(dates.begin(), dates.end());
+        // Every date, as a file with the facts of the symbol takes it.
+        for (const auto date : dates) all += (all.empty() ? "" : ",") + std::to_string(date);
+        const auto more = days > shown ? " and " + std::to_string(days - shown) + " more dates" : std::string{};
+        NativeExecutionConsumer::bound(*this).record_live_run_warning(-1, "days_missing_in_daily_file",
+            "{\"dates\":\"" + first + "\",\"days\":" + std::to_string(days)
+                + ",\"hint\":\"your daily file has one bar too few for each of these: " + first + more
+                + ", although the market traded, and nothing shows for certain whether it had a day off there: the run"
+                  " counts every such date as a trading day, and a requested day, week or month can end too early."
+                  " If one of them was a day off, name all days off in session_holidays, that one with them and also"
+                  " those of the same year ahead of your first bar, such as 1 January: beside a named one every other"
+                  " weekday counts as a trading day\",\"dates_in_doubt\":["
+                + all + "]}");
+    } catch (...) {
+        NativeExecutionConsumer::mark_run_warnings_unavailable(const_cast<PineStrategyHost&>(*this));
+    }
 }
 
 void source::PineStrategyHost::warn_of_regular_bars_alone() const noexcept {

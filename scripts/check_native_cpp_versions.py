@@ -362,6 +362,10 @@ BAR_VIEW_READS = {
         'const Bar& bar = args.bars[i];',
         'const std::int64_t previous = args.bars[i - 1].timestamp;',
         '? symbol_feed_views_[i].size : data.bars.size;',
+        # For which dates the exchange's daily file has no bar, in a run that was told of no day off. The prices of its
+        # bars are compared with those of the run's rows, to tell whether a clock has cut the file and whether a bar
+        # ends at its stamp. Only dates come out of it, for a warning: no price reaches the script.
+        'without_bar_ = internal::dates_without_bar(feed.bars, shorter, tz, session, report_scratch_directory());',
         'if (effective_input.empty() && args.n >= 2 && args.bars != nullptr) {',
         'effective_input = detail::timeframe_of_rows(args.bars, args.n, args.script_tf);',
         # Which of the told days off have a bar on the exchange's daily file. The prices of its

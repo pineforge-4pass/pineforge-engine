@@ -194,7 +194,9 @@ def lists(runner, module, work):
     # expectation corrected: 29 -> 30, because one more tells of a list of trading days that ends ahead of the data
     # expectation corrected: 30 -> 31, because one more tells of hours that are cut at midnight
     # (docs/pages/report-schema.md, session_cut_at_midnight)
-    assert names[0] == names[1] and len(names[0]) == 31, names
+    # expectation corrected: 31 -> 32, because one more names the dates for which the exchange's daily file has no bar
+    # (docs/pages/report-schema.md, days_missing_in_daily_file)
+    assert names[0] == names[1] and len(names[0]) == 32, names
     engine = "".join(path.read_text(encoding="utf-8") for path in (ROOT / "src").rglob("*.[ch]pp"))
     assert [name for name in names[0] if f'"{name}"' not in engine] == []
 
@@ -257,9 +259,35 @@ def money(runner, module, work):
         assert (found["entries"], found["of_entries"], "warning" in screen) == (1, 2, False), (found, screen)
 
 
+def without_bar(runner, module, work):
+    """A future that traded up to noon on a Wednesday off. The exchange's bar that is stamped on the evening in front of
+    it holds the Thursday, too, or the file has lost this one: nothing shows that for certain. So the run names both
+    dates, and both screens have them all as the file with the facts takes them. With a day off of the user's own, and
+    with an empty list, which says that there is none, the screen is silent, and nothing but the warning has gone."""
+    future = {"timezone": "America/New_York", "session": "1800-1700", "type": "futures", "mintick": 0.01}
+    evening = MONDAY - timedelta(hours=6)
+    stamps = [evening + timedelta(days=day, hours=hour) for day in range(5) for hour in range(18 if day == 2 else 23)]
+    (work / "days.csv").write_text(HEADER + "".join(
+        f"{milliseconds(evening + timedelta(days=day))},10,11,9,10,{volume}\n"
+        for day, volume in ((0, 23), (1, 23), (2, 41), (4, 23))), encoding="utf-8")
+    index = work / "index.json"
+    index.write_text(json.dumps({"symbols": {}, "own_feeds": {"1D": "days.csv"}}), encoding="utf-8")
+    answers = both(runner, module, work, stamps, ("60", "60"), future, options=("--symbol-feeds", index))
+    said(answers, "days_missing_in_daily_file",
+         "has one bar too few for each of these: 2024-01-10 or 2024-01-11, although the market traded",
+         'dates: 2024-01-10 or 2024-01-11, days: 1, "dates_in_doubt": [20240110,20240111]')
+    for days_off in ([], [20240110]):
+        told = both(runner, module, work, stamps, ("60", "60"), {**future, "session_holidays": days_off},
+                    options=("--symbol-feeds", index))
+        for (screen, report), (_, named) in zip(told, answers):
+            assert "warning" not in screen and "_daily_file" not in report, (screen, report[:2000])
+            if not days_off:
+                assert json.loads(report)["trades"] == json.loads(named)["trades"], (report[:2000], named[:2000])
+
+
 if __name__ == "__main__":
     case, program, library = sys.argv[1], *map(Path, sys.argv[2:])
     with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
         {"close": close, "hours": hours, "counted": counted, "failed": failed, "lists": lists,
          "daily_bars": daily_bars, "bar_ends": bar_ends, "short_list": short_list, "closes": closes,
-         "money": money}[case](program, library, Path(directory))
+         "money": money, "without_bar": without_bar}[case](program, library, Path(directory))

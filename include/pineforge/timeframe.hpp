@@ -2593,6 +2593,20 @@ struct SessionsWithoutBar {
 // the night with which the rows end is of the next bar on file, if there is none for the date that the hours give it.
 SessionsWithoutBar sessions_without_bar(const std::vector<Bar>& bars, const std::vector<Bar>& opened, bool ended,
                                         const std::string& tz, const std::string& session, const Bar* rows, int n);
+// The dates that the hours name, on which something trades, and for which the exchange's own `days` have no bar,
+// between the first and the last one of these, where nobody has said which dates were off. All are written as 20300115.
+struct DatesWithoutBar {
+    // Nothing shows for certain what such a date was: a day off, whose trading counts for the next trading day, or a
+    // trading day whose bar the file has lost. In order.
+    std::vector<std::int32_t> untold;
+    // By such a date the one in front of it, if the bar of that one can hold both. Then it was the day off itself.
+    std::map<std::int32_t, std::int32_t> in_front;
+};
+// `rows` are shorter than a day. The exchange stamps the bar of a trading day behind a day off where this one opens,
+// and so stands the bar in front of one that the file has lost. No price is asked which of the two it is. Nothing comes
+// back for a file that a clock has cut (FileCut, priced_as_rows), nor for one at closes while no price tells that.
+DatesWithoutBar dates_without_bar(const std::vector<Bar>& days, const FinerBars& rows, const std::string& tz,
+                                  const std::string& session, const std::string& scratch_directory);
 // What trades on a day off that the run was told of counts for the next date that trades, and this one opens with it.
 // But a file can leave it out. Then the bar of that date opens at the first price of its own session, and not at that
 // of the day off. Gives for each such bar where its date opens, with the day off, and where its own session does. It

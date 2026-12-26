@@ -5824,6 +5824,7 @@ _DAY_WARNINGS = frozenset((
     "bars_on_unlisted_day", "bars_on_unnamed_day", "bars_outside_named_hours", "bars_stamped_at_their_end",
     "bars_stamped_on_another_date", "chart_bars_stamped_ahead", "closes_count_as_one",
     "closing_print_before_day_off", "dates_named_by_day_session", "days_cut_elsewhere",
+    "days_missing_in_daily_file",
     "days_stamped_at_a_close", "days_without_last_bar", "entries_below_smallest_quantity",
     "entries_not_paid_for", "entry_served_by_earlier_close", "exchange_bars_stamped_at_a_close",
     "holidays_counted_as_days", "listed_days_begin_late", "listed_days_end_early",
@@ -5862,9 +5863,15 @@ def _say_day_warnings(warnings):
         # The report tells of every entry that wasn't paid for. The screen does only where most of them weren't.
         if code == "entries_not_paid_for" and args["entries"] <= args["of_entries"] // 2:
             continue
+        # The dates stand there as they can be put into the file for --syminfo. Their list waits beside the report.
+        listed = io.StringIO()
+        if "dates_in_doubt" in args:
+            _stream_json(args["dates_in_doubt"], listed)
         facts = ", ".join(
-            f"{name}: {json.dumps(value)[1:-1] if isinstance(value, str) else value}"
-            for name, value in args.items() if name != "hint" and type(value) in (str, int, float))
+            f'"{name}": {listed.getvalue()}' if name == "dates_in_doubt"
+            else f"{name}: {json.dumps(value)[1:-1] if isinstance(value, str) else value}"
+            for name, value in args.items()
+            if name == "dates_in_doubt" or (name != "hint" and type(value) in (str, int, float)))
         with suppress(OSError, ValueError):  # a closed screen does not end the run
             sys.stderr.write(f"warning: {code}: {args['hint']}" + (f" ({facts})" if facts else "") + "\n")
             sys.stderr.flush()
@@ -12322,6 +12329,10 @@ def _apply_symbol(lib, strat, args):
     if market and market["days_off"] == "profile" and hasattr(lib, "strategy_set_syminfo_metadata"):
         until = (market["days_off_until"] or "0").replace("-", "")
         lib.strategy_set_syminfo_metadata(strat, b"days_off_until", float(until))
+    # An empty list of the user's own says that the market has none. Then the run asks for none beside the daily file.
+    if (args.syminfo and _symbol_record(args.syminfo).get("session_holidays") == []
+            and (not market or market["days_off"] == "own") and hasattr(lib, "strategy_set_syminfo_metadata")):
+        lib.strategy_set_syminfo_metadata(strat, b"no_days_off", 1.0)
     return applied
 
 

@@ -236,6 +236,24 @@ prices show that it has no more, or if an evening before has a bar of its own on
 end inside such a bar, it isn't over yet. A week or a month whose stamp names its first date opens
 with the first of its days on file, also if that one opens with such a day off.
 
+The exchange's own daily file has no bar for a day off. If your bars, shorter than a day, trade on
+one, as on many holidays of futures markets or in the night in front of one, the bar of the next
+trading day holds that trading, and many exchanges stamp it where the day off opens. A file that has
+lost the row of a trading day looks the same: the bar in front of the gap is stamped where its own
+date opens. So a run over history that was told of no day off takes none out of the file. It counts
+each date on which your bars trade as a trading day, and a requested day, week or month can end too
+early there. The run names every such date for which the file has no bar, once
+(`days_missing_in_daily_file`, @ref report_schema), and with it the date in front if the bar of that
+one can hold both. Look them up in the exchange's calendar. If one of them was a day off, name all
+days off of your bars' years in `session_holidays`. If none was, complete the file. An empty list
+(`"session_holidays": []`) says that the market has no day off, and then the run names none.
+
+It names none either beside a file that a clock has cut (@ref days_cut_elsewhere), beside one that
+dates each day by the evening on which it opens, so that no bar has the date of a Friday, and beside
+one that is stamped at the closes while no price shows it. Nor does it for the types `forex`, `cfd`
+and `crypto`, in hours without a close between two days, and on a chart with early and late trading
+(`session_kind` `extended`).
+
 An entry for a date (`session_corrections`), or your list, can also join a day off that trades with
 the trading date behind it, as futures do. If the file has a bar for each of the two, a requested day
 on a chart within the day is each of these bars: the first one is over with its own last price, and

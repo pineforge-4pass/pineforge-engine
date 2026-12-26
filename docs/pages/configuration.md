@@ -304,7 +304,8 @@ one bar too many for each such holiday. Name the days off in `session_holidays`:
 beside the profile. Name all of them, those of the past and those with some hours of trading, too, and
 those of the same year ahead of your first bar, such as 1 January:
 with one date named every other weekday counts as a trading day. An empty list says that there are
-none. The list of names says which profiles have no days off, and a run with one of them says it,
+none, and then a run doesn't ask after dates for which the exchange's daily file has no bar (@ref mtf).
+The list of names says which profiles have no days off, and a run with one of them says it,
 too: in the report and on the screen, and `pineforge-live` with a warning at its start. When a
 profile's days off end ahead of the last bar, you read that in the same places, and a live run that
 comes to their end says it then. With which year they begin stands in the `source` of the profile. If

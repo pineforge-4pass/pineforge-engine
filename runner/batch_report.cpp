@@ -242,21 +242,32 @@ Value run_warnings(const Run& run, const string& directory, vector<Column>& list
     }
     return result;
 }
+// The warnings without which somebody takes wrong figures for right ones. They stand first on the screen and, each as
+// the whole sentence of its hint, ahead of the figures in the report. docker/run_json.py has the same list.
+bool comes_first(const Value& warning) {
+    return warning.at("code").value == "session_cut_at_midnight"
+        && warning.at("args").get("hint").kind == Value::Kind::String;
+}
 // The warnings that a day or its hours are wrong or were not told, that closes without a number of their own
 // close less than a C++ program asks for, that the account counts another currency 1 to 1, that it can't pay
 // for entries, that entries are smaller than the symbol's smallest quantity, and that the run counts prices in a
 // step that nobody told or that doesn't fit them. The screen has them, too, in the engine's own words
 // (docs/pages/report-schema.md). docker/run_json.py has the same list.
-void say_day_warnings(const Value& warnings) {
+// `lists`: those of all these warnings, one after the other. `first`: say those that come first, or else the others.
+void say_day_warnings(const Value& warnings, vector<Column>& lists, bool first) {
+    std::size_t next = 0;
     for (const auto& warning : warnings.items) {
         const auto& code = warning.at("code").value;
         const auto& args = warning.at("args");
+        const auto place = next;
+        for (const auto& fact : args.items) next += fact.kind == Value::Kind::Array && !fact.items.empty();
         if ((code != "account_currency_rate_missing"
              && code != "bars_on_unlisted_day" && code != "bars_on_unnamed_day" && code != "bars_outside_named_hours"
              && code != "bars_stamped_at_their_end" && code != "bars_stamped_on_another_date"
              && code != "chart_bars_stamped_ahead"
              && code != "closes_count_as_one" && code != "closing_print_before_day_off"
              && code != "dates_named_by_day_session" && code != "days_cut_elsewhere"
+             && code != "days_missing_in_daily_file"
              && code != "days_stamped_at_a_close" && code != "days_without_last_bar"
              && code != "entries_below_smallest_quantity" && code != "entries_not_paid_for"
              && code != "entry_served_by_earlier_close"
@@ -268,30 +279,32 @@ void say_day_warnings(const Value& warnings) {
              && code != "price_step_not_given" && code != "price_step_too_coarse"
              && code != "session_cut_at_midnight" && code != "untold_days_without_bars"
              && code != "weekday_without_bars_counted" && code != "whole_session_on_day_off")
-            || args.get("hint").kind != Value::Kind::String) continue;
+            || args.get("hint").kind != Value::Kind::String || comes_first(warning) != first) continue;
         // The report tells of every entry that wasn't paid for. The screen does only where most of them weren't.
         if (code == "entries_not_paid_for"
             && args.at("entries").integer() <= args.at("of_entries").integer() / 2) continue;
         string facts;
         for (std::size_t i = 0; i < args.items.size(); ++i) {
             const auto& fact = args.items[i];
-            const bool words = fact.kind == Value::Kind::String;
-            if (args.keys[i] == "hint" || (!words && fact.kind != Value::Kind::Number)) continue;
+            const bool words = fact.kind == Value::Kind::String,
+                       days = args.keys[i] == "dates_in_doubt" && fact.kind == Value::Kind::Array;
+            if (args.keys[i] == "hint" || (!words && !days && fact.kind != Value::Kind::Number)) continue;
+            facts += facts.empty() ? " (" : ", ";
+            if (days) {
+                // As it can be put into the file for --syminfo.
+                facts += "\"dates_in_doubt\": [";
+                if (!fact.items.empty()) lists[place].publish([&](string_view rows) { facts += rows; });
+                facts += ']';
+                continue;
+            }
             const auto shown = fact.dump();
-            facts += (facts.empty() ? " (" : ", ") + args.keys[i] + ": "
-                + (words ? shown.substr(1, shown.size() - 2) : shown);
+            facts += args.keys[i] + ": " + (words ? shown.substr(1, shown.size() - 2) : shown);
         }
         if (!facts.empty()) facts += ')';
         try {
             write_all(2, "warning: " + code + ": " + args.at("hint").value + facts + "\n");
         } catch (const std::runtime_error&) {} // a closed screen does not end the run
     }
-}
-// The warnings without which somebody takes wrong figures for right ones. They stand first on the screen and, each as
-// the whole sentence of its hint, ahead of the figures in the report. docker/run_json.py has the same list.
-bool comes_first(const Value& warning) {
-    return warning.at("code").value == "session_cut_at_midnight"
-        && warning.at("args").get("hint").kind == Value::Kind::String;
 }
 // What the converter warns of in the script, as the file has it. Whoever converted the script has shown it by then.
 // A file with something else in it ends no run: the screen says so, in the words of docker/run_json.py.
@@ -344,9 +357,7 @@ Value diagnostics(const Options& o, const Inputs& inputs, const Run& run, const 
         }
     }
     if (auto warnings = run_warnings(run, directory, rows.report.warnings); !warnings.items.empty()) {
-        auto said = warnings;
-        std::stable_partition(said.items.begin(), said.items.end(), comes_first);
-        say_day_warnings(said);
+        for (const bool first : {true, false}) say_day_warnings(warnings, rows.report.warnings, first);
         // Where many prices lie between two steps, the first of them has its old place in the report, too.
         for (const auto& warning : warnings.items) {
             const auto& code = warning.at("code").value;

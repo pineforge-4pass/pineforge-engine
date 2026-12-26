@@ -784,6 +784,19 @@ profile cover, from the first year in its list on. A day that ended early has ba
 first of them; and `hint` (string), what hangs on them and what to do. Where the run tells of such
 days with `weekday_without_bars_counted`, this one doesn't come.
 
+`days_missing_in_daily_file` appears once when your bars, shorter than a day, trade on dates for which
+the exchange's own daily file has no bar (@ref mtf). Nothing shows for certain what they were: days off
+whose trading counts for the next trading day, or trading days whose rows the file has lost. The run
+counts them as trading days, as it does without the file. If one of them was a day off, name all days
+off yourself, that one with them and those of the same year ahead of your first bar, such as
+1 January, too. Many exchanges stamp the bar of the next trading day where the day off opens. If the
+bar in front of such a date can be its own, the day off was the date on which this bar opens, and the
+warning names both: `2030-01-04 or 2030-01-07`. `args` holds `dates` (string), the first five, each as
+`yyyy-mm-dd`; `days` (integer), how many bars the file has too few; `hint` (string); and
+`dates_in_doubt` (array of integers), all of these dates, both of a pair, each as `yyyymmdd`. It
+doesn't come where you have named a day off, given an empty list or handed in the list of all trading
+days, nor for the types `forex`, `cfd` and `crypto`.
+
 `holidays_counted_as_days` appears once when the run can have more days than the exchange. Many
 markets whose day opens on the evening before, such as `1700-1600`, also trade on holidays, mostly for
 some hours and some of them up to the usual close. The exchange counts these bars for its next trading
@@ -973,8 +986,8 @@ When a run has ended well, `pineforge-run` and `docker/run_json.py` also write t
 the screen (stderr) that tell of a wrong or untold day: `weekday_without_bars_counted`,
 `bars_outside_named_hours`, `bars_stamped_at_their_end`, `bars_stamped_on_another_date`,
 `chart_bars_stamped_ahead`, `closing_print_before_day_off`, `dates_named_by_day_session`,
-`days_cut_elsewhere`, `days_stamped_at_a_close`, `days_without_last_bar`,
-`exchange_bars_stamped_at_a_close`, `holidays_counted_as_days`,
+`days_cut_elsewhere`, `days_missing_in_daily_file`, `days_stamped_at_a_close`,
+`days_without_last_bar`, `exchange_bars_stamped_at_a_close`, `holidays_counted_as_days`,
 `listed_days_begin_late`, `listed_days_end_early`, `bars_on_unlisted_day`, `bars_on_unnamed_day`,
 `no_bars_outside_regular_hours`, `other_symbol_beside_daily_bars`,
 `other_symbol_beside_unlisted_day`, `other_symbol_stamped_early`, `other_symbol_stamped_late`,
