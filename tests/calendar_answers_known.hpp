@@ -18,8 +18,9 @@ constexpr const char* roots[]{"one list of trading days", "the days that only th
 // Something that is wrong, by its cause. A fact, a chart or a value stands for all that begin so, several are parted by
 // a bar, and without any it is each one. The first row that fits and is counted for these hours takes the value. So
 // the ones that take everything of some hours stand at the end. A row keeps its number for good. If its reason begins
-// with `!`, a script sees a price from the future somewhere in it: no version may go out with such a row. A run that
-// stops too soon has no values and no row.
+// with `!`, a script sees a price from the future somewhere in it. Such a row has to stand on a public list, with what
+// helps, before a version goes out, and one that the version before it didn't have is mended first. A run that stops
+// too soon has no values and no row.
 struct Known {
     int number;
     Root root;
@@ -61,7 +62,7 @@ const std::vector<Known> known{
      "#1808"},
     {26, bars_on_file, "a Friday off that trades for Monday", "", "request(\"W\")",
      "! A Friday off that trades for Monday stays in the old week on ready bars beside the exchange's weeks.",
-     "none yet"},
+     "#1809"},
     {27, bars_on_file, "", "2D by date|3D by date", "request(\"D\")",
      "A ready bar of several days whose stamp is a date ends a day early in New York, where midnight in UTC lies on the"
      " evening before.",
@@ -78,7 +79,7 @@ const std::vector<Known> known{
      "none yet"},
     {54, bars_on_file, "a Friday off that nobody names|two Fridays off that nobody names",
      "1W by opening|2W by opening", "",
-     "! Where a ready bar of weeks opens on the evening of a Friday off that nobody names, the week in front of it"
+     "Where a ready bar of weeks opens on the evening of a Friday off that nobody names, the week in front of it"
      " closes with this Friday, and a pair of weeks has the usual opening. Beside entries that name their days, that"
      " evening counts for the old week as well, and `D` shows Monday's price there.",
      "none yet"},
@@ -95,7 +96,7 @@ const std::vector<Known> known{
      " this.",
      "none yet"},
     {42, bars_on_file, "a bar that a file of openings has lost", "", "request(\"W\")|request(\"2W\")",
-     "! Where a file of openings has lost Monday's bar the week before is over with its Thursday.", "none yet"},
+     "! Where a file of openings has lost Monday's bar the week before is over with its Thursday.", "#1807"},
     {58, bars_on_file, "a flat bar on file for a weekday without trading", "a chart of hours", "request(\"D\"), time",
      "A requested day for which the file has a flat bar alone opens at the stamp of this bar, such as midnight in UTC.",
      "none yet"},
@@ -120,19 +121,19 @@ const std::vector<Known> known{
      "a day off that trades by night|a night alone that the file passes over", "", "",
      "! What trades on a date that the exchange's days pass over goes to the day in front of it, and this one into the"
      " new week.",
-     "none yet"},
+     "#1807"},
     {46, bars_on_file, "", "", "",
      "! A date that the exchange's days have is no day where the hours or the named days off leave it out.",
-     "none yet"},
+     "#1809"},
 
     // The days that only the rows show.
     {8, days_of_the_rows, "a Saturday that nobody names", "1D|2D|3D|1W", "request(\"D\"), close",
-     "! Where the hours change from a date on, one Saturday that nobody names keeps `D` a day back beside the"
+     "Where the hours change from a date on, one Saturday that nobody names keeps `D` a day back beside the"
      " exchange's days, on every date that closes later than it.",
      "#1808"},
     {11, longer_periods, "a Saturday that nobody names|the list of all trading days", "2D|3D",
      "request(\"W\")|request(\"M\")",
-     "! Where the hours change from a date on, weeks leave a Saturday out on ready bars of several days.", "none yet"},
+     "Where the hours change from a date on, weeks leave a Saturday out on ready bars of several days.", "#1808"},
     {15, days_of_the_rows, "a Saturday that nobody names", "", "time_tradingday",
      "time_tradingday gives a Saturday that only the rows show the date of the Monday behind it.", "none yet"},
     {16, longer_periods, "a Saturday that nobody names", "1D|2D|3D|1W", "time_close(\"W\")|the bar's time_close",
@@ -141,9 +142,9 @@ const std::vector<Known> known{
     {37, longer_periods, "a Saturday that nobody names|the list of all trading days", "1W", "request(\"D\")",
      "On a ready bar of a week that ends with a Saturday `D` shows its Friday.", "none yet"},
     {9, days_of_the_rows, "a Saturday that nobody names", "", "",
-     "! Beside entries that name their days, or where the hours change from a date on, a Saturday that only the rows"
+     "Beside entries that name their days, or where the hours change from a date on, a Saturday that only the rows"
      " show has no day at all. Written in one entry the same hours give it one.",
-     "none yet"},
+     "#1808"},
     {52, days_of_the_rows, "a print at each close and each break", "live", "",
      "Where only the rows show that a Monday's night lies on Sunday's evening, a live run ends the last bar of that"
      " night in front of the print there and never takes it. Its finished run has it.",
@@ -155,10 +156,10 @@ const std::vector<Known> known{
      "Where the hours change from a date on, a Saturday has no day on the exchange's own daily bars, whoever names it.",
      "none yet"},
     {5, list_of_days, "a Saturday with hours of its own", "", "",
-     "! The Saturday's own evening stays with the Monday whose window lies on it, too.", "none yet"},
+     "The Saturday's own evening stays with the Monday whose window lies on it, too.", "none yet"},
     {4, list_of_days, "a Saturday with hours of its own|the list of all trading days",
      "1D|2D|3D|1W|1M|a chart of hours", "",
-     "! A text of several entries, or one whose hours change from a date on, has no day for a Saturday with hours of"
+     "A text of several entries, or one whose hours change from a date on, has no day for a Saturday with hours of"
      " its own or on the list of all trading days, where a chart is joined or the exchange's days lie beside it. There"
      " the Saturday belongs to its neighbour.",
      "none yet"},
@@ -208,7 +209,7 @@ const std::vector<Known> known{
      " have Sunday's as well.",
      "none yet"},
     {2, list_of_days, "", "", "",
-     "! A Monday whose first window lies two days ahead opens on the last trading date in front of it, at that time of"
+     "A Monday whose first window lies two days ahead opens on the last trading date in front of it, at that time of"
      " the day. So Friday is over there, and the bars of the weekend lie in no session.",
      "#1807, #1808, #1810"},
     {13, list_of_days, "", "", "",
