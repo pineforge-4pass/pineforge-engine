@@ -27,7 +27,9 @@
 // hours leave out, such as a Saturday that trades, the bars of one window are alike
 // from the second one on. On a chart of days weeks and months, or several of them, are
 // looked up for their first bar alone. A request of the chart's own length takes
-// each bar as it is and looks nothing up for it. The hours, dates
+// each bar as it is and looks nothing up for it. One whose bars don't end with the
+// chart's, such as 10 minutes on 15, asks once for a part of the day whether a print
+// at a close can follow, and not at the end of each chart bar. The hours, dates
 // and prices are made up.
 
 namespace {
@@ -40,7 +42,7 @@ constexpr std::size_t bars_a_day = 24;       // of 15 minutes, from 09:00 to 15:
 
 // The chart has bars of 15 minutes. The finer ones have 5: the chart is built
 // from them, or they lie beside it.
-enum Shape { Change, FinerInput, FinerFeed, OwnLength, LongerChange, Openings, Closes, Average };
+enum Shape { Change, FinerInput, FinerFeed, OwnLength, OddLength, LongerChange, Openings, Closes, Average };
 
 const char* name_of(Shape shape) {
     switch (shape) {
@@ -48,6 +50,7 @@ const char* name_of(Shape shape) {
         case FinerInput: return "finer input";
         case FinerFeed: return "finer feed";
         case OwnLength: return "a request of the chart's own length";
+        case OddLength: return "a request of 10 minutes on a chart of 15";
         case LongerChange: return "timeframe.change of a day, a week and a month";
         case Openings: return "time of days, weeks and months";
         case Closes: return "time_close of days, weeks and months";
@@ -83,6 +86,7 @@ private:
         security_eval_states_.clear();
         if (shape_ == FinerInput || shape_ == FinerFeed) register_security_eval(0, "D", input_tf_, false, false);
         if (shape_ == OwnLength) register_security_eval(0, chart_, input_tf_, false, false);
+        if (shape_ == OddLength) register_security_eval(0, "10", input_tf_, false, false);
     }
     void evaluate_security(int, const Bar&, bool complete) override { days += complete; }
     void on_source_bar(const Bar& bar) override {
@@ -142,7 +146,7 @@ std::optional<std::uint64_t> count(Shape shape, bool lists) {
     Host host(shape);
     bool ok = !lists || host.list_dates();
     if (shape == FinerFeed) ok = host.set_aux_security_feed(finer.data(), finer_count, "5") && ok;
-    if (ok && shape == FinerInput) host.run(finer.data(), finer_count, "5", "15");
+    if (ok && (shape == FinerInput || shape == OddLength)) host.run(finer.data(), finer_count, "5", "15");
     else if (ok) host.run(chart.data(), static_cast<int>(chart.size()), "15", "15");
     const bool asks_longer = shape == LongerChange || shape == Openings || shape == Closes;
     if (!ok || host.last_run_status() != 0 || !host.last_error().empty()
@@ -627,6 +631,13 @@ int main() {
         std::cerr << "FAIL " << name_of(shape) << ": expected at most " << most
                   << " lookups for the bars of a day and no more with listed dates, got " << *plain << " and "
                   << *listed << '\n';
+    }
+    // Its bar is asked for its own end at every other chart bar. The print isn't, but beside listed dates.
+    if (const auto odd = count(OddLength, false); !odd || *odd > bars_a_day) {
+        ok = false;
+        if (odd)
+            std::cerr << "FAIL " << name_of(OddLength) << ": expected at most " << bars_a_day
+                      << " lookups for the bars of a day, got " << *odd << '\n';
     }
     for (const bool lists : {false, true}) ok = each_date_once(lists) && ok;
     for (const auto shape : {LongerChange, Openings, Average}) ok = two_bars_a_day(shape) && ok;

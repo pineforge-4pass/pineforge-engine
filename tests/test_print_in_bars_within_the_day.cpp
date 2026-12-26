@@ -60,7 +60,7 @@ struct Market {
     }
 };
 // Who tells the hours of those dates.
-enum class Told { hours, list, both };
+enum class Told { hours, list, both, nobody };
 enum class Way {
     finished,
     untold,    // finished, and only the rows show that these are prints
@@ -76,7 +76,8 @@ struct Run {
     bool by_trades() const { return way == Way::trades || way == Way::own_bars; }
 };
 std::string name_of(const Run& run) {
-    const char* const tells[]{"each date by its hours", "all dates by a list", "each date by its hours and a list"};
+    const char* const tells[]{"each date by its hours", "all dates by a list", "each date by its hours and a list",
+                              "no date told"};
     const char* const ways[]{"finished", "finished, prints not announced", "live", "live by single trades",
                              "live by single trades behind the chart's own bars"};
     return std::string(run.market.hours) + ", " + tells[static_cast<int>(run.told)] + ", chart \"" + run.chart
@@ -201,7 +202,7 @@ bool tell(Script& script, const Run& run, const std::vector<Row>& rows) {
         for (const Own& date : run.market.own)
             if (!(date.parts.empty() ? script.add_session_holiday(20350604 + date.day)
                                      : script.add_session_correction(20350604 + date.day, date.hours))) return false;
-    if (run.told == Told::hours) return true;
+    if (run.told == Told::hours || run.told == Told::nobody) return true;
     SessionDates days;
     for (const Made& day : days_of(rows)) days.emplace_back(day.opens, day.ends);
     return script.set_symbol_calendar(days);
@@ -344,6 +345,14 @@ int main() {
                 const bool ends_there = market.parts.size() > 1 && std::atoi(chart) == 300;
                 if (!market.counts_from && !ends_there) count({market, told, Way::own_bars, chart});
             }
+    // Without such dates a finished run knows for each part of a day at once that no print comes inside it. The morning
+    // has two chart bars of 75 minutes or one of 150, and the day two of 195. Bars of 45 don't end with them there: the
+    // last one waits for the print.
+    for (Market market : markets) {
+        market.own.clear();
+        for (const char* const chart : {"15", "30", "45", "60", "75", "90", "120", "150", "195", "300"})
+            for (const Way way : {Way::finished, Way::untold}) count({market, Told::nobody, way, chart});
+    }
     std::cout << runs << " runs, " << unlike << " of them wrong in " << values << " values\n";
     return unlike ? 1 : 0;
 }

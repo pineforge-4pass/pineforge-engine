@@ -3333,6 +3333,8 @@ protected:
         std::optional<bool> shut_at_night;
         // Where no early close is passed: around the row of the history that asked last (passed_early_close).
         internal::KeptAnswers::Stretch no_early_close;
+        // Where trading goes on, from the end of the chart bar that asked last (trades_on_over).
+        internal::KeptAnswers::Stretch trades_on;
         // What the run has read out of its hours when it began, for the scopes that it installs.
         std::optional<internal::DaysMeet> days_meet;
         // The first date with bars in the hours that these don't name, as yyyymmdd.
@@ -3849,6 +3851,10 @@ private:
     // a day, a week and a month do, and so does a bar within the day that this close cuts short. A live run can take
     // it by print_follows. Over history the rows tell it.
     bool waits_for_print(const TimeframeAggregator& requested, std::int64_t close) const;
+    // Whether trading goes on over this moment, in a run that is told of no date. So no row there is a print at a
+    // close. Where a requested bar doesn't end with the chart's, as one of 10 minutes on a chart of 15, each chart bar
+    // asks, and the answer stays up to the end of that part of the day.
+    bool trades_on_over(std::int64_t ms) const;
     // Whether a clock word has to put the hours and lists of the chart's symbol in
     // force itself: some of its requests run outside a calculation, where nobody has.
     bool lacks_own_days() const {

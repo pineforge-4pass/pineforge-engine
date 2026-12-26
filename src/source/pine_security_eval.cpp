@@ -1663,8 +1663,21 @@ bool source::PineStrategyHost::requested_close_ahead(
     return own ? end < own->last_traded_close_ms : aggregator.close_ahead(ms, end);
 }
 
+bool source::PineStrategyHost::trades_on_over(std::int64_t ms) const {
+    // A chart bar of a day or longer ends where trading does.
+    if (foreign_context_ || script_tf_seconds_ <= 0 || script_tf_seconds_ >= kSecPerDay) return false;
+    const auto trading_days = scoped_trading_days();
+    const auto &tz = syminfo_.timezone, &session = syminfo_.session;
+    if (trading_days.lists_days(tz, session)) return false;
+    auto& known = chart_clock_.trades_on;
+    if (!known.holds(ms)) known = {ms, trading_days.trades_on_until(ms, tz, session)};
+    return known.holds(ms);
+}
+
 bool source::PineStrategyHost::waits_for_print(const TimeframeAggregator& requested, std::int64_t close) const {
     const bool in_days = requested.calendar_period() != CalendarPeriod::NONE;
+    // Over history the print is a row at that very close.
+    if (!in_days && !scheduler_.retains_stream() && trades_on_over(close)) return false;
     if (!in_days && (requested.bucket_open_ms(close) != requested.current().timestamp
                      || !counts_for_request(requested, close))) return false;
     if (scheduler_.retains_stream()) return print_follows(close, &requested) && (in_days || ends_with_print(close));

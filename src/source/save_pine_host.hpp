@@ -65,7 +65,7 @@ PF_SAVED(PineStrategyHost::ChartClock, warned_outside_hours, read_last_bar, aske
          asked_days, unnamed_day, unnamed_goes_on, asked_months, moved_row, rows);
 PF_SAVED_BY_HAND(PineStrategyHost::ChartClock, request); // with the callers of the requests
 PF_SAVED_NONE(PineStrategyHost::ChartClock, "answers of the calendar that are kept to spare a question", symbol, words,
-              late_rows, no_openings, no_early_close, days_meet);
+              late_rows, no_openings, no_early_close, trades_on, days_meet);
 PF_SAVED_NONE(PineStrategyHost::ChartClock, "worked out from the chart's timeframe", frame, period);
 PF_SAVED_NONE(PineStrategyHost::ChartClock, "worked out from the daily bars", open_days, own_bars_asked);
 PF_SAVED_NONE(PineStrategyHost::ChartClock, "from the start: a live run has no finer feed", from_nights, feed_days,

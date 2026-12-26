@@ -1979,6 +1979,9 @@ public:
         bool in_day = false;
     };
     static std::optional<EndedTrading> ended_trading(int64_t ms, const std::string& tz, const std::string& session);
+    // Up to where nothing from `ms` on opens behind the end of trading (ended_trading): to the end of that part of the
+    // day. `ms` itself where it does, and in a run that is told of any date.
+    static int64_t trades_on_until(int64_t ms, const std::string& tz, const std::string& session);
     // The same where the bar at `ms` opens at that close and is the print there. Such a bar belongs to the day whose
     // trading ended. The hours alone can't tell it from the first late bar, the rows of the run do (has_print).
     static std::optional<EndedTrading> ended_by_print(int64_t ms, const std::string& tz, const std::string& session);

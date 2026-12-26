@@ -10076,6 +10076,22 @@ std::optional<internal::TradingCalendarScope::EndedTrading> internal::TradingCal
     return EndedTrading{close, behind->first, true};
 }
 
+int64_t internal::TradingCalendarScope::trades_on_until(
+        int64_t ms, const std::string& tz, const std::string& session) {
+    if (lists_days(tz, session) || ended_trading(ms, tz, session)) return ms;
+    const auto day = usual_day(ms, tz, session);
+    const auto* const hours = native_calendar::kept_calendar(session, tz);
+    if (!day || !hours || ms >= day->close) return ms;
+    // Without a break only the close of the day ends trading.
+    if (native_calendar::fills_the_day(*hours) || (!hours->dated() && hours->windows().size() < 2)) return day->close;
+    const auto open = usual_hours(*hours);
+    const auto date = native_calendar::session_day_at(open.calendar, ms, open.memo);
+    if (!date) return ms;
+    const auto part = std::find_if(date->spans.begin(), date->spans.end(),
+                                   [ms](const auto& one) { return ms < one.second; });
+    return part == date->spans.end() ? ms : std::min(part->second, day->close);
+}
+
 std::optional<internal::TradingCalendarScope::EndedTrading> internal::TradingCalendarScope::ended_by_print(
         int64_t ms, const std::string& tz, const std::string& session) {
     const auto* clock = trading_calendar;
