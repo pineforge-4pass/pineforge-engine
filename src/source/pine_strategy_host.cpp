@@ -9849,8 +9849,12 @@ std::int64_t source::PineScheduler::row_before(const void* host, std::int64_t ms
 bool source::PineStrategyHost::print_follows(std::int64_t close, const TimeframeAggregator* request) const {
     if (!scheduler_.retains_stream() || foreign_context_
         || !internal::TradingCalendarScope::closing_print(close, syminfo_.timezone, syminfo_.session)) return false;
+    // Among rows that are the chart's own bars a print of the history is a chart bar by itself, also where the chart's
+    // grid has it inside the bar before, as at 15:30 on hours that begin at 9:15.
     const auto chart = detail::run_consumer(*this).script_calendar_interval(close);
-    if (chart && chart->open_ms == close) return !request || !request->prints_apart();
+    if ((chart && chart->open_ms == close)
+        || (!native_aggregates_input_bars() && has_row(scheduler_.retained_input(), close)))
+        return !request || !request->prints_apart();
     return calling_request() && calling_inputs_end() <= close;
 }
 

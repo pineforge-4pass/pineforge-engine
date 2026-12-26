@@ -908,13 +908,13 @@ std::optional<AggregatedBar> source::PineStrategyHost::feed_by_usual_opening(
         || !is_chart_timeframe(timeframe)) return std::nullopt;
     const auto& run = NativeExecutionConsumer::bound(*this);
     // The list ends a bar with its day. Within the day the chart's goes on if its next input lies behind, as the print.
-    const auto* const day = next && calendar_period_for(script_tf_) == CalendarPeriod::NONE  // timeframe can be empty
+    // One that is an input itself is whole when it comes here. The timeframe can be empty.
+    const auto* const day = next && native_aggregates_input_bars()
+            && calendar_period_for(script_tf_) == CalendarPeriod::NONE
         ? dated_session(symbol_calendar_, row.timestamp) : nullptr;
-    if (day && day->second <= *next) {
-        const auto held = run.script_inputs(row.timestamp);
-        if (held && *next < held->next_period_open_ms)
-            return aggregator.feed(row, SessionPeriod{held->open_ms, held->next_period_open_ms}, row.timestamp);
-    }
+    const auto held = day && day->second <= *next ? run.script_inputs(row.timestamp) : std::nullopt;
+    if (held && *next < held->next_period_open_ms)
+        return aggregator.feed(row, SessionPeriod{held->open_ms, held->next_period_open_ms}, row.timestamp);
     const auto end = end_by_usual_opening(row.timestamp, na<std::int64_t>());
     const auto chart = end ? run.script_inputs(row.timestamp) : std::nullopt;
     return chart ? std::optional(aggregator.feed(row, SessionPeriod{chart->open_ms, *end}, until)) : std::nullopt;
