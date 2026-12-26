@@ -13,6 +13,7 @@
 #include "timezone.hpp"
 
 #include <atomic>
+#include <cstdlib>
 #include <ctime>
 #include <functional>
 #include <limits>
@@ -29,7 +30,8 @@ using Part = TradingDay::Part;
 using Parts = TradingDay::Parts;
 using By = TradingDay::By;
 
-constexpr int most_dates = 400;  // that the hours and the lists can leave out in a row
+constexpr int most_dates = 400;      // that the hours and the lists can leave out in a row
+constexpr int most_days_ahead = 31;  // of its date on which a day can open
 // Some days ahead of the last one that 64 bits can name in ms, and as many behind the first. No date beyond has a day.
 constexpr std::int64_t last_date = std::numeric_limits<std::int64_t>::max() / 86'400'000 - 8;
 
@@ -101,6 +103,7 @@ struct KeptDays {
         bool trades = false;
         TradingDay day;                      // as its own words have it: the next one can end it sooner
         std::optional<std::int64_t> behind;  // where that one opens, once somebody has asked
+        std::optional<bool> covered;         // whether a later one opens ahead of it, once somebody has asked
         TradingDay usual;                    // by the hours alone
         ShownByRows shown;
     };
@@ -114,6 +117,7 @@ struct KeptDays {
     std::array<Place, 64> places;
     std::array<Year, 2> years;
     std::vector<std::int64_t> listed;  // the dates of the list of all trading days, once it was asked
+    int days_ahead = 0;                // how many days ahead of its date any of them can open, once somebody has asked
     // The day that has opened last, up to where the next one opens.
     std::int64_t opened = 0, from = 0, until = 0;
 
@@ -147,6 +151,7 @@ KeptDays& kept_days(const std::string& tz, const std::string& session) {
     }
     for (auto& year : spare->years) year.january.reset();
     spare->listed.clear();
+    spare->days_ahead = 0;
     return *spare;
 }
 
@@ -225,6 +230,7 @@ private:
     // Any other text that is read can end the loan of a calendar, so it is asked for anew each time.
     const SessionCalendar* text() const { return native_calendar::kept_calendar(session_, tz_); }
     const SessionCalendar* own_text(const std::string& hours, std::int64_t date) const {
+        (void)text();  // whoever asks for a day can hold the symbol's own hours, so their loan must not end here
         return native_calendar::kept_calendar(native_calendar::hours_of_date(hours, date), tz_);
     }
     bool is_named(std::int64_t date) const {
@@ -613,13 +619,48 @@ private:
         return place.usual;
     }
 
-    // The day of a date by its own words, without a look at the one behind it, or null if the date has none.
+    // The day of a date by its own words, or null if the date has none. The next one can still end it sooner. Where a
+    // later one opens ahead of it, by hours of its own or by the list, nothing is left of it, and it is no day.
     const TradingDay* own_day(std::int64_t date) {
+        const auto* const day = day_alone(date);
+        if (!day) return nullptr;
+        auto& covered = kept_.place_of(date).covered;
+        if (!covered) {
+            covered = false;
+            auto last = date + most_days_ahead;
+            for (auto later = date + 1; later <= last && !*covered; ++later) {
+                const auto* const its = day_alone(later);
+                if (!its) continue;
+                covered = its->opens <= day->opens;
+                last = std::min(last, date + days_ahead());  // behind the next day few can open so early
+            }
+        }
+        return *covered ? nullptr : day;
+    }
+    // How many days ahead of its date any day can open: any number on the list, else what is written behind an `F`.
+    int days_ahead() const {
+        auto& most = kept_.days_ahead;
+        if (most) return most;
+        most = list_ ? most_days_ahead : 1;
+        const auto look_at = [&most](const std::string& hours) {
+            for (auto at = hours.find('F'); at != hours.npos; at = hours.find('F', at + 1)) {
+                const auto days = std::strtol(hours.c_str() + at + 1, nullptr, 10);
+                most = std::max(most, static_cast<int>(std::min<long>(days, most_days_ahead)));
+            }
+        };
+        look_at(session_);
+        if (symbol_)
+            for (const auto& row : symbol_->session_corrections) look_at(row.second);
+        return most;
+    }
+    // The same without a look at any later date.
+    const TradingDay* day_alone(std::int64_t date) {
         auto& place = kept_.place_of(date);
         if (place.date != date) {
             auto made = make(date);
             place.date = date;
             place.behind.reset();
+            place.covered.reset();
             place.trades = made.has_value();
             if (made) place.day = std::move(*made);
         }
@@ -643,10 +684,11 @@ private:
         } else if (!word.own && !is_named(date)) {
             day = usual_day(date);
         } else {
-            const auto windows = windows_left(date, word);
-            if (windows.empty()) return std::nullopt;
+            auto windows = windows_of(date, word);
+            if (!word.own) yield_to_date_before(date, windows);
             day = day_of(date, windows);
         }
+        if (day.parts.empty()) return std::nullopt;
         day.date = date;
         day.by = word.by;
         day.number = word.counts;  // of() counts the others
@@ -657,19 +699,6 @@ private:
             take(day, own, front.parts);
         }
         return day;
-    }
-    // The windows of a date next to the dates in front of it. If nothing is left of them, it has no day.
-    std::vector<Window> windows_left(std::int64_t date, const Word& word) {
-        auto windows = windows_of(date, word);
-        if (!word.own) yield_to_date_before(date, windows);
-        return windows;
-    }
-    // Whether a date has a day that counts, as make() gives it.
-    bool counts(std::int64_t date) {
-        const auto word = said_of(date);
-        if (!word.trades || !word.counts) return false;
-        if (word.listed || !word.parts.empty() || (!word.own && !is_named(date))) return true;
-        return !windows_left(date, word).empty();
     }
     // The list gives a date all of its hours, also where the text has other ones.
     static void fill(TradingDay& day) {
@@ -835,8 +864,10 @@ private:
             year.numbers.clear();
         }
         auto& numbers = year.numbers;
-        for (auto one = january + static_cast<std::int64_t>(numbers.size()); one <= date; ++one)
-            numbers.push_back((numbers.empty() ? 0 : numbers.back()) + counts(one));
+        for (auto one = january + static_cast<std::int64_t>(numbers.size()); one <= date; ++one) {
+            const auto* const day = own_day(one);
+            numbers.push_back((numbers.empty() ? 0 : numbers.back()) + (day && day->number));
+        }
         return numbers[static_cast<std::size_t>(date - january)];
     }
 

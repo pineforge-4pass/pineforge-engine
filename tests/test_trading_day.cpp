@@ -3,6 +3,7 @@
 #include <pineforge/timeframe.hpp>
 
 #include "../src/bar_of_date.hpp"
+#include "../src/native_calendar_memo.hpp"
 #include "../src/timezone.hpp"
 #include "../src/trading_day.hpp"
 
@@ -129,6 +130,22 @@ const std::vector<Scene> scenes{
      {{22, 16, By::own_hours, {{22, 2000, 2400}}},
       {24, 17, By::hours, {{23, 2100, 2300}}},
       {25, 18, By::hours, {{24, 2100, 2300}}}}},
+    // Wednesday's own hours open ahead of those that Tuesday has.
+    {"a date that the next one covers", "0900-1600:23456", {}, {{20290123, "1000-1400"}, {20290124, "0900F1-1600"}}, {},
+     {{22, 16, By::hours, {{22, 900, 1600}}},
+      {24, 17, By::own_hours, {{23, 900, 4000}}},
+      {25, 18, By::hours, {{25, 900, 1600}}}}},
+    // The night in front of days off counts for the first date behind them, whether or not its hours have an auction.
+    {"a night five evenings ahead", "1500F-0500,0845-1345:3456|1500F3-0500F2,0845-1345:2", {20290126, 20290129},
+     {{20290130, "1500F5-0500F4,0845-1345"}}, {},
+     {{25, 19, By::hours, {{24, 1500, 2900}, {25, 845, 1345}}},
+      {30, 20, By::own_hours, {{25, 1500, 2900}, {30, 845, 1345}}},
+      {31, 21, By::hours, {{30, 1500, 2900}, {31, 845, 1345}}}}},
+    {"a night five evenings ahead and an auction", "1500F-0500,0845-1345:3456|1500F3-0500F2,0845-1345:2",
+     {20290126, 20290129}, {{20290130, "1500F5-0500F4,0845-1345E0845-1346"}}, {},
+     {{25, 19, By::hours, {{24, 1500, 2900}, {25, 845, 1345}}},
+      {30, 20, By::own_hours, {{25, 1500, 2900}, {30, 845, 1345, 1346}}},
+      {31, 21, By::hours, {{30, 1500, 2900}, {31, 845, 1345}}}}},
     // They name Thursdays, and the 24th is a Wednesday.
     {"hours of a date that name another weekday", "0930-1600:23456", {}, {{20290124, "0930-1400:5"}}, {},
      {{23, 17, By::hours, {{23, 930, 1600}}}, {25, 18, By::hours, {{25, 930, 1600}}}}},
@@ -326,6 +343,27 @@ void keeps_what_rows_have_shown() {
     hold("a Saturday that the list leaves out", ask(90), std::nullopt);
     hold("a Sunday on the list", ask(91), made({91, 64, By::list, {{91, 930, 1600}}}));
     hold("the Saturday with rows once more", ask(27), saturday);
+}
+
+// Whoever asks can hold the hours of the symbol. A thread keeps the texts of fewer hours than these 140 dates have, one
+// of its own each. Every text names the weekday behind its date, so they are all off, up to Monday, the 162nd day.
+void keeps_the_hours_of_the_symbol() {
+    SymInfo symbol;
+    symbol.timezone = zone;
+    symbol.session = "0930-1600:23456";
+    for (int day = 22; day < 162; ++day) {
+        const auto civil = native_calendar::native_civil_date(before_january + day);
+        const int closes = 10'000 + (578 + day) / 60 * 100 + (578 + day) % 60;
+        symbol.session_corrections.emplace_back(
+            static_cast<std::int32_t>(civil.year * 10000 + civil.month * 100 + civil.day),
+            "0930-" + std::to_string(closes).substr(1) + ':' + std::to_string((day + 1) % 7 + 1));
+    }
+    const internal::RowsOfRun none;
+    const auto scope = scope_of(symbol, nullptr, none);
+    const auto* const hours = native_calendar::kept_calendar(symbol.session, symbol.timezone);
+    const auto june = made({162, 16, By::hours, {{162, 930, 1600}}});
+    hold("behind 140 dates with hours of their own",
+         internal::trading_day_behind(before_january + 19, hours->timezone(), hours->literal()), june);
 }
 
 // A file with a bar for each day says which dates are one day, and gives a day to one that the hours or the user leave
@@ -554,5 +592,6 @@ int main() {
     sees_a_day_off_that_comes_later();
     ends_with_time_itself();
     takes_the_days_that_a_test_lends();
+    keeps_the_hours_of_the_symbol();
     return ok ? 0 : 1;
 }
