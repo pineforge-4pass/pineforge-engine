@@ -732,9 +732,39 @@ std::optional<DayPiece> piece_in_force(int64_t ms, const std::string& tz, const 
     return day && parts_meet(*day) ? piece_of(*day, ms) : std::nullopt;
 }
 
+// The last few answers about the days of several entries. One of them `holds` for more than what was asked, and nearly
+// every bar asks the same again. Only a run has one zone database and a bound on what it keeps.
+template <class Answer, class Holds, class Find>
+static Answer kept_day(const SessionCalendar& calendar, const Holds& holds, const Find& find) {
+    struct Kept {
+        std::uint64_t generation = 0;
+        std::shared_ptr<const SessionCalendar> calendar;
+        Answer answer;
+    };
+    thread_local std::array<Kept, 8> kept;
+    thread_local std::size_t next = 0;
+    const auto generation = tz_util::ZoneRestoreScope::calendar_generation();
+    if (!generation) return find();
+    const auto& identity = ListedDates::identity(calendar);
+    for (const auto& one : kept)
+        if (one.generation == generation && one.calendar == identity && holds(one.answer)) return one.answer;
+    const auto answer = find();
+    kept[next++ % kept.size()] = {generation, identity, answer};
+    return answer;
+}
+
 std::optional<ListedDay> listed_from(const SessionCalendar& calendar, int64_t date) {
-    const auto day = trading_day_from(calendar, date, nullptr);
-    return day ? std::optional(listed_day(calendar, *day)) : std::nullopt;
+    struct From {
+        int64_t date = 0;
+        std::optional<ListedDay> day;
+    };
+    const auto holds = [date](const From& one) {
+        return one.date == date || (one.day && one.date <= date && date <= one.day->date);
+    };
+    return kept_day<From>(calendar, holds, [&] {
+        const auto day = trading_day_from(calendar, date, nullptr);
+        return From{date, day ? std::optional(listed_day(calendar, *day)) : std::nullopt};
+    }).day;
 }
 
 std::optional<ListedDay> listed_before(const SessionCalendar& calendar, int64_t date) {
@@ -758,24 +788,11 @@ static OpenedDay find_opened_day(const SessionCalendar& calendar, int64_t ms) {
 }
 
 OpenedDay opened_day(const SessionCalendar& calendar, int64_t ms) {
-    struct Kept {
-        std::uint64_t generation = 0;
-        std::shared_ptr<const SessionCalendar> calendar;
-        OpenedDay day;
-    };
-    thread_local std::array<Kept, 8> kept;
-    thread_local std::size_t next = 0;
-    // Only a run has one zone database and a bound on what it keeps.
-    const auto generation = tz_util::ZoneRestoreScope::calendar_generation();
-    if (!generation) return find_opened_day(calendar, ms);
-    const auto& identity = ListedDates::identity(calendar);
-    for (const auto& slot : kept)
-        if (slot.generation == generation && slot.calendar == identity
-            && slot.day.from_ms <= ms && ms < slot.day.until_ms) return slot.day;
-    const auto day = find_opened_day(calendar, ms);
     // Before the first opening the date is the instant's own.
-    if (day.from_ms != kInt64Min) kept[next++ % kept.size()] = {generation, identity, day};
-    return day;
+    const auto holds = [ms](const OpenedDay& day) {
+        return day.from_ms != kInt64Min && day.from_ms <= ms && ms < day.until_ms;
+    };
+    return kept_day<OpenedDay>(calendar, holds, [&] { return find_opened_day(calendar, ms); });
 }
 
 std::optional<ListedDay> day_at_hand(const SessionCalendar& calendar, int64_t ms) {
