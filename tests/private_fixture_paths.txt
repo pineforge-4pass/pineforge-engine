@@ -12,13 +12,15 @@
 // entry_fee_reserve, order_calculations, order_link_default_size,
 // order_link_margin, order_link_programs), and the us_equity_captures
 // directory with the four files that four more *_private rows read.
-// dirs: 2712
+// dirs: 2714
 // The series-origin tape reader also requires its feed and bounds, which
 // adds two files and two paths. So do the feeds of the two rows that read the
 // tapes under qty_step_mincontract/btc60 and requested_bar_grid/btc60. The list
-// of samebar_pyramiding_entries, tapes.hpp, adds one of each.
-// files: 10252
-// paths: 12964
+// of samebar_pyramiding_entries, tapes.hpp, adds one of each. The closes of
+// sma_window_sum and the day of pivot_point_levels add a directory and a file
+// each.
+// files: 10254
+// paths: 12968
 D tests/fixtures/add_sibling_margin
 D tests/fixtures/add_sibling_margin/tailb-adds-mkt-c0s0
 D tests/fixtures/add_sibling_margin/tailb-adds-mkt-c10s2
@@ -2177,6 +2179,7 @@ D tests/fixtures/percentile_window
 D tests/fixtures/percentile_window/tailh-pct-edges-btc15
 D tests/fixtures/percentile_window/tailh-pct-fullwin-btc15
 D tests/fixtures/percentile_window/tailh-pct-warmup-btc15
+D tests/fixtures/pivot_point_levels
 D tests/fixtures/pooc_add_close
 D tests/fixtures/pooc_add_close/w5r-pooc-add-close
 D tests/fixtures/pooc_close_bar_fills
@@ -2597,6 +2600,7 @@ D tests/fixtures/slipped_short/int28fix-ou-s2
 D tests/fixtures/slipped_short/int28fix-ou-s2b
 D tests/fixtures/slipped_short/int28fix-ou-s3
 D tests/fixtures/slipped_short/int28fix-ou-s4
+D tests/fixtures/sma_window_sum
 D tests/fixtures/source_buying_power
 D tests/fixtures/source_buying_power/band-flat-above
 D tests/fixtures/source_buying_power/band-flat-equal
@@ -10582,6 +10586,7 @@ F tests/fixtures/percentile_window/tailh-pct-warmup-btc15/meta.json
 F tests/fixtures/percentile_window/tailh-pct-warmup-btc15/metrics.json
 F tests/fixtures/percentile_window/tailh-pct-warmup-btc15/strategy.pine
 F tests/fixtures/percentile_window/tailh-pct-warmup-btc15/tv_trades.csv
+F tests/fixtures/pivot_point_levels/day.hpp
 F tests/fixtures/pooc_add_close/README.md
 F tests/fixtures/pooc_add_close/bars.inc
 F tests/fixtures/pooc_add_close/w5r-pooc-add-close/meta.json
@@ -12292,6 +12297,7 @@ F tests/fixtures/slipped_short/int28fix-ou-s4/meta.json
 F tests/fixtures/slipped_short/int28fix-ou-s4/metrics.json
 F tests/fixtures/slipped_short/int28fix-ou-s4/strategy.pine
 F tests/fixtures/slipped_short/int28fix-ou-s4/tv_trades.csv
+F tests/fixtures/sma_window_sum/closes.hpp
 F tests/fixtures/source_buying_power/README.md
 F tests/fixtures/source_buying_power/band-flat-above/bars.csv
 F tests/fixtures/source_buying_power/band-flat-above/provenance.json
