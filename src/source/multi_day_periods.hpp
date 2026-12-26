@@ -200,10 +200,13 @@ inline bool allows_extra_date(const native_calendar::SessionCalendar& part, std:
 // A forecast of the next input must never add a date here.
 class LiveDays {
 public:
-    bool add(const native_calendar::SessionCalendar& calendar, HeldDay day) {
+    // A daily bar with the `stamp` also shows a date of the hours that opens with it, if that is on a later evening in
+    // front of the date than they say: a Monday on Sunday's, where they put its night on Friday's.
+    bool add(const native_calendar::SessionCalendar& calendar, HeldDay day, std::optional<std::int64_t> stamp = {}) {
         const auto& part = calendar.on_day(day.ordinal);
         const auto mask = part.trading_days();
-        if (!allows_extra_date(part, mask) || includes_date(mask, day.ordinal)) return false;
+        const bool extra = allows_extra_date(part, mask) && !includes_date(mask, day.ordinal);
+        if (!extra && (stamp != day.value || !opens_later(calendar, day))) return false;
         const auto it = at(day.ordinal);
         if (it != extra_.end() && it->ordinal == day.ordinal) return false;
         extra_.insert(it, day);
@@ -221,6 +224,13 @@ public:
     }
 
 private:
+    static bool opens_later(const native_calendar::SessionCalendar& calendar, const HeldDay& day) {
+        const auto &zone = calendar.timezone(), &hours = calendar.literal();
+        // A stamp on the date itself is no evening in front of it, as in a file that another place's midnight cuts.
+        if (session_close_date(day.value + 1, zone) >= day.ordinal) return false;
+        const auto trades = session_covered_instant_ms(day.value, zone, hours);
+        return session_period_open_ms(trades, zone, hours, CalendarPeriod::DAY) + kMsPerDay <= day.value;
+    }
     std::vector<HeldDay>::const_iterator at(std::int64_t date) const {
         return std::lower_bound(extra_.begin(), extra_.end(), date,
             [](const HeldDay& day, std::int64_t d) { return day.ordinal < d; });

@@ -5311,25 +5311,25 @@ bool source::PineStrategyHost::note_live_date(std::int64_t ms) const {
         internal::TradingCalendarScope::note_early_opening(ms, dated_symbol(openings), *openings);
         moved = moved || openings->holidays.size() + openings->weekends.size() != known;
     }
-    // Only an actual input can extend the default week.
+    // Only an actual input can extend the default week, and a daily bar shows the evening that opens a Monday.
     if (session_flag_calendar_) {
         const auto& calendar = *session_flag_calendar_;
-        if (calendar.dated() || (!calendar.declared_days() && !calendar.all_day())) {
+        const bool daily = internal::native_feed_period(input_tf_) == internal::daily_feed_period;
+        const bool night = daily && !scheduler_.input_is_observed_ticks() && native_calendar::has_split_night(calendar);
+        if (night || calendar.dated() || (!calendar.declared_days() && !calendar.all_day())) {
             const auto trading_days = scoped_trading_days(true);
             NativeDayPartitionScope nominal(nullptr);
             auto* run = detail::timeframe_change_state(*this);
             multi_day_detail::HeldDay day;
-            const bool daily = internal::native_feed_period(input_tf_) == internal::daily_feed_period;
             const auto &zone = syminfo_.timezone, &hours = syminfo_.session;
             const auto rows = calendar_input();
             const bool own = daily && !internal::stamped_at_the_close_before(rows.data(), rows.size(), zone, hours);
             // The requests have such a row at its opening, and it can lie on the date in front of its own.
             const auto at = own_row_stamps() == internal::RowStamps::last_close ? opening_of_row(ms) : ms;
             if (run && run->live_reader.read(at, daily, calendar, zone, hours, day)
-                && run->live_days.add(calendar, own ? multi_day_detail::shown_day(day, zone, hours, calendar)
-                                                    : day)) {
-                // A cached interval can contain the new opening. Drop the
-                // predictions, leaving already delivered bars alone.
+                && run->live_days.add(calendar, own ? multi_day_detail::shown_day(day, zone, hours, calendar) : day,
+                                      night ? std::optional(at) : std::nullopt)) {
+                // A cached interval can contain the new opening. Drop the predictions, leaving delivered bars alone.
                 run->answers = {};
                 moved = true;
             }
