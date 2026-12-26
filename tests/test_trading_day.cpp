@@ -7,6 +7,7 @@
 
 #include <cstdint>
 #include <iostream>
+#include <limits>
 #include <optional>
 #include <string>
 #include <utility>
@@ -28,16 +29,20 @@ using By = TradingDay::By;
 using Begins = TradingDay::Part::Begins;
 using Stamp = std::int64_t;
 
-constexpr char zone[] = "Asia/Kuala_Lumpur";  // eight hours ahead of UTC all year
+// Its clocks go ahead by an hour on Sunday, 11 March 2029, at two: the 70th day of the year.
+constexpr char zone[] = "America/New_York";
 constexpr Stamp minute = 60'000;
 constexpr Stamp before_january = native_calendar::native_civil_days(2028, 12, 31);  // the 1st is a Monday
+constexpr Stamp summer = (before_january + 70) * 1440 + 120;
 
-// A clock on a day of January 2029. It reads such as 1830, and past 2400 it is one of the next day.
+// A clock on a day of January 2029, or behind it: 32 is the 1st of February. It reads such as 1830, and past 2400 it
+// is one of the next day.
 constexpr Stamp at(int day, int clock) {
-    return ((before_january + day) * 1440 + clock / 100 * 60 + clock % 100 - 480) * minute;
+    const Stamp minutes = (before_january + day) * 1440 + clock / 100 * 60 + clock % 100;
+    return (minutes + (minutes < summer ? 300 : 240)) * minute;
 }
 std::string when(Stamp ms) {
-    const Stamp clock = ms / minute + 480 - before_january * 1440;
+    const Stamp clock = ms / minute - (ms / minute < summer + 300 ? 300 : 240) - before_january * 1440;
     const auto two = [](Stamp number) { return std::to_string(100 + number).substr(1); };
     return std::to_string(clock / 1440) + ' ' + two(clock / 60 % 24) + ':' + two(clock % 60);
 }
@@ -102,6 +107,28 @@ const std::vector<Scene> scenes{
      {{23, 2, By::list, {{23, 930, 1600}}}, {24, 3, By::list, {{24, 1100, 1600}}},
       {26, 4, By::list, {{26, 930, 1300}}}, {27, 5, By::list, {{27, 930, 1600}}},
       {29, 6, By::hours, {{29, 930, 1600}}}}},
+    // Thursday, the 25th, opens on Tuesday's evening there, and nobody trades by day on the Wednesday.
+    {"a night in front of a day off by the list", "1500-0500,0845-1345:23456", {}, {},
+     {{at(19, 1500), at(22, 1345)}, {at(22, 1500), at(23, 1345)}, {at(23, 1500), at(25, 1345)},
+      {at(25, 1500), at(26, 1345)}},
+     {{22, 16, By::list, {{19, 1500, 2900}, {22, 845, 1345}}},
+      {23, 17, By::list, {{22, 1500, 2900}, {23, 845, 1345}}},
+      {25, 18, By::list, {{23, 1500, 2900}, {25, 845, 1345}}},
+      {26, 19, By::list, {{25, 1500, 2900}, {26, 845, 1345}}},
+      {29, 20, By::hours, {{26, 1500, 2900}, {29, 845, 1345}}}}},
+    {"a day that opens over a day off by its own hours", "1700-1600:23456", wednesday,
+     {{20290125, "1700F2-1200F1,1700-1600"}}, {},
+     {{23, 17, By::hours, {{22, 1700, 4000}}},
+      {25, 18, By::own_hours, {{23, 1700, 3600}, {24, 1700, 4000}}},
+      {26, 19, By::hours, {{25, 1700, 4000}}}}},
+    // Monday's own hours take the evening that is all of Tuesday.
+    {"a date without anything left", "2100F-2300F:23456", {}, {{20290122, "2000-2400"}}, {},
+     {{22, 16, By::own_hours, {{22, 2000, 2400}}},
+      {24, 17, By::hours, {{23, 2100, 2300}}},
+      {25, 18, By::hours, {{24, 2100, 2300}}}}},
+    {"a night in which the clocks go ahead", "2000-0400:1234567", {}, {}, {},
+     {{69, 69, By::hours, {{68, 2000, 2800}}}, {70, 70, By::hours, {{69, 2000, 2800}}},
+      {71, 71, By::hours, {{70, 2000, 2800}}}}},
 };
 
 std::string text(const std::optional<TradingDay>& day) {
@@ -150,6 +177,8 @@ void has_the_days_written_down(const Scene& scene) {
     const auto symbol = symbol_of(scene);
     const internal::TradingCalendarScope scope(nullptr, &scene.list, &symbol);
     const std::string clock = zone;
+    // The number of a day doesn't hang on what was asked before it.
+    (void)internal::trading_day_of(before_january + 340, clock, scene.hours);
     const auto& days = scene.days;
     for (std::size_t place = 0; place < days.size(); ++place) {
         const auto right = made(days[place]);
@@ -173,7 +202,7 @@ void has_the_days_written_down(const Scene& scene) {
 void gives_the_same_days_to_each_question(const Scene& scene) {
     const auto symbol = symbol_of(scene);
     const internal::TradingCalendarScope scope(nullptr, &scene.list, &symbol);
-    const tz_util::ZoneRestoreScope call;  // as in a run, so that days are kept
+    const tz_util::ZoneRestoreScope call;  // as in a run
     const std::string clock = zone;
     auto day = internal::trading_day_behind(before_january - 20, clock, scene.hours);
     for (int days = 0; day && days < 300; ++days) {
@@ -192,6 +221,36 @@ void gives_the_same_days_to_each_question(const Scene& scene) {
                       << next->number << ", expected not before " << when(day->closes) << " and " << number << '\n';
         }
         day = next;
+    }
+}
+
+// A day off that comes between two questions counts for the second one, also outside of a run.
+void sees_a_day_off_that_comes_later() {
+    const std::string clock = zone, hours = "0930-1600:23456";
+    SymInfo symbol;
+    symbol.timezone = clock;
+    symbol.session = hours;
+    const internal::TradingCalendarScope scope(nullptr, nullptr, &symbol);
+    const auto date = before_january + 24;
+    hold("a day like the others", internal::trading_day_of(date, clock, hours),
+         made({24, 18, By::hours, {{24, 930, 1600}}}));
+    const auto before = internal::trading_days_mark(clock, hours);
+    symbol.session_holidays = wednesday;
+    hold("a day off", internal::trading_day_of(date, clock, hours), std::nullopt);
+    if (before != internal::trading_days_mark(clock, hours)) return;
+    ok = false;
+    std::cerr << "FAIL the same mark with a day off more\n";
+}
+
+// A date whose times 64 bits can't name has no day.
+void ends_with_time_itself() {
+    const std::string clock = zone;
+    for (const Stamp ms : {std::numeric_limits<Stamp>::min(), std::numeric_limits<Stamp>::max()}) {
+        const Stamp date = ms / 86'400'000;
+        hold("the end of time", internal::trading_day_of(date, clock, ""), std::nullopt);
+        hold("beyond the end of time",
+             ms < 0 ? internal::trading_day_before(date, clock, "") : internal::trading_day_behind(date, clock, ""),
+             std::nullopt);
     }
 }
 
@@ -258,6 +317,8 @@ int main() {
         has_the_days_written_down(scene);
         gives_the_same_days_to_each_question(scene);
     }
+    sees_a_day_off_that_comes_later();
+    ends_with_time_itself();
     takes_the_days_that_a_test_lends();
     return ok ? 0 : 1;
 }

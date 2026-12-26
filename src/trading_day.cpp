@@ -11,8 +11,11 @@
 
 #include <atomic>
 #include <ctime>
+#include <functional>
 #include <limits>
 #include <memory>
+#include <string_view>
+#include <type_traits>
 #include <utility>
 
 namespace pineforge::internal {
@@ -23,6 +26,8 @@ using Part = TradingDay::Part;
 using By = TradingDay::By;
 
 constexpr int most_dates = 400;  // that the hours and the lists can leave out in a row
+// Some days ahead of the last one that 64 bits can name in ms, and as many behind the first. No date beyond has a day.
+constexpr std::int64_t last_date = std::numeric_limits<std::int64_t>::max() / 86'400'000 - 8;
 
 thread_local const TradingDayScope* lent = nullptr;
 
@@ -88,9 +93,15 @@ struct KeptDays {
         bool trades = false;
         TradingDay day;  // as its own words have it: the next one can end it sooner
     };
+    // How many dates have traded by each date of a year, from its first of January on.
+    struct Year {
+        std::optional<std::int64_t> january;
+        std::vector<int> numbers;
+    };
     std::uint64_t mark = 0, used_at = 0;
     std::string tz, session;
     std::array<Place, 64> places;
+    std::array<Year, 2> years;
     // The day that has opened last, up to where the next one opens.
     std::int64_t opened = 0, from = 0, until = 0;
 };
@@ -116,6 +127,7 @@ KeptDays& kept_days(const std::string& tz, const std::string& session) {
     spare->session = session;
     spare->from = spare->until = 0;
     for (auto& place : spare->places) place.date.reset();
+    for (auto& year : spare->years) year.january.reset();
     return *spare;
 }
 
@@ -194,6 +206,7 @@ private:
     }
 
     std::optional<Word> word_on(std::int64_t date) const {
+        if (date < -last_date || date > last_date) return std::nullopt;
         if (symbol_) {
             const auto civil = native_calendar::native_civil_date(date);
             const auto key = static_cast<std::int32_t>(civil.year * 10000 + civil.month * 100 + civil.day);
@@ -322,14 +335,12 @@ private:
         TradingDay day;
         day.date = date;
         day.by = word->by;
-        auto windows = windows_of(date, *word);
+        auto windows = windows_left(date, *word);
         if (word->listed) {
             day.opens = word->listed->first;
             day.closes = word->listed->second;
             open_with(windows, day.opens);
         } else {
-            if (word->by == By::hours) yield_to_date_before(date, windows);
-            open_with_day_off(date, windows);
             if (windows.empty()) return std::nullopt;
             day.opens = ms_of(windows.front().from);
             day.closes = day.opens;
@@ -338,6 +349,19 @@ private:
         for (const auto& window : windows) add(day, window);
         if (word->listed) fill(day);
         return day;
+    }
+    // The windows of a date next to the dates in front of it. If nothing is left of them, it has no day.
+    std::vector<Window> windows_left(std::int64_t date, const Word& word) const {
+        auto windows = windows_of(date, word);
+        if (word.listed) return windows;
+        if (word.by == By::hours) yield_to_date_before(date, windows);
+        open_with_day_off(date, windows);
+        return windows;
+    }
+    // Whether make() gives a day for this date.
+    bool trades(std::int64_t date) const {
+        const auto word = word_on(date);
+        return word && (word->listed || !windows_left(date, *word).empty());
     }
     // The list gives a date all of its hours, also where the text has other ones.
     static void fill(TradingDay& day) {
@@ -373,12 +397,15 @@ private:
         windows.erase(std::remove_if(windows.begin(), windows.end(), taken), windows.end());
         in_order(windows);
     }
-    // The list can open a day on another evening than the text does.
+    // The list can open a day on another evening than the text does: on a later one, or over a day off on an earlier
+    // one. The night goes there. Of several windows with its clock those ahead of that evening go, or else the first.
     void open_with(std::vector<Window>& windows, std::int64_t opens) const {
         const auto date = local_date(opens);
         for (auto& window : windows) {
             const auto by = (date - date_of_minute(window.from)) * 1440;
-            if (ms_of(window.from) < opens && ms_of(window.from + by) == opens) window.move(by);
+            if (ms_of(window.from + by) != opens) continue;
+            window.move(by);
+            if (by <= 0) break;
         }
         in_order(windows);
     }
@@ -428,22 +455,19 @@ private:
         day.closes = opens;
     }
 
-    // The trading dates of its year up to this one. A date that was counted shortly before tells most of them.
+    // The trading dates of its year up to this one. Each year is counted once, as far as somebody has asked.
     int number_of(std::int64_t date) {
-        const auto january = native_calendar::native_civil_days(native_calendar::native_civil_date(date).year, 1, 1);
-        int number = 0;
-        for (auto one = date; one >= january; --one) {
-            const auto& place = kept_.places[static_cast<std::uint64_t>(one) % kept_.places.size()];
-            const bool known = place.date == one;
-            if (known && place.trades && place.day.number) {
-                number += place.day.number;
-                break;
-            }
-            number += known ? place.trades : word_on(one).has_value();
+        const auto civil = native_calendar::native_civil_date(date).year;
+        const auto january = native_calendar::native_civil_days(civil, 1, 1);
+        auto& year = kept_.years[static_cast<std::uint64_t>(civil) % kept_.years.size()];
+        if (year.january != january) {
+            year.january = january;
+            year.numbers.clear();
         }
-        auto& its = kept_.places[static_cast<std::uint64_t>(date) % kept_.places.size()];
-        if (its.date == date) its.day.number = number;
-        return number;
+        auto& numbers = year.numbers;
+        for (auto one = january + static_cast<std::int64_t>(numbers.size()); one <= date; ++one)
+            numbers.push_back((numbers.empty() ? 0 : numbers.back()) + trades(one));
+        return numbers[static_cast<std::size_t>(date - january)];
     }
 
     const std::string &tz_, &session_;
@@ -491,16 +515,40 @@ std::optional<TradingDay> trading_day_before(std::int64_t date, const std::strin
 std::uint64_t trading_days_mark(const std::string& tz, const std::string& session) {
     if (const auto* const other = TradingDayScope::in_force(tz, session)) return other->mark();
     static const TradingSessions none;
-    const auto* const days = Scope::symbol_in_force(tz, session) ? Scope::days_in_force() : nullptr;
-    const auto now = Scope::mark(days ? *days : none);
-    if (!now.generation) return next_mark();  // outside a run nothing tells when a list has changed
-    std::uint64_t mark = now.generation;
+    const auto* const symbol = Scope::symbol_in_force(tz, session);
+    const auto* const days = symbol && Scope::days_in_force() ? Scope::days_in_force() : &none;
+    std::uint64_t mark = 0;
     const auto mix = [&mark](std::uint64_t value) {
         mark = (mark ^ value) * 0x9e3779b97f4a7c15u;
         mark ^= mark >> 32;
     };
-    for (const auto* const owner : now.owners) mix(reinterpret_cast<std::uintptr_t>(owner));
-    for (const auto length : now.lengths) mix(length);
+    // Within a run a list only grows, or another one takes its place.
+    const auto now = Scope::mark(*days);
+    if (now.generation) {
+        mix(now.generation);
+        for (const auto* const owner : now.owners) mix(reinterpret_cast<std::uintptr_t>(owner));
+        for (const auto length : now.lengths) mix(length);
+        return mark;
+    }
+    // Outside of one nothing tells when a list has changed, so all that stands in it is a part of the mark.
+    const auto mix_all = [&mix](const auto& rows) {
+        mix(rows.size());
+        for (const auto& [date, value] : rows) {
+            mix(static_cast<std::uint64_t>(date));
+            mix(std::hash<std::decay_t<decltype(value)>>{}(value));
+        }
+    };
+    mix(std::hash<std::string_view>{}(tz_util::ZoneRestoreScope::database_root()));
+    mix_all(*days);
+    if (!symbol) return mark;
+    mix(symbol->session_holidays.size());
+    for (const auto date : symbol->session_holidays) mix(static_cast<std::uint64_t>(date));
+    mix_all(symbol->session_corrections);
+    if (const auto* const shown = Scope::openings_in_force()) {
+        mix_all(shown->holidays);
+        mix_all(shown->weekends);
+        mix_all(shown->bars_of);
+    }
     return mark;
 }
 
