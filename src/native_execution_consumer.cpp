@@ -3914,12 +3914,12 @@ const Bar* NativeExecutionConsumer::rows_for_requests(const SymInfo& symbol, con
 
 std::int64_t NativeExecutionConsumer::opening_for_requests(const SymInfo& symbol, std::int64_t stamp) const {
     if (own_unit_ == CalendarPeriod::NONE || symbol.session.empty()) return stamp;
-    // A row that has been read with the others has the same answer again.
-    if (!request_rows_.empty() && stamp <= request_rows_.back().last) {
-        const auto& read = request_rows_.back();
-        const auto row = std::lower_bound(read.stamps.begin(), read.stamps.end(), stamp);
-        if (row == read.stamps.end()) return stamp;  // none of them has moved
-        if (*row == stamp) return read.rows[static_cast<std::size_t>(row - read.stamps.begin())].timestamp;
+    // A row read with the others has its answer again. If a month of them all keep their stamps, later rows do, too.
+    const auto* const read = request_rows_.empty() ? nullptr : &request_rows_.back();
+    if (read && read->rows.empty() && (stamp <= read->last || read->count >= internal::month_of_days)) return stamp;
+    if (read && stamp <= read->last) {
+        const auto row = std::lower_bound(read->stamps.begin(), read->stamps.end(), stamp);
+        if (*row == stamp) return read->rows[static_cast<std::size_t>(row - read->stamps.begin())].timestamp;
     }
     const internal::TradingCalendarScope dates(nullptr, nullptr, &symbol);
     const NativeDayPartitionScope by_hours(nullptr);

@@ -3246,8 +3246,7 @@ int64_t internal::opening_to_join(int64_t stamp, CalendarPeriod unit, const std:
     return itself ? stamp : opens;
 }
 
-// The first month of a file's days tells how it stamps them: it has a Friday, also where one or two are off.
-constexpr std::size_t first_month = 23;
+constexpr std::size_t first_month = internal::month_of_days;
 
 // Where the hours leave no close between two days, a file can cut its days inside the next session, as at 18:00 beside
 // 1700-1700. Such a day begins with its stamp, for the day before goes on up to there. But the first one behind a

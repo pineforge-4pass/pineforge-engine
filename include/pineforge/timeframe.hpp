@@ -2332,6 +2332,9 @@ int64_t opening_to_join(int64_t stamp, CalendarPeriod unit, const std::string& t
 // them (`counted`), so there a day opens where the list says, also behind or ahead of the usual opening.
 int64_t dated_opening(int64_t stamp, CalendarPeriod unit, const std::string& tz, const std::string& session,
                       const SessionDates* listed, RowStamps stamps, bool counted);
+// So many rows of a file's days, its first month, tell how it stamps them: they have a Friday, also where one or two
+// are off.
+inline constexpr std::size_t month_of_days = 23;
 // The rows of a run whose chart bars they are, as its requests read them. The script and the orders keep the stamps.
 // But the trading of such a bar can have begun ahead of its stamp, where the file stamps it at its end or with a
 // date alone, as at midnight in hours that open on the evening before. To a request it begins with that trading
