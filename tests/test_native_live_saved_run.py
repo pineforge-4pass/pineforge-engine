@@ -37,6 +37,8 @@ SCRIPTS = {"first": ("", "bars"), "market": ("market", "bars"), "exits": ("exits
            "ticks": ("exits", "ticks"), "order_events": ("exits", "bars", "--order-events"),
            "ratios": ("exits", "bars", "--ratio-interval", "7"),
            "finer": ("market", "bars", "--input-tf", "15"),
+           "weekend": ("", "bars", "--input-tf", "60", "--session", "0900-1700"),
+           "named_late": ("", "bars", "--input-tf", "60", "--session", "0900-1700"),
            "requests": ("requests", "bars"), "requests_killed": ("requests", "bars"),
            "requests_changed": ("requests", "bars"),
            "warnings": ("", "ticks", "--session", "0900-1700:23456",
@@ -250,6 +252,37 @@ def finer(runner):
     said, _ = runner.run("a")
     assert NOT_SAVED not in said, said
     goes_on(runner, (41, 43, 151), inputs_in_a_bar=4)
+
+
+def weekend(runner):
+    """A chart of weeks from bars of an hour. The hours name no days, so a week is over with Friday's last bar, and the
+    Saturday that trades behind it is in none, which the run says. Run B stops between the two, and once more inside
+    that Saturday."""
+    said, _ = runner.run("a")
+    assert NOT_SAVED not in said and "bars_in_no_chart_bar: the hours name no days" in said, said
+    saturday = next(place for place, event in enumerate(runner.feed)
+                    if time.gmtime(event["bar"]["ts_open"] // 1000).tm_wday == 5)
+    goes_on(runner, (saturday, saturday + 3), inputs_in_a_bar=40)
+
+
+def named_late(runner):
+    """A chart of days from bars of an hour. On one day trading ends at noon, and nobody has told run B, which stops at
+    the next bar with its state saved. That state looks ahead by the old list. So the start that knows the early close
+    passes it over and plays every input again: the last one ends the day now and is recorded anew. Behind it the run
+    goes on from its new state, or without any. Its ledger is the one of run A, which knew the day from the start."""
+    early = ("--syminfo", "session_corrections=20250213=0900-1200")
+    runner.run("a", *early)
+    said, _ = runner.run("b", code=1)
+    assert "the first missing bar opens at 2025-02-13 12:00" in said and NOT_SAVED not in said, said
+    assert runner.state("b"), "NOT COMPARED: no state"
+    said, _ = runner.run("b", "--max-events", "2", *early)
+    assert said.count(NOT_USED) == 1 and "Inputs recorded anew: 1\n" in said, said
+    shutil.copy(runner.work / "b", runner.work / "c")
+    for ledger in ("b", "c"):
+        said, _ = runner.run(ledger, *early)
+        assert NOT_USED not in said and "anew" not in said, said
+        assert ("notice: loaded the state" in said) == (ledger == "b"), said
+        same_end(runner, ledger)
 
 
 def first_state(runner, further):
@@ -483,24 +516,29 @@ def warnings(runner):
 
 
 CASES = {**dict.fromkeys(SCRIPTS, stopped), "ratios": ratios, "limited": limited, "started": started,
-         "quiet": quiet, "finer": finer, "older": older, "killed": killed, "not_written": not_written,
-         "damaged": damaged, "foreign": foreign, "listed": listed, "changed": changed, "forgotten": forgotten,
-         "pipe": history_from_a_pipe,
+         "quiet": quiet, "finer": finer, "weekend": weekend, "named_late": named_late, "older": older,
+         "killed": killed, "not_written": not_written, "damaged": damaged, "foreign": foreign, "listed": listed,
+         "changed": changed, "forgotten": forgotten, "pipe": history_from_a_pipe,
          "requests_killed": killed, "requests_changed": requests_changed, "warnings": warnings}
 
 
 def main(program, library, case="first"):
     orders, mode, *options = SCRIPTS.get(case, SCRIPTS["market"])
-    bars, warmup = history(WARMUP + (1200 if case == "older" else 100)), WARMUP
+    longer_chart = {"weekend": "W", "named_late": "D"}.get(case)
+    bars, warmup = history(WARMUP + (1144 if longer_chart else 1200 if case == "older" else 100)), WARMUP
     if case == "finer":
         bars, warmup = quarters(bars)[:-1], 4 * WARMUP + 2
-    elif case == "warnings":
-        # Eight hours of each weekday. The feed begins with the second Monday.
+    elif case == "warnings" or longer_chart:
+        # Eight hours of each weekday. The feed begins with the second Monday, or with the fifth one. Then its first
+        # week has a Saturday as well, or the Thursday of its second one ends at noon.
         times = ((bar, time.gmtime(bar["ts_open"] // 1000)) for bar in bars)
-        bars, warmup = [bar for bar, at in times if at.tm_wday < 5 and 9 <= at.tm_hour < 17], 40
+        bars, warmup = [bar for bar, at in times if 9 <= at.tm_hour < 17 and (
+            at.tm_wday < 5 or (case == "weekend" and (at.tm_mon, at.tm_mday) == (2, 8))) and not (
+            case == "named_late" and (at.tm_mon, at.tm_mday) == (2, 13) and at.tm_hour >= 12)], 40
+        warmup *= 4 if longer_chart else 1
     with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR", Path.cwd())) as folder:
-        CASES[case](Runner(os.path.abspath(program), os.path.abspath(library), Path(folder), bars, warmup,
-                           mode, ["--symbol", "TEST:SAVED", "--script-tf", "60", *options], orders))
+        CASES[case](Runner(os.path.abspath(program), os.path.abspath(library), Path(folder), bars, warmup, mode,
+                           ["--symbol", "TEST:SAVED", "--script-tf", longer_chart or "60", *options], orders))
     print(f"PASS {case}", flush=True)
 
 

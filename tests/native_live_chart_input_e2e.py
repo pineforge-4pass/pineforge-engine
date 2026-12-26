@@ -82,8 +82,15 @@ def config_args(config):
     return result
 
 
-# The finer bars that chart bars are cut out of: their timeframe, and how many make one chart bar.
+# Finer bars that make chart bars: their timeframe, and how many make one.
 FINER = {"15": ("5", 3), "D": ("480", 3), "W": ("D", 7)}
+
+
+def of_chart_bars(report):
+    """What a report has of the chart's bars alone. The rest of it counts the bars of the feed and values an open
+    position at each of them."""
+    return dict(script_bars_processed=report["script_bars_processed"], equity_curve=report["equity_curve"],
+                trades=[trade for trade in report["trades"] if not trade["open_at_end"]])
 
 
 def finer_rows(rows, timeframe):
@@ -132,8 +139,8 @@ def actions(path):
     return [json.loads(line) for line in path.read_text().splitlines()]
 
 
-def oracle_command(oracle, library, csv, config_path, action_path, timeframe):
-    return [oracle, library, csv, timeframe, action_path, "--input-tf", timeframe,
+def oracle_command(oracle, library, csv, config_path, action_path, timeframe, input_tf=None):
+    return [oracle, library, csv, timeframe, action_path, "--input-tf", input_tf or timeframe,
             "--distribution", "3", "--config", config_path, "--calendar-check"]
 
 
@@ -180,13 +187,22 @@ def prove(root, runner, oracle, library, timeframe, session, engine_only, split=
             input_tfs.append(FINER[timeframe][0])
         for input_tf in input_tfs:
             ledger = root / f"{timeframe}-{session}-{mode}-{minute_boundaries}-{input_tf}.sqlite"
-            history, live = warmup, feed
+            history, live, wanted, wanted_actions, cut = warmup, feed, direct, direct_actions, split
             if input_tf not in (None, timeframe):
-                # The same chart bars in parts. The warmup ends inside one, and so do the first 7 events.
-                parts, cut = finer_rows(rows, timeframe), split * FINER[timeframe][1] + 1
-                history, live = root / "finer.csv", root / "finer.jsonl"
-                write_csv(history, parts[:cut])
-                write_events(live, [dict(type="bar", bar=bar) for bar in parts[cut:]])
+                # The same chart bars in parts. The warmup ends inside one, and so do the first 7 events. The strategy
+                # joins the parts.
+                # expectation corrected: the whole report of a stream of chart bars -> that of a stream of the parts,
+                # with the chart bars and the trades of the other, because "The strategy gets the finer bars
+                # themselves and joins them" (runner/README.md, "Finer bars").
+                # An action has the number of the first part of its chart bar. The one that the warmup leaves open is
+                # calculated live.
+                parts, cut = finer_rows(rows, timeframe), split * FINER[timeframe][1]
+                history, live, wanted_actions = (root / f"finer{name}" for name in (".csv", ".jsonl", "-actions.jsonl"))
+                write_csv(history, parts[:cut + 1])
+                write_events(live, [dict(type="bar", bar=bar) for bar in parts[cut + 1:]])
+                wanted = checked(oracle_command(oracle, library, history, config_path, wanted_actions, timeframe,
+                                                input_tf) + ["--stream-feed", live])
+                equal(of_chart_bars(direct), of_chart_bars(wanted), "chart bars whole/in parts")
             command = [runner, "run", "--strategy", library, "--warmup", history, "--feed", live,
                        "--ledger", ledger, "--mode", mode] + config_args(config)
             if input_tf:
@@ -197,10 +213,10 @@ def prove(root, runner, oracle, library, timeframe, session, engine_only, split=
                     assert database.execute("SELECT COUNT(*) FROM inputs").fetchone()[0] == 7
             checked(command)
             report = checked([runner, "report", "--ledger", ledger])
-            equal(direct, report["report"], "chart runner/direct stream")
+            equal(wanted, report["report"], "chart runner/direct stream")
             with sqlite3.connect(ledger) as database:
                 actual = [json.loads(row[0]) for row in database.execute("SELECT payload FROM events ORDER BY ordinal")]
-            expected = [row for row in actions(direct_actions) if row["origin_input_index"] >= split]
+            expected = [row for row in actions(wanted_actions) if row["origin_input_index"] >= cut]
             assert expected and actual, "vacuous live actions"
             equal([action_key(row) for row in expected], [action_key(row) for row in actual], "live actions")
             checked(command)
@@ -259,13 +275,15 @@ def refusals(root, runner, oracle, library):
         with sqlite3.connect(ledger) as database:
             assert database.execute("SELECT COUNT(*) FROM inputs").fetchone()[0] == 0
     # A finer bar whose high lies below its other prices is refused. Its chart bar would hide the fault.
+    # expectation corrected: "native confirmed bar has ..." -> with "native stream refused: " in front, because the
+    # strategy itself gets the finer bars now (runner/README.md, "Finer bars") and refuses one as any other bar.
     minutes = chart_rows("1")[:25]
     write_csv(warmup, minutes[:24])
     write_events(feed, [dict(type="bar", bar={**minutes[24], "h": minutes[24]["l"]})])
     ledger = root / "bad-shape.sqlite"
     result = subprocess.run(list(map(str, base + ["--input-tf", "1", "--ledger", ledger])),
                             text=True, capture_output=True)
-    require_refusal(result, "pineforge-live: native confirmed bar has invalid OHLCV")
+    require_refusal(result, "pineforge-live: native stream refused: native confirmed bar has invalid OHLCV")
     with sqlite3.connect(ledger) as database:
         assert database.execute("SELECT COUNT(*) FROM inputs").fetchone()[0] == 0
     # A ledger that an old runner made of one-minute input under this chart belongs to another deployment
@@ -452,8 +470,13 @@ def prove_prices_and_volumes(root, runner, oracle, library):
         checked([runner, "run", "--strategy", library, "--warmup", warmup, "--feed", feed,
                  "--ledger", ledger, "--mode", mode, "--input-tf", input_tf] + config_args(config))
         report = checked([runner, "report", "--ledger", ledger])["report"]
-        assert report["input_bars_processed"] == len(rows), (mode, report["input_bars_processed"])
-        if mode == "bars":
+        # expectation corrected: as many input bars as chart bars -> three times as many from the finer ones, because
+        # the strategy gets these themselves (runner/README.md, "Finer bars").
+        assert report["input_bars_processed"] == len(rows if input_tf == "15" else parts), (
+            mode, input_tf, report["input_bars_processed"])
+        if input_tf == finer:
+            equal(of_chart_bars(batch), of_chart_bars(report), "any price batch/live, from finer bars")
+        elif mode == "bars":
             equal(batch, report, "any price batch/live")
     print("prices at zero and below and bars without volume: live as over history PASS", flush=True)
 
@@ -477,9 +500,9 @@ def quiet_time(root, runner, library):
     result = subprocess.run(list(map(str, base + [root / "before-the-time.sqlite"])), text=True, capture_output=True)
     require_refusal(result, "pineforge-live: input bar cadence must follow the configured input timeframe and session "
                             f"calendar: timestamp {rows[23]['ts_open']} does not follow {rows[21]['ts_open']}")
-    # On finer bars the time can be said inside a chart bar. The strategy then gets the same chart bars as from a
+    # On finer bars the time can be said inside a chart bar. The strategy then has the same chart bars as from a
     # feed of them: the one before that time without its last part, the one behind it without its first. The one
-    # before it comes with the time event itself: the reports are the same there, too.
+    # before it ends with the time event itself: the chart bars and the trades are the same there, too.
     rows, split, (finer, count) = chart_rows("15")[:32], 24, FINER["15"]
     parts = finer_rows(rows, "15")
     before, behind = parts[25 * count:26 * count - 1], parts[28 * count + 1:29 * count]
@@ -502,8 +525,13 @@ def quiet_time(root, runner, library):
         for stop in (["--max-events", len(first) + 1], []):  # up to the time event, then to the end
             checked(command + stop)
             reports.append(checked([runner, "report", "--ledger", root / f"quiet-{input_tf}.sqlite"])["report"])
-    assert reports[1]["input_bars_processed"] == len(rows) - 2, reports[1]["input_bars_processed"]
-    equal(reports[:2], reports[2:], "quiet time inside a chart bar")
+        # expectation corrected: the chart's bars -> each bar of the feed, because the strategy gets the finer bars
+        # themselves (runner/README.md, "Finer bars").
+        taken = len(history) + len(first) + len(last)
+        assert reports[-1]["input_bars_processed"] == taken, (input_tf, taken, reports[-1]["input_bars_processed"])
+        assert reports[-1]["script_bars_processed"] == len(rows) - 2, (input_tf, reports[-1]["script_bars_processed"])
+    equal(list(map(of_chart_bars, reports[:2])), list(map(of_chart_bars, reports[2:])),
+          "quiet time inside a chart bar")
     # The end of a finer bar is known: a time before it is refused.
     write_csv(warmup, parts[:split * count])
     write_events(feed, [dict(type="bar", bar=parts[split * count]),
@@ -580,17 +608,21 @@ def monday_opens_on_sunday(root, runner, oracle, library):
             assert result.returncode == 0, (ledger.name, result.stderr)
             return checked([runner, "report", "--ledger", ledger])["report"]
 
+        # expectation corrected: from quarters the report of a run over the chart's bars -> the chart bars and the
+        # trades of a run over the quarters, because the strategy joins them itself, and "its chart bars, trades and
+        # requests are those of a backtest over the same finer bars" (runner/README.md, "Finer bars").
         for timeframe in ("15", "60", "240", "D"):
-            bars = chart_bars(hours, timeframe)
             config_path = root / f"monday-{joined}-{timeframe}.json"
             config_path.write_text(json.dumps(config(timeframe)))
-            write_csv(full, bars)
-            batch = checked(oracle_command(oracle, library, full, config_path, root / "monday-actions.jsonl",
-                                           timeframe)[:-1])
-            assert timeframe == "D" or batch["trades_len"] > 0, (timeframe, "vacuous batch")
             for input_tf in {"15", timeframe} - {"D"}:
+                bars = quarters if input_tf == "15" else chart_bars(hours, timeframe)
+                write_csv(full, bars)
+                batch = checked(oracle_command(oracle, library, full, config_path, root / "monday-actions.jsonl",
+                                               timeframe, input_tf)[:-1])
+                assert timeframe == "D" or batch["trades_len"] > 0, (timeframe, "vacuous batch")
+                compared = dict if input_tf == timeframe else of_chart_bars
                 with gathered():
-                    equal(batch, reported(*run("whole", timeframe, input_tf, quarters if input_tf == "15" else bars)),
+                    equal(compared(batch), compared(reported(*run("whole", timeframe, input_tf, bars))),
                           f"Monday's night on Sunday, {joined}, chart {timeframe}, bars of {input_tf}")
 
         # The first and the last hour of Sunday's night, each with its last quarter.
@@ -599,8 +631,8 @@ def monday_opens_on_sunday(root, runner, oracle, library):
             wanted = sum(bar["ts_open"] <= last for bar in chart_bars(hours, "60"))
             with gathered():
                 report = reported(*run(f"hour-{last}", "60", "15", quarters, "--max-events", events))
-                assert report["input_bars_processed"] == wanted, (
-                    "a late chart bar", joined, last, wanted, report["input_bars_processed"])
+                assert report["script_bars_processed"] == wanted, (
+                    "a late chart bar", joined, last, wanted, report["script_bars_processed"])
 
         for timeframe in ("15", "60"):
             for evening in (sunday, stamp(14, 19)):
@@ -620,9 +652,9 @@ def monday_opens_on_sunday(root, runner, oracle, library):
 def chart_bars_that_hours_cut(root, runner, library):
     """closing_prints=last says that the feed sends one more bar at the last close of each trading day alone
     (docs/pages/streaming.md). The chart bar that this close cuts short waits for it. The one that noon cuts short comes
-    with its own last finer bar. A print at noon all the same comes behind it: it is in no chart bar, and the runner
-    names it. closing_prints=all, or 2, says that the feed sends one at noon as well: that chart bar waits, too. A
-    chart bar in which the hours open again behind a print goes on: a day behind noon, a week or a month behind a day.
+    with its own last finer bar. A print at noon all the same comes behind it: it is in no chart bar, and the run names
+    it. closing_prints=all, or 2, says that the feed sends one at noon as well: that chart bar waits, too. A chart bar
+    in which the hours open again behind a print goes on: a day behind noon, a week or a month behind a day.
     On these hours a start with 1 or true is asked which of the two it is, so the runs here say last."""
     monday, known = 1736121600000, 16  # 6 January 2025, and the chart bars of the two days in the warmup
 
@@ -656,7 +688,7 @@ def chart_bars_that_hours_cut(root, runner, library):
             ("2", "print-at-noon", [*morning, *print_at_noon], 4, False)):
         ledger, result = run(word, name, live)
         assert result.returncode == 0, (word, name, result.stderr)
-        got = checked([runner, "report", "--ledger", ledger])["report"]["input_bars_processed"]
+        got = checked([runner, "report", "--ledger", ledger])["report"]["script_bars_processed"]
         assert got == known + wanted, (word, name, known + wanted, got)
         assert ("in front of a break inside the trading day" in result.stderr) == named, (word, name, result.stderr)
     # A history with a print at noon shows that the feed sends them there. The refusal names the word for it.
@@ -673,7 +705,7 @@ def chart_bars_that_hours_cut(root, runner, library):
     def chart_bars(name, wanted, *what):
         ledger, result = run(*what)
         assert result.returncode == 0, (name, result.stderr)
-        got = checked([runner, "report", "--ledger", ledger])["report"]["input_bars_processed"]
+        got = checked([runner, "report", "--ledger", ledger])["report"]["script_bars_processed"]
         assert got == wanted, (name, wanted, got)
 
     # A listed day can close at noon. The print there is that of its last close, also in the history.
@@ -694,9 +726,9 @@ def chart_bars_that_hours_cut(root, runner, library):
 
 
 def print_that_does_not_come(root, runner, library):
-    """The feed has promised closing prints. The runner names the first close without one (closing_print_missing in
-    docs/pages/report-schema.md) with the next finer bar. While a live feed is silent it says by the computer's clock
-    that the print hasn't come yet. One that comes then still counts."""
+    """The feed has promised closing prints. The run names the first close without one (closing_print_missing in
+    docs/pages/report-schema.md) with the next finer bar. While a live feed is silent the runner says by the computer's
+    clock that the print hasn't come yet. One that comes then still counts."""
     def row(stamp):
         return dict(ts_open=stamp, o=100, h=101, l=99, c=100, v=1)
 
@@ -706,7 +738,7 @@ def print_that_does_not_come(root, runner, library):
                   root / f"{name}.sqlite", "--mode", "bars", *config_args(config), "--syminfo", "closing_prints=1"]
         return list(map(str, [*result, *options]))
 
-    # The chart bar of 15:30 holds the close, so the engine doesn't see whether the runner had the print.
+    # The chart bar of 15:30 holds the close, so that bar alone wouldn't tell whether the print came.
     monday = 1736121600000  # 6 January 2025
     days = [[row(monday + (day * 1440 + minutes) * 60000) for minutes in range(570, 946, 15)] for day in range(4)]
     for name, wednesday, named in (("missing-none", days[2], 0), ("missing-one", days[2][:-1], 1)):

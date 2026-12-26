@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
-"""A live run on a chart of several days, such as 3D, that comes from shorter bars has the chart bars and the trades
-of its backtest: pineforge-live beside pineforge-run over the same bars. The strategy writes down each chart bar on
-which it is calculated. Hours, days off and prices are made up. Every weekday trades that a case doesn't leave out."""
+"""A live run on a chart that comes from shorter bars, of an hour as of three days, has the chart bars, the requested
+bars and the trades of its backtest: pineforge-live beside pineforge-run over the same bars. The strategy writes down
+each chart bar on which it is calculated. Hours, days off and prices are made up. Every weekday trades that a case
+doesn't leave out."""
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, time, timedelta
 import json
@@ -26,7 +27,14 @@ MARKETS = {
     "chicago": ("America/Chicago", "1700-1600", "futures", ((-420, 960),)),
     "taipei": ("Asia/Taipei", "1500-0500,0845-1345", "futures", ((-540, 300), (525, 825))),
     "all_days": ("UTC", "24x7", "crypto", ((0, 1440),)),
+    # With early and late trading, and with a break that ends inside an hour.
+    "new_york_long": ("America/New_York", "0400-2000:23456", "stock", ((240, 1200),)),
+    "berlin_long": ("Europe/Berlin", "0800-2200:23456", "stock", ((480, 1320),)),
+    "chicago_break": ("America/Chicago", "1900-0745U0830-1320:23456", "futures", ((-300, 465), (510, 800))),
+    # Each day closes where the next one opens.
+    "round_the_clock": ("America/New_York", "1700-1700:23456", "index", ((-420, 1020),)),
 }
+EVERY_CHART = ("new_york", "hong_kong", "chicago", "taipei", "all_days")
 # Where the live run goes on: in the middle of a day, at the turn of the year, behind a close inside a chart bar.
 LIVE_FROM = {"2D": (date(2025, 1, 8), True), "3D": (date(2025, 1, 1), False), "5D": (date(2025, 1, 3), False)}
 
@@ -40,9 +48,10 @@ def dates(market, first="20241202", last="20250228", without=()):
         day += timedelta(days=1)
 
 
-def bars_of(market, step, days, short={}, prints=None):
+def bars_of(market, step, days, short={}, prints=None, breaks=False):
     """These dates' bars, each with its date. `step` is a number of minutes or 1D, and `short` has the parts of short
-    days. With `prints`, the dates that lack one, a day ends with one more bar, stamped at the close itself."""
+    days. With `prints`, the dates that lack one, a day ends with one more bar, stamped at the close itself. With
+    `breaks` so does each part of it."""
     zone, parts, bars, count = ZoneInfo(MARKETS[market][0]), MARKETS[market][3], [], 0
 
     def price(index):
@@ -50,6 +59,10 @@ def bars_of(market, step, days, short={}, prints=None):
 
     def stamp(day, minutes):
         return int((datetime.combine(day, time(), zone) + timedelta(minutes=minutes)).timestamp() * 1000)
+
+    def add_print(day, minutes):
+        last = round(price(count) + 0.25, 2)
+        bars.append((day, dict(ts_open=stamp(day, minutes), o=last, h=last, l=last, c=last, v=0.1)))
 
     for day in days:
         for begin, end in short.get(day, parts):
@@ -63,10 +76,10 @@ def bars_of(market, step, days, short={}, prints=None):
                 count += 1
             if step == "1D":
                 break
+            if breaks and end != short.get(day, parts)[-1][1]:
+                add_print(day, end)
         if prints is not None and day not in prints:
-            last = round(price(count) + 0.25, 2)
-            bars.append((day, dict(ts_open=stamp(day, short.get(day, parts)[-1][1]), o=last, h=last, l=last, c=last,
-                                   v=0.1)))
+            add_print(day, short.get(day, parts)[-1][1])
     return bars
 
 
@@ -85,7 +98,7 @@ def facts(market, told):
             day, own = value.split("=")
             record.setdefault(name, []).append([int(day), own])
         else:
-            record[name] = int(value)
+            record[name] = int(value) if str(value).isdigit() else value
     return record, options
 
 
@@ -171,15 +184,19 @@ def shown(bar):
     return one + (f" with the request's bar of {other}" if bar[6] else "")
 
 
-def alike(play, trades_inside=True, ledger="ledger.sqlite"):
-    """The live run's chart bars and trades are the backtest's. Where the bars end inside a chart bar, the backtest
-    alone shows it."""
-    want, tested = play.backtest()
-    got, made = seen(play.work / "live.bars"), closed(play.report(ledger)["report"])
+def same_bars(play, want, got):
+    """Where the bars end inside a chart bar, the backtest alone shows it."""
     for index in range(max(len(got), len(want) - 1)):
         one, other = (bars[index] if index < len(bars) else None for bars in (want, got))
         assert one == other, f"OTHER BARS {play.what}: bar {index} in the backtest {shown(one)}, live {shown(other)}"
     assert len(got) >= 2, f"NOT COMPARED {play.what}: {len(got)} chart bars"
+
+
+def alike(play, trades_inside=True, ledger="ledger.sqlite"):
+    """The live run's chart bars and trades are the backtest's."""
+    want, tested = play.backtest()
+    got, made = seen(play.work / "live.bars"), closed(play.report(ledger)["report"])
+    same_bars(play, want, got)
     last = got[-1][0]
     tested, made = ([trade for trade in trades if trade[1] <= last] for trades in (tested, made))
     assert tested == made, f"OTHER TRADES {play.what}: backtest {tested}, live {made}"
@@ -201,6 +218,23 @@ def in_time(play):
              if (order["id"], order["leg"]) == ("Down", "entry")]
     assert sales, f"NOT COMPARED {play.what}: no order at a close"
     assert all(close == price for close, price in sales), f"LATE {play.what}: close of the bar and price: {sales}"
+
+
+def same_ledger(play, other):
+    """Two ledgers of the same run hold the same inputs, orders and reports, each at the same place."""
+    def rows(name):
+        with sqlite3.connect(play.work / name) as ledger:
+            return [ledger.execute(query).fetchall() for query in (
+                "SELECT input_index, canonical_json, state_hash FROM inputs ORDER BY input_index",
+                "SELECT ordinal, input_index, event_id, payload FROM events ORDER BY ordinal",
+                "SELECT input_cursor, payload FROM report_snapshots ORDER BY input_cursor",
+                "SELECT input_cursor, digest FROM report_integrity ORDER BY input_cursor")]
+
+    for what, want, got in zip(("input", "order", "report", "digest"), rows(other), rows("ledger.sqlite")):
+        for index in range(max(len(want), len(got))):
+            one, two = (some[index] if index < len(some) else None for some in (want, got))
+            assert one == two, (f"OTHER LEDGER {play.what}: {what} {index} is {str(two)[:400]}, "
+                                f"in {other} {str(one)[:400]}")
 
 
 def check(play, on_close=False, trades_inside=True):
@@ -229,7 +263,7 @@ def several_days(programs, work, market):
 
 
 def other_charts(programs, work, market):
-    """Charts of minutes, of one day, of weeks and of months, which the runner cuts out of the bars itself."""
+    """Charts of minutes, of one day, of weeks and of months."""
     live_from, checks = (date(2025, 1, 7), False), []
     for step, charts, span in (("30", ("D", "W", "2W", "M"), ()), ("1D", ("W", "2W", "M"), ()),
                                ("15", ("45", "60"), ("20241230", "20250117"))):
@@ -270,25 +304,70 @@ def trading_days(programs, work):
 
 
 def named_late(programs, work):
-    """A day off that nobody named stops the run, and it is named then. Inside a chart bar the run goes on with the
-    same ledger. Right behind one that has ended the day comes too late: the refusal says what to do, and a new ledger
-    has the backtest's bars."""
-    def late(day, goes_on):
-        # The chart bars have the 13th and the 14th, or if the 14th is off, the 13th and the 15th.
-        bars = bars_of("new_york", "30", dates("new_york", without=(day,)))
-        play = Play(programs, work, "new_york", "30", "2D", bars)
-        said = play.start(code=1)
-        assert f"the first missing bar opens at 2025-01-{day[-2:]} 09:30 (America/New_York)" in said, said
-        play.tell([("session_holidays", day)])
-        if goes_on:
-            return check(play)
-        said = play.start(code=1)
-        assert ("pineforge-live: native replay state/action count mismatch. If session_holidays or session_corrections "
-                "has a new day since the last start, it came too late for this ledger: begin a new one") in said, said
-        play.start(ledger="new.sqlite")
-        return alike(play, ledger="new.sqlite")
+    """A day off or an early close that nobody named stops the run at the next bar. It is named then, and the run goes
+    on with the same ledger. What the last bars had left open, such as a chart bar that the early close cuts short,
+    ends with them, and the ledger becomes that of a run which knew the day from the start. But if the last bar has
+    brought an order, the day comes too late: the refusal says what to do, and a new ledger has the backtest's bars."""
+    def late(play, told, missing=None, goes_on=True, options=(), notice=None):
+        said = play.start(*options, code=1 if missing else 0)
+        assert not missing or f"the first missing bar opens at {missing} (America/New_York)" in said, said
+        play.tell([told])
+        if not goes_on:
+            said = play.start(code=1)
+            assert ("pineforge-live: native replay state/action count mismatch. If session_holidays or "
+                    "session_corrections has a new day since the last start, it came too late for this ledger: begin a "
+                    "new one") in said, said
+            play.start(ledger="new.sqlite")
+            return alike(play, False, "new.sqlite")
+        said = play.start()
+        assert not notice or notice in said, said
+        alike(play, False)
+        play.start(ledger="known.sqlite")
+        same_ledger(play, "known.sqlite")
+        # Every later start finds the ledger as it is.
+        for _ in range(2):
+            said = play.start()
+            assert "anew" not in said, said
+        return same_ledger(play, "known.sqlite")
 
-    together([(late, "20250114", True), (late, "20250115", False)])
+    def run_of(step, chart, bars, live_from=(date(2025, 1, 8), True), **more):
+        return Play(programs, work, "new_york", step, chart, bars, live_from, **more)
+
+    checks, every_day = [], list(dates("new_york"))
+    # The chart bars of two days have the 13th and the 14th, or if the 14th is off, the 13th and the 15th.
+    for day, goes_on in (("20250114", True), ("20250115", False)):
+        bars = bars_of("new_york", "30", dates("new_york", without=(day,)))
+        checks.append((late, run_of("30", "2D", bars), ("session_holidays", day), f"2025-01-{day[-2:]} 09:30",
+                       goes_on))
+
+    # On the 14th trading is over at 13:00. The history ends inside a day, or with the short day itself: then nothing
+    # is recorded yet when the run stops.
+    early, half_hour = ("session_corrections", "20250114=0930-1300"), 1800000
+    close = int(datetime(2025, 1, 14, 13, tzinfo=ZoneInfo(MARKETS["new_york"][0])).timestamp() * 1000)
+    short = bars_of("new_york", "30", every_day, {date(2025, 1, 14): ((570, 780),)})
+    last = [bar["ts_open"] for _, bar in short].index(close - half_hour)
+    for chart in ("60", "240", "D", "2D"):
+        checks += [(late, run_of("30", chart, short, *live_from), early, "2025-01-14 13:00")
+                   for live_from in ((), ((date(2025, 1, 15), False),))]
+    # This feed says the time as well. So three more inputs lie behind the last bar when the run stops.
+    timed = run_of("30", "D", short)
+    behind = last + 1 - timed.known
+    timed.events[behind:behind] = [dict(type="time", ts=close + count * half_hour) for count in range(3)]
+    checks.append((late, timed, early, None, True, ("--max-events", str(behind + 3)), "Inputs recorded anew: 4"))
+
+    # The Friday is off. Then a week is over with the Thursday.
+    friday, off = ("session_holidays", "20250117"), [day for day in every_day if day != date(2025, 1, 17)]
+    for step in ("30", "1D"):
+        bars = bars_of("new_york", step, off)
+        checks += [(late, run_of(step, "W", bars, *live_from), friday, "2025-01-17 09:30")
+                   for live_from in ((), ((date(2025, 1, 20), False),))]
+
+    # A requested day or week is over there, too, on a chart whose own bars end with the hours. With the orders on the
+    # close every fourth chart bar brings none, such as the first one.
+    checks.append((late, run_of("30", "30", short[last % 4:], on_close=True, request="1D"), early, "2025-01-14 13:00"))
+    bars = bars_of("new_york", "30", off[off.index(date(2025, 1, 16)) % 4:])
+    checks.append((late, run_of("30", "D", bars, on_close=True, request="1W"), friday, "2025-01-17 09:30"))
+    together(checks)
 
 
 def restart(programs, work):
@@ -298,10 +377,12 @@ def restart(programs, work):
         for options in (("--max-events", "25"), ("--max-events", "30"), ()):
             play.start(*options)
         assert play.report() == play.report("whole.sqlite"), f"{play.what}: another report behind a stop"
-        alike(play)
+        same_ledger(play, "whole.sqlite")
+        alike(play, play.chart in LIVE_FROM)
 
-    bars = bars_of("new_york", "30", dates("new_york"))
-    together([(stopped, Play(programs, work, "new_york", "30", chart, bars)) for chart in LIVE_FROM])
+    bars, middle = bars_of("new_york", "30", dates("new_york")), (date(2025, 1, 8), True)
+    together([(stopped, Play(programs, work, "new_york", "30", chart, bars, LIVE_FROM.get(chart, middle)))
+              for chart in (*LIVE_FROM, "60", "240", "D", "W")])
 
 
 def quiet_times(programs, work):
@@ -348,6 +429,126 @@ def requests(programs, work):
     assert "request.security.timeframe (1D is below the chart's 2D: " in said, said
 
 
+def early_and_late(programs, work):
+    """A requested day or week of a share that trades early and late has the bars of the regular hours alone. These
+    begin or end inside an hour of the chart. The requested bar is the backtest's all the same: its opening, high, low,
+    close and volume."""
+    checks = []
+    for market, regular, every in (("new_york_long", "0930-1600", "0400-2000"),
+                                   ("berlin_long", "0900-1730", "0800-2200")):
+        told = [("session_kind", "extended"), ("regular_hours", regular), ("extended_hours", every)]
+        bars = bars_of(market, "30", dates(market, "20241216", "20250131"))
+        checks += [(check, Play(programs, work, market, "30", chart, bars, (date(2025, 1, 7), False), told,
+                                request=request), False, False)
+                   for chart in ("60", "240") for request in ("1D", "1W")]
+    together(checks)
+
+
+def no_multiple(programs, work):
+    """A requested bar can end inside a chart bar, such as an hour on a chart of 45 minutes or a month on one of
+    weeks. It has the shorter bars up to its own end."""
+    checks = []
+    for step, chart, request in (("15", "45", "60"), ("15", "30", "45"), ("30", "60", "90"), ("1D", "W", "1M")):
+        bars = bars_of("new_york", step, dates("new_york", *(() if step == "1D" else ("20241230", "20250117"))))
+        checks.append((check, Play(programs, work, "new_york", step, chart, bars, (date(2025, 1, 7), False),
+                                   request=request), False, False))
+    together(checks)
+
+
+def break_inside_an_hour(programs, work):
+    """The hours count on over the break behind the night. So the first hour by day has the time at which it opened by
+    that count, and not the time of its first bar."""
+    bars = bars_of("chicago_break", "15", dates("chicago_break", "20241230", "20250117"))
+    together([(check, Play(programs, work, "chicago_break", "15", "60", bars, (date(2025, 1, 7), False),
+                           request=request), False, False) for request in (None, "1D")])
+
+
+def time_before_a_print(programs, work):
+    """A feed says the time at a close, or a minute before it, and sends its closing print then. The chart bar that ends
+    there waits for the print until a time behind the close, also where a break inside the day cuts it short. On two
+    days nothing trades in the last hour and a half, and on one the feed says a second later that no print comes."""
+    thin, none, checks = (date(2025, 1, 8), date(2025, 1, 9)), date(2025, 1, 10), []
+    for market, step, prints, charts in (("new_york", "5", 1, ("60", "240", "D")),
+                                         ("hong_kong", "15", 2, ("60", "D"))):
+        zone, bars = ZoneInfo(MARKETS[market][0]), []
+        for day, bar in bars_of(market, step, dates(market, "20241230", "20250117"), prints=(none,),
+                                breaks=prints == 2):
+            at = datetime.fromtimestamp(bar["ts_open"] / 1000, zone).time()
+            if day not in thin or not time(14, 20) < at < time(16):
+                bars.append((day, bar))
+        for chart in charts:
+            play = Play(programs, work, market, step, chart, bars, (date(2025, 1, 7), False),
+                        [("closing_prints", prints)])
+            play.events = []
+            for (day, bar), (following, _) in zip(bars[play.known:], [*bars[play.known + 1:], (None, None)]):
+                if bar["h"] == bar["l"]:  # the print
+                    before = day == thin[1] and following != day
+                    play.events.append(dict(type="time", ts=bar["ts_open"] - (60000 if before else 0)))
+                play.events.append(dict(type="bar", bar=bar))
+                if day == none and following != day:
+                    close = int(datetime.combine(day, time(16), zone).timestamp() * 1000)
+                    play.events.append(dict(type="time", ts=close + 1000))
+            checks.append((check, play, False, False))
+    together(checks)
+
+
+def prints_round_the_clock(programs, work):
+    """Round the clock a feed has a closing print of its own only where no day opens at the close, as on a Friday. A
+    week ends with this print. On a chart of days the print is a bar by itself, in the live run as in its backtest."""
+    days = list(dates("round_the_clock"))
+    bars = bars_of("round_the_clock", "30", days, prints=[day for day in days if day + timedelta(days=1) in days])
+    together([(check, Play(programs, work, "round_the_clock", "30", chart, bars, (date(2025, 1, 8), True),
+                           [("closing_prints", 1)]), False, False) for chart in ("D", "W")])
+
+
+def before_a_weekend(programs, work):
+    """These hours name no days. A week, two weeks or a month in front of a weekend are over with Friday's last bar all
+    the same, and an order at their close comes with it."""
+    # May ends on a Saturday, and the sale at a month's close falls on May.
+    days, checks = list(dates("new_york", "20241104", "20250613")), []
+    for step in ("30", "1D"):
+        bars = bars_of("new_york", step, days)
+        checks += [(check, Play(programs, work, "new_york", step, chart, bars, (date(2025, 1, 7), False),
+                                on_close=True), True, False) for chart in ("W", "2W", "M")]
+    together(checks)
+
+
+def weekend_date(programs, work):
+    """A Saturday trades that these hours don't name. If the run is told of it, the chart's week ends with its last bar,
+    as in the backtest. If not, the week is over with Friday's, and what comes on the Saturday is in no week of the
+    chart: the run says so, and what to do. A requested month has it. On a chart of days it is a day of its own."""
+    saturday, live_from, checks = date(2025, 1, 11), (date(2025, 1, 7), False), []
+    # The sales at a week's and at a day's close fall on this one.
+    days = sorted([*dates("new_york", "20241125"), saturday])
+
+    def untold(step, request):
+        every = bars_of("new_york", step, days)
+        weekdays = [each for each in every if each[0] != saturday]
+        play, other = (Play(programs, work, "new_york", step, "W", bars, live_from, request=request)
+                       for bars in (every, weekdays))
+        said = play.start()
+        assert "bars_in_no_chart_bar: " in said and "(first_day: 2025-01-11, first_time: 09:30)" in said, said
+        assert "name such a date with its hours in session_corrections before its week or month is over" in said, said
+        (with_it, _), (without_it, trades) = play.backtest(), other.backtest()
+        want = [one[:6] + (two[6:] if request == "1M" else one[6:]) for one, two in zip(without_it, with_it)]
+        assert len(with_it) == len(without_it) and with_it != without_it, f"NOT COMPARED {play.what}: {with_it}"
+        assert request != "1M" or want != without_it, f"NOT COMPARED {play.what}: the request without the Saturday"
+        got = seen(play.work / "live.bars")
+        same_bars(play, want, got)
+        made, trades = ([trade for trade in some if trade[1] <= got[-1][0]]
+                        for some in (closed(play.report()["report"]), trades))
+        assert made == trades, f"OTHER TRADES {play.what}: backtest without the Saturday {trades}, live {made}"
+
+    for step in ("30", "1D"):
+        checks += [(untold, step, request) for request in ("1M", "1W")]
+        checks.append((check, Play(programs, work, "new_york", step, "W", bars_of("new_york", step, days), live_from,
+                                   [("session_corrections", "20250111=0930-1600")], on_close=True), True, False))
+    bars = bars_of("new_york", "30", days[(days.index(saturday) - 2) % 4:])
+    checks += [(check, Play(programs, work, "new_york", "30", "D", bars, live_from, on_close=True), True, False),
+               (check, Play(programs, work, "new_york", "30", "M", bars, live_from), False, False)]
+    together(checks)
+
+
 def begins_inside(programs, work):
     """A chart bar that opened before the first bar is left out."""
     checks = []
@@ -358,10 +559,11 @@ def begins_inside(programs, work):
     together(checks)
 
 
-CASES = {f"bars_{market}": (several_days, market) for market in MARKETS}
-CASES.update({f"other_charts_{market}": (other_charts, market) for market in MARKETS})
-CASES.update({case.__name__: (case,) for case in (days_off, trading_days, named_late, restart, quiet_times,
-                                                  closing_prints, requests, begins_inside)})
+CASES = {f"bars_{market}": (several_days, market) for market in EVERY_CHART}
+CASES.update({f"other_charts_{market}": (other_charts, market) for market in EVERY_CHART})
+CASES.update({case.__name__: (case,) for case in (
+    days_off, trading_days, named_late, restart, quiet_times, closing_prints, requests, begins_inside, early_and_late,
+    no_multiple, break_inside_an_hour, time_before_a_print, prints_round_the_clock, before_a_weekend, weekend_date)})
 
 
 if __name__ == "__main__":

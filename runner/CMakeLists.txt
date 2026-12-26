@@ -1594,8 +1594,8 @@ if(PINEFORGE_BUILD_TESTS AND PINEFORGE_BUILD_SOURCE_LAYER)
     target_link_libraries(native_live_saved_run_strategy PRIVATE PineForge::pineforge)
     target_compile_options(native_live_saved_run_strategy PRIVATE -fvisibility=hidden -ffp-contract=off -UNDEBUG)
     set_target_properties(native_live_saved_run_strategy PROPERTIES PREFIX "")
-    set(_pf_saved_run_cases first market exits ticks order_events ratios started quiet finer older killed
-        not_written damaged foreign listed changed forgotten requests requests_killed requests_changed warnings)
+    set(_pf_saved_run_cases first market exits ticks order_events ratios started quiet finer weekend named_late older
+        killed not_written damaged foreign listed changed forgotten requests requests_killed requests_changed warnings)
     # A checker takes more memory than the limit of a run leaves.
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT PINEFORGE_ENABLE_SANITIZERS
        AND NOT PINEFORGE_ENABLE_COVERAGE AND NOT PINEFORGE_LIVE_TSAN)
@@ -1750,7 +1750,9 @@ if(TARGET pineforge-run AND TARGET pineforge-live AND PINEFORGE_BUILD_TESTS AND 
     target_compile_options(native_live_several_days_strategy PRIVATE -ffp-contract=off)
     foreach(case bars_new_york bars_hong_kong bars_chicago bars_taipei bars_all_days
             other_charts_new_york other_charts_hong_kong other_charts_chicago other_charts_taipei other_charts_all_days
-            days_off trading_days named_late restart quiet_times closing_prints requests begins_inside)
+            days_off trading_days named_late restart quiet_times closing_prints requests begins_inside
+            early_and_late no_multiple break_inside_an_hour time_before_a_print prints_round_the_clock before_a_weekend
+            weekend_date)
         add_test(NAME native_live_several_days_${case}
             COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_native_live_several_days.py
                 ${case} $<TARGET_FILE:pineforge-run> $<TARGET_FILE:pineforge-live>

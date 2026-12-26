@@ -21,6 +21,9 @@
 // run. Nobody looks on such a day, so nothing that comes then ends the run. A trade that comes before
 // the chart's bar has been calculated is in it, as over history. Later trades and bars are in none of
 // the chart, and the order that this bar has sent waits for the next one. A warning names the first.
+//
+// Hours that name no days mean Monday to Friday. So a week is over with Friday's close, and the bar of a
+// Saturday that trades all the same comes behind it in the same way.
 
 namespace {
 using namespace pineforge;
@@ -209,16 +212,19 @@ std::string result(const Host& host, bool curve) {
     return out;
 }
 
-// The run names the first bar or trade that came for a bar of the chart behind Monday's early close, once and
-// by its time (bars_in_no_chart_bar in docs/pages/report-schema.md). Nothing else makes it do so.
+// The run names the first bar or trade that came for a bar of the chart behind Monday's early close, or the bar
+// behind the end of its week, once and by its time (bars_in_no_chart_bar in docs/pages/report-schema.md). Nothing
+// else makes it do so.
 std::string wrong_warning(BacktestEngine& host, const Row& row) {
     std::string first;
     for (const auto& step : row.steps) {
-        if (!step.late || !row.short_monday) continue;
+        if (!step.late || !(row.short_monday || step.kind == Step::Bars)) continue;
         const auto of_day = static_cast<int>(step.from / minute % 1440);
-        char text[80];
-        std::snprintf(text, sizeof text, "{\"first_day\":\"2035-02-05\",\"first_time\":\"%02d:%02d\",", of_day / 60,
-                      of_day % 60);
+        const auto date = native_calendar::native_civil_date(step.from / minute / 1440);
+        char text[160];
+        std::snprintf(text, sizeof text, "{\"first_day\":\"%04d-%02d-%02d\",\"first_time\":\"%02d:%02d\",",
+                      static_cast<int>(date.year), static_cast<int>(date.month), static_cast<int>(date.day),
+                      of_day / 60, of_day % 60);
         first = text;
         break;
     }
@@ -343,6 +349,10 @@ const std::vector<Row> rows{
     {"days and the time of the close", by_day, "1D", false, at(0, 930), 1,
      {bar(at(1, 930), 2), told(at(1, 1600), 2), refused(told(at(1, 1559), 2), "regresses"), bar(at(2, 930), 3)},
      1, 1, nullptr, false, false, 1440},
+    // Day 4 is a Friday.
+    {"a chart of weeks, and a Saturday that trades", "0930-1600", "1W", false, at(3, 930), 0,
+     {bar(at(4, 930), 1), late(bar(at(5, 930), 1)), bars(at(7, 930), at(10, 930), 1), bar(at(11, 930), 2)},
+     1, 5, nullptr, false, false, 1440},
 };
 
 // A program's history can't hold such a print either, unless the feed has said so.
