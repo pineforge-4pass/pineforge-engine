@@ -727,10 +727,10 @@ public:
         return published_point_ && current_frame_ && published_point_ != &current_frame_->point
             ? published_point_->price : chart_price;
     }
-    double report_price(double chart_close) const noexcept {
+    double report_price(const SessionDates& trading_days, double chart_close) const {
         // A print can move the forming bar without another calculation. In a late input it moves
         // none of the chart's (pass_input).
-        return has_forming_ && !forms_late() ? forming_.close : chart_close;
+        return has_forming_ && !forms_late(trading_days) ? forming_.close : chart_close;
     }
     // The input bar in progress, or null. It takes a print after the print's callbacks.
     const Bar* forming_input() const noexcept { return has_forming_ ? &forming_ : nullptr; }
@@ -2454,8 +2454,8 @@ private:
                           int index, InputContribution kind,
                           const native_calendar::NativeInterval* script_slot = nullptr,
                           std::optional<std::int64_t> next = std::nullopt);
-    // Behind the close of a date's own hours, or Friday's if a weekend trades, an input can come whose script bar has
-    // been calculated already. It lies in none. The history of the inputs, the hook and the series have it as ever.
+    // Behind the early close of a date, or Friday's if a weekend trades, an input can come whose script bar has been
+    // calculated already. It lies in none. The history of the inputs, the hook and the series have it as ever.
     bool pass_input(NativeStrategyHost&, const Bar& bar, const native_calendar::NativeInterval& interval, int index);
     bool on_open_weekend(const native_calendar::NativeInterval& script, std::int64_t stamp) const;
     bool ends_trading(const NativeStrategyHost&, std::int64_t ms) const;  // as native_calendar::trading_ends_at
@@ -2470,11 +2470,11 @@ private:
     void name_missing_print(const NativeStrategyHost& engine, std::int64_t now);
     void name_live_input(const char* code, const char* hint, std::int64_t at, const double* price = nullptr) noexcept;
     // Whether trades are making such an input.
-    bool forms_late() const noexcept {
-        if (!has_forming_ || !calendar_memo_.has_own_hours()) return false;
+    bool forms_late(const SessionDates& trading_days) const {
         native_calendar::NativeInterval slot;
         slot.open_ms = forming_.timestamp;
-        return script_index_for_input(slot) < next_script_index_;
+        return has_forming_ && script_index_for_input(slot) < next_script_index_
+            && (calendar_memo_.has_own_hours() || beside_own_hours(trading_days, slot.open_ms));
     }
     // What an input leaves behind that its script bar, if it closed one, has done with.
     bool count_input(NativeStrategyHost& engine, const Bar& bar, int index, bool quiet);
@@ -4471,6 +4471,9 @@ private:
     bool give_held_row(NativeStrategyHost&);
     // Gives a finished live row to the run. `told`: how late it is with it, where the row doesn't say it by itself.
     bool take_live_row(NativeStrategyHost&, const Bar& row, std::optional<std::int64_t> told = std::nullopt);
+    // Whether the usual hours trade at `ms` though the day is over there, by hours of its own or by the list of all
+    // trading days. No bar is due then, but one that comes is taken.
+    bool beside_own_hours(const SessionDates& trading_days, std::int64_t ms) const;
 
 public:
     // The first close from the newest input on, within a week, behind which the hours go on and where nothing waits

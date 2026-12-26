@@ -320,8 +320,10 @@ live run can't know whether another bar comes, and takes this one.
 
 All of this holds whether the date has hours of its own or the list of all trading days
 (`symbol_calendar_days`, see @ref live_surface) names the close. In a live run both say that
-no bar is missing outside the date's trading. Only hours of its own also cut the chart's bar
-there. With the list alone it follows the usual hours. A date that the hours leave out, such
+no bar is missing outside the date's trading, and that a longer bar of the chart is over at
+this close: it is calculated there, and what still comes for it is in no bar of the chart. Only
+hours of its own also cut the chart's bar in its times. With the list alone these follow the
+usual hours. A date that the hours leave out, such
 as a Saturday beside `0900-1500:23456`, has no usual hours. What comes behind the close that
 the run gives it lies outside the hours, as behind the usual close of any other day.
 

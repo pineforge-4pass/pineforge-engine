@@ -162,9 +162,10 @@ both flags are false on a forming 12:45 bar on 2025-01-02 without an
 override. Both are true on the same bars if that day's supplied interval
 is 09:30 to 13:00 UTC. The override also applies to covered regular
 intraday bars in historical runs. In a live run no bar is missing where the
-list has no day. It does not add dated intervals to `NativeRunSpec`, change
-the kernel's close or seal decisions, or add missing bars. Nor does it move
-the bars of a chart that the run joins from shorter ones: a day that opens
+list has no day, and a bar of the chart that the run joins from shorter ones
+is calculated at a listed day's close if nothing more trades in it. The list
+does not add dated intervals to `NativeRunSpec` or add missing bars. Nor does
+it move the times of the chart's bars: a day that opens
 at another time needs its hours in `session_corrections` as well
 (@ref timeframes).
 

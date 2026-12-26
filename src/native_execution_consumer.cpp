@@ -13598,16 +13598,16 @@ void NativeExecutionConsumer::name_live_input(const char* code, const char* hint
 
 void NativeExecutionConsumer::name_passed_input(std::int64_t at, bool weekend) noexcept {
     name_live_input("bars_in_no_chart_bar", weekend ? native_calendar::kWeekendInNoBarHint :
-                    "its chart bar had been calculated at the end of the hours that session_corrections"
-                    " gives this date, so it is in none; a run over history has it in that bar; if it is the closing"
-                    " print, announce such prints before the run with closing_prints", at);
+                    "its chart bar had been calculated at the close that session_corrections or the list of all trading"
+                    " days gives this date, so it is in none; a run over history has it in that bar; if it is the"
+                    " closing print, announce such prints before the run with closing_prints", at);
 }
 
 void NativeExecutionConsumer::name_input_at_a_close(const NativeStrategyHost& engine, std::int64_t at) {
     const auto& symbol = engine.syminfo_;
     const auto& days = engine.daily_stamp_calendar_;
     // Hours can go on for a moment behind their close.
-    if (!native_calendar::trading_ends_at(calendar_, symbol, at, calendar_memo_)
+    if (!native_calendar::trading_ends_at(calendar_, symbol, at, calendar_memo_, &days)
         || native_calendar::in_extension(calendar_, at, calendar_memo_)) return;
     if (spec_ptr()->closing_prints) {
         if (native_calendar::closes_into_day_off(calendar_, symbol, days, at, calendar_memo_))
@@ -14267,8 +14267,8 @@ bool NativeExecutionConsumer::feed_aggregated_subscription(
     if (in_days && !next && run_is_stream_ && spec_ptr()->closing_prints && !aggregates_input()
         && !subscription.auxiliary) {
         const auto slot = input_interval_at(input.timestamp);
-        if (slot && native_calendar::trading_ends_at(calendar_, symbol, slot->next_period_open_ms, calendar_memo_))
-            next = slot->next_period_open_ms;
+        if (slot && native_calendar::trading_ends_at(calendar_, symbol, slot->next_period_open_ms, calendar_memo_,
+                                                     &engine.daily_stamp_calendar_)) next = slot->next_period_open_ms;
     }
     // Under the word "regular" a bar that opens outside the hours is in no day,
     // week or month (aggregate_request_input), and the next one that counts tells
@@ -15039,9 +15039,9 @@ bool NativeExecutionConsumer::consume_confirmed_input(NativeStrategyHost& engine
         return false;
     }
     const int64_t script_open = script_slot.open_ms;
-    // A chart's bar that has ended with its trading takes nothing more. Beside the hours that a single date has of its
-    // own a bar is taken all the same (pass_input), and so is one of a weekend, if the hours name no days, or a print:
-    // at Friday's close there, or in front of a break, if it was announced. On other days such bars come every day.
+    // A chart's bar that has ended with its trading takes nothing more. Behind a date's early close a bar is taken all
+    // the same (pass_input), and so is one of a weekend, if the hours name no days, or a print: at Friday's close
+    // there, or in front of a break, if it was announced. On other days such bars come every day.
     bool in_none = false, print_alone = false, weekend = false;
     if (realtime_labels && aggregates_input() && !script_.has_data && last_accepted_input_) {
         const auto ended = script_interval_at(last_accepted_input_->open_ms);
@@ -15049,7 +15049,7 @@ bool NativeExecutionConsumer::consume_confirmed_input(NativeStrategyHost& engine
         weekend = in_none && on_open_weekend(script_slot, bar.timestamp);
         print_alone = weekend && ends_trading(engine, bar.timestamp);
         if (in_none && !weekend
-            && !native_calendar::trades_beside_own_hours(calendar_, bar.timestamp, calendar_memo_)) {
+            && !beside_own_hours(engine.daily_stamp_calendar_, bar.timestamp)) {
             const bool told = spec_ptr()->closing_prints, print = ends_trading(engine, bar.timestamp);
             // A day that is over takes no second print.
             print_alone = told && print && !native_calendar::closes_trading_day(
@@ -17580,7 +17580,7 @@ bool NativeExecutionConsumer::finalize_observed_tick_slot(
         return !failed();
     }
     if (!admit_stream_bar(engine)) return false;
-    const bool late = forms_late();
+    const bool late = forms_late(engine.daily_stamp_calendar_);
     const Bar formed = forming_;
     has_forming_ = false;
     forming_tick_volume_ = TickVolume{};
@@ -17689,9 +17689,9 @@ bool NativeExecutionConsumer::finalize_elapsed_input(NativeStrategyHost& engine,
 bool NativeExecutionConsumer::print_due(const NativeStrategyHost& engine, int64_t bar_open, int64_t end) const {
     const auto* spec = spec_ptr();
     if (!run_is_stream_ || !spec || !spec->closing_prints) return false;
-    const bool ends = native_calendar::trading_ends_at(calendar_, engine.syminfo_, end, calendar_memo_)
-        && (spec->prints_at_breaks
-            || native_calendar::closes_trading_day(engine.syminfo_, engine.daily_stamp_calendar_, end));
+    const auto& days = engine.daily_stamp_calendar_;
+    const bool ends = native_calendar::trading_ends_at(calendar_, engine.syminfo_, end, calendar_memo_, &days)
+        && (spec->prints_at_breaks || native_calendar::closes_trading_day(engine.syminfo_, days, end));
     if (!ends && early_days_.empty() && !active_bar_views_.trading_days) return false;
     const auto holder = script_calendar_interval(end);
     return holder && holder->open_ms == bar_open && (ends || left_out_close(*holder) == end);
@@ -17732,7 +17732,7 @@ std::int64_t NativeExecutionConsumer::row_before(const void* engine, std::int64_
 bool NativeExecutionConsumer::end_traded_bar(NativeStrategyHost& engine, int64_t told,
                                              NativeCompletionKind kind, bool ends_run) {
     // A late input lasts as long as every other one. Its chart bar has been calculated.
-    if (forms_late()) return true;
+    if (forms_late(engine.daily_stamp_calendar_)) return true;
     const auto slot = has_forming_ ? input_interval_resolved(last_print_time_ms_) : std::nullopt;
     auto bar = script_.has_data ? std::optional(script_.interval)
         : slot ? script_calendar_interval(slot->open_ms) : std::nullopt;
@@ -17762,10 +17762,10 @@ bool NativeExecutionConsumer::end_traded_bar(NativeStrategyHost& engine, int64_t
         }
     }
     // A closing print can be all that a chart's bar gets. Behind a break or a day off that bar can go on.
-    const bool print_alone = script_.has_data && spec_ptr()->closing_prints
-        && native_calendar::print_fills_bar(calendar_, engine.syminfo_, *bar, calendar_memo_);
-    if (!print_alone
-        && !native_calendar::trading_over(calendar_, engine.syminfo_, *bar, told, calendar_memo_)) return true;
+    const bool print_alone = script_.has_data && spec_ptr()->closing_prints && native_calendar::print_fills_bar(
+        calendar_, engine.syminfo_, *bar, calendar_memo_, &engine.daily_stamp_calendar_);
+    if (!print_alone && !native_calendar::trading_over(calendar_, engine.syminfo_, *bar, told, calendar_memo_,
+                                                       &engine.daily_stamp_calendar_)) return true;
     PumpScope pump(*this);
     processing_input_ = true;
     // The bar already shows every print that came before this time was told.
@@ -18001,10 +18001,10 @@ bool NativeExecutionConsumer::deliver_tick(NativeStrategyHost& engine, const Tra
         processing_input_ = false;
         return false;
     }
-    // Beside a date's own hours a print can come whose script bar has been calculated already. It
+    // Behind a date's early close a print can come whose script bar has been calculated already. It
     // lies in none, so no order trades there (pass_input). What its hook has traded is finished.
     const bool late = closed
-        && native_calendar::trades_beside_own_hours(calendar_, tick.timestamp, calendar_memo_);
+        && beside_own_hours(engine.daily_stamp_calendar_, tick.timestamp);
     if (late) {
         finish_fill_print(engine);
         raise_floor(tick.timestamp);
@@ -21428,6 +21428,11 @@ bool NativeExecutionConsumer::give_held_row(NativeStrategyHost& engine) {
     const Bar row = *std::exchange(late_rows_.held, std::nullopt);
     return take_live_row(engine, row, late_rows_.told_ms)
         && check_abort_or_projection(engine, NativeFailureOperation::Input);
+}
+
+bool NativeExecutionConsumer::beside_own_hours(const SessionDates& trading_days, std::int64_t ms) const {
+    return native_calendar::trades_beside_own_hours(calendar_, ms, calendar_memo_)
+        || native_calendar::beside_listed_days(calendar_, trading_days, ms, calendar_memo_);
 }
 
 void NativeExecutionConsumer::count_asked() noexcept {

@@ -579,6 +579,10 @@ std::optional<int64_t> next_traded(const SessionCalendar& calendar, int64_t ms, 
 // their own (own_hours). Beside a date's own hours no bar is due by the usual
 // ones, but one that comes is taken.
 bool trades_beside_own_hours(const SessionCalendar& calendar, int64_t ms, const SessionDayMemo& memo);
+// The same where the list of all trading days says it: behind an early close on that list, or on a date that it leaves
+// out.
+bool beside_listed_days(const SessionCalendar& calendar, const SessionDates& trading_days, int64_t ms,
+                        SessionDayMemo& memo);
 
 // A night beside a weekend, in hours that leave open which of the two trades
 // (opens_both_evenings). Both belong to the trading date `date`: `sunday` is the
@@ -775,8 +779,9 @@ std::optional<NativeInterval> early_day(const SessionCalendar& calendar, const T
                                         const Timeframe& input, const EarlyDays& days, int64_t ms,
                                         SessionDayMemo& memo);
 // Whether trading ends at `ms` itself, by the hours and by the dates that the run lists. A
-// feed's closing print lies there.
-bool trading_ends_at(const SessionCalendar& calendar, const SymInfo& symbol, int64_t ms, SessionDayMemo& memo);
+// feed's closing print lies there. With `trading_days`, the list of them all, it is so at an early close there, too.
+bool trading_ends_at(const SessionCalendar& calendar, const SymInfo& symbol, int64_t ms, SessionDayMemo& memo,
+                     const SessionDates* trading_days = nullptr);
 // Whether the usual last close of a trading day lies at `ms`: where the last part of its hours ends, by the clock as
 // on any date. So not in front of a break, not behind a night that opens the day, also over a weekend, and not at an
 // early close. What trades on a day off counts for the next date, so no day ends there. The run lists the days off,
@@ -859,13 +864,14 @@ std::optional<BarBeforeClose> bar_before_close(const SessionCalendar& calendar, 
 // Whether by the same word the trading of `bar`, a chart's, is over at `told`, the time that a live
 // run has been told. trading_ends_with knows the last input of the bar; here more can still come,
 // such as an evening beside a day off. What lies behind the end until the next bar opens is closed
-// time. Trading on a listed day off ends by the hours alone.
+// time. Trading on a listed day off ends by the hours alone. The list of all `trading_days` can end it earlier than
+// the hours do, and never later.
 bool trading_over(const SessionCalendar& calendar, const SymInfo& symbol, const NativeInterval& bar,
-                  int64_t told, SessionDayMemo& memo);
+                  int64_t told, SessionDayMemo& memo, const SessionDates* trading_days = nullptr);
 // Whether a closing print at the opening of `bar`, a chart's, is all that this bar gets: trading ends there and
 // doesn't begin again inside the bar, as it can behind a break, or behind a day off where the hours go round the clock.
 bool print_fills_bar(const SessionCalendar& calendar, const SymInfo& symbol, const NativeInterval& bar,
-                     SessionDayMemo& memo);
+                     SessionDayMemo& memo, const SessionDates* trading_days = nullptr);
 // `bar`, a chart's that is joined from bars of `input`, as the usual hours have it. It is another one only where a
 // date in it has hours of its own.
 NativeInterval by_usual_hours(const SessionCalendar& calendar, const Timeframe& chart, const Timeframe& input,
@@ -986,7 +992,8 @@ std::optional<NativeInterval> labelled_period(const SessionCalendar& calendar, c
 std::optional<int64_t> closed_until(const SessionCalendar& calendar, const SymInfo& symbol, int64_t ms,
                                     int64_t previous, int64_t at, SessionDayMemo& memo);
 // Where the list of all `trading_days` has no day within the slot that opens at `ms`, between two of its days: the
-// opening of the slot in which the next one begins. Null for no list.
+// opening of the slot in which the next one begins. Behind an early close of the last one it is where the hours of
+// that date end. Null for no list.
 std::optional<int64_t> left_out_until(const SessionCalendar& calendar, const Timeframe& tf,
                                       const SessionDates* trading_days, int64_t ms, SessionDayMemo& memo);
 // Whether two rows of a day, with any stamps, stand for days that follow each other on that list: none is due between

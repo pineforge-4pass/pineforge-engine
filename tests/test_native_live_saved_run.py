@@ -495,9 +495,13 @@ def warnings(runner):
     begins = "pineforge-live: warning: "
     facts = begins + ("symbol_facts_by_default: give them in the --syminfo file, or before the run with the "
                       "strategy_set_syminfo functions (currency: USD, mintick: 0.01, pointvalue: 1, timezone: UTC)")
-    late = begins + ("bars_in_no_chart_bar: its chart bar had been calculated at the end of the hours that "
-                     "session_corrections gives this date, so it is in none; a run over history has it in that "
-                     "bar; if it is the closing print, announce such prints before the run with closing_prints "
+    # expectation corrected: "the end of the hours that session_corrections gives this date" -> "the close that
+    # session_corrections or the list of all trading days gives this date", because "that is so behind the hours that
+    # `session_corrections` gives a date, and behind the close that the list of all trading days gives it"
+    # (docs/pages/report-schema.md).
+    late = begins + ("bars_in_no_chart_bar: its chart bar had been calculated at the close that session_corrections "
+                     "or the list of all trading days gives this date, so it is in none; a run over history has it in "
+                     "that bar; if it is the closing print, announce such prints before the run with closing_prints "
                      "(first_day: 2025-01-13, first_time: 12:40)")
 
     def told(ledger, *options):

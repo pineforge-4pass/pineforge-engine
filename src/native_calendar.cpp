@@ -4248,6 +4248,14 @@ NativeInterval opened_with_row(const SessionCalendar& calendar, const Timeframe&
 std::optional<int64_t> left_out_until(const SessionCalendar& calendar, const Timeframe& tf,
                                       const SessionDates* trading_days, int64_t ms, SessionDayMemo& memo) {
     const auto* const next = listed_behind(trading_days, ms);
+    constexpr int64_t whole_day = 86'400'000;
+    if (!next && trading_days && !trading_days->empty() && ms - trading_days->back().second < whole_day) {
+        // The last one. Its date has nothing more behind its close, and of later dates the list says nothing.
+        const auto last = trading_days->back().second - 1;
+        const auto date = in_session(calendar, last, memo) ? session_day_at(calendar, last, memo) : std::nullopt;
+        const bool shut = date && !date->spans.empty() && ms < date->spans.back().second;
+        return shut ? std::optional<int64_t>(date->spans.back().second) : std::nullopt;
+    }
     if (!next || next == trading_days->begin() || next->first <= ms) return std::nullopt;
     const auto slot = interval_containing(calendar, tf, next->first, memo);
     return slot && ms < slot->open_ms ? std::optional<int64_t>(slot->open_ms) : std::nullopt;
@@ -5171,13 +5179,18 @@ std::optional<NativeInterval> early_day(const SessionCalendar& calendar, const T
     return bar;
 }
 
+bool beside_listed_days(const SessionCalendar& calendar, const SessionDates& trading_days, int64_t ms,
+                        SessionDayMemo& memo) {
+    return left_out_until(calendar, *parse_timeframe("1"), &trading_days, ms, memo) && in_session(calendar, ms, memo);
+}
+
 // The first instant from `ms` on that trades. `at` or a later one: none before `at` does.
 static int64_t next_trading(const SessionCalendar& calendar, const SymInfo& symbol, int64_t ms, int64_t at,
-                            SessionDayMemo& memo) {
+                            SessionDayMemo& memo, const SessionDates* trading_days = nullptr) {
     // An evening beside a day off can trade until it is over.
     constexpr int64_t never = std::numeric_limits<int64_t>::max();
     const auto minute = parse_timeframe("1");
-    return next_open_with_bars(calendar, symbol, *minute, ms, never, at, memo);
+    return next_open_with_bars(calendar, symbol, *minute, ms, never, at, memo, kNothingSaid, trading_days);
 }
 
 bool in_extension(const SessionCalendar& calendar, int64_t ms, SessionDayMemo& memo) {
@@ -5277,9 +5290,10 @@ std::optional<BarBeforeClose> bar_before_close(const SessionCalendar& calendar, 
     return BarBeforeClose{bar->open_ms, *close, bar->last_traded_close_ms};
 }
 
-bool trading_ends_at(const SessionCalendar& calendar, const SymInfo& symbol, int64_t ms, SessionDayMemo& memo) {
-    if (next_trading(calendar, symbol, ms - 1, ms, memo) < ms && next_trading(calendar, symbol, ms, ms + 1, memo) > ms)
-        return true;
+bool trading_ends_at(const SessionCalendar& calendar, const SymInfo& symbol, int64_t ms, SessionDayMemo& memo,
+                     const SessionDates* trading_days) {
+    if (next_trading(calendar, symbol, ms - 1, ms, memo, trading_days) < ms
+        && next_trading(calendar, symbol, ms, ms + 1, memo, trading_days) > ms) return true;
     // Monday's night on Sunday's evening ends as every other one, though the hours are closed there.
     const auto night = night_in_front(calendar, ms - 1, memo);
     return night && !night_in_front(calendar, ms, memo) && !in_session(calendar, ms, memo)
@@ -5352,27 +5366,31 @@ std::optional<int64_t> print_owed(const SessionCalendar& calendar, const SymInfo
                 close = std::min(close, part.second);
                 break;
             }
-    const bool owed = last < close && until <= close && trading_ends_at(calendar, symbol, close, memo)
+    const bool owed = last < close && until <= close && trading_ends_at(calendar, symbol, close, memo, &trading_days)
         && !in_extension(calendar, close, memo) && (at_breaks || closes_trading_day(symbol, trading_days, close));
     return owed ? std::optional(close) : std::nullopt;
 }
 
 bool trading_over(const SessionCalendar& calendar, const SymInfo& symbol, const NativeInterval& bar,
-                  int64_t told, SessionDayMemo& memo) {
+                  int64_t told, SessionDayMemo& memo, const SessionDates* trading_days) {
     if (told >= bar.next_period_open_ms) return true;
     if (closes_left_out(calendar, bar) || closes_shown(calendar, bar, memo)) return told >= bar.last_traded_close_ms;
     if (in_extension(calendar, told, memo)) return false;
     const bool by_hours = bar.last_traded_close_ms > bar.eligible_open_ms && told >= bar.last_traded_close_ms;
-    // Without a list the hours say all of it.
-    if (symbol.session_corrections.empty() && symbol.session_holidays.empty()) return by_hours;
-    return next_trading(calendar, symbol, told, bar.next_period_open_ms, memo) >= bar.next_period_open_ms
-        && (by_hours || next_trading(calendar, symbol, bar.open_ms, told, memo) < told);
+    const auto over = [&](const SessionDates* days) {
+        return next_trading(calendar, symbol, told, bar.next_period_open_ms, memo, days) >= bar.next_period_open_ms
+            && (by_hours || next_trading(calendar, symbol, bar.open_ms, told, memo, days) < told);
+    };
+    // Without a date that has other hours, or none, the usual ones say all of it.
+    const bool dates = !symbol.session_corrections.empty() || !symbol.session_holidays.empty();
+    return (dates ? over(nullptr) : by_hours) || (trading_days && !trading_days->empty() && over(trading_days));
 }
 
 bool print_fills_bar(const SessionCalendar& calendar, const SymInfo& symbol, const NativeInterval& bar,
-                     SessionDayMemo& memo) {
-    return trading_ends_at(calendar, symbol, bar.open_ms, memo)
-        && next_trading(calendar, symbol, bar.open_ms, bar.next_period_open_ms, memo) >= bar.next_period_open_ms;
+                     SessionDayMemo& memo, const SessionDates* trading_days) {
+    return trading_ends_at(calendar, symbol, bar.open_ms, memo, trading_days)
+        && next_trading(calendar, symbol, bar.open_ms, bar.next_period_open_ms, memo, trading_days)
+            >= bar.next_period_open_ms;
 }
 
 NativeInterval by_usual_hours(const SessionCalendar& calendar, const Timeframe& chart, const Timeframe& input,
@@ -5577,11 +5595,16 @@ bool follows_without_gap(const SessionCalendar& calendar, const SymInfo& symbol,
             // So does the first bar of a date whose own hours open there.
             if (next == due(next, std::max(quiet, own->second))) return true;
         }
+        // Behind an early close no bar is due, but one that comes is taken, also behind a gap.
+        const auto beside = [&](int64_t ms) {
+            return trades_beside_own_hours(calendar, ms, memo)
+                || (trading_days && beside_listed_days(calendar, *trading_days, ms, memo));
+        };
         // The slot can open before it trades. The bar in it has either label.
         const auto own = interval_containing(calendar, tf, next, memo);
         if (own && next == own->open_ms
             && (own->eligible_open_ms == due(own->eligible_open_ms, quiet)
-                || (previous < next && next < opens && trades_beside_own_hours(calendar, next, memo)))) return true;
+                || (previous < next && next < opens && beside(next)))) return true;
         // A listed day can open ahead of the usual hours, or trade on a date that these leave out. Its bars are
         // taken as they come. One that holds the day's opening can have that for its label.
         const auto length = fixed_bucket_ms(tf);

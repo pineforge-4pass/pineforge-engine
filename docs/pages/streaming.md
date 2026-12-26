@@ -403,7 +403,8 @@ follows the same rule as every other chart: bars of the closed market are refuse
   #strategy_stream_advance_time. It doesn't wait for the next day's first input.
   A trade that still comes for it is in no bar of the chart, and no order of a
   script sees it. A confirmed bar is refused there, for such a feed doesn't fit the
-  hours. Behind the close of a date with hours of its own the usual hours still run,
+  hours. Behind an early close that `session_corrections` or the list of all trading days
+  gives a date the usual hours still run,
   and some feeds go on. There a confirmed bar is taken as well. So is one of a Saturday
   or a Sunday that trades although the hours name no days: a week and a month are over
   with their last weekday then, unless `session_corrections` names that date with its

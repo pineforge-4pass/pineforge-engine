@@ -1603,6 +1603,10 @@ bool trades_by_a_short_bar() {
 // expectation corrected: a requested bar took the chart bar of 12:30 with all of its rows, and bars of
 // 30 and 90 minutes followed -> this rule, because it is the recorded one. The day closes with the row
 // of 12:45, not with the last one of that chart bar.
+// expectation corrected: a live run that knows the close from the list of all trading days alone had the
+// rows behind it in the chart bar that reaches it -> they are in none, as with the date's own hours,
+// because the list names the close, too: "a longer bar of the chart is over at this close: it is
+// calculated there, and what still comes for it is in no bar of the chart" (docs/pages/timeframes.md).
 struct LateRows {
     static constexpr int friday = 4 * 1440, close = friday + 780;
     std::vector<int> opens;  // the minute at which each row of 15 minutes opens
@@ -1725,42 +1729,29 @@ struct LateRows {
     // Who says that Friday ends at 13:00: hours of its own, the list of all trading days, or both.
     enum class Told { hours, list, both };
 
-    // Whether a live run that begins at minute `from` takes the rows behind it. On a date with hours
-    // of its own it takes each of them (docs/pages/streaming.md). With the list alone the usual hours
-    // go on that day, and a bar of theirs that is missing stops the run. One that begins on Monday
-    // misses only the bars behind Friday's last row. The time that is told ends nothing there.
-    bool live(Fed fed, Told told, int from) const {
-        if (told != Told::list) return true;
-        const int last = friday + (fed == Fed::live_hours ? 930 : 945);  // the usual last bar opens here
-        return fed != Fed::timed && (fed == Fed::trades
-            || (from > friday + 960 && rows_before(friday + 960) > rows_before(last))
-            || rows_before(friday + 960) - rows_before(friday + 780) == 12);
-    }
-
     // Whether the row at the close is a closing print. Over history the rows behind it say that it
     // is none. A live run that knows no later one takes it as the print that its feed announces.
-    bool takes_print(Fed fed, Told told, int known) const {
+    bool takes_print(Fed fed, int known) const {
         const int behind = rows_before(close + 1);
-        return is_live(fed) && finer(fed) && told != Told::list
-            && behind > rows_before(close) && known <= behind;
+        return is_live(fed) && finer(fed) && behind > rows_before(close) && known <= behind;
     }
 
-    // On a date with hours of its own a live run ends the chart bar that reaches the close with the
-    // print that the feed has announced, or else as soon as it is told that time. What still comes for
-    // this chart bar is in none. A bar tells the time of its own end, also the last of the `known` rows
-    // with which the run began, and trades tell none. All of these rows are in the chart bar.
-    void end_chart_bar(Fed fed, Told told, int known) {
+    // A live run takes each of the rows behind such a close (docs/pages/streaming.md). It ends the
+    // chart bar that reaches the close with the print that the feed has announced, or else as soon as
+    // it is told that time. What still comes for this chart bar is in none. A bar tells the time of its
+    // own end, also the last of the `known` rows with which the run began, and trades tell none. All of
+    // these rows are in the chart bar.
+    void end_chart_bar(Fed fed, int known) {
         const int behind = rows_before(close + 1);
         const bool begins_there = known == behind && behind == rows_before(close);
-        if (told == Told::list || (fed != Fed::live_rows && fed != Fed::timed
-                                   && !(fed == Fed::trades && begins_there))) return;
+        if (fed != Fed::live_rows && fed != Fed::timed && !(fed == Fed::trades && begins_there)) return;
         for (Span& bar : bars)
             if (hour(bar.first) == close - 30) bar.last = std::min(bar.last, std::max(behind, known) - 1);
     }
 
     // The first `known` rows begin a live run. One from trades says at 16:00 that a day is over.
-    // A row at the close of a date with hours of its own is a closing print, and the feed announces
-    // such prints (docs/pages/streaming.md).
+    // A row at the close is a closing print, and the feed announces such prints
+    // (docs/pages/streaming.md).
     bool play(Host& host, Fed fed, int known, Told told) const {
         host.set_syminfo_session("0930-1600");
         if (told != Told::list && !host.add_session_correction(19700109, "0930-1300")) return false;
@@ -1773,7 +1764,7 @@ struct LateRows {
                                       start + (day * 1440 + (day == 4 ? 780 : 960)) * minute);
             if (!host.set_symbol_calendar(days)) return false;
         }
-        if (told != Told::list && std::binary_search(opens.begin(), opens.end(), friday + 780))
+        if (std::binary_search(opens.begin(), opens.end(), friday + 780))
             host.set_syminfo_metadata("closing_prints", 1);
         std::vector<Bar> fine, hours;
         for (const int at : opens) {
@@ -1874,8 +1865,8 @@ bool rows_behind_a_close() {
                 bool once = true;
                 LateRows seen = file;
                 seen.split = LateRows::finer(fed);
-                seen.print = file.takes_print(fed, told, known);
-                seen.end_chart_bar(fed, told, known);
+                seen.print = file.takes_print(fed, known);
+                seen.end_chart_bar(fed, known);
                 const auto requests = seen.requests(known);
                 const bool same = check(name, requests, [&](Host& host) {
                     const bool played = file.play(host, fed, known, told);
@@ -1895,10 +1886,8 @@ bool rows_behind_a_close() {
             // The live run begins with Friday, inside its second hour, with the row at the close, with
             // the hour behind it and with Monday. So Friday's rows are among the first ones, too.
             for (const int from : {friday, friday + 660, friday + 780, friday + 810, 7 * 1440})
-                for (const Fed fed : {Fed::live_rows, Fed::trades, Fed::timed})
-                    if (file.live(fed, told, from)) ok &= compare(fed, from);
-            for (const int from : {friday, friday + 810, 7 * 1440})
-                if (file.live(Fed::live_hours, told, from)) ok &= compare(Fed::live_hours, from);
+                for (const Fed fed : {Fed::live_rows, Fed::trades, Fed::timed}) ok &= compare(fed, from);
+            for (const int from : {friday, friday + 810, 7 * 1440}) ok &= compare(Fed::live_hours, from);
         }
     }
     return ok;
@@ -1931,7 +1920,6 @@ bool values_behind_a_close(bool during, LateRows::Told told) {
     bool ok = true;
     for (const Fed fed : {Fed::rows, Fed::hours, Fed::beside, Fed::live_rows, Fed::trades, Fed::live_hours,
                           Fed::halves, Fed::own, Fed::timed}) {
-        if (LateRows::is_live(fed) && !file.live(fed, told, friday)) continue;
         // The chart's bars alone don't hold any of 30 minutes, and those don't tell where 90 end.
         const std::size_t asked = LateRows::finer(fed) ? 6 : fed == Fed::halves ? 5 : 4;
         std::vector<Request> requests;
@@ -1946,7 +1934,7 @@ bool values_behind_a_close(bool during, LateRows::Told told) {
                 double close = row.closes[i];
                 // The closing print counts for every bar that ends at the close, and the chart's own
                 // bar that reaches it is whole in a day and a week.
-                if (close == 217 && (file.takes_print(fed, told, known) || (asked < 6 && i < 4))) close = 218;
+                if (close == 217 && (file.takes_print(fed, known) || (asked < 6 && i < 4))) close = 218;
                 if (asked == 5 && i == 4) close = halves[bar];
                 const double got = played && read != host.reads.end() ? read->second[i] : -1;
                 if (got == close || (std::isnan(got) && std::isnan(close))) continue;
