@@ -227,10 +227,9 @@ static void test_trade_stats_all() {
 }
 
 // TV "Largest profit/loss %" is the independent max of per-trade pnl_pct,
-// NOT the % of the largest-USD trade (arbitrated 2026-06-12 vs TV export:
-// All largest loss = 126.64 USD short @3.19% but "Largest loss %" = 4.06%
-// from a different, long trade). Discriminating fixture: the larger-USD
-// trade carries the smaller |pct| on both sides.
+// NOT the % of the largest-USD trade: the largest loss in money can be one
+// trade's and the largest loss in percent another one's. Discriminating
+// fixture: the larger-USD trade carries the smaller |pct| on both sides.
 static void test_trade_stats_largest_pct_independent() {
     std::printf("trade stats: largest win/loss pct independent of USD maxima\n");
     TradeC ts[4] = { mk(-100, -2, true,  0, 0, 1),   // largest USD loss, small pct

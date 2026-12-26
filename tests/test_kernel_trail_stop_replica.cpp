@@ -3,11 +3,10 @@
 // Check the working stop bit for bit on:
 //
 // - every best a sell trail and a buy trail move to on the bars of the tape
-//   tests/fixtures/callback_lifecycle/carried-trail-14 (NYSE:US_EQ_B 15m, half-cent
-//   prints such as 10.345 and 10.485), with whole-tick distances spelled as
-//   the kernel resolves them (ticks x price tick) and the fractional
-//   distances a re-priced bar carries (a print minus the best, and the
-//   doubles beside it);
+//   tests/fixtures/callback_lifecycle/carried-trail-14, which has half-cent
+//   prints, with whole-tick distances spelled as the kernel resolves them
+//   (ticks x price tick) and the fractional distances a re-priced bar carries
+//   (a print minus the best, and the doubles beside it);
 // - ladder bests in both decimal spellings (k x tick and k / n) on four price
 //   ticks (0.01, 0.001, 1e-5 and 0.05), half-tick bests and off-grid bests;
 // - no distance, which allows a fill on the first stop tick.
@@ -180,8 +179,8 @@ void grid_bests() {
         double n;  // 1 / tick
         double anchor;
     };
-    const Grid grids[] = {{0.01, 100.0, 10.35}, {0.001, 1000.0, 3331.65},
-                          {1e-5, 100000.0, 1.13785}, {0.05, 20.0, 24300.05}};
+    const Grid grids[] = {{0.01, 100.0, 10.35}, {0.001, 1000.0, 3000.65},
+                          {1e-5, 100000.0, 1.25785}, {0.05, 20.0, 20000.05}};
     for (const Grid& g : grids) {
         const double k0 = std::round(g.anchor / g.tick);
         for (int step = -40; step <= 40; ++step) {

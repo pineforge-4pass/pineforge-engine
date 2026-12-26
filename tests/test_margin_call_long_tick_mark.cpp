@@ -29,7 +29,7 @@ struct Call {
 
 class LongBook final : public source::PineStrategyHost {
 public:
-    // The export rows read the closed trades from outside the book.
+    // The whole runs read the closed trades from outside the book.
     using source::PineStrategyHost::closed_trade_entry_bar_index;
     using source::PineStrategyHost::closed_trade_entry_price;
     using source::PineStrategyHost::closed_trade_exit_bar_index;
@@ -137,10 +137,8 @@ void owed_sale(bool next_point_calls) {
     // DROPPED: next P=4 has required=399996.0002, equity=399996.0001847,
     // deficit=.0000153, cover=3 lots: sell 12 lots in place of the 20.
     // R=99999.000032 then requires 399996.0001: no further debt.
-    // MADE is derived from a recorded rule (TradingView, recorded
-    // 2026-12-13): the look right after a call leaves out what its last lot
-    // booked, and the look at the next point counts it. Its old values, 4
-    // lots at 3 and nothing at the low, had no TradingView reading.
+    // In both the look right after a call leaves out what its last lot
+    // booked, and the look at the next point counts it.
     LongBook book(9999.9000055, 0.1, 99999.000048);
     const Bar check = next_point_calls
         ? bar(2, 3.01, 4.02, 2.01, 3.01)   // low first, then high
@@ -217,10 +215,8 @@ void owed_sale_sized_at_close() {
     // equity=19999.8000175 with the sale's gain counted: covered, so the
     // close has no call of its own and the waiting 20 lots are sold at .2.
     // The look after that sale is covered as well: nothing more is owed.
-    // Derived from a recorded rule (TradingView, recorded 2026-12-13): the
-    // look right after a call leaves out what its last lot booked, and the
-    // look at the next point counts it. The old value, 64 lots sized at the
-    // close's tick, had no TradingView reading.
+    // The look right after a call leaves out what its last lot booked, and
+    // the look at the next point counts it.
     // The whole close is placed on bar 3, after that sale: placed on bar 2
     // it would be resized to the book before a call at the close
     // (pine_adapter.cpp:25437-25439). Bars 3 and 4 are flat, all four points
@@ -269,8 +265,6 @@ void owed_sale_across_close() {
     // At the next open the waiting call is tried first, against the equity
     // of that last look: what it leaves does not fit at 3, so nothing
     // trades, and the open's own look at 3 is covered. One call in all.
-    // Derived from the rule; the old value, a second call of 4 lots at 3,
-    // had no TradingView reading.
     LongBook book(9999.9000055, 0.1, 99999.000048);
     book.close_bar = 3;
     const std::vector<Bar> bars = {
@@ -322,9 +316,7 @@ void plain_shortfall_floor() {
     // required=9995, equity=9990.0050000001, deficit=4.9949999999.
     // The deficit is rounded to ten significant digits first: 4.995, so
     // floor(4.995/100/lot)=49950 and the sale is .1998, not the .199796
-    // of the unrounded deficit. Derived from a recorded rule (TradingView's
-    // margin calls on exact money ties, recorded 2026-12-12: the shortage is
-    // rounded twice); the old value had no TradingView reading.
+    // of the unrounded deficit: the shortage is rounded twice.
     LongBook book(10000.0000000001, 1.0, 99.95, 0.1);
     const std::vector<Bar> bars = {
         bar(0, 100.01, 100.01, 100.01, 100.01),
@@ -485,8 +477,8 @@ void close_point_call_after_script() {
 }
 
 void walk_call_then_close() {
-    // Rule-derived; TradingView's export 3 shows the same shape: an open sale,
-    // then a fresh shortfall sold at the same bar's close after the script.
+    // An open sale, then a fresh shortfall sold at the same bar's close after
+    // the script.
     // r10 below rounds half-up to ten significant digits; equity is unrounded.
     // T=36744.079716, F=1, E=36744.079816, lot=.000001, tick=.01,
     // margin=100, fee=0: cash=E-T*F=.0001. Fill: required=r10(T*F)
@@ -537,92 +529,106 @@ double signal_units(double capital, double close) {
     return std::floor(r10(capital) / r10(signal_price) / lot) * lot;
 }
 
-void expect_export(double capital, std::int64_t first_day, std::vector<Bar> bars,
-                   const std::vector<Call>& calls, double entry_price,
-                   double exit_price, double remaining, int places) {
-    for (std::size_t i = 0; i < bars.size(); ++i)
-        bars[i].timestamp = (first_day + static_cast<std::int64_t>(i)) * 86'400'000;
-    LongBook book(capital, 1.0, nan, 0.0, 100.0, 0);
+// One run on a tick of 1: the whole equity goes in at bar 1's open, with the size of bar 0's close, and the script
+// closes it on bar 3. `places`: to how many places the units that are left over then are known.
+struct Scene {
+    double capital;
+    std::vector<Bar> bars;
+    std::vector<Call> calls;
+    double entry_price, exit_price, remaining;
+    int places;
+};
+
+void play(const Scene& scene) {
+    LongBook book(scene.capital, 1.0, nan, 0.0, 100.0, 0);
     book.close_bar = 3;
     book.close_entry = true;
-    book.run(bars.data(), static_cast<int>(bars.size()));
-    const double units = signal_units(capital, bars.front().close);
+    book.run(scene.bars.data(), static_cast<int>(scene.bars.size()));
+    const double units = signal_units(scene.capital, scene.bars.front().close);
     // Less than half a lot, allowing binary representation at this scale.
-    expect_calls(book, calls);
-    assert(book.trade_count() == static_cast<int>(calls.size()) + 1);
+    expect_calls(book, scene.calls);
+    assert(book.trade_count() == static_cast<int>(scene.calls.size()) + 1);
     double closed_units = 0.0;
     for (int i = 0; i < book.trade_count(); ++i) {
         assert(book.closed_trade_entry_bar_index(i) == 1);
-        assert(book.closed_trade_entry_price(i) == entry_price);
+        assert(book.closed_trade_entry_price(i) == scene.entry_price);
         closed_units += book.closed_trade_size(i);
     }
     assert(std::abs(closed_units - units) < lot / 2.0);
     const int last = book.trade_count() - 1;
     assert(book.closed_trade_exit_comment(last) != "Margin call");
     assert(book.closed_trade_exit_bar_index(last) == 4);
-    assert(book.closed_trade_exit_price(last) == exit_price);
-    const double scale = std::pow(10.0, places);
-    assert(std::floor(book.closed_trade_size(last) * scale + 0.5) / scale == remaining);
+    assert(book.closed_trade_exit_price(last) == scene.exit_price);
+    const double scale = std::pow(10.0, scene.places);
+    assert(std::floor(book.closed_trade_size(last) * scale + 0.5) / scale == scene.remaining);
 }
 
-void export1_one_call_above_ten_digits() {
-    // TradingView's List of Trades for this script: one call, then the whole close.
-    expect_export(9579831952.43, 16381, { // 2014-11-07 UTC
-        bar(0, 349.99, 352.15, 340.40, 342.16),
-        bar(1, 342.16, 347.75, 340.60, 345.39),
-        bar(2, 346.19, 366.35, 343.40, 364.77),
-        bar(3, 365.37, 377.77, 357.30, 366.43),
-        bar(4, 366.43, 371.52, 360.28, 370.65)},
-        {{2, 343.0, 0.000372}}, 342.0, 366.0, 28011204.5376, 4);
+// The bars of these five scenes are made up. T is the size, F the entry and C what the equity has beside T*F; a sale
+// adds its units times its price to C. The requirement is T*P rounded to a whole number: to ten digits, but never more
+// coarsely than to one. A point is covered if the requirement is at most T*P + C.
+// expectation corrected: the sizes and prices of the old bars -> those below, because the prices are made up.
+
+void one_call_above_ten_digits() {
+    // T=49500000.125, F=200, C=.43. Low 196 of bar 2: T*P=9702000024.5, so .07 is missing, 357 lots, and 1428 are
+    // sold. That takes .279888 off T*P, the requirement falls by one, and nothing waits. Bar 1's high and bars 3 and 4
+    // lie above 1e10: a requirement in tens would call there.
+    play({9900000025.43,
+          {bar(0, 198.30, 201.70, 197.40, 199.80), bar(1, 200.30, 203.20, 198.80, 202.60),
+           bar(2, 202.40, 203.30, 195.70, 201.10), bar(3, 201.20, 209.80, 200.60, 208.40),
+           bar(4, 208.70, 211.00, 207.20, 210.30)},
+          {{2, 196.0, 0.001428}}, 200.0, 209.0, 49500000.123572, 6});
 }
 
-void pair_below_owed_sale_at_close() {
-    // TradingView's List of Trades for this script.
-    expect_export(9999999999.00, 16381, { // 2014-11-07 UTC
-        bar(0, 349.99, 352.15, 340.40, 342.16),
-        bar(1, 342.16, 347.75, 340.60, 345.39),
-        bar(2, 346.19, 366.35, 343.40, 364.77),
-        bar(3, 365.37, 377.77, 357.30, 366.43),
-        bar(4, 366.43, 371.52, 360.28, 370.65)},
-        {{1, 341.0, 0.000924}, {1, 348.0, 0.000912}},
-        342.0, 366.0, 29239766.0771, 4);
+const std::vector<Bar> low_then_high{
+    bar(0, 206.40, 209.10, 205.30, 207.70), bar(1, 208.20, 212.30, 206.60, 210.40),
+    bar(2, 210.10, 214.20, 208.70, 213.60), bar(3, 213.80, 216.90, 211.50, 215.30),
+    bar(4, 214.60, 217.00, 213.20, 216.00)};
+
+void waiting_sale_below_1e10() {
+    // T=48076923.072115, F=208, C=.00008. Low 207 of bar 1: T*P=9951923075.927805, so .072115 is missing, 348 lots,
+    // and 1392 are sold. The look behind that leaves out the .001392 that they have lost: .070723 is missing, 341
+    // lots, and 1364 wait. The high 212 is covered, and they are sold there. From then on C covers every point.
+    play({9999999999.00, low_then_high,
+          {{1, 207.0, 0.001392}, {1, 212.0, 0.001364}}, 208.0, 215.0, 48076923.069359, 6});
 }
 
-void pair_above_owed_sale_at_close() {
-    // TradingView's List of Trades for this script.
-    expect_export(10000000000.01, 16381, { // 2014-11-07 UTC
-        bar(0, 349.99, 352.15, 340.40, 342.16),
-        bar(1, 342.16, 347.75, 340.60, 345.39),
-        bar(2, 346.19, 366.35, 343.40, 364.77),
-        bar(3, 365.37, 377.77, 357.30, 366.43),
-        bar(4, 366.43, 371.52, 360.28, 370.65)},
-        {{1, 341.0, 0.00084}, {1, 348.0, 0.000832}},
-        342.0, 366.0, 29239766.0802, 4);
+void waiting_sale_above_1e10() {
+    // The same bars. T=48076923.076923, C=.010016. Low 207: T*P=9951923076.923061, so .066923 is missing, 323 lots,
+    // and 1292 are sold. Behind it .065631 is missing, 317 lots, and 1268 wait for the high.
+    play({10000000000.01, low_then_high,
+          {{1, 207.0, 0.001292}, {1, 212.0, 0.001268}}, 208.0, 215.0, 48076923.074363, 6});
 }
 
-void export2_extreme_then_close() {
-    // TradingView's List of Trades for this script: high and close calls on one bar.
-    expect_export(1017605642.17, 17034, { // 2016-08-21 UTC
-        bar(0, 577.70, 583.99, 576.01, 577.55),
-        bar(1, 577.55, 585.95, 572.50, 582.78),
-        bar(2, 582.78, 584.99, 576.00, 580.23),
-        bar(3, 580.27, 582.10, 575.40, 577.58),
-        bar(4, 577.65, 578.75, 571.16, 575.71)},
-        {{2, 585.0, 0.000468}, {2, 580.0, 0.000264}},
-        578.0, 578.0, 1760563.39373, 5);
+void extreme_then_close() {
+    // T=49500000.11, F=200, C=0. Low 199 of bar 2: T*P=9850500021.89, so .11 is missing, 552 lots, and 2208 are sold.
+    // The requirement falls by one, and nothing waits. C=.439392, and the high 210 is covered. The close 209, behind
+    // the script: T*P=10345500022.528528, so .03208 is missing, 153 lots, and 612 are sold.
+    play({9900000022.00,
+          {bar(0, 198.60, 202.30, 197.90, 199.90), bar(1, 200.20, 203.80, 199.60, 202.70),
+           bar(2, 203.40, 210.20, 198.70, 208.90), bar(3, 209.20, 213.50, 207.30, 211.60),
+           bar(4, 211.40, 214.10, 210.20, 213.30)},
+          {{2, 199.0, 0.002208}, {2, 209.0, 0.000612}}, 200.0, 211.0, 49500000.10718, 6});
 }
 
-void export3_open_sale_then_close() {
-    // TradingView's List of Trades for this script: owed open sale and fresh close call.
-    expect_export(3141592653.17, 16570, { // 2015-05-15 UTC
-        bar(0, 237.12, 239.28, 235.12, 237.37),
-        bar(1, 237.39, 237.40, 234.00, 235.66),
-        bar(2, 235.43, 237.00, 234.15, 235.97),
-        bar(3, 235.69, 236.94, 231.44, 232.87),
-        bar(4, 233.03, 234.24, 230.86, 231.40)},
-        {{1, 236.0, 0.000548}, {2, 235.0, 0.000548}, {2, 236.0, 0.000560}},
-        237.0, 233.0, 13255665.2009, 4);
+void open_sale_then_close() {
+    // T=49500000.205, F=200, C=.17. The close 199 of bar 1: T*P=9850500040.795, so .035 is missing, 175 lots, and 700
+    // are sold. Behind the close there is one more look, and it counts what they have lost: .035 is missing again, so
+    // 700 wait, and not the 688 of a look that leaves it out. What they leave fits at the next open, 198, and they are
+    // sold there. C=.4479. The close 199 of bar 2: T*P=9850500040.5164, so .0357 is missing, 179 lots, and 716 are
+    // sold.
+    play({9900000041.17,
+          {bar(0, 201.40, 202.80, 199.10, 200.30), bar(1, 199.80, 201.40, 196.80, 198.90),
+           bar(2, 198.30, 201.30, 196.60, 199.20), bar(3, 199.40, 203.60, 198.10, 202.90),
+           bar(4, 202.40, 205.20, 201.70, 204.60)},
+          {{1, 199.0, 0.0007}, {2, 198.0, 0.0007}, {2, 199.0, 0.000716}}, 200.0, 202.0, 49500000.202884, 6});
 }
+
+#if __has_include("fixtures/margin_call_long_tick_mark/scenes.hpp")
+#include "fixtures/margin_call_long_tick_mark/scenes.hpp"
+#define PF_MORE_SCENES 1
+#else
+#define PF_MORE_SCENES 0
+#endif
 
 void rule_derived_slipped_long_requirement() {
     // Rule-derived slipped-long opening check: Q=100000.00006, tick=1,
@@ -633,7 +639,7 @@ void rule_derived_slipped_long_requirement() {
     // The cap requires 10000000006 < equity, hence no call.
     // Slippage excludes the long tick policy; the .05 deficit is safely
     // inside the .1 lot value despite binary multiplication roundoff.
-    // no TradingView observation above 1e10 on this path; the expected value follows the one-unit rule TradingView showed for the long requirement
+    // Above 1e10 the requirement is rounded to one unit here as well.
     LongBook book(200003.95012, 1.0, 100000.00006, 0.0, 100.0, 1, 1);
     const std::vector<Bar> bars = {
         bar(0, 1.0, 1.0, 1.0, 1.0), bar(1, 1.0, 1.0, 1.0, 1.0),
@@ -652,7 +658,7 @@ void rule_derived_long_residual() {
     // The cap gives 10000000006, residual=0 < free cash, hence no call.
     // Both gaps exceed binary roundoff, including the guarded alternative
     // comparison against marked equity 10000000007.
-    // no TradingView observation above 1e10 on this path; the expected value follows the one-unit rule TradingView showed for the long requirement
+    // Above 1e10 the requirement is rounded to one unit here as well.
     LongBook book(100001.00006, 1.0, 100000.00006, 0.0, 100.0, 2);
     const std::vector<Bar> bars = {
         bar(0, 1.0, 1.0, 1.0, 1.0), bar(1, 1.0, 1.0, 1.0, 1.0),
@@ -690,11 +696,14 @@ int main(int argc, char* argv[]) {
         {"covered_on_tick_default_quantity", [] { covered_on_tick(true); }},
         {"close_point_call_after_script", close_point_call_after_script},
         {"walk_call_then_close", walk_call_then_close},
-        {"export1_one_call_above_ten_digits", export1_one_call_above_ten_digits},
-        {"pair_below_owed_sale_at_close", pair_below_owed_sale_at_close},
-        {"pair_above_owed_sale_at_close", pair_above_owed_sale_at_close},
-        {"export2_extreme_then_close", export2_extreme_then_close},
-        {"export3_open_sale_then_close", export3_open_sale_then_close},
+        {"one_call_above_ten_digits", one_call_above_ten_digits},
+        {"waiting_sale_below_1e10", waiting_sale_below_1e10},
+        {"waiting_sale_above_1e10", waiting_sale_above_1e10},
+        {"extreme_then_close", extreme_then_close},
+        {"open_sale_then_close", open_sale_then_close},
+#if PF_MORE_SCENES
+        {"more_scenes", [] { for (const Scene& scene : more_scenes) play(scene); }},
+#endif
         {"rule_derived_slipped_long_requirement", rule_derived_slipped_long_requirement},
         {"rule_derived_long_residual", rule_derived_long_residual},
     };

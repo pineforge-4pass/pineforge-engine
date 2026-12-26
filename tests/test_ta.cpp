@@ -577,6 +577,23 @@ static int test_rci_live_window_values() {
     return fails;
 }
 
+// RSI = 100 * gains / (gains + losses), of two averages. The first ones are those of the first 14 changes. Each later
+// one takes 13 parts of the last average and one part of the new change.
+static int test_rsi_goes_on_from_the_average_of_its_first_changes() {
+    int fails = 0;
+    ta::RSI rsi(14);
+    // Up 2 and down 1 in turn, seven times each: the averages are 1 and 1/2.
+    for (const double close : {40.0, 42.0, 41.0, 43.0, 42.0, 44.0, 43.0, 45.0, 44.0, 46.0, 45.0, 47.0, 46.0, 48.0})
+        if (!is_na(rsi.compute(close))) ++fails;
+    if (!near(rsi.compute(47.0), 100 * 1 / 1.5)) ++fails;
+    // Up 2: the averages are 15/14 and 13/28.
+    if (!near(rsi.compute(49.0), 100 * 30.0 / 43)) ++fails;
+    // Down 4: the averages are 195/196 and 281/392.
+    if (!near(rsi.compute(45.0), 100 * 390.0 / 671)) ++fails;
+    if (fails) std::printf("FAIL RSI behind its first changes: %d\n", fails);
+    return fails;
+}
+
 int main() {
     int fails = test_linreg_na_in_window()
               + test_percentrank_pine_semantics()
@@ -588,36 +605,11 @@ int main() {
               + test_tr_handle_na_default_returns_na_on_first_bar()
               + test_tr_subsequent_bars_match_regardless_of_handle_na()
               + test_rci_constructor_workspace()
-              + test_rci_live_window_values();
+              + test_rci_live_window_values()
+              + test_rsi_goes_on_from_the_average_of_its_first_changes();
     if (fails > 0) {
         std::printf("test_ta: %d TA checks failed\n", fails);
         return 1;
     }
-
-    ta::RSI rsi(14);
-
-    double prices[] = {
-        44.0,  44.34, 44.09, 43.61, 44.33,
-        44.83, 45.10, 45.42, 45.84, 46.08,
-        45.89, 46.03, 45.61, 46.28, 46.28,
-        46.00, 46.03, 46.41, 46.22, 45.64,
-        46.21, 46.25, 45.71, 46.45, 45.78,
-        45.35, 44.03, 44.18, 44.22, 44.57
-    };
-
-    int n = sizeof(prices) / sizeof(prices[0]);
-
-    printf("Bar | Close  | RSI\n");
-    printf("----+--------+--------\n");
-
-    for (int i = 0; i < n; i++) {
-        double val = rsi.compute(prices[i]);
-        if (is_na(val)) {
-            printf("%3d | %6.2f | na\n", i, prices[i]);
-        } else {
-            printf("%3d | %6.2f | %6.2f\n", i, prices[i], val);
-        }
-    }
-
     return 0;
 }

@@ -51,8 +51,9 @@ int main() {
     FourLotClose probe;
     std::vector<Bar> bars;
     for (int index = 0; index < 13; ++index) {
-        bars.push_back({1287.35, 1287.35, 1287.35, 1287.35, 1.0,
-                        1664773200000LL + static_cast<std::int64_t>(index) * 900000LL});
+        // A made-up price. Two units of it cost a fee of 1.0003.
+        bars.push_back({1000.3, 1000.3, 1000.3, 1000.3, 1.0,
+                        static_cast<std::int64_t>(index + 1) * 900000LL});
     }
     probe.run(bars.data(), static_cast<int>(bars.size()));
     const auto state = probe.native_state();

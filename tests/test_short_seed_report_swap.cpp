@@ -136,7 +136,7 @@ void test_tape() {
         CHECK(t.exit_time == tv[i].exit_ms);
         CHECK(std::abs(t.entry_price - tv[i].entry) < 1e-6);
         CHECK(std::abs(t.exit_price - tv[i].exit) < 1e-6);
-        // The size is recorded to four decimals, e.g. 39.5353.
+        // The size is recorded to four decimals.
         CHECK(std::abs(t.qty - tv[i].qty) < 1e-4);
     }
     if (host.trade_count() == 13) {

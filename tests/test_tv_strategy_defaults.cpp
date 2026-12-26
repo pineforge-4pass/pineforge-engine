@@ -87,8 +87,8 @@ constexpr double kLot = 0.0001;
 constexpr std::int64_t kTradeStartMs = 1743520500000LL;  // 2025-04-01 15:15 UTC
 
 // TradingView's BINANCE:ETHUSDT.P price tick. The engine snaps a fill to it
-// by multiplication (182436 * 0.01 is 1824.3600000000001, the tape's text
-// 1824.36 parses to 1824.3599999999999), so trades compare on the two grids.
+// by multiplication (35 * 0.01 is 0.35000000000000003, while the text 0.35
+// parses to 0.35), so trades compare on the two grids.
 constexpr double kTick = 0.01;
 // The call-site token the generated TU passes to strategy_close for the probe's
 // one close call ((line 8 << 32) | column 19 of fixtures/.../strategy.pine).

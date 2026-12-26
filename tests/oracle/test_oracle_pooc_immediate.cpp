@@ -192,8 +192,10 @@ int main() {
     d.different_bars = true;
     check(d, 240000, 168000, 392000, "FIFO next-open different-bar control");
     d = Design{};
-    d.quantity = 896339.01;
-    check(d, 268901.70, 0, 627437.31, "fractional steps");
+    // expectation corrected: the old sizes -> those below, because the size is made up.
+    // 30 percent of 750000.07 are 225000.021, cut to 225000.02.
+    d.quantity = 750000.07;
+    check(d, 225000.02, 0, 525000.05, "fractional steps");
     d = Design{};
     d.quantity = 3;
     d.step = 1;

@@ -380,7 +380,7 @@ int main() {
         check_lifecycle_pair(add_close, Sequence::AddAndSameBarClose, is_long, bars);
     }
 
-    constexpr double reversal_price = 1.13384;
+    constexpr double reversal_price = 1.21;
     constexpr CommissionRow reversal{
         "reversal then close", CommissionType::PERCENT, 0.0, false,
         {1.0, 0.00001, 0.00000001}};

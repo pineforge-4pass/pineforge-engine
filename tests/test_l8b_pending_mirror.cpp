@@ -68,7 +68,7 @@ class SignalCloseMarginRoute final : public source::PineStrategyHost {
 public:
     SignalCloseMarginRoute() {
         source::PineStrategyConfig config;
-        config.initial_capital = 1'045'584.2231012;
+        config.initial_capital = 1'000'000.0751;
         config.default_qty_type = static_cast<int>(QtyType::PERCENT_OF_EQUITY);
         config.default_qty_value = 100.0;
         config.commission_type = static_cast<int>(CommissionType::PERCENT);
@@ -85,7 +85,7 @@ public:
 
     void on_source_bar(const Bar&) override {
         if (bar_index_ == 0)
-            strategy_entry("L", true, kNaN, kNaN, 888'241.18);
+            strategy_entry("L", true, kNaN, kNaN, 800'000.06);
         if (bar_index_ == 1) {
             held_at_call = live_position_size();
             strategy_entry("S", false, kNaN, kNaN, kNaN, "REV");
@@ -143,9 +143,13 @@ void lifecycle_variant_projection() {
 
 void signal_close_margin_projection() {
     SignalCloseMarginRoute route;
+    // At the last close, 1.26, the held units are worth 1008000.0756, which
+    // is 1008000.076 in ten digits, and the equity is 1008000.0757. It is
+    // sized for as many units, but it doesn't cover a short of them.
+    // expectation corrected: the sizes and prices of the old bars -> those below, because the prices are made up.
     const Bar bars[] = {
-        {1.17714, 1.17714, 1.17714, 1.17714, 1, 1'000},
-        {1.17714, 1.17746, 1.17652, 1.17653, 1, 2'000},
+        {1.25, 1.25, 1.25, 1.25, 1, 1'000},
+        {1.25, 1.27, 1.24, 1.26, 1, 2'000},
     };
     route.run(bars, 2);
     CHECK(route.last_error().empty());

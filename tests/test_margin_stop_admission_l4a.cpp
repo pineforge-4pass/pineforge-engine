@@ -11,13 +11,12 @@
  * admitted twice: at PLACEMENT — floored qty * tick(close of the call bar) *
  * margin% <= strategy.equity, a rejected call is dropped and never rests —
  * and at the FILL — the same qty * tick(fill price) <= realized equity,
- * where the fill price is the LEVEL on an intrabar touch and the rounded
- * OPEN on a gap-through (the original "costs the bar open on a touch"
- * premise was refuted by fresh-touch-once: TV fills 890 x 11.23 with the
- * open at 11.29). A declined fill is CANCELLED (not parked) — an arm-once
- * entry silently dies; a Pine-level reissue re-posts and fills at the first
- * admissible bar. Under-margined ADMITTED fills are margin-called at bar end
- * by the existing cascade (unchanged). margin=0 is byte-identical.
+ * where the fill price is the LEVEL on an intrabar touch, as on TradingView,
+ * and the rounded OPEN on a gap-through. A touch never costs the bar's open.
+ * A declined fill is CANCELLED (not parked) — an arm-once entry silently
+ * dies; a Pine-level reissue re-posts and fills at the first admissible bar.
+ * Under-margined ADMITTED fills are margin-called at bar end by the existing
+ * cascade (unchanged). margin=0 is byte-identical.
  *
  * The scenarios below keep their original final-state assertions; the
  * per-bar mechanics noted in each case are the round-7 rule's.

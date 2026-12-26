@@ -204,10 +204,8 @@ void row2_long_entry_unslipped_protective_stop_slipped_control() {
 
 void row3_short_off_grid_rounds_down() {
     std::printf("row3_short_off_grid_rounds_down\n");
-    // Evidence: a TradingView run of a stop-limit strategy, tick 0.01, limit 1.0
-    // beyond the stop, no slippage (sell stops: 1798.118 -> 1798.11,
-    // 1792.972 -> 1792.97). A sell stop-limit activation fills at the first
-    // tick at or below the raw stop, unslipped.
+    // As on TradingView, a sell stop-limit activation fills at the first tick
+    // at or below the raw stop, unslipped.
     // Hand derivation (tick 0.01, limit 1.0 below stop):
     // - Above the half-tick: S = 99.997, L = 98.997 -> 99.997 / 0.01 = 9999.7,
     //   floor(9999.7) = 9999 ticks = 99.99 (>= 98.997).
@@ -254,9 +252,7 @@ void row5_long_on_grid_stop_control() {
 
 void row6_short_on_grid_stop_control() {
     std::printf("row6_short_on_grid_stop_control\n");
-    // Evidence: a TradingView run of a stop-limit strategy, tick 0.01, limit 1.0
-    // beyond the stop, no slippage (sell stops: 1798.118 -> 1798.11,
-    // 1792.972 -> 1792.97). A raw stop already on a tick fills at itself,
+    // As on TradingView, a raw stop that lies on a tick fills at itself,
     // unslipped.
     // Hand derivation (tick 0.01):
     // - S = 100.00, L = 99.95 -> 100.00 / 0.01 = 10000.0 (exact tick),

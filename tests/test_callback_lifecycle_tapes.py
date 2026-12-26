@@ -12,7 +12,7 @@ prefixed callback_lifecycle_<tape>__.
 For every tape the engine must book TradingView's trades exactly: the same
 count and, row for row, the same side, quantity, entry and exit time, and
 entry and exit price (quantities to 8 decimals: a lot-step product such as
-16.032600000000002 is TradingView's 16.0326). Both sides are sorted by the
+0.30000000000000004 is TradingView's 0.3). Both sides are sorted by the
 same key. PnL is not compared: TradingView's report rounds it through a
 32-bit float.
 

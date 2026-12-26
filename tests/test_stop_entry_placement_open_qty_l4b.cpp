@@ -1,18 +1,15 @@
 /*
- * Production placement-frozen STOP sizing semantics (round 7, family K).
+ * Production placement-frozen STOP sizing semantics. The prices are made up.
  *
  * A DEFAULT percent_of_equity <= 100 pure STOP is sized when strategy.entry
  * is called — at the tick-snapped level, or at tick(close) when the level is
  * already at/beyond the close (TV's market-at-next-open order) — and is
- * placement-checked on that quantity at tick(close) (family E). The frozen
+ * placement-checked on that quantity at tick(close). The frozen
  * quantity is what admission costs and dispatch opens on every fill shape
  * (gap-through, intrabar touch, delayed touch); it is never re-sized while
  * resting. The pending view publishes those units and their sizing basis.
  *
- * Rule, tapes (scratchpad/r7/pins/f15-stopsize-*) and the volatility-expansion stop probe:
- * rules 4, 18 and 20 in docs/order-machine.md. Before this round the snapshot
- * was a next-open-only, all-in, margin-100 special case sized at the CLOSE;
- * the expectations re-pinned here are listed in the commit.
+ * The rule: rules 4, 18 and 20 in docs/order-machine.md.
  */
 
 #include <cmath>
@@ -275,10 +272,9 @@ void test_positive_gap_declines_both_directions() {
 void test_accepted_gap_dispatches_placement_quantity() {
     std::printf("-- admitted gap dispatches placement-frozen qty; the all-in sell stop below the close is never placed --\n");
 
-    // Re-pinned (tapes pct100 / short-only): an all-in sell stop BELOW the
-    // close is rejected at placement — floor(10000 / 95) = 105.2631 x 100 =
-    // 10526.3 > 10000 — so the 90 gap-open through it fills nothing (the
-    // pre-round-7 snapshot filled 100 @90 here).
+    // An all-in sell stop BELOW the close is rejected at placement —
+    // floor(10000 / 95) = 105.2631 x 100 = 10526.3 > 10000 — so the 90
+    // gap-open through it fills nothing.
     Probe short_probe;
     short_probe.is_long = false;
     short_probe.stop = 95.0;
@@ -325,19 +321,19 @@ void test_accepted_gap_dispatches_placement_quantity() {
 void test_one_step_favorable_gap_keeps_signal_close_lot() {
     std::printf("-- one-step favorable gap keeps signal-close lot --\n");
 
-    // At 3988.94 the budget buys 3.2887; at 3988.93 it buys 3.2888.
-    // Leave room for the high of 3989 without changing either quote.
-    Probe probe(QtyType::PERCENT_OF_EQUITY, 100.0, 99.99,
-                13118.817086);
+    // At the close of 4000.00 the budget sells 3.2499; at the next open of
+    // 3999.99 it would sell 3.2500. The margin leaves room for the high.
+    // expectation corrected: the sizes and prices of the old bars -> those below, because the prices are made up.
+    Probe probe(QtyType::PERCENT_OF_EQUITY, 100.0, 99.99, 12999.98);
     probe.is_long = false;
-    probe.stop = 4000.0;
+    probe.stop = 4011.0;
     run(probe, {
-        bar(1000, 3988.94, 3988.94, 3988.94, 3988.94),
-        bar(2000, 3988.93, 3989.00, 3988.00, 3988.50),
+        bar(1000, 4000.00, 4000.00, 4000.00, 4000.00),
+        bar(2000, 3999.99, 4000.06, 3999.00, 3999.50),
     });
     CHECK(probe.side() == PositionSide::SHORT);
-    CHECK_NEAR(probe.entry_price(), 3988.93, 1e-12);
-    CHECK_NEAR(probe.position_qty(), 3.2887, 1e-12);
+    CHECK_NEAR(probe.entry_price(), 3999.99, 1e-12);
+    CHECK_NEAR(probe.position_qty(), 3.2499, 1e-12);
 }
 
 void test_prequantized_dispatch_preserves_exact_binary_lot() {
