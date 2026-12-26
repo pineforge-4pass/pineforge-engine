@@ -5,6 +5,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -21,6 +23,11 @@
 // run. Nobody looks on such a day, so nothing that comes then ends the run. A trade that comes before
 // the chart's bar has been calculated is in it, as over history. Later trades and bars are in none of
 // the chart, and the order that this bar has sent waits for the next one. A warning names the first.
+//
+// A script can be given the list of all trading days instead. It names each day's close, and a day off by leaving it
+// out. "In a live run both say that no bar is missing outside the date's trading, and that a longer bar of the chart
+// is over at this close" (docs/pages/timeframes.md). So the same bars come with the same inputs, also on the last day
+// of the list.
 //
 // Hours that name no days mean Monday to Friday. So a week is over with Friday's close, and the bar of a
 // Saturday that trades all the same comes behind it in the same way.
@@ -85,6 +92,7 @@ struct Row {
     bool print_known = false;     // the history ends with the closing print, a minute later
     bool program_alone = false;   // a script reads a comma in the hours otherwise
     int minutes = 1;              // how long a bar of the feed is
+    int day_off = 0;              // a weekday without trading, where the run lists it
 
     std::string input() const { return minutes == 1440 ? "1D" : std::to_string(minutes); }
 };
@@ -103,6 +111,7 @@ public:
         spec.timezone = "UTC";
         spec.session = row.hours;
         if (row.short_monday) spec.session_corrections.emplace_back(monday, row.short_monday);
+        if (row.day_off) spec.session_holidays.push_back(monday + row.day_off);
         spec.closing_prints = row.prints;
         spec.quiet_interval_bars = false;
         spec.initial_capital = 10000;
@@ -129,11 +138,23 @@ class Script final : public source::PineStrategyHost {
 public:
     std::vector<Bar> chart;
 
-    explicit Script(const Row& row) {
+    // With `last_listed` the list of all trading days says it, and that is its last day.
+    explicit Script(const Row& row, std::optional<int> last_listed = {}) {
         set_syminfo_timezone("UTC");
         set_syminfo_session(row.hours);
-        if (row.short_monday) add_session_correction(monday, row.short_monday);
         if (row.prints) set_syminfo_metadata("closing_prints", 1);
+        if (!last_listed) {
+            if (row.short_monday) add_session_correction(monday, row.short_monday);
+            if (row.day_off) add_session_holiday(monday + row.day_off);
+            return;
+        }
+        SessionDates days;
+        for (int day = 0; day <= *last_listed; ++day) {
+            if (day % 7 > 4 || (day && day == row.day_off)) continue;
+            const int closes = day == 0 && row.short_monday ? std::atoi(row.short_monday + 5) : 1600;
+            days.emplace_back(at(day, 930), at(day, closes));
+        }
+        set_symbol_calendar(days);
     }
     std::size_t waiting() const { return static_cast<std::size_t>(pending_order_count()); }
 
@@ -235,16 +256,16 @@ std::string wrong_warning(BacktestEngine& host, const Row& row) {
     return "expected the warnings to name " + (first.empty() ? "no late bar" : first) + ", got " + warnings;
 }
 
-template <class Host>
-bool check(const char* kind, const Row& row) {
+template <class Host, class... Told>
+bool check(const char* kind, const Row& row, Told... told_by) {
     std::vector<Bar> taken;
-    Host live(row);
+    Host live(row, told_by...);
     auto wrong = play(live, row, taken);
     if (wrong.empty()) wrong = wrong_warning(live, row);
     if (wrong.empty()) {
         bool by_bars = true;
         for (const auto& step : row.steps) by_bars &= step.kind != Step::Trades;
-        Host at_once(row);
+        Host at_once(row, told_by...);
         at_once.run(taken.data(), static_cast<int>(taken.size()), row.input(), row.chart);
         const auto want = result(at_once, by_bars), got = result(live, by_bars);
         if (!at_once.last_error().empty()) wrong = "the same bars at once: '" + at_once.last_error() + "'";
@@ -324,6 +345,9 @@ const std::vector<Row> rows{
     {"a chart of half hours, where the closing print is a bar of its own", by_day, "30", true, at(0, 1557), 12,
      {bar(at(0, 1558), 12), bar(at(0, 1559), 13), print(bar(at(0, 1600), 14)), bars(at(1, 930), at(1, 958), 14),
       bar(at(1, 959), 15)}, 14, 9},
+    {"a chart of half hours, where such a print comes on a listed short day", by_day, "30", true, at(0, 1257), 6,
+     {bar(at(0, 1258), 6), bar(at(0, 1259), 7), print(bar(at(0, 1300), 8)), bars(at(1, 930), at(1, 958), 8),
+      bar(at(1, 959), 9)}, 8, 9, "0930-1300"},
     // The hours go on counting over the break: 11:30, then 12:30, which trades from 13:00 on.
     {"a break", "0930-1200,1300-1600:23456", "60", false, at(0, 1157), 2,
      {bar(at(0, 1158), 2), bar(at(0, 1159), 3), bars(at(0, 1300), at(0, 1328), 3), bar(at(0, 1329), 4)}, 3, 30,
@@ -353,6 +377,8 @@ const std::vector<Row> rows{
     {"a chart of weeks, and a Saturday that trades", "0930-1600", "1W", false, at(3, 930), 0,
      {bar(at(4, 930), 1), late(bar(at(5, 930), 1)), bars(at(7, 930), at(10, 930), 1), bar(at(11, 930), 2)},
      1, 5, nullptr, false, false, 1440},
+    {"a chart of weeks, and no trading on a Friday", by_day, "1W", false, at(2, 930), 0,
+     {bar(at(3, 930), 1), bars(at(7, 930), at(10, 930), 1), bar(at(11, 930), 2)}, 1, 4, nullptr, false, false, 1440, 4},
 };
 
 // A program's history can't hold such a print either, unless the feed has said so.
@@ -374,6 +400,8 @@ int main() {
     for (const auto& row : rows) {
         ok &= check<Program>("program", row);
         if (!row.program_alone) ok &= check<Script>("script", row);
+        if (row.short_monday || row.day_off) ok &= check<Script>("script with the list of all trading days", row, 11);
+        if (row.short_monday) ok &= check<Script>("script with a list that ends on that day", row, 0);
     }
     return ok ? 0 : 1;
 }
