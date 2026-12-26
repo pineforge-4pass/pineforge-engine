@@ -592,9 +592,9 @@ void source::PineStrategyHost::prepare_native_begin(const NativeBeginArgs& args)
     if (internal::same_timeframe(effective_input, args.script_tf)) {
         effective_input = args.script_tf;
     }
+    // Without a word about the chart its bars are the rows as they come in.
+    const std::string effective_script = args.script_tf.empty() ? effective_input : args.script_tf;
     if (!(args.n < 2 && !args.is_stream)) {
-        const std::string effective_script = args.script_tf.empty()
-            ? effective_input : args.script_tf;
         try {
             if (!effective_input.empty() && !effective_script.empty()
                 && tf_ratio(effective_input, effective_script) == -2) {
@@ -772,13 +772,13 @@ void source::PineStrategyHost::prepare_native_begin(const NativeBeginArgs& args)
     // run.
     chart_bars_ = given_chart_bars_;
     std::vector<Bar> chart;
-    if (const auto tf = native_calendar::parse_timeframe(args.script_tf);
+    if (const auto tf = native_calendar::parse_timeframe(effective_script);
         tf && (native_calendar::counts_days(*tf) || native_calendar::weeks_or_months(*tf)))
         chart.assign(chart_bars_.data(), chart_bars_.data() + chart_bars_.size());
     const std::vector<Bar>* official = nullptr;  // the exchange's own days
     for (const auto& feed : native_security_feeds_)
         if (internal::native_feed_period(feed.tf) == internal::daily_feed_period) official = &feed.bars;
-    const auto read = consumer.date_rows(syminfo_, symbol_calendar_, effective_input, args.script_tf,
+    const auto read = consumer.date_rows(syminfo_, symbol_calendar_, effective_input, effective_script,
                                          get_syminfo_metadata("closing_prints") > 0, finer,
                                          chart.empty() ? nullptr : &chart, beside, official, longer);
     projected.bars = read.first;
@@ -867,7 +867,7 @@ void source::PineStrategyHost::prepare_native_begin(const NativeBeginArgs& args)
         // The history of a loaded run that joins its rows can have such stamps, too.
         const bool in_front = stamps == internal::RowStamps::last_close || stamps == internal::RowStamps::close_before
             || (loaded && stamps == internal::RowStamps::plain
-                && !internal::same_timeframe(effective_input, args.script_tf));
+                && !internal::same_timeframe(effective_input, effective_script));
         if (in_front && history.second > 1) ahead = ahead && first_row[1].timestamp <= listed.first;
         symbol_calendar_.set_rows_ahead(ahead);
     }
