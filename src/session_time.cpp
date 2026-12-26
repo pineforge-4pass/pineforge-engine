@@ -4337,8 +4337,16 @@ std::vector<Bar> internal::opened_rows(const std::vector<Bar>& bars, CalendarPer
         if (!shown) show_days();
         if (const auto date = date_by_label(stamp, tz)) {
             if (const auto open = shown_from(*date)) return {*open, false};
-            const auto dated = session_period_open_ms(TradingPeriod::labelled(stamp, unit, tz, session), tz,
-                                                      session, day);
+            const auto opening_for = [&](CalendarPeriod its) {
+                return session_period_open_ms(TradingPeriod::labelled(stamp, its, tz, session), tz, session, day);
+            };
+            const auto dated = opening_for(unit);
+            // A month can begin with such a date as well as a day. The weeks of the year begin with a Monday, so one
+            // that carries the Sunday before it doesn't.
+            const auto begins = [&](int64_t on) { return joined_period(on, unit, 1).first; };
+            const auto first = unit > day ? opening_for(day) : dated;
+            if (first < dated && begins(*date) == begins(recurring_date(dated, tz, session))
+                && that_trades(first) == first) return {first, false};
             return {that_trades(dated), false};
         }
         std::optional<int64_t> opens;
@@ -4524,6 +4532,26 @@ std::vector<Bar> internal::opened_rows(const std::vector<Bar>& bars, CalendarPer
             && first <= daily->back().timestamp && !opens_between(daily, *opens - 1, first - 1);
         return traded || left_out ? std::optional<int64_t>(first) : opens;
     };
+    // A date can trade behind its hours alone, as in the evening of a holiday, and the rows show it.
+    const auto trades_in_evening = [&](int64_t stamp) {
+        const auto* const row = std::lower_bound(rows, end, stamp, opens_before);
+        const auto before = row == rows ? std::numeric_limits<int64_t>::min() : row[-1].timestamp;
+        const auto until = row == end ? std::nullopt
+                                      : TradingCalendarScope::late_alone_until(before, stamp, tz, session);
+        return until && row->timestamp < *until;
+    };
+    // A bar that is stamped where it opens has its stamp there then. But a file can stamp its bars on the evenings
+    // before their dates. Another one has the same time of day then, on an evening like any other, and the stamp
+    // in this one is the next day's as well.
+    const auto opens_in_evening = [&](int64_t stamp) {
+        if (how != RowStamps::plain || !trades_in_evening(stamp)) return false;
+        const auto at = minutes(stamp);
+        return std::none_of(bars.begin(), bars.end(), [&](const Bar& bar) {
+            const auto other = minutes(bar.timestamp);
+            return (other[0] == at[0] || other[1] == at[1]) && !trades_in_evening(bar.timestamp)
+                && session_covered_instant_ms(bar.timestamp, tz, session) != bar.timestamp;
+        });
+    };
     // `ended`: the stamp of the bar before, none for the first one.
     const auto opening = [&](int64_t stamp, std::optional<int64_t> ended) {
         // Some files stamp each bar where it ends. It opens with the day, the week or the month that ends there then.
@@ -4545,7 +4573,7 @@ std::vector<Bar> internal::opened_rows(const std::vector<Bar>& bars, CalendarPer
             const auto close = evening->spans.back().second;
             return place(own && !own->carried ? std::max(close, own->bounds.close) : close).opens;
         }
-        if (!at.late) return at.opens;
+        if (!at.late) return at.opens > stamp && opens_in_evening(stamp) ? stamp : at.opens;
         // A Sunday's short day counts with the next session, so it doesn't open on the evening before its stamp.
         if (unit == day && how == RowStamps::plain
             && TradingPeriod::with_next_session(stamp, stamp, tz, session) != stamp) return stamp;

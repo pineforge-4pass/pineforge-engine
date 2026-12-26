@@ -275,12 +275,15 @@ struct Trading {
 };
 enum Seller { Exchange, OtherOpenings, OtherPrices };
 constexpr const char* sellers[]{"", ", another seller's openings", ", another seller's openings and closes"};
+enum Files { DaysAlone, MonthsAlone, AllOfThem };
+constexpr const char* laid[]{"", ", its months alone beside it", ", its weeks and months beside it"};
 
 // The exchange's days lie beside a chart of an hour, or of days that the run makes of its rows, alone or with its weeks
 // and months, each bar stamped where it opens. Another seller has the same times with other prices. So a request shows
-// each bar of them from its last row on, or with lookahead from its first one.
+// each bar of them from its last row on, or with lookahead from its first one. On a chart of weeks, and where the
+// months lie there alone, only months are asked. Each bar can be stamped at the `midnight` of its date as well.
 bool check_files(const char* hours, const std::string& name, const std::vector<Trading>& exchange, Seller seller,
-                 bool longer, const std::string& chart = "60") {
+                 Files given, const std::string& chart = "60", bool midnight = false) {
     struct Filed {
         int period, first, last;
         double close;
@@ -296,7 +299,7 @@ bool check_files(const char* hours, const std::string& name, const std::vector<T
         if (day.parts.size() == 1 && day.parts.front().until == 31) night_ends = last;
         const double open = first - (seller == Exchange ? 0 : 0.25), close = last + (seller == OtherPrices ? 0.25 : 0);
         const auto civil = native_calendar::native_civil_date(at(day.date, 0) / 86'400'000);
-        const auto opens = rows[static_cast<std::size_t>(first - 1)].timestamp;
+        const auto opens = midnight ? at(day.date, 0) : rows[static_cast<std::size_t>(first - 1)].timestamp;
         const int periods[]{day.date, day.date / 7, static_cast<int>(civil.year * 12 + civil.month)};
         for (std::size_t i = 0; i < 3; ++i) {
             if (filed[i].empty() || filed[i].back().period != periods[i]) {
@@ -312,20 +315,22 @@ bool check_files(const char* hours, const std::string& name, const std::vector<T
     for (const bool made : {false, true}) {
         Script script(made, hours);
         bool taken = true;
-        for (std::size_t i = 0; i < (longer ? 3 : 1); ++i)
+        for (std::size_t i = given == MonthsAlone ? 2 : 0; i < (given == DaysAlone ? 1 : 3); ++i)
             taken = taken && script.set_native_security_feed(i ? i > 1 ? "M" : "W" : "D", files[i].data(),
                                                              static_cast<int>(files[i].size()));
         if (taken) script.run(rows.data(), static_cast<int>(rows.size()), "60", chart);
         const std::string scene = std::string(hours) + ", " + name + sellers[seller] + ", chart " + chart
-            + (longer ? ", its weeks and months beside it" : "") + (made ? ", made during the run" : "");
-        const auto bars_due = chart == "60" ? rows.size() : files[0].size();
+            + laid[given] + (midnight ? ", stamped at midnight" : "") + (made ? ", made during the run" : "");
+        // The rows end inside a week, and the chart has no bar of that one.
+        const bool weekly = chart == "1W";
+        const auto bars_due = weekly ? files[1].size() - 1 : chart == "60" ? rows.size() : files[0].size();
         if (!taken || !script.last_error().empty() || script.reads.size() != bars_due) {
             std::cerr << "NOT PLAYED [" << scene << "]: " << script.reads.size() << " chart bars of " << bars_due
                       << ", '" << script.last_error() << "'\n";
             ok = false;
             continue;
         }
-        for (std::size_t i = 0; i < count; ++i) {
+        for (std::size_t i = weekly || given == MonthsAlone ? count - 2 : 0; i < count; ++i) {
             const auto& bars = filed[requests[i].timeframe[0] == 'D' ? 0 : requests[i].timeframe[0] == 'W' ? 1 : 2];
             int wrong = 0;
             std::string first_one;
@@ -373,13 +378,21 @@ bool check_weekends() {
         for (int date = scene.monday; date < scene.monday + 95; ++date)
             if (date == scene.special.date) exchange.push_back(scene.special);
             else if (date % 7 < 5 && date != scene.off) exchange.push_back({date, {{date, 9, 15}}});
+        const bool opens_month = native_calendar::native_civil_date(at(scene.special.date, 0) / 86'400'000).day == 1;
         for (const char* const hours : {"0900-1500", "0900-1500:23456", "0900-1500#20270104/0900-1600",
-                                        "0900-1500:3456|0900-1500:2"})
-            for (const bool longer : {false, true}) {
+                                        "0900-1500:3456|0900-1500:2"}) {
+            for (const Files given : {DaysAlone, AllOfThem}) {
                 for (const Seller seller : {Exchange, OtherOpenings, OtherPrices})
-                    ok &= check_files(hours, scene.name, exchange, seller, longer);
-                ok &= check_files(hours, scene.name, exchange, Exchange, longer, "1D");
+                    ok &= check_files(hours, scene.name, exchange, seller, given);
+                ok &= check_files(hours, scene.name, exchange, Exchange, given, "1D");
             }
+            for (const bool midnight : {false, true}) {
+                if (!opens_month) continue;
+                ok &= check_files(hours, scene.name, exchange, Exchange, AllOfThem, "1W", midnight);
+                for (const char* const chart : {"60", "1D", "1W"})
+                    ok &= check_files(hours, scene.name, exchange, Exchange, MonthsAlone, chart, midnight);
+            }
+        }
     }
     return ok;
 }
@@ -412,7 +425,8 @@ bool check_monday_off() {
                      ? std::vector<const char*>{"1700-0700,0900-1600:23456",
                                                 "1700F-0700,0900-1600:3456|1700F3-0700F2,0900-1600:2"}
                      : std::vector<const char*>{"1700-1600:3456|1700F3-0700F2,0900-1600:2"})
-                for (const bool longer : {false, true}) ok &= check_files(hours, name, exchange, Exchange, longer);
+                for (const Files given : {DaysAlone, AllOfThem})
+                    ok &= check_files(hours, name, exchange, Exchange, given);
         }
     return ok;
 }
