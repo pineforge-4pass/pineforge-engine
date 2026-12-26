@@ -12300,8 +12300,9 @@ def _judged_chart(args, loaded):
 
 
 def _judged_feeds(args, symbols):
-    """The same symbols, unless a row of a file can't be right (pf_bars.OddRows). What only stands out goes into the
-    report (_add_notes). The exchange's own days come first, and their market is the chart's."""
+    """The same symbols, unless a row of a file can't be right (pf_bars.OddRows), or a program has filled up the days of
+    the exchange (pf_bars.filled_days). What only stands out goes into the report (_add_notes). The exchange's own days
+    come first, and their market is the chart's."""
     import pf_bars
 
     args._feed_notes = []
@@ -12310,13 +12311,17 @@ def _judged_feeds(args, symbols):
         name = "own_feeds" if own else one["symbol"]
         for feed, path in zip(one["feeds"], one["files"].values()):
             odd, binary, tf = pf_bars.OddRows(feed["bars"]), path.suffix == ".bin", feed["timeframe"]
-            if not odd:
-                continue
             where = f"binary bars: {path}" if binary else f"--symbol-feeds: feed {name}@{tf} ({path})"
-            args._feed_notes += odd.judge(
-                path, lambda why: SymbolFeedsError(where + why, "feed_value_invalid"), whose="own" if own else "other",
-                name=f"{name} {tf}", binary=binary,
-                at_zero=lambda: _chart_at_zero(args) if own else _says_at_zero(one["syminfo"]))
+            if odd:
+                args._feed_notes += odd.judge(
+                    path, lambda why: SymbolFeedsError(where + why, "feed_value_invalid"),
+                    whose="own" if own else "other", name=f"{name} {tf}", binary=binary,
+                    at_zero=lambda: _chart_at_zero(args) if own else _says_at_zero(one["syminfo"]))
+            if own and tf == "1D":
+                syminfo = getattr(args, "syminfo", None)
+                why = pf_bars.filled_days(feed["bars"], _symbol_record(syminfo) if syminfo else {})
+                if why:
+                    raise SymbolFeedsError(f"{where}: {why}", "feed_close_time_invalid")
     return symbols
 
 

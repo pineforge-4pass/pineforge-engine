@@ -1131,6 +1131,15 @@ first trading day, may be shorter than its name says. But bars of another timefr
 refused, such as hours under the name `1D`: they open much sooner behind each other than
 that name says. (`run_json.py csv2bin --feed` writes closes, so for it such a CSV file still
 needs the column.)
+
+A daily file that a program has filled up with the days on which the market is closed is
+refused, too. `resample("D").ffill()` in pandas makes such a file: its rows for Saturdays and
+Sundays are the bar in front of them once more, or flat at its close. The run would take them
+for trading days, so an average of twenty days would have them in it, and `W` could show the
+week before on its last bar. It takes the same two days of the week in three of four weeks,
+and without a `session` four weeks at least. One day off that has such a row stops nothing.
+Leave out the rows of all days on which the market was closed.
+
 A completed period uses the matching
 bar's open, high, low, close and volume. Weekly and monthly requests without
 their own feed can use the supplied daily bars. Without a matching daily bar,

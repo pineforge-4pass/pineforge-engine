@@ -186,6 +186,11 @@ without their own feed can use the supplied daily bars. A period with no
 matching bar keeps its chart aggregate. `applied_runtime.own_feeds` records
 the count, first and last timestamps and values digest for each supplied timeframe.
 
+A daily file that a program has filled up with the days on which the market is
+closed is refused, such as one from `resample("D").ffill()` in pandas. On the same
+two days of the week it only repeats the bar in front of them, in three of four
+weeks or more, and the run would take these rows for trading days. Leave them out.
+
 ## Batch runner names and comments
 
 A trade in the report of `pineforge-run` has no names and no comments. With
