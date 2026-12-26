@@ -78,7 +78,7 @@ struct TradingDay {
     std::int64_t date = 0;    // the trading date, in days since 1970. No day has another number to be found by
     std::int64_t opens = 0;   // `from` of its first part, also if nobody trades then: what time("D") shows
     std::int64_t closes = 0;  // `to` of its last part, ahead of an auction behind it: what time_close("D") shows
-    int number = 0;           // its place among the trading days of its year, from 1 on. 0: runs of days leave it out
+    bool counts = true;       // whether it has a place in runs of days, such as "2D" (trading_day_number)
     By by = By::hours;
     Parts parts;
 
@@ -103,11 +103,15 @@ std::optional<TradingDay> trading_day_of(std::int64_t date, const std::string& t
 std::optional<TradingDay> trading_day_behind(std::int64_t date, const std::string& tz, const std::string& session);
 std::optional<TradingDay> trading_day_before(std::int64_t date, const std::string& tz, const std::string& session);
 
+// The place of a day among those of its year that count in runs of days, from 1 on, and 0 for one that doesn't. To know
+// it takes a look at every date since the first of January, so only whoever makes such runs asks for it.
+int trading_day_number(const TradingDay& day, const std::string& tz, const std::string& session);
+
 // For whoever keeps a day: this becomes another number as soon as an answer already given can have changed, such as
 // when a row of a live run shows that a Saturday trades. As long as it stays the same, every kept day is right.
 std::uint64_t trading_days_mark(const std::string& tz, const std::string& session);
 
-// Somebody who knows all days of a symbol and answers these four questions, the same at any time.
+// Somebody who knows all days of a symbol and answers these five questions, the same at any time.
 class TradingDaySource {
 public:
     TradingDaySource() = default;
@@ -118,6 +122,7 @@ public:
     virtual std::optional<TradingDay> of(std::int64_t date) const = 0;
     virtual std::optional<TradingDay> behind(std::int64_t date) const = 0;
     virtual std::optional<TradingDay> before(std::int64_t date) const = 0;
+    virtual int number(const TradingDay& day) const = 0;
 };
 
 // As long as it lives, `source` answers on the calling thread wherever a TradingCalendarScope of a symbol with this

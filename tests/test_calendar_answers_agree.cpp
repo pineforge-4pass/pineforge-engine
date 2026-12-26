@@ -1183,16 +1183,13 @@ public:
 
     explicit DaysOfMarket(const Market& market) {
         using Begins = TradingDay::Part::Begins;
-        const auto year = [](Stamp date) { return native_calendar::native_civil_date(date).year; };
-        int counted = 0;
         for (const auto& day : market.days) {
             TradingDay made;
             made.date = before_january + day.date;
             made.opens = day.opens();
             made.closes = day.closes();
             if (day.told) made.by = TradingDay::By::own_hours;
-            if (days_.empty() || year(days_.back().date) != year(made.date)) counted = 0;
-            if (day.counts) made.number = ++counted;
+            made.counts = day.counts;
             for (const auto& piece : day.pieces) {
                 const bool goes_on = is_joined(market.kind) && !made.parts.empty();
                 made.parts.push_back({piece.from, piece.to, piece.to, goes_on ? made.opens : piece.from,
@@ -1218,6 +1215,12 @@ public:
     std::optional<TradingDay> before(Stamp date) const override {
         const auto day = from(date);
         return day != days_.begin() ? std::optional(day[-1]) : std::nullopt;
+    }
+    int number(const TradingDay& day) const override {
+        const auto year = native_calendar::native_civil_date(day.date).year;
+        const auto counted = std::count_if(from(native_calendar::native_civil_days(year, 1, 1)), from(day.date + 1),
+                                           [](const TradingDay& one) { return one.counts; });
+        return day.counts ? static_cast<int>(counted) : 0;
     }
 
 private:

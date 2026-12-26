@@ -192,8 +192,12 @@ public:
             kept_.place_of(date).behind = behind;
         }
         end_at(day, *behind);
-        if (day.number) day.number = number_of(date);
         return day;
+    }
+
+    // A moment can show a day of a date that has none by itself (day_shown_at). It counts behind the last one.
+    int number(const TradingDay& day) {
+        return day.counts ? number_of(day.date) + !own_day(day.date) : 0;
     }
 
     // The first date from `date` on that has a day, or back from it with a `step` of -1. The hours repeat each week, so
@@ -737,7 +741,7 @@ private:
         if (day.parts.empty()) return std::nullopt;
         day.date = date;
         day.by = word.by;
-        day.number = word.counts;  // of() counts the others
+        day.counts = word.counts;
         const auto own = day.parts;
         std::vector<Parts> passed;
         auto over = std::numeric_limits<std::int64_t>::min();
@@ -939,7 +943,7 @@ private:
             if (word.trades) {
                 auto day = usual_day(date);
                 day.by = word.by;
-                day.number = word.counts ? number_of(date) + 1 : 0;
+                day.counts = word.counts;
                 return day;
             }
             const auto behind = word.parts.empty() ? std::nullopt : next(date + 1, 1);
@@ -963,7 +967,7 @@ private:
         auto& numbers = year.numbers;
         for (auto one = january + static_cast<std::int64_t>(numbers.size()); one <= date; ++one) {
             const auto* const day = own_day(one);
-            numbers.push_back((numbers.empty() ? 0 : numbers.back()) + (day && day->number));
+            numbers.push_back((numbers.empty() ? 0 : numbers.back()) + (day && day->counts));
         }
         return numbers[static_cast<std::size_t>(date - january)];
     }
@@ -1012,6 +1016,10 @@ std::optional<TradingDay> trading_day_before(std::int64_t date, const std::strin
     DaysOfRun days(tz, session);
     const auto last = days.next(date - 1, -1);
     return last ? days.of(*last) : std::nullopt;
+}
+int trading_day_number(const TradingDay& day, const std::string& tz, const std::string& session) {
+    if (const auto* const other = TradingDayScope::in_force(tz, session)) return other->source().number(day);
+    return DaysOfRun(tz, session).number(day);
 }
 
 std::uint64_t trading_days_mark(const std::string& tz, const std::string& session) {

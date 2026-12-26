@@ -182,8 +182,8 @@ const std::vector<Scene> scenes{
 
 std::string text(const std::optional<TradingDay>& day) {
     if (!day) return "no day";
-    std::string all = "January " + std::to_string(day->date - before_january) + ", number "
-        + std::to_string(day->number) + " by " + std::to_string(static_cast<int>(day->by));
+    std::string all = "January " + std::to_string(day->date - before_january)
+        + (day->counts ? "" : " that doesn't count") + " by " + std::to_string(static_cast<int>(day->by));
     for (const auto& part : day->parts)
         all += "; " + when(part.from) + " to " + when(part.to) + ", late until " + when(part.late_until) + ", from "
             + when(part.counted_from) + ", " + std::to_string(static_cast<int>(part.begins));
@@ -192,7 +192,7 @@ std::string text(const std::optional<TradingDay>& day) {
 TradingDay made(const Day& day) {
     TradingDay all;
     all.date = before_january + day.date;
-    all.number = day.number;
+    all.counts = day.number != 0;
     all.by = day.by;
     for (const auto& part : day.parts)
         all.parts.push_back({at(part.day, part.from), at(part.day, part.to),
@@ -211,6 +211,14 @@ void hold(const std::string& what, const std::optional<TradingDay>& got, const s
     if (same(got, right)) return;
     ok = false;
     std::cerr << "FAIL " << what << ": expected " << text(right) << ", got " << text(got) << '\n';
+}
+// The same with its place in its year, which is a question of its own.
+void hold(const std::string& what, const std::optional<TradingDay>& got, const Day& right, const std::string& hours) {
+    hold(what, got, made(right));
+    const int number = got ? internal::trading_day_number(*got, zone, hours) : 0;
+    if (number == right.number) return;
+    ok = false;
+    std::cerr << "FAIL " << what << ": expected the number " << right.number << " in its year, got " << number << '\n';
 }
 
 SymInfo symbol_of(const Scene& scene) {
@@ -240,11 +248,12 @@ std::vector<Bar> hourly(const std::vector<Part>& pieces) {
 void has_these_days(const std::string& scene, const std::string& hours, const std::vector<Day>& days) {
     const std::string clock = zone;
     // The number of a day doesn't hang on what was asked before it.
-    (void)internal::trading_day_of(before_january + 340, clock, hours);
+    if (const auto late = internal::trading_day_behind(before_january + 339, clock, hours))
+        (void)internal::trading_day_number(*late, clock, hours);
     for (std::size_t place = 0; place < days.size(); ++place) {
         const auto right = made(days[place]);
         const auto name = scene + ", January " + std::to_string(days[place].date);
-        hold(name, internal::trading_day_of(right.date, clock, hours), right);
+        hold(name, internal::trading_day_of(right.date, clock, hours), days[place], hours);
         for (const auto& part : right.parts)
             for (const Stamp ms : {part.from, part.to - 1})
                 hold(name + ", at " + when(ms), internal::trading_day_at(ms, clock, hours), right);
@@ -396,12 +405,12 @@ void keeps_what_rows_have_shown() {
     internal::RowsOfRun rows;
     rows.take_history(bars.data(), bars.size(), 60 * minute);
     const auto scope = scope_of(symbol, &list, rows);
-    const auto saturday = made({27, 21, By::rows, {{27, 930, 1600}}});
+    const Day saturday{27, 21, By::rows, {{27, 930, 1600}}}, sunday{91, 64, By::list, {{91, 930, 1600}}};
     const auto ask = [&](int day) { return internal::trading_day_of(before_january + day, zone, symbol.session); };
-    hold("a Saturday with rows", ask(27), saturday);
+    hold("a Saturday with rows", ask(27), saturday, symbol.session);
     hold("a Saturday that the list leaves out", ask(90), std::nullopt);
-    hold("a Sunday on the list", ask(91), made({91, 64, By::list, {{91, 930, 1600}}}));
-    hold("the Saturday with rows once more", ask(27), saturday);
+    hold("a Sunday on the list", ask(91), sunday, symbol.session);
+    hold("the Saturday with rows once more", ask(27), saturday, symbol.session);
 }
 
 // Whoever asks can hold the hours of the symbol. A thread keeps the texts of fewer hours than these 140 dates have, one
@@ -420,9 +429,9 @@ void keeps_the_hours_of_the_symbol() {
     const internal::RowsOfRun none;
     const auto scope = scope_of(symbol, nullptr, none);
     const auto* const hours = native_calendar::kept_calendar(symbol.session, symbol.timezone);
-    const auto june = made({162, 16, By::hours, {{162, 930, 1600}}});
+    const Day june{162, 16, By::hours, {{162, 930, 1600}}};
     hold("behind 140 dates with hours of their own",
-         internal::trading_day_behind(before_january + 19, hours->timezone(), hours->literal()), june);
+         internal::trading_day_behind(before_january + 19, hours->timezone(), hours->literal()), june, symbol.session);
 }
 
 // A file with a bar for each day says which dates are one day, and gives a day to one that the hours or the user leave
@@ -534,11 +543,12 @@ void gives_the_same_days_to_each_question(const Scene& scene) {
         if (!next) break;
         hold(name + ", back from the next one", internal::trading_day_before(next->date, clock, scene.hours), day);
         const auto year = [](const TradingDay& of) { return native_calendar::native_civil_date(of.date).year; };
-        const int number = year(*next) == year(*day) ? day->number + 1 : 1;
-        if (day->closes > next->opens || next->number != number) {
+        const auto its = [&](const TradingDay& of) { return internal::trading_day_number(of, clock, scene.hours); };
+        const int number = year(*next) == year(*day) ? its(*day) + 1 : 1;
+        if (day->closes > next->opens || its(*next) != number) {
             ok = false;
             std::cerr << "FAIL " << name << ": the next one opens at " << when(next->opens) << " and has number "
-                      << next->number << ", expected not before " << when(day->closes) << " and " << number << '\n';
+                      << its(*next) << ", expected not before " << when(day->closes) << " and " << number << '\n';
         }
         day = next;
     }
@@ -574,7 +584,7 @@ void counts_a_moment_on_a_date_without_a_day() {
         symbol.session = moment.hours;
         symbol.session_holidays = moment.off;
         const internal::TradingCalendarScope scope(nullptr, nullptr, &symbol);
-        hold(moment.name, internal::trading_day_at(moment.ms, zone, moment.hours), made(moment.day));
+        hold(moment.name, internal::trading_day_at(moment.ms, zone, moment.hours), moment.day, moment.hours);
     }
 }
 
@@ -587,7 +597,7 @@ void sees_a_day_off_that_comes_later() {
     const internal::TradingCalendarScope scope(nullptr, nullptr, &symbol);
     const auto date = before_january + 24;
     hold("a day like the others", internal::trading_day_of(date, clock, hours),
-         made({24, 18, By::hours, {{24, 930, 1600}}}));
+         Day{24, 18, By::hours, {{24, 930, 1600}}}, hours);
     const auto before = internal::trading_days_mark(clock, hours);
     symbol.session_holidays = wednesday;
     hold("a day off", internal::trading_day_of(date, clock, hours), std::nullopt);
@@ -613,20 +623,20 @@ void tells_symbols_apart_that_take_turns() {
     rows.take_history(bars.data(), bars.size(), 60 * minute);
     const auto scope = scope_of(symbol, nullptr, rows);
     const auto ask = [&](int day) { return internal::trading_day_of(before_january + day, clock, hours); };
-    const auto wednesday_trades = made({24, 18, By::hours, {{24, 930, 1600}}});
-    const auto thursday_trades = made({25, 18, By::hours, {{25, 930, 1600}}});
+    const Day wednesday_trades{24, 18, By::hours, {{24, 930, 1600}}};
+    const Day thursday_trades{25, 18, By::hours, {{25, 930, 1600}}};
     for (const char* turn : {"the first turn", "the second turn"}) {
         hold(std::string(turn) + ", the chart's day off", ask(24), std::nullopt);
-        hold(std::string(turn) + ", the chart's day", ask(25), thursday_trades);
+        hold(std::string(turn) + ", the chart's day", ask(25), thursday_trades, hours);
         std::swap(symbol, other);
         hold(std::string(turn) + ", the other symbol's day off", ask(25), std::nullopt);
-        hold(std::string(turn) + ", the other symbol's day", ask(24), wednesday_trades);
+        hold(std::string(turn) + ", the other symbol's day", ask(24), wednesday_trades, hours);
         std::swap(symbol, other);
     }
     // Without a list only the rows can tell that nobody traded on these dates, and of some kinds they don't.
     for (auto* const one : {&symbol, &other}) one->session_holidays = SessionHolidays();
     other.type = "crypto";
-    const auto counts = [&] { return ask(24) && ask(24)->number; };
+    const auto counts = [&] { return ask(24) && ask(24)->counts; };
     const bool of_a_stock = counts();
     std::swap(symbol, other);
     if (!of_a_stock && counts()) return;
@@ -681,12 +691,14 @@ public:
     std::optional<TradingDay> of(Stamp) const override { return day(); }
     std::optional<TradingDay> behind(Stamp) const override { return day(); }
     std::optional<TradingDay> before(Stamp) const override { return day(); }
+    int number(const TradingDay&) const override { return 77; }
     static TradingDay day() { return made({7, 77, By::list, {{3, 1234, 1235}}}); }
 };
 
 class Script final : public source::PineStrategyHost {
 public:
     std::vector<std::optional<TradingDay>> by_run, by_hours;
+    std::vector<int> numbers;  // of the first ones
     std::vector<std::uint64_t> marks;
 
     Script() {
@@ -698,6 +710,7 @@ private:
     void on_source_bar(const Bar& bar) override {
         const auto &clock = syminfo_.timezone, &hours = syminfo_.session;
         by_run.push_back(internal::trading_day_at(bar.timestamp, clock, hours));
+        numbers.push_back(by_run.back() ? internal::trading_day_number(*by_run.back(), clock, hours) : 0);
         marks.push_back(internal::trading_days_mark(clock, hours));
         const internal::TradingCalendarScope usual(nullptr, nullptr, nullptr);
         by_hours.push_back(internal::trading_day_at(bar.timestamp, clock, hours));
@@ -728,6 +741,10 @@ void takes_the_days_that_a_test_lends() {
             hold(name, script.by_run[bar], lends ? OneDay::day() : usual(bar));
             hold(name + ", by the hours alone", script.by_hours[bar], usual(bar));
         }
+        if (script.numbers == (lends ? std::vector<int>{77, 77} : std::vector<int>{16, 17})) continue;
+        ok = false;
+        std::cerr << "FAIL " << name << ": the numbers of its days are " << script.numbers.front() << " and "
+                  << script.numbers.back() << '\n';
     }
 }
 }  // namespace

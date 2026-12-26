@@ -43,7 +43,6 @@ TradingDay made(int day, const std::vector<Piece>& pieces, TradingDay::By by = T
         all.parts.push_back({at(on, from), at(on, to), at(on, to), at(on, from), TradingDay::Part::Begins::anew});
     all.opens = all.parts.front().from;
     all.closes = all.parts.back().to;
-    all.number = day;
     all.by = by;
     return all;
 }
@@ -67,6 +66,7 @@ public:
     std::optional<TradingDay> before(Stamp date) const override {
         return last([date](const TradingDay& day) { return day.date < date; });
     }
+    int number(const TradingDay& day) const override { return static_cast<int>(day.date - before_may); }
 
 private:
     template <class Is>
