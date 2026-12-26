@@ -19,7 +19,7 @@ trail's stop. When one order fills, the other goes. The rules are those of
 
 An exit whose prices are all missing keeps its claim and never trades (rule 9).
 
-`OrderLink::exit` (`src/source/order_link_calls.cpp:465`) takes the call. The
+`OrderLink::exit` (`src/source/order_link_calls.cpp:613`) takes the call. The
 machine puts an exit on a lot in `attach` (`src/order_machine.cpp:5478`), shares
 out the units in `review` (`src/order_machine.cpp:5416`) and makes the orders in
 `make` (`src/order_machine.cpp:5262`).
