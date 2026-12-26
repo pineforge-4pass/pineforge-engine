@@ -100,6 +100,10 @@ const std::vector<Known> known{
     {49, bars_on_file, "", "a chart round the clock", "the warning of a day off that nobody has named",
      "The warning names the trading day behind a day off and not the day off, also if the run is told of this.",
      "none yet"},
+    {63, bars_on_file, "a day off that nobody names", "a chart round the clock", "request(\"D\"), ",
+     "Another symbol's file without ends has the same stamps whether a day off was joined with the next date or nobody"
+     " traded. So its bar in front of a day off that nobody names comes a day late.",
+     "none yet"},
 
     // The words of the session.
     {44, words_of_the_session, "an evening of a day off that has a bar on file", "", "session.islastbar",
@@ -474,6 +478,7 @@ const std::vector<Count> counts{
     {62, "night/told_by_file", 40, 40110},
     {62, "one/told_by_file", 40, 14790},
     {62, "weekday_nights/told_by_file", 40, 40110},
+    {63, "joined/other_symbol", 2, 48},
 };
 
 }  // namespace calendar_answers
