@@ -700,12 +700,25 @@ private:
         day.by = word.by;
         day.number = word.counts;  // of() counts the others
         const auto own = day.parts;
+        std::vector<Parts> passed;
+        auto over = std::numeric_limits<std::int64_t>::min();
         for (auto before = date - 1; before > date - most_dates; --before) {
             const auto front = said_of(before);
-            if (front.trades) break;
-            take(day, own, front.parts);
+            if (front.trades) {
+                if (!passed.empty()) over = close_of(before, front);
+                break;
+            }
+            if (!front.parts.empty()) passed.push_back(front.parts);
         }
+        // The text can put a night ahead of the last day in front that trades. Such a night is no part of this day.
+        for (const auto& parts : passed) take(day, own, parts_from(parts, over));
         return day;
+    }
+    static Parts parts_from(const Parts& parts, std::int64_t ms) {
+        Parts left;
+        for (const auto& part : parts)
+            if (part.from >= ms) left.push_back(part);
+        return left;
     }
     // The list gives a date all of its hours, also where the text has other ones.
     static void fill(TradingDay& day) {
