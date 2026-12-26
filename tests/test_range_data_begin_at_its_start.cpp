@@ -65,7 +65,7 @@ struct Market {
 };
 
 const Market new_york{"New York", "America/New_York", "0930-1600", -240 * minute, {{false, 570, 960}}, false, 2, 20240515};
-const Market taipei{"Taipei with a night", "Asia/Taipei", "1500-0500,0845-1345:23456", 480 * minute,
+const Market taipei{"a night over midnight, then a day", "Asia/Taipei", "1500-0500,0845-1345:23456", 480 * minute,
                     {{true, 900, 1740}, {false, 525, 825}}, false, 2, 20240515};
 const Market all_day{"round the clock", "UTC", "24x7", 0, {{false, 0, 1440}}, true, 1000, 0};
 const Market untold{"New York, 1 May off and not told", "America/New_York", "0930-1600", -240 * minute,
