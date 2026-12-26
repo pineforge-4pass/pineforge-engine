@@ -3,6 +3,7 @@
 #include <pineforge/timeframe.hpp>
 
 #include "../src/bar_of_date.hpp"
+#include "../src/timezone.hpp"
 
 #include <cstdint>
 #include <iostream>
@@ -165,31 +166,51 @@ void reads_days_without_a_run() {
     hold("the hours alone", ask({25, true, none}, evenings), {25, true, none});
 }
 
-// A live chart of days gets a bar more. What was kept before that has another mark.
-void marks_a_new_bar() {
+// What was kept for a file has another mark as soon as anything in the file is another one, also in the same place.
+// Within a call of the engine that is a bar more, as a live chart of days gets it.
+void marks_another_file() {
     SymInfo symbol;
     symbol.timezone = zone;
     symbol.session = evenings + ":23456";
-    const auto stamps = std::make_shared<internal::PeriodStamps>(*openings.stamps);
-    auto file = openings;
-    file.stamps = stamps;
+    const auto stamps = std::make_shared<internal::PeriodStamps>();
+    const auto file = std::make_shared<DaysOnFile>();
+    file->stamps = stamps;
     internal::EarlyOpenings shown;
-    shown.days_on_file.push_back(std::make_shared<const DaysOnFile>(file));
+    shown.days_on_file.push_back(file);
     const internal::TradingCalendarScope run(nullptr, nullptr, &symbol, &shown);
-    const auto mark = [&] { return internal::bar_of_date_mark(symbol.timezone, symbol.session); };
-    const auto before = mark(), again = mark();
+    std::optional<std::uint64_t> before;
+    const auto look = [&](const char* change) {
+        const auto now = internal::bar_of_date_mark(symbol.timezone, symbol.session);
+        const auto again = internal::bar_of_date_mark(symbol.timezone, symbol.session);
+        if (now == again && before != now) return void(before = now);
+        ok = false;
+        std::cerr << "FAIL the mark with " << change << ": expected another one than before, " << before.value_or(0)
+                  << ", and twice the same, got " << now << " and " << again << '\n';
+    };
+    *stamps = *openings.stamps;
+    look("five bars");
+    *stamps = std::vector<Stamp>{at(21, 1800), at(22, 1800), at(24, 1800), at(25, 1800), at(28, 1800)};
+    look("one of them stamped a day later");
+    file->how = RowStamps::own_close;
+    look("another way of stamping");
+    file->dates = true;
+    look("dates");
+    file->rows_from = at(25, 0);
+    look("rows from another day on");
+    file->not_in_front = {{before_january + 25, false}};
+    look("a lost bar");
+    file->not_in_front = {{before_january + 25, true}};
+    look("one that the next bar holds");
+    const tz_util::ZoneRestoreScope call;  // as in a run
+    look("a call of the engine");
     stamps->push_back(at(29, 1800));
-    const auto behind = mark();
-    if (before == again && before != behind) return;
-    ok = false;
-    std::cerr << "FAIL expected one mark for the same bars and another one with a bar more, got " << before << ", "
-              << again << " and " << behind << '\n';
+    look("a bar more in it");
 }
 }  // namespace
 
 int main() {
     for (const auto& scene : scenes) check(scene);
     reads_days_without_a_run();
-    marks_a_new_bar();
+    marks_another_file();
     return ok ? 0 : 1;
 }

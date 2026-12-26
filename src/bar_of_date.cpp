@@ -2,6 +2,8 @@
 
 #include <pineforge/engine.hpp>
 
+#include "timezone.hpp"
+
 #include <algorithm>
 
 namespace pineforge::internal {
@@ -78,11 +80,22 @@ std::uint64_t bar_of_date_mark(const std::string& tz, const std::string& session
         mark = (mark ^ value) * 0x9e3779b97f4a7c15u;
         mark ^= mark >> 32;
     };
+    // Within an engine call a file only grows. Outside of one nothing tells when another file has taken its place, so
+    // all that stands in it is a part of the mark.
+    const bool in_call = tz_util::ZoneRestoreScope::calendar_generation() != 0;
     each_file(tz, session, [&](const DaysOnFile& file) {
         const auto& stamps = *file.stamps;
-        mix(reinterpret_cast<std::uintptr_t>(&stamps));
         mix(stamps.size());
-        if (!stamps.empty()) mix(static_cast<std::uint64_t>(stamps.back()));
+        if (in_call) {
+            mix(reinterpret_cast<std::uintptr_t>(&stamps));
+            if (!stamps.empty()) mix(static_cast<std::uint64_t>(stamps.back()));
+            return false;
+        }
+        for (const auto stamp : stamps) mix(static_cast<std::uint64_t>(stamp));
+        mix(static_cast<std::uint64_t>(file.how) * 2 + file.dates);
+        mix(static_cast<std::uint64_t>(file.rows_from));
+        for (const auto& [date, next_one_holds_it] : file.not_in_front)
+            mix(static_cast<std::uint64_t>(date) * 2 + next_one_holds_it);
         return false;
     });
     return mark;
