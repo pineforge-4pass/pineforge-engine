@@ -1415,8 +1415,9 @@ void BacktestEngine::open_native_feeds(const Bar* rows, int n, bool carry_on, bo
         if (of_openings) {
             const internal::TradingCalendarScope known(nullptr, &daily_stamp_calendar_, &syminfo_);
             const NativeDayPartitionScope by_hours(nullptr);
+            const auto& days = filed ? *filed : feed;  // the days themselves have no such stamps yet
             dates = internal::dates_of_openings(feed.bars, calendar_period_for(feed.tf), tf_multiplier(feed.tf),
-                                                syminfo_.timezone, syminfo_.session, finer);
+                                                syminfo_.timezone, syminfo_.session, finer, days.given, days.bars);
         }
         // Such dates tell exactly which days a file lacks. On a chart of weeks these stay in the days in front of them.
         const bool tells_days = !dates.empty() && below_weeks

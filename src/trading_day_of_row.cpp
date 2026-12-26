@@ -84,7 +84,8 @@ bool stands_for_no_day(std::int64_t stamp, RowStamps how, const std::string& tz,
 }
 
 std::vector<std::int64_t> dates_of_openings(const std::vector<Bar>& rows, CalendarPeriod unit, int count,
-                                            const std::string& tz, const std::string& session, const FinerBars& run) {
+                                            const std::string& tz, const std::string& session, const FinerBars& run,
+                                            const std::vector<std::int64_t>& given, const std::vector<Bar>& dated) {
     const auto begins = [&](std::int64_t date) {
         return unit == CalendarPeriod::DAY ? date : joined_period(date, unit, count).first;
     };
@@ -120,7 +121,13 @@ std::vector<std::int64_t> dates_of_openings(const std::vector<Bar>& rows, Calend
         const bool together = next && begins(next->date) == begins(*named);
         const bool own = !held && made <= 0 && (together || !begins_there(next))
             && begins_there(trading_day_of(*named, tz, session));
-        const auto date = own || !next ? *named + !own : next->date;
+        auto date = own || !next ? *named + !own : next->date;
+        // The day with the same stamp knows better, for the row behind it can have told its date as below.
+        const auto day = std::lower_bound(given.begin(), given.end(), row.timestamp);
+        if (day != given.end() && *day == row.timestamp) {
+            const auto its = by_clock(dated[static_cast<std::size_t>(day - given.begin())].timestamp, tz).date;
+            if (begins(its) == begins(date)) date = std::min(date, its);
+        }
         // By the hours two rows can open in front of one day, as beside a Saturday that trades without a word to the
         // run. The date of the first one lies right behind its opening then.
         const auto ordered = [&dates] { return dates.size() < 2 || dates.end()[-2] < dates.back(); };

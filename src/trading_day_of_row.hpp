@@ -80,8 +80,13 @@ bool stands_for_no_day(std::int64_t stamp, RowStamps how, const std::string& tz,
 // that Monday then, and begins with the Tuesday, whose day opens on the evening. The rows of the `run` tell it: on
 // nearly all of these Mondays the own day has some on an evening in front. So it is with months from one 1st to the
 // next.
+//
+// `given`: the stamps of the days on file beside weeks or months, `dated`: the same days at the midnights of their
+// dates. A month can begin with a Saturday that trades without a word to the run. By the hours a Monday opens there.
+// But the file of days has a row for each of the two, and the month begins with the one that has its stamp.
 std::vector<std::int64_t> dates_of_openings(const std::vector<Bar>& rows, CalendarPeriod unit, int count,
-                                            const std::string& tz, const std::string& session, const FinerBars& run);
+                                            const std::string& tz, const std::string& session, const FinerBars& run,
+                                            const std::vector<std::int64_t>& given, const std::vector<Bar>& dated);
 
 // Whether a stamp is no more than the date on which its day `opens`.
 bool names_opening(std::int64_t stamp, std::int64_t opens, const std::string& tz);
