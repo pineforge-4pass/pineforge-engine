@@ -448,7 +448,9 @@ follows the same rule as every other chart: bars of the closed market are refuse
   then or give the run the longer hours.
 - Hours can go on for a while behind a close: for a minute, as in `0845-1345E0845-1346`, or for
   an auction, as in `1300-1600E1300-1611` (@ref mtf). A bar that opens there is part of the last
-  bar in front of that close, as in a run over history. The run learns from the feed itself
+  bar in front of that close, as in a run over history. If that last bar is missing, the run stops
+  and names it. Where nothing traded in it, tell the time of that close before the late bar: then
+  this one stands for it, as over history. The run learns from the feed itself
   whether such bars come, and `closing_prints` changes nothing there. Once one has come, in the
   history or live, the last bar in front of each such close waits until these hours are over: for
   a bar that ends with them, a time told at their end or later, the next bar or the end of the

@@ -236,6 +236,8 @@ BAR_VIEW_READS = {
         'if (late && waiting && waiting->close_ms == before->close_ms) {',
         'const bool waits = waits_for_late_rows(engine, before->close_ms) && read_input_interval(bar.timestamp, slot)',
         'return waits ? hold_row(engine, bar, before->close_ms) : take_live_row(engine, bar, before->close_ms);',
+        # The row behind a close where the hours go on: is the bar in front of it missing?
+        'const auto missing = ended || !last_accepted_input_ || quiet >= before->close_ms ? std::nullopt',
         'note_late_row(engine, before->close_ms);',
     ),
     'src/source/pine_security_eval.cpp': (

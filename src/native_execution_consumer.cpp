@@ -21357,8 +21357,21 @@ std::optional<bool> NativeExecutionConsumer::take_beside_close(NativeStrategyHos
         return waits ? hold_row(engine, bar, before->close_ms) : take_live_row(engine, bar, before->close_ms);
     }
     if (bar.timestamp < told_until()) return refuse(false);
+    const bool ended = last_accepted_input_ && last_accepted_input_->open_ms >= before->open_ms;
+    // The bar in front of that close can be missing. Where nothing traded in it, the feed has told the close.
+    const auto quiet = quiet_until(), in_front = std::min(quiet, before->open_ms);
+    const auto missing = ended || !last_accepted_input_ || quiet >= before->close_ms ? std::nullopt
+        : native_calendar::missing_bar(calendar_, engine.syminfo_, input_tf_, last_accepted_input_->open_ms,
+                                       bar.timestamp, calendar_memo_, in_front,
+                                       listed_days(engine.daily_stamp_calendar_));
+    if (missing) {
+        present_refusal(engine, native_calendar::gap_text("native stream has an in-session gap", calendar_, input_tf_,
+                                                          missing, calendar_memo_).c_str(),
+                        RunFailureCode::stream_input_rejected);
+        return false;
+    }
     note_late_row(engine, before->close_ms);
-    if (last_accepted_input_ && last_accepted_input_->open_ms >= before->open_ms) {
+    if (ended) {
         // Nobody could know that it would come, so its chart bar has been calculated.
         name_live_input("bars_in_no_chart_bar", native_calendar::kLateRowInNoBarHint, bar.timestamp, &bar.close);
         ++engine.diag_input_bars_processed_;
@@ -21369,9 +21382,11 @@ std::optional<bool> NativeExecutionConsumer::take_beside_close(NativeStrategyHos
         time_said_ = true;
         return true;
     }
-    // Nothing came in front of it in its bar. Then it is that bar, as over history.
+    // Nothing traded in front of it in its bar. Then it is that bar, as over history, and the quiet time ends in front
+    // of that.
     Bar row = bar;
     row.timestamp = before->open_ms;
+    if (quiet > in_front) told_ms_ = in_front;
     return ends < before->until_ms ? hold_row(engine, row, ends) : take_live_row(engine, row, ends);
 }
 
