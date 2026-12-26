@@ -46,6 +46,11 @@ src/session_time.cpp local_year 1
 src/session_time.cpp offset_at 1
 src/session_time.cpp read_arg_session 5
 src/session_time.cpp wall_minute_ms 2
+src/shown_by_rows.cpp NightsBehindWeekends::names 1
+src/shown_by_rows.cpp NightsBehindWeekends::trades_on 6
+src/shown_by_rows.cpp RowsOfRun::note 5
+src/shown_by_rows.cpp clock_of 1
+src/shown_by_rows.cpp shown_by_rows 2
 src/source/multi_day_periods.hpp Params::observe_owned_storage 1
 src/source/pine_adapter.cpp PineExecutionAdapter::project 12
 src/source/pine_adapter.cpp throw_named_refusal 1
