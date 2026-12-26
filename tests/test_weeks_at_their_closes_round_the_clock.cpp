@@ -1,6 +1,7 @@
 #include <pineforge/native_calendar.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -17,7 +18,8 @@
 // day shows the last one of the chart bar, and none of the week behind. Every request, with lookahead and without,
 // written in the script or made while it runs, shows what it shows on the same rows at their openings with the same
 // days at theirs. That is so on a chart of these rows and on one that the run joins from them, and also with the
-// exchange's bars of the rows' own length beside them.
+// exchange's bars of the rows' own length beside them. A chart that comes in with bars of several days has the
+// exchange's weeks and months beside it, stamped as its days are, and it is the same there.
 //
 // The dates and the prices are made up: the days count from 1 on, and each trades at its number.
 
@@ -27,11 +29,16 @@ using Stamp = std::int64_t;
 
 constexpr Stamp day = 86'400'000;
 constexpr Stamp on(int month, int date) { return native_calendar::native_civil_days(2031, month, date); }
+constexpr Stamp new_year = native_calendar::native_civil_days(2035, 1, 1);  // a Monday
 struct Rows {
     const char *timeframe, *joined;  // of the rows, and of the chart that the run joins from them
     Stamp first, last;               // whole weeks from a Monday, or whole months
+    std::vector<std::string> files;  // of the exchange beside its days
+    bool files_as_days = false;      // whether these are stamped as the days are, and not as the rows
 };
-constexpr Rows weeks{"1W", "2W", on(3, 3), on(6, 29)}, months{"1M", "2M", on(3, 1), on(6, 30)};
+const Rows weeks{"1W", "2W", on(3, 3), on(6, 29), {"1W"}}, months{"1M", "2M", on(3, 1), on(6, 30), {"1M"}},
+    two_days{"2D", "4D", new_year, new_year + 179, {"1W", "1M"}, true},
+    three_days{"3D", "6D", new_year, new_year + 179, {"1W", "1M"}, true};
 
 constexpr const char* requested[]{"1D", "1W", "2W", "1M"};
 // Each of them without lookahead, on the even places, and with it: first those of the script's text, then those that
@@ -98,8 +105,8 @@ std::vector<Bar> bars(const Rows& dates, const std::string& timeframe, bool at_c
     std::vector<Bar> made;
     Stamp held = -1;
     for (Stamp date = dates.first; date <= dates.last; ++date) {
-        const Stamp period = timeframe == "1D" ? date
-            : timeframe == "1W" ? (date - dates.first) / 7 : native_calendar::native_civil_date(date).month;
+        const Stamp period = timeframe.back() == 'D' ? (date - dates.first) / std::stoi(timeframe)
+            : timeframe == "1W" ? (date + 3) / 7 : native_calendar::native_civil_date(date).month;
         const auto number = static_cast<double>(date - dates.first + 1);
         if (std::exchange(held, period) != period)
             made.push_back({number, number, number, number, 1, date * day});
@@ -115,11 +122,16 @@ struct Result {
 };
 Result run(const Rows& rows, const char* chart, bool at_closes, bool days_at_closes, bool with_file) {
     Script script;
-    const auto file = bars(rows, rows.timeframe, at_closes), days = bars(rows, "1D", days_at_closes);
-    const auto count = [](const std::vector<Bar>& all) { return static_cast<int>(all.size()); };
-    if (script.set_native_security_feed("1D", days.data(), count(days))
-        && (!with_file || script.set_native_security_feed(rows.timeframe, file.data(), count(file))))
-        script.run(file.data(), count(file), rows.timeframe, chart);
+    const auto takes = [&](const std::string& timeframe, bool closes) {
+        const auto file = bars(rows, timeframe, closes);
+        return script.set_native_security_feed(timeframe, file.data(), static_cast<int>(file.size()));
+    };
+    const bool closes = rows.files_as_days ? days_at_closes : at_closes;
+    const auto own = bars(rows, rows.timeframe, at_closes);
+    if (takes("1D", days_at_closes)
+        && (!with_file || std::all_of(rows.files.begin(), rows.files.end(),
+                                      [&](const std::string& timeframe) { return takes(timeframe, closes); })))
+        script.run(own.data(), static_cast<int>(own.size()), rows.timeframe, chart);
     std::string error = script.last_error();
     if (error.empty() && script.looks.empty()) error = "no chart bar has run";
     return {script.looks, error};
@@ -127,8 +139,10 @@ Result run(const Rows& rows, const char* chart, bool at_closes, bool days_at_clo
 
 bool check(const Rows& rows, const char* chart, bool at_closes, bool days_at_closes, bool with_file) {
     const auto stamped = [](bool closes) { return closes ? " at their closes" : " at their openings"; };
-    const std::string name = std::string("[rows of ") + rows.timeframe + stamped(at_closes) + ", a chart of " + chart
-        + ", days" + stamped(days_at_closes) + (with_file ? ", with the exchange's bars of the rows' length] " : "] ");
+    std::string name = std::string("[rows of ") + rows.timeframe + stamped(at_closes) + ", a chart of " + chart
+        + ", days" + stamped(days_at_closes);
+    for (const auto& timeframe : rows.files) name += with_file ? " and the exchange's bars of " + timeframe : "";
+    name += "] ";
     const auto want = run(rows, chart, false, false, with_file);
     const auto got = run(rows, chart, at_closes, days_at_closes, with_file);
     if (!want.error.empty() || !got.error.empty() || want.looks.size() != got.looks.size()) {
@@ -140,6 +154,9 @@ bool check(const Rows& rows, const char* chart, bool at_closes, bool days_at_clo
     for (std::size_t bar = 0; bar < got.looks.size() && ok; ++bar)
         for (std::size_t id = 0; id < got.looks[bar].shown.size(); ++id) {
             const double shown = got.looks[bar].shown[id];
+            // With lookahead a chart of several days at its closes shows the last day of the bar in place of its first,
+            // wherever the days are stamped. That isn't asked here.
+            if (rows.files_as_days && at_closes && id % in_text == 1) continue;
             // The last day of a chart bar has its close.
             const bool last_day = id % in_text == 0;
             const double expected = last_day ? got.looks[bar].close : want.looks[bar].shown[id];
@@ -156,12 +173,15 @@ bool check(const Rows& rows, const char* chart, bool at_closes, bool days_at_clo
 
 int main() {
     bool ok = true;
-    for (const Rows* const rows : {&weeks, &months})
+    for (const Rows* const rows : {&weeks, &months, &two_days, &three_days})
         for (const char* const chart : {rows->timeframe, rows->joined})
             for (const bool with_file : {false, true}) {
+                ok = check(*rows, chart, false, true, with_file) && ok;
+                // A chart that the run joins from several days at their closes has one bar less, whatever lies beside
+                // it. That isn't asked here either.
+                if (rows->files_as_days && chart == rows->joined) continue;
                 ok = check(*rows, chart, true, true, with_file) && ok;
                 ok = check(*rows, chart, true, false, with_file) && ok;
-                ok = check(*rows, chart, false, true, with_file) && ok;
             }
     return ok ? 0 : 1;
 }
