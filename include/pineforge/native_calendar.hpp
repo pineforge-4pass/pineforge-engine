@@ -156,24 +156,32 @@ TimeframeCompatibility stream_compatibility(const Timeframe& input, const Timefr
 //   With multiple windows, the mask instead tests the civil day each window opens.
 //   Split by a comma and without a mask, the evening before each trading date is
 //   in the session too: Friday's and Sunday's both belong to Monday.
+//   A window over midnight ends on its trading date, wherever it stands in its
+//   entry: 0845-1345,1500-0500 are the hours 1500-0500,0845-1345, also in windows().
+//   Only the first such window moves, and none if it or one in front of it counts
+//   days by F (a bare F on it says what it says without one), or if one behind it
+//   starts earlier than the entry's first. literal() stays as it was written.
 //
 // Several entries (weekday alternatives, dated parts): an entry names TRADING
 // dates. The hours of an instant are those of the listed trading date whose
 // session opened last. A night before a break opens on the listed date before
 // its own: Monday's can open on Friday. Without a break, or joined by U without
-// named days, it opens on the civil date before. The session day of a listed
-// date lasts until the next listed date's opening.
+// named days, it opens on the civil date before. An F with a number says the day
+// itself: 1000F2-1800F2,1000F1-1800F1,0700-2200 opens a Monday on its Saturday.
+// The session day of a listed date lasts until the next listed date's opening.
+// So a date without trading has no interval of its own there, as it has by hours
+// of one entry.
 //
-// Normalized schedule: the first declared start O fixes civil cycles
+// Normalized schedule: the first window's start O fixes civil cycles
 // [O(date), O(date+1)). Recurring instances of every window (including wrap
 // and equal-start full-day) are built on that date and its neighbors,
 // intersected with the cycle, clipped at both cycle ends, then unioned.
 // A start earlier than O can contribute coverage on BOTH sides of the cycle
 // boundary (overlapping 1300-1600,0900-1500); merely shifting every earlier
 // start one day is not sufficient. That split is schedule normalization,
-// not OHLC splitting. Origin stays the first declared start; permuting later
-// windows cannot change the union, while changing the first window can
-// change origin and trading-date assignment.
+// not OHLC splitting. Origin stays the first window's start; permuting later
+// windows cannot change the union, while another first window can change
+// origin and trading-date assignment.
 //
 // Except for the masked multi-window case below, and where F makes all windows count from a later date:
 // Trading date is the civil date of the final nominal UNMASKED recurring
@@ -186,8 +194,7 @@ TimeframeCompatibility stream_compatibility(const Timeframe& input, const Timefr
 // (open <= query < next_period_open). A DST gap that maps both ends of one
 // instance to the same epoch omits that instance only.
 // For masked multi-window cycles extending past midnight, a masked nominal date rolls to the next allowed
-// trading date; D/W/M intervals include all its cycles. Weeks and months count such a day by the nominal
-// date of its last traded cycle, before that roll: a Friday with its night behind it stays in its own week.
+// trading date; D/W/M intervals include all its cycles.
 // The trading-day origin is the first window's start, independent of its grid.
 //
 // Fold tie-break (civil -> epoch): a repeated local civil time maps to the
@@ -532,7 +539,7 @@ std::optional<CivilResolution> resolve_civil(std::string_view timezone,
 // civil day's first-window start (Sunday 18:00 for 1800-1700) — derived from
 // the windows, not from a forex special case.
 //
-// Session-month ordinal: year * 12 + (month - 1) of the trading date, or of the date a rolled day counts by.
+// Session-month ordinal: year * 12 + (month - 1) of the trading date.
 // 3M groups Jan-Mar, Apr-Jun, Jul-Sep, Oct-Dec (January remainder 0).
 // Dates before year 0 continue with floor division toward -inf.
 //

@@ -206,7 +206,9 @@ the next date with bars by day, also where that is a Saturday, which goes on int
 entry in `session_corrections` can give the first night of the data to a later date, and then no
 weekday between the two counts. Behind its history a live run counts each weekday of the hours:
 on an evening nothing tells it whether the next one is off. Name the days off, and a weekday
-that is missing and isn't among them, such as one lost to a storm, counts, as on TradingView.
+that is missing and isn't among them counts, such as 3 October 2024 in Taiwan, which TradingView
+counts, too. It doesn't count every day that a storm has taken, so name the next one, as
+`[20270720, "DAYOFF"]` in `session_corrections`: there it joins the days off of a market profile.
 
 A chart of weeks or months that the run joins from shorter bars opens each bar on its first
 weekday, also if no bar came on it, and a trade at that opening has the weekday's date. Name
@@ -242,12 +244,13 @@ with the hours `1700-1700` begins at 17:00, for `time("D")`, `time_tradingday`,
 `timeframe.change("D")` and every request.
 
 Hours with a night in front of the day, such as `1900-0745,0830-1320:23456`, put the
-night of a Monday on Friday's evening. So write the hours as TradingView has them for the
-symbol, not as the exchange prints them: `1900-0745U0830-1320` for corn, wheat and soybeans,
-whose bars count on from the night into the day. Without the break, `1900-1320:23456` puts that night
-on Sunday's evening. If a market with such a break trades it on Sunday's evening
-instead, the bars show it: those shorter than a day by where they lie, the exchange's own
-daily bars by their stamps. The list of all trading days (`symbol_calendar_days`) says it,
+night of a Monday on Friday's evening. Write the hours so that they give the bars that
+TradingView shows, not as the exchange prints them: `1900-0745U0830-1320` for corn and soybeans,
+whose bars count on from the night into the day. An hour opens at 7:00, 8:00 and 9:00 then. Only a
+file whose hours begin anew behind the break, at 8:30 and 9:30, takes the comma. Without the
+break, `1900-1320:23456` puts that night on Sunday's evening. If a market with such a break trades
+it on Sunday's evening instead, the bars show it: those shorter than a day by where they lie, the
+exchange's own daily bars by their stamps. The list of all trading days (`symbol_calendar_days`) says it,
 too. A daily, weekly or monthly bar stamped at midnight carries only a date, so a chart that
 the run joins from such bars goes by the list. Then `time()`, `time_close()` and the time of
 a requested bar give Sunday's evening, for a day, several days, a week and a month. Where the
@@ -274,6 +277,10 @@ these hours cut short is calculated at the cut, and what still comes for it is i
 bar of the chart (*The end of a chart's bar in a live run* in
 [Native engine](@ref native_engine)). The run warning `bars_in_no_chart_bar` names the
 first such bar (@ref report_schema).
+
+Two dates can be told the same hours, such as a Friday `0800-1800` and the Monday behind
+it `0700F3-1900F3,0700-1900`, which begins on that Friday. The later date has them: its
+day opens there, on Friday at 7:00, and the day before is over.
 
 A chart can have a few bars behind the close of a day that ends early, while the
 usual hours still run. As recorded on TradingView, such a bar belongs to no day:
@@ -309,18 +316,21 @@ that one stands for the chart bar: a `"D"` inside a `"60"` ends at the early clo
 every chart, and a `"15"` there reads only bars from before it.
 
 A bar stamped at the close itself is the print there if no other bar follows it before
-the next session, as at the usual close (@ref mtf), and if the day before ended with one
-or the feed has announced such prints (@ref streaming). Otherwise it is trading behind
-the close like any other. The print belongs to the day that ends, on every chart, and to
-its week and its month. A bar of whole hours holds it like every other bar of its hours,
-such as the `"60"` bar of 12:30. One of `"30"`, `"45"` or `"90"` has it only where the
-chart's own bar does. A live run can't know whether another bar comes, and takes this
-one.
+the next session, and if the day before ended with one or the feed has announced such
+prints (@ref streaming). Otherwise it is trading behind the close like any other. At the
+usual close a bar that comes a good while later changes nothing (@ref mtf). The print
+belongs to the day that ends, on every chart, to its week and its month, and to each
+requested bar within the day that this close cuts short, whatever its length: the `"45"`,
+the `"60"` and the `"90"` bar of 12:30 hold the print of 13:00 and come with it, as at the
+usual close. The `"30"` bar of 12:30 is full at 13:00, and the print opens the next one. A
+live run can't know whether another bar comes, and takes this one.
 
 All of this holds whether the date has hours of its own or the list of all trading days
 (`symbol_calendar_days`, see @ref live_surface) names the close. In a live run both say that
-no bar is missing outside the date's trading. Only hours of its own also cut the chart's bar
-there. With the list alone it follows the usual hours. A date that the hours leave out, such
+no bar is missing outside the date's trading, and that a longer bar of the chart is over at
+this close: it is calculated there, and what still comes for it is in no bar of the chart. Only
+hours of its own also cut the chart's bar in its times. With the list alone these follow the
+usual hours. A date that the hours leave out, such
 as a Saturday beside `0900-1500:23456`, has no usual hours. What comes behind the close that
 the run gives it lies outside the hours, as behind the usual close of any other day.
 
@@ -432,9 +442,10 @@ as a day off, and the report says so where the bars show it (`bars_on_unlisted_d
 traded. If the data begin ahead of the list, the first week, month or quarter can come out
 wrong, also with a price that is still to come. The report says so where the run can see it
 (`listed_days_begin_late`, see @ref report_schema). Dates after the last listed day have the
-usual hours. Bars of several
-days, such as `2D`, count on with them from that day, and up to the first listed day
-they count with the usual hours, too. A chart of such bars that the run joins from daily
+usual hours, so a day off counts as a trading day there. List the days to the end of the
+data: the report says so where the list stops short of it (`listed_days_end_early`, see
+@ref report_schema). Bars of several days, such as `2D`, count on by the usual hours from the
+last listed day, and up to the first one, too. A chart of such bars that the run joins from daily
 ones opens each day where the list does, wherever the file stamps it.
 
 Where the data begin counts, too. If those of an intraday chart begin on the evening

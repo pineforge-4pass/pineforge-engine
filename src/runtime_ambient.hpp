@@ -213,5 +213,14 @@ private:
     const RequestedBar* prior_;
 };
 
+// Whether a calculation asks for the date or the clock of its bar. A host that wants to know puts the bar's stamp
+// here, and local_hour() and its sisters (session_time.hpp) note a question about it. Defined in session_time.cpp.
+struct ClockQuestion {
+    std::int64_t stamp = std::numeric_limits<std::int64_t>::min();  // no bar's: nobody wants to know
+    bool asked = false;
+};
+
+extern thread_local ClockQuestion tl_clock_question;
+
 }  // namespace internal
 }  // namespace pineforge

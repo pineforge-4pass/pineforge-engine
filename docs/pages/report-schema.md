@@ -352,6 +352,16 @@ The [reader contract](../design/o1-report-contract.md#o1_report_readers_v1)
 defines lifetimes, half-open ranges, backward traversal, cancellation and
 errors. The readers add no C export, mode or envelope-version change.
 
+## What to show ahead of the figures {#report_read_first}
+
+A run can end well on facts that make its figures wrong, and nothing in the figures shows it.
+Then the JSON report of `pineforge-run` and of `docker/run_json.py` has `read_first` right
+ahead of `summary`: an array of whole sentences. **Whoever shows figures of a report shows
+these sentences first.** Each of them stands word for word as `args.hint` in one entry of
+`/diagnostics/warnings`. There a program finds its `code` and, as `args.write`, the line that
+the sentence says to write. Today the one such code is `session_cut_at_midnight`, described
+below. Any other run has no such field, and it is not part of the fingerprint.
+
 ## Selected-window/v1 named-sink JSON {#report_selected_window_named_sink_v1}
 
 `--report-policy selected-window/v1 --report-sink PATH --run-id ID --spill-dir DIR`
@@ -376,6 +386,7 @@ omitted arrays:
 | `applied_overrides` | object | Present: applied strategy overrides. |
 | `applied_runtime` | object | Present: selected runtime settings, including the same `report_window` object; `outputs: true` when requested. |
 | `elapsed_seconds` | number | Present: elapsed run time. |
+| `read_first` | array of strings | Present only where the figures can mislead: [what to show ahead of them](@ref report_read_first). |
 | `summary` | object | Present: all summary scalars listed below. |
 | `diagnostics` | object | Present: processed-bar/magnifier diagnostics, `run_profile`, `scratch_arena_jailed`, optional arena size counters, and `phase_timing`. |
 | `report_sink` | object | Present: the six-member reference below, replacing `trades` at its position. |
@@ -431,18 +442,14 @@ has that symbol in front of it, such as `EXCHANGE:B session_holidays`. What the 
 too, isn't in the array, nor are `null` and an empty text, which leave a setting out.
 `EXCHANGE:B symbol_calendar_days` stands there wherever the record of that symbol lists its trading
 days one by one: that form counts for the chart's symbol alone, so the run goes on without the list.
-Name the days off of the other symbol in `session_holidays`, or all its trading days in
+Name all days off of the other symbol in `session_holidays`, also those of the same year ahead of its first
+bar, such as 1 January, or all its trading days in
 `session_calendar`, one `open_ms,close_ms` pair per line. The screen (stderr) says the same once for
 each symbol. The array is not part of the fingerprint.
 
-`/diagnostics/price_step_not_given` is an object. It is present only when the
-file for the symbol names no price step (no `mintick`, no `variable_tick_size` and
-no `pricescale` with `minmove`) and one of the first 1,000 chart bars has a price that lies
-between two steps of 0.01, so that fills are rounded. `price_step` is that 0.01,
-a number; `price` is the first such price, a number, and `time_ms` the open time
-of its bar, an integer. The screen (stderr) says the same once. The object is not
-part of the fingerprint. A native module (`PINEFORGE_EXPORT_NATIVE_STRATEGY`)
-sets its own step and never has it.
+`/diagnostics/price_step_not_given` and `/diagnostics/price_step_too_coarse` are objects with the
+`price_step`, the `price` and the `time_ms` that the run warning of the same name has in its `args.found`
+(see below). They are present only where that names a price. They are not part of the fingerprint.
 
 `/applied_runtime/market_profile` is an object. It is present only for a run with
 `--market-profile` ([The facts of a market](@ref market_facts)), and it is also in
@@ -454,7 +461,7 @@ sets its own step and never has it.
 | `words`, `checked`, `days_off_until`, `source` | string or null | What the profile says of itself: which market it is, the day on which it was checked, the last day that its days off cover, and where its facts come from. |
 | `sha256` | string | The check sum of the profile's file. |
 | `set_over_it` | array of strings | The profile's names that your own values have taken away, whole or in part. |
-| `days_off` | string | Whose list of days off the run had: `"profile"`, `"own"` for one of your own, or `"none"`. With `"none"` a live run counts each weekday as a trading day; over history the bars show the days on most markets. `/diagnostics/notes` says so and what to do, unless the market trades round the clock. |
+| `days_off` | string | Whose list of days off the run had: `"profile"`, `"own"` for one of your own, or `"none"`. With `"none"` a live run counts each weekday as a trading day; over history the bars of most markets show the days off, but not those with some hours of trading (`holidays_counted_as_days`). `/diagnostics/notes` says so and what to do, unless the market trades round the clock. |
 | `session_corrections` | object | From whom the dates with hours of their own are, each date as yyyymmdd. `profile` lists those of the profile that count, `own` those that you have named, and `set_over_it` the dates of the profile, its days off among them, on which your word counts. |
 
 The host queries optional per-run diagnostics after report assembly and before
@@ -469,7 +476,7 @@ converter warns of is handed to the host with the run:
 | `/diagnostics/allocation_bypass_count` | integer | Present only when greater than zero: the admitted run's total optional command-slab and ledger-directory/page allocation bypasses, including released command owners. Repeated reads of a sticky bypass do not add events. |
 | `/diagnostics/warnings` | array of objects | Present only when the getter returns a nonempty valid warning list. Each element has `code` (string) and `args` (object), in engine order. For `request_timeframe_not_multiple`, `args` holds `input_tf` (feed timeframe string), `requested_tf` (requested timeframe string) and `sec_id` (integer site identity). |
 | `/diagnostics/converter_warnings` | array of objects | Present only when the container has converted a `strategy.pine` for this run and the converter warned of something in it. Each element has `code` (string), `line` and `column` (integers, counted from 1), `message` (string) and `hint` (string or null), as the converter gives them and in the order of the script. An element with `library` (string) has its place in a library that the script imports, and `library` names it. These come last. |
-| `/diagnostics/notes` | array of strings | Present only when there is something to say about the chart, in plain words. Today it has one sentence for a chart without a volume on any bar: volume is na there, and TradingView writes it only when the volume is shown on the chart. Another one comes when a market profile has no days off in it, or when they end ahead of the last bar. A third one names the market's other profile, where there are two: one for the regular hours alone, and one with the early and late bars, too. It stands beside the warning `bars_outside_named_hours` or `no_bars_outside_regular_hours`, and with the second profile on every chart of days or longer; not where you have named the hours yourself. The screen (stderr) says these two, too. |
+| `/diagnostics/notes` | array of strings | Present only when there is something to say about the chart or a file beside it, in plain words. Today it has one sentence for a chart without a volume on any bar: volume is na there, and TradingView writes it only when the volume is shown on the chart. For another symbol's file one sentence tells how many of its rows have a price of 0, and for each file beside the chart one tells in how many the open or the close lies outside of the high and the low; both name the first row. Another one comes when a market profile has no days off in it, or when they end ahead of the last bar. The last one names the market's other profile, where there are two: one for the regular hours alone, and one with the early and late bars, too. It stands beside the warning `bars_outside_named_hours` or `no_bars_outside_regular_hours`, and with the second profile on every chart of days or longer; not where you have named the hours yourself. The screen (stderr) says all of them but the first, too. |
 
 The timeframe warning covers same-symbol `request.security` sites only;
 other-symbol sites have their own exact-timeframe rules. A site whose requested
@@ -507,6 +514,45 @@ reports this once, for the first such order, with `function` (`strategy.entry` o
 `strategy.order`) and `id` (strings) and `time_ms` (integer, the opening time of
 the chart bar in Unix milliseconds) in `args`.
 
+`entries_not_paid_for` warns that the account couldn't pay for an entry or a plain order, so
+that it was refused whole: at its call, or at its fill, where the price stood higher than the
+money at the call reaches. Without this warning a run with 0 trades looks as if the script had
+never found a moment. A run reports it once. `args` holds `entries` (integer), how many there
+were, and `of_entries` (integer), how many had asked for their money. Of the first one that was
+refused it holds `time_ms` (integer, the opening time of its chart bar in Unix milliseconds),
+`needed` (number), the money for the units that it would have opened, and `available` (number),
+the money that was free for them, both in the account's currency. `hint` (string) says what to
+do: use a smaller size, more `initial_capital` or, if the market has one, a lower margin rate. A
+size of 100 percent of equity leaves hardly any room for an opening above the price of the call.
+There more capital doesn't help, but a smaller percentage does. The report has this warning after
+the first such entry. The screen (stderr) of `pineforge-run` and `docker/run_json.py` says it only
+where more than half of the entries that asked were refused.
+
+An entry or a plain order asks for its money once, at its call or, in a native program without
+`money_at_call`, when it opens. A close never asks, nor does an order that something else stops:
+`pyramiding`, a limit of `strategy.risk`, or a margin of 0 on one side alone. A size below the
+smallest quantity asks for no money either. `entries_below_smallest_quantity` tells of these. An
+entry that loses only a part of its units isn't refused, for the rest of them trades.
+Where a script calculates several times on one chart bar (`calc_on_order_fills`,
+`calc_on_every_tick`), it repeats its calls. The calculation with the most of them counts for
+that bar, and so does the one with the most refusals, together with the fills of its orders. A
+live run goes on counting. In a native program each request counts.
+
+`entries_below_smallest_quantity` warns that an entry or a plain order of a script opened
+nothing, because its size came to less than the smallest quantity that the symbol trades. That
+can be a size in percent of equity or in cash, such as 1,000 for a contract worth 5,000, or a
+size that the script has worked out itself. A run reports it once. `args` holds `entries`
+(integer), how many there were. Of the first one it holds `time_ms` (integer, the opening time of
+its chart bar in Unix milliseconds), `quantity` (number), what its size came to, and
+`smallest_quantity` (number), what it would have taken at least. `hint` (string) says what to do:
+use a larger size, more `initial_capital` or a symbol that trades in smaller quantities.
+
+Such an entry still closes a position on the other side, and like every call it takes away an
+older order with its ID. A size of 0 isn't counted, nor is an entry that something else stops:
+`pyramiding`, its direction or a limit of `strategy.risk`. Several calculations on one chart bar
+count as above, and a live run goes on counting. A native program learns it from its own order,
+which ends at its turn with `TermsUnresolved` (@ref native_engine).
+
 `closes_count_as_one` comes from a C++ program built on `PineStrategyHost`, never from a
 converted script. Two of its calls of `strategy_close` without a number of their own, the
 last argument `callsite_token`, have named the same entry, and the first still waited for its
@@ -541,12 +587,48 @@ that the script requests, for example
 `1900-0745,0830-1320`: the night before the day comes first, a comma splits the
 two, and no days are named. Friday's evening and Sunday's are then both open, and a
 live run gives Monday's bar of a chart of days the time of Friday's evening. Name the
-days: `1500-0500,0845-1345:23456` where the night before Monday trades on Friday
-evening. If the market trades on Sunday evening, write U in place of the comma as
-well: `1900-0745U0830-1320:23456`. A run reports this
+days, as in `1500-0500,0845-1345:23456`. If the market trades the night before Monday on
+Sunday evening, its bars show that (@ref timeframes). Then the sign between the two parts
+says how a chart within the day counts its bars. For corn and soybeans write `U`, as in
+`1900-0745U0830-1320:23456`: the bars count on from the night into the day, as on TradingView,
+and an hour opens at 7:00, 8:00 and 9:00. Keep the comma only for a file whose bars begin anew
+behind the break, with an hour at 8:30 and at 9:30. A run reports this
 once: for the chart's hours at its start, else for the first such requested symbol.
 `args` holds `session` (string): the chart's hours as the run's settings show them,
 those of a requested symbol as written.
+
+`dates_named_by_day_session` appears once when dates are told in `session_holidays` or
+`session_corrections` and the text of the hours has the night behind the day session, for
+example `0845-1345,1500-0500`. Such a night opens the next trading day (@ref native_engine,
+"Session strings"), so a date is that of the day session. Up to 2.0.2 it was the one on which
+the night behind that session ends: a Thursday off had Friday's date, and a Friday off had
+Monday's. Check these dates once. With the night first in the text, `1500-0500,0845-1345`, the
+hours are the same and the warning doesn't come. It is about the chart's symbol, or else about
+the first such symbol that the script requests, and it changes no value. `args` holds `hint`
+(string), what to do, and `session` (string), the hours as above.
+
+`session_cut_at_midnight` appears once, at the start of a run, when the hours cut a night at
+midnight, as in `0000-0500,0845-1345,1500-0000`: one part ends there (`0000`, `2400` or `2359`),
+another one begins there, and the market rests between two other parts. Tables that list a
+market's hours by the day of the calendar have them so. The text says just that, and the run goes by
+it: each calendar day is a trading day. With the day written first, as in
+`0845-1345,1500-0000,0000-0500`, the evening counts for the day in front of it. If your market's
+evening belongs to the next day, every day, week and month has other bars than the exchange's
+then, and beside its own files a request can show a price before it was there. Write the night
+in one piece and in front of the day: `1500-0500,0845-1345`. If your market's day does end at
+midnight, the values are right.
+
+The warning is about the hours of the chart's symbol, or else about the first such symbol that the
+script requests, and it changes no value. It doesn't come on the types `forex` and `cfd`, whose day
+can end at midnight, nor where the hours say themselves to which day an evening belongs: with the
+night in one piece, with the evening written first, with an `F`, or with entries for single weekdays
+or dates (`|` and `#`). It never comes for the hours that a script writes into `time()`.
+`args` holds `hint` (string), what is wrong and what to write; `session` (string), the hours as
+above; and `write` (string), that line alone, made of the hours that you gave: the two halves of the
+night become one part, which goes to the front, and the others keep their order. The named days
+stay, but for a single Saturday or Sunday beside Monday to Friday, which the whole night doesn't
+need. For a symbol that the script requests, `symbol` (string) names it as the script does. The
+`hint` also stands ahead of the figures ([`read_first`](@ref report_read_first)).
 
 `quantity_step_missing` appears once when a Pine strategy's default size after
 overrides is a percent of equity or a cash amount and the run has no quantity
@@ -560,8 +642,46 @@ uses defaults for the chart symbol. `args.facts` is an object with only the
 missing facts and the values used for them: `session` (`"24x7"`), `timezone`
 (`"UTC"`), `mintick` (`0.01`), `pointvalue` (`1`) and `currency` (`"USD"`).
 `args.hint` says how to give them.
-An explicit value counts even if it equals the default. A table of price steps
-or a `pricescale` and `minmove` pair also supplies the price step.
+An explicit value counts even if it equals the default. A `pricescale` and `minmove`
+pair also supplies the price step. A `variable_tick_size` table doesn't: a script has one
+step at every price, as on TradingView, where `syminfo.mintick` is today's.
+
+`price_step_not_given` appears once when nobody named the price step of the chart's symbol, so that
+the script counts in steps of 0.01, and when one of two things makes that matter:
+
+- The script gives a distance in steps: `loss=`, `profit=`, `trail_points=` or `trail_offset=` in
+  `strategy.exit`, or `slippage` in `strategy()`. For a future in whole points `loss=50` is then half
+  a point and not fifty.
+- The open, high, low and close of the last 250 chart bars don't fit 0.01. Either more than a third of
+  these prices lie between two steps, so that fills are rounded, or all of them, 100 at least, are
+  multiples of a coarser step, 0.05 or more.
+
+`args.hint` (string) says it in the words of the script, for example "`loss=50` is 0.5 here", and names
+the step that the prices show. That is what the file shows and no more: take the step from your own market.
+Once it is named, also as 0.01, the warning goes away. `args.found` is an object. `price_step` (number)
+is that 0.01. `multiple_of` (number) is the coarsest step on which all those prices lie, among 1, 2, 2.5
+and 5 of a decimal and 1/8, 1/32, 1/64 and 1/128. It is there only if the warning says something of the
+prices and if they lie on one: those adjusted for splits or dividends mostly don't. `price` (number) and
+`time_ms` (integer) are the first price between two steps and the open time of its bar in Unix milliseconds,
+if more than a third lie there. A price is on a step if it is less than a millionth of itself away, because
+a file can hold four-byte numbers.
+
+`price_step_too_coarse` appears once when the symbol's file or a market profile names the step and more than
+two thirds of the same prices lie between two of its steps. With the 0.01 of a coin of a hundred dollars
+every fill of one of 0.02 dollars is at 0.02. `args` holds the same two, with the step that was named as
+`price_step`. A step twice as coarse as the market's isn't noticed, because half of the prices lie on it. Nor is
+one that is too fine. Where the last bars are adjusted for splits or dividends, the warning is there although the
+step is right. A native program sets its own step and has neither of the two.
+
+`account_currency_rate_missing` appears once, at the start of a historical or live run,
+when the script names an account currency, the chart's symbol has another one and the run
+has no rate between the two. The account counts 1 to 1 then, so sizes in percent of equity
+or in cash, profits and the equity can differ from TradingView's. Give the rates of the pair
+([An account in another currency](@ref configuration)), or a rate of 1 if 1 to 1 is what you
+want. Rates that begin behind the first bar are rates, too, and give no warning. `args` holds
+`account_currency` and `symbol_currency` (strings, such as `EUR` and `USD`) and `hint`
+(string), what to do, also where nobody named the symbol's currency. `pineforge-live` refuses
+such a run at its start instead.
 
 `request_ended_next_day` says that on some days the chart's bars stopped before the
 end of a requested bar, so that its value came with the first bar of the next day. A
@@ -581,14 +701,18 @@ for a request, a chart or a call with a timeframe such as `8D`, and no bar came 
 weekday that the hours name. That day counts all the same where the hours end the days:
 with a list of days off, on the types `forex`, `cfd` and `crypto`, and in hours without a
 close between two days, such as `1700-1700`. A date with hours of its own always counts.
-If the market was closed, name the day in `session_holidays`. A price can come too early
+If the market was closed, name all days off in `session_holidays`, also those of the same year ahead of
+your first bar, such as 1 January, and each early close with its hours in `session_corrections`: a week
+or a month that ends with one has its `time_close` at the usual close otherwise. Or take a market profile
+that has them ([The facts of a market](@ref market_facts)). The warning names the first date alone, and with this one named it is
+gone while every other weekday off still counts. A price can come too early
 without the name: on hours over midnight, on a chart of weeks made from daily bars beside the
 exchange's own weekly bars, a request for `W` shows the close of the next week where an
 unnamed day off ends a week. `args` holds `days`
 (integer), how many days that were; `first_day` (string, `yyyy-mm-dd`), the first of
 them; `requested_tf` (string), the timeframe that met it first; and `hint` (string).
 A bar of several days, a week or a month doesn't show on which of its days none came. So on
-such bars alone the run says nothing of it, and beside a feed of days or shorter bars it does.
+such bars alone the run names no date, and beside a feed of days or shorter bars it does.
 It also appears where a daily bar beside a chart of weeks or months can be that of a day off
 or of the day behind it, on hours with a night in front of the day (@ref timeframes), and where
 the run makes a chart's or a requested week or month from such bars, also on hours that trade
@@ -605,6 +729,126 @@ price is off. `days` counts these chart bars, `first_day` is the first such
 weekday, and `requested_tf` is the chart's timeframe. A requested week or month opens there,
 too, which only its `time` shows, and the run doesn't warn of it.
 
+`untold_days_without_bars` appears once when no bar came by day on a date that the hours name, nobody
+has said that it was a day off, and something that the script asks for can be wrong for want of it.
+Over history that is seldom so. The later bars show that the market was closed, so a day, a week, a
+month and a bar of several days hold the right bars and end in time. Three things hang on such a date
+all the same:
+
+- The evening in front of it has trades, on hours with a night apart from the day, such as
+  `1500-0500,0845-1345`. They count for this date and not for the next trading day. So a requested
+  day, `2D`, `time_tradingday` and `ta.vwap` are wrong there, and a week or a month that ends with it.
+- On any other hours `time()` and `time_close()` of a week or a month that begins with the date count
+  from it, and not from the first day with trades. So they do on hours of several entries if one of
+  them has no such night.
+- It lies right in front of the first bar. Take data from 2 January on, on hours by day alone. Nobody
+  has said that 1 January was a day off, so the first month and the first year count as begun before
+  the data: a request for `M` stays `na` to the end of February and one for `12M` to the end of the
+  next year, and `2D` puts other days together all year. With 1 January named all of them are right.
+  The run looks as far back as a period begins that the script asks for. Where more than three such
+  dates are missing the data begin in the middle of a month, and it says nothing. Nor does it where a
+  script asks for nothing longer than a week and the data begin in the middle of one, unless 1 January
+  is among the dates that are missing there.
+  A request can also show the first week, month or year although its first trading day isn't in your
+  data. That happens on hours that open on the evening before, such as `1800-1700`, and on daily bars
+  stamped at a midnight east of Greenwich: from 3 January on, January has no 2 January. The run names
+  this date, but not New Year's Day. If the market was open then, let the data begin some days earlier.
+
+A live run has no later bar yet that shows a day off, so a week, a month or a bar of several days can
+be wrong around the next one. If the script asks for any of these, the run names all such dates of its
+history, since they tell that the market has days off. If the history has none, it names the first one
+that comes live, with the first bar or trade behind it.
+
+Take a market profile that has the days off of your market ([The facts of a market](@ref market_facts)), or
+name them in `session_holidays`, all of them: beside a named one every other weekday counts as
+a trading day. That includes those of the same year ahead of your first bar, such as 1 January: with them the
+first week, the first month and a count of several days begin, and no bar shows them. It includes
+a holiday on which the market traded by day, too, if the exchange counts it for
+its next trading day, as in Osaka. And name the days that closed early with their hours in
+`session_corrections`, for a named day also ends the look for early closes in the bars (@ref live_surface).
+For a live run name those that are still to come as well. If the market was open and nothing traded, give
+the date its usual hours in `session_corrections`.
+
+On the types `forex` and `cfd` each date of the hours counts, with a bar or without, as on TradingView.
+So nothing is wrong around one there, and nobody has to name it. The warning comes only for a date in
+front of the first bar, where a request doesn't show the first week, month or year or shows it without
+this date. The way out is to let the data begin some days earlier.
+
+The warning never comes with the hours `24x7`, nor where the chart's own bars last longer than a day.
+Those of several days have a warning of their own, `days_off_not_named`.
+Daily bars show themselves which dates have traded, from the first of them on, so beside them a run
+over history names only dates in front of the first one. The warning leaves out each date in
+one of the two lists above, in the list of all trading days, between the first and the last of the
+exchange's own daily bars beside a shorter chart, and among those that the days off of the market
+profile cover, from the first year in its list on. A day that ended early has bars and isn't meant.
+`args` holds `days` (integer), how many dates the run names; `first_day` (string, `yyyy-mm-dd`), the
+first of them; and `hint` (string), what hangs on them and what to do. Where the run tells of such
+days with `weekday_without_bars_counted`, this one doesn't come.
+
+`days_missing_in_daily_file` appears once when your bars, shorter than a day, trade on dates for which
+the exchange's own daily file has no bar (@ref mtf). Nothing shows for certain what they were: days off
+whose trading counts for the next trading day, or trading days whose rows the file has lost. The run
+counts them as trading days, as it does without the file. If one of them was a day off, name all days
+off yourself, that one with them and those of the same year ahead of your first bar, such as
+1 January, too. Many exchanges stamp the bar of the next trading day where the day off opens. If the
+bar in front of such a date can be its own, the day off was the date on which this bar opens, and the
+warning names both: `2030-01-04 or 2030-01-07`. `args` holds `dates` (string), the first five, each as
+`yyyy-mm-dd`; `days` (integer), how many bars the file has too few; `hint` (string); and
+`dates_in_doubt` (array of integers), all of these dates, both of a pair, each as `yyyymmdd`. It
+doesn't come where you have named a day off, given an empty list or handed in the list of all trading
+days, nor for the types `forex`, `cfd` and `crypto`.
+
+`days_off_not_named` appears once when the chart comes in with bars of several days each, such as `2D`
+or `3D`, the script requests a day or longer, and nobody has named the market's days off. Such bars
+don't show on which dates nobody traded. The run counts the days of each year by the hours to know
+where a bar ends, and a day off that nobody has named counts there, too. It shifts that count for every
+bar behind it, up to the end of its year, so many of them seem to end a day too early. A requested day
+comes a bar late there, and a week or a month can come a bar late or before it is over. With all days
+off named these values are right. No bar tells the run whether there is one, so it warns on each such
+chart, at its start or with the first such request. A chart of weeks or months doesn't need it: its
+bars end with the calendar.
+
+Name all days off in `session_holidays`, also those of the same year ahead of your first bar, such as
+1 January, or take a market profile that has them ([The facts of a market](@ref market_facts)). The
+warning is gone then, as with the list of all trading days, and so it is with an empty list of days
+off, which says that your market has none. With a profile it comes only if the days off of that
+profile don't reach from the first bar to the last. On the types `forex` and `cfd` each date of the
+hours counts, as on TradingView. So there it comes only if the bars themselves pass over one: behind it
+they open out of step with the dates of the hours. With the hours `24x7` it never comes. Where a second
+feed shows such a day and the run names it with `weekday_without_bars_counted`, this one doesn't come.
+`args` holds `hint` (string), what to do, and `timeframe` (string), that of the chart's bars.
+
+`holidays_counted_as_days` appears once when the run can have more days than the exchange. Many
+markets whose day opens on the evening before, such as `1700-1600`, also trade on holidays, mostly for
+some hours and some of them up to the usual close. The exchange counts these bars for its next trading
+day, and TradingView shows them there. The bars themselves don't tell it. So a run that nobody has
+told of the holiday has a day of its own: one bar more on a chart of days that it joins from shorter
+bars, a requested day that ends too early, and other days in `2D`. Every average over days counts it.
+
+The run looks through its history when the script first asks for a day or longer, or when it joins
+such a chart. A date looks like a holiday if its last bar ends at least an hour ahead of the usual
+close. A trading day that closed early looks the same, and only the exchange's calendar tells one from
+the other.
+
+If there is a market profile with the days off of your market, take it ([The facts of a
+market](@ref market_facts)). Else name every holiday of the exchange up to the last bar in
+`session_holidays`, also those that traded for their whole hours, for the run can't see these, and those of the
+same year ahead of the first bar, such as 1 January, and each
+early close with its hours in `session_corrections`. Then the run has the days of the exchange and says
+nothing more. A holiday that traded for its whole hours gives another warning once it is named,
+`whole_session_on_day_off`: leave it on the list.
+
+The warning leaves out each date in one of these two lists, those that the days off of the market
+profile cover, from the first year in its list on, and those up to the last one of the exchange's own
+daily bars. Days off that are named for a part of the data only don't silence it: in a year of which the
+list names none, a date without any bar counts, too. It never comes with the list of all trading days, on
+bars of a day or longer, on hours by day alone or with a night apart from the day, with `24x7`, or on the
+types `forex` and `cfd`, where TradingView has a day for each date. Nor does it where more than a tenth of
+all dates and three more stop early, or more than half of them, as in a market with few trades. A live run
+looks at its history alone.
+`args` holds `days` (integer), how many dates look like a holiday; `first_day` (string, `yyyy-mm-dd`),
+the first of them; and `hint` (string), what to do.
+
 `whole_session_on_day_off` appears once when `session_holidays` names a date on which the run's
 own bars, shorter than a day, fill every slot of the usual hours up to the close, and the script
 requests a day or longer, or makes requests while it runs. Such bars count for the next trading
@@ -618,16 +862,51 @@ A date with hours of its own in `session_corrections` doesn't give it, nor does 
 session that ends early or lacks a bar, as on many holidays, nor a run with the list of all trading
 days. On daily bars it appears when such a date has a bar of its own and a week or a month ends with
 it, if the script looks ahead into weeks or months, or makes requests while it runs. That bar counts
-for the next week or month then, and a request shows its price there. `args` holds `days` (integer),
+for the next week or month then, and a request shows its price there. If the script asks for several
+days, such as `2D`, or runs on a chart of them, each bar of its own for such a date gives it: the market
+traded, and the count of days leaves that bar out. If the exchange counts it, each bar of several days
+is off by one day from there to the end of the year: give the date its hours in `session_corrections`
+then, or take it off the list if it had the usual ones. A file that is cut at midnights inside the
+sessions has a bar for each date, so there the run says nothing. `args` holds `days` (integer),
 how many such dates there are; `first_day` (string, `yyyy-mm-dd`), the earliest of them; `hint`
 (string); and `session` (string), the hours of the run.
+
+`filled_rows_on_days_off` appears once when `pineforge-run` or `docker/run_json.py` reads the exchange's
+own daily bars of the chart (`own_feeds`), and the same two days of the week only repeat the bar in front of
+them: they have its four prices, or all four are its close. It takes three of four weeks of the file. If
+nobody has told the hours, it takes four weeks at least, more than half of the other days have to be new,
+and a row with a volume of its own is a day like the others. If they are told, a row without a volume that
+is stamped with its date doesn't count, because the run leaves it out by itself. A program that fills a file
+up for every day of the calendar leaves such rows, as `ffill()` in pandas does. The run takes them for
+trading days, so an average of twenty days has them in it, and a request for a day, a week or a month can
+show one a bar too early or too late. If the market was closed then, leave them out. An exchange that is
+open every day writes the same for days on which nobody has traded: say `session`: `"24x7"` in its facts
+then, the values stay, and nothing is said. `args` holds `count` (integer), how many rows of the file only
+repeat the one in front of them; `first_day` (string, `yyyy-mm-dd`), the date of the first one; `hint`
+(string), what to do; and `timeframe` (string), that of the file.
+
+`file_refused_before` appears once for each file of the exchange's own bars of the chart (`own_feeds`)
+that version 2.0.2 refused and that `pineforge-run` and `docker/run_json.py` read now: one of its bars
+closes behind the opening of the next one. Without a column `time_close` a bar counts as long as its
+timeframe. So a week behind a day off, a month that begins on its first trading day, and a day that
+opens in the morning behind one that opened in the evening give the warning, too, although they are
+right. But a file whose bars are cut or dated by another clock than the market's, or stamped where they
+end, looks the same, and a request can show one of these a bar too early or too late. Compare a few bars
+with the chart, and stamp each one at its opening, a week or a month at that of its first trading day. If
+the bars are right, a column `time_close` with the time at which each of them closes ends the warning, and
+no value changes. `args` holds `bar` (integer), the number of the first such bar in the file, from 1 on;
+`hint` (string), what to do; `next_ms` (integer, Unix milliseconds), when the next bar opens; `time_ms`
+(integer), when this one does; and `timeframe` (string), that of the file. Version 2.0.2 also refused a
+file whose `time_close` lets a bar end at its opening or ahead of it. There the warning names the first
+such bar, and `args` has no `next_ms`.
 
 `other_symbol_beside_daily_bars` appears once when a run over history requests another symbol
 without lookahead, the chart's bars last longer than an hour, also if the run joins them from
 shorter ones, and nobody told the run about its days: no `session_holidays`, no
 `session_corrections`, no list of all trading days and no date in the hours. Such bars don't
 show days on which their market closed early, and on such a day the script saw the other symbol
-up to the usual close. Name days off in `session_holidays` and short days with their hours in
+up to the usual close. Name all days off in `session_holidays`, also those of the same year ahead of the first
+bar, such as 1 January, and all short days with their hours in
 `session_corrections`: then the bar ends in time (@ref untold_close). `args` holds `hint`
 (string), what to do; `session` (string), the hours that the run used; and `symbol` (string),
 the first other symbol as the script names it.
@@ -692,6 +971,33 @@ the finer bar that ends at its stamp, and not with a later one. The run takes a 
 opening, so its times are a bar late, and its requests show prices from behind its close. `args`
 then holds `hint` and `session` alone. A run that sees it both ways gives the first form.
 
+`bars_stamped_on_another_date` appears once in a historical or live run when the script asks for the
+weekday, the date or the clock of a chart bar (`dayofweek`, `dayofmonth`, `weekofyear`, `month`,
+`year`, `hour`, `minute` or `second`), the bars were handed in as days, weeks or months, and by the
+exchange's clock more than half of them are stamped on another date than the one on which they open.
+A file with dates at midnight in UTC is such a file for a share in New York: that midnight is 19:00
+or 20:00 of the evening before there. `dayofweek` is the day before then, and a rule for Mondays
+works on the bars of Tuesdays. Stamp each bar at its opening. `dayofweek(time_tradingday, 'UTC')`
+doesn't take the place of that. It asks for the trading day, and where a night belongs to the day
+behind it, that isn't the date on which the bar opens. On bars stamped at their closes it can be a
+day later still. Asked so, it doesn't give the warning. `time` is the stamp, too, but by itself it
+gives no warning. `args` holds `first_day`
+(string, `yyyy-mm-dd`), the trading day of the first such bar, and `hint` (string), what to do. A
+chart that the run joins from shorter bars doesn't give it, because the run stamps those bars itself,
+nor do the hours `24x7`.
+
+`bars_carry_dates_alone` appears once in a historical or live run when a file of the exchange's weeks or
+months (#strategy_set_native_security_feed) carries dates and no times, each stamp a midnight of the
+exchange or of UTC, and by the prices of the chart's bars most of its bars hold another week or month than
+the one that begins at their date, such as in a file that dates a week by its Friday or by the Sunday
+behind it. It also appears where most dates aren't first days and the prices don't tell it, as with too
+few of the bars beside the chart. The run reads each date as the first day of its week or month all the
+same, so a request shows the bars about a week or a month late, or too early. `args` holds `bar` (string,
+`yyyy-mm-dd`), the date that the first such bar carries; `trading_day` (string, `yyyy-mm-dd`), the day
+with which it begins in the run; `opens` (string, `yyyy-mm-dd hh:mm`), where that day opens by the
+exchange's clock; `hint` (string), what to do; and `timeframe` (string), that of the file. A second such
+file has its word at the site of the first request for its bars.
+
 `days_cut_elsewhere` appears once when a request for days, weeks or months reads the exchange's own
 bars (#strategy_set_native_security_feed), the midnight of another place cuts them, inside a
 trading date of the market, or only their dates are written by that place's clock, and the run
@@ -701,7 +1007,9 @@ script could see a price up to a day, a week or a month too early, and the resul
 trusted. The code appears, too, where most of the bars open at the first price of another trading
 day than the one for which the run counts them, or of the same day ahead of their stamp, and the
 run can't read them by their dates. Then a price can come too early or too late, and `hint` names
-the first such stamp, its opening and the hours between them. It also appears where no price and no
+the first such stamp, its opening and the hours between them. So it can with weeks or months that
+were put together by the dates on which their days open, and not by the trading dates: the code
+appears there, too, and `hint` says so. It also appears where no price and no
 volume shows which hours such a bar holds, as in a file from another source on a market that hardly
 moves. The results may be right then: `hint` says how the run reads the file, and if that is right,
 so are they. Leave the file out, or cut it where
@@ -712,6 +1020,9 @@ and `timeframe` (string), that of the file.
 The same code appears where the run's own days are cut inside the trading hours, and the prices show
 that the exchange's own week or month ends inside such a day: without lookahead a request has its
 last price on the chart bar before. Hand in days, weeks and months that begin where the hours open.
+And it appears where a file of months carries dates and no times, and by these the run takes two months
+or more from the last trading day of a calendar month on, as where each bears the date of its last day
+or of the evening on which it opens. No month begins there, so a price can come too early or too late.
 
 `other_symbol_stamped_late` appears once when a run over history requests days, weeks or months of
 another symbol with lookahead, the stamps of these bars lie inside its trading day, behind the
@@ -745,17 +1056,24 @@ A bar that has ended by that opening doesn't give it, nor does a stamp that carr
 
 When a run has ended well, `pineforge-run` and `docker/run_json.py` also write those warnings to
 the screen (stderr) that tell of a wrong or untold day: `weekday_without_bars_counted`,
-`bars_outside_named_hours`, `bars_stamped_at_their_end`, `chart_bars_stamped_ahead`,
-`closing_print_before_day_off`,
-`days_cut_elsewhere`, `days_stamped_at_a_close`, `exchange_bars_stamped_at_a_close`,
-`listed_days_begin_late`, `bars_on_unlisted_day`, `bars_on_unnamed_day`,
+`bars_outside_named_hours`, `bars_stamped_at_their_end`, `bars_stamped_on_another_date`,
+`chart_bars_stamped_ahead`, `closing_print_before_day_off`, `dates_named_by_day_session`,
+`days_cut_elsewhere`, `days_missing_in_daily_file`, `days_off_not_named`, `days_stamped_at_a_close`,
+`days_without_last_bar`, `exchange_bars_stamped_at_a_close`, `file_refused_before`,
+`filled_rows_on_days_off`, `holidays_counted_as_days`,
+`listed_days_begin_late`, `listed_days_end_early`, `bars_on_unlisted_day`, `bars_on_unnamed_day`,
 `no_bars_outside_regular_hours`, `other_symbol_beside_daily_bars`,
-`other_symbol_beside_unlisted_day`, `other_symbol_stamped_early`, `other_symbol_stamped_late`
-and `whole_session_on_day_off`.
+`other_symbol_beside_unlisted_day`, `other_symbol_stamped_early`, `other_symbol_stamped_late`,
+`session_cut_at_midnight`, `untold_days_without_bars` and `whole_session_on_day_off`.
+`session_cut_at_midnight` stands ahead of all others there.
 The two about a C++ program's closes without a number, `closes_count_as_one` and
-`entry_served_by_earlier_close`, stand there, too. Each warning is one line with the code, the
+`entry_served_by_earlier_close`, stand there, too, and so do
+`account_currency_rate_missing`, `entries_not_paid_for`, `price_step_not_given` and
+`price_step_too_coarse`. Each warning is one line with the code, the
 `hint` and the other `args`, such as `(session: 0930-1600)`. The reports of `pineforge-live`
-have no such list. It says every warning on the screen, once, as soon as the run has it.
+have no such list. It says every warning on the screen, once, as soon as the run has it. Its ledger
+keeps them all, and `pineforge-live status --ledger L` shows them as `warnings`: each once, with its
+newest counts and without the lists that some `args` hold.
 
 `bars_outside_named_hours` appears once when an intraday chart, or a chart of days,
 weeks or months joined from shorter bars, has bars that open outside every window
@@ -783,7 +1101,10 @@ shorter than a day, trade on twenty days or more without one that opens outside 
 The file then holds the regular hours alone, or its early and late bars are missing. On a chart with
 early and late trading `session.islastbar` waits for the last late bar, so it is true on no regular
 one, and every day begins and ends with the hours in `session`. If the file holds the regular hours
-alone, set `session_kind` to `regular` and give `session` these hours. The regular hours are those of
+alone, set `session_kind` to `regular`, give `session` these hours and each short day in
+`session_corrections` its regular ones, such as `0930-1300` in place of `0400-1700`: else a short day has no
+last bar, and its value comes with the next day. Or take a market profile that is for the regular hours
+alone, such as `us-shares` ([The facts of a market](@ref market_facts)). The regular hours are those of
 a share in New York (`0930-1600`, where `session` holds these or `0400-2000`), for any other symbol
 the `regular_hours` of its facts; without them it does not appear. A print at the close counts as no
 late bar. A live run looks through its warmup. `args` holds `days` (integer), on how many days the
@@ -811,7 +1132,10 @@ auxiliary feed with such stamps
 beside a chart of weeks or months. A week opens with its first day, so the chart's opening prices
 mostly tell which of the two each day is. If no chart bar opens at the price of the first day in it,
 the run reads each day as the one that ends at its stamp, and a week can show the first price of the
-next one. `args` holds `timeframe` (string), that of the feed, as well then.
+next one. `args` holds `timeframe` (string), that of the feed, as well then. And it appears when
+the run joins its chart from bars of several days, such as `2D`, that are stamped at their ends, also
+round the clock: a requested week or month can come a bar early there. Stamp these bars at their
+openings.
 
 `exchange_bars_stamped_at_a_close` appears once when the exchange's own daily, weekly or monthly
 bars (#strategy_set_native_security_feed) are stamped where a session closes, beside a run of
@@ -820,7 +1144,10 @@ have such bars at both places then, or no other bar has their closes nor their o
 five weeks or months or fewer one is enough. Beside days, weeks or months it comes for weeks and
 months alone, where the highs and the lows can tell it, too: both readings of the stamps hold them
 then. The run reads
-each as the bar that opens next (@ref mtf). If they end there, stamp them at their opening. `args`
+each as the bar that opens next (@ref mtf). If they end there, stamp them at their opening. It comes,
+too, where the highs and the lows of weeks or months say one thing and the places of their openings and
+closes another, as in a file without the dividends. If the run reads each as the one that ends at its
+stamp then, and it opens there, the script could see prices up to its whole length too early. `args`
 holds `hint` (string), what became of them and what to do; `session` (string), the hours that the
 run used; and `timeframe` (string), that of the first such bars.
 
@@ -828,8 +1155,13 @@ run used; and `timeframe` (string), that of the first such bars.
 stamped in the pause ahead of their session, such as 17:00 on a Sunday beside `1800-1700`, and a
 request for days with lookahead reads the exchange's own (#strategy_set_native_security_feed), which
 are stamped at their opening. It goes by the chart bar's stamp, so it can show the day before the
-week or the month (@ref mtf). Stamp both files the same way. `args` holds `hint` (string), the same
-in short; `session` (string), the hours that the run used; and `timeframe` (string), the chart's.
+week or the month (@ref mtf). Stamp both files the same way. It appears, too, beside any request that
+reads the exchange's own bars, with lookahead or without it, where the chart's weeks or months carry
+dates and no times and the run takes two or more of them for the week or the month behind their date,
+as where each month bears its last date and that is a Sunday. A request can show prices of that later
+month then. A week counts only if it closes with the exchange's day in front of its date, for it can
+bear the Sunday ahead of it as well. Date each bar by its first day. `args` holds `hint` (string), the
+same in short; `session` (string), the hours that the run used; and `timeframe` (string), the chart's.
 
 `bars_on_unnamed_day` appears once when a chart bar opens inside the hours of the run's
 `session` on a date that these don't name, such as a Saturday beside `0930-1600:23456`,
@@ -842,6 +1174,14 @@ early, because no bar tells yet for which week or month they count. On a chart o
 joins from shorter bars, with hours over midnight, such a date can also lie behind a day of
 `session_holidays` that trades. Both are in one bar with the next trading day then, and the date
 counts for that day.
+A live run says it with the first bar or trade on such a date, whether or not the hours name days, if
+the script asks for a day or longer, `W` and `M` included. It learns of the date only then, and a
+week, a month or a bar of several days can have ended with the day before. Name the next one with its
+hours before it comes: `hint` has the line that would have named this one, with the usual hours, such as
+`session_corrections=20350120=0915-1530`.
+Name such a date beside all days off and all days that close early. With one date named alone every other
+weekday counts as a trading day, and no bar shows an early close any more. A market profile has these days,
+and your entries in `session_corrections` join its own ([The facts of a market](@ref market_facts)).
 `args` holds `first_day` (string, `yyyy-mm-dd`), the first such date;
 `hint` (string), what became of it and what to do; and `session` (string), the hours that
 the run used. With the date and its hours in `session_corrections` it does not appear.
@@ -873,27 +1213,72 @@ shorter bars beside it reach back so far, the run can't see it and says nothing.
 `args` holds `first_bar` (string, `yyyy-mm-dd`), the date with which the bars begin, `first_day`
 (string, `yyyy-mm-dd`), the first day of the list, and `hint` (string), what to do.
 
+`listed_days_end_early` appears once when the list of all trading days (`symbol_calendar_days`) ends
+ahead of the date of the run's last bar, and the script asks for a day or longer or the run joins its
+chart's bars of a day or longer from shorter ones. Behind the last listed day the run goes by the
+usual hours: a day off counts as a trading day, and a day that closed early lasts to its usual close.
+So a day, a week, a month or another bar of several days can come out wrong there. Hand in the list to
+the end of the data. A live run says it of its history, or else with the first bar or trade behind the
+last listed day. With bars shorter than a day it even stops at the next day off, whose bars it misses.
+So give it the days that are still to come, too.
+`args` holds `hint` (string), what to do; `last_bar` (string, `yyyy-mm-dd`), the date with which the
+bars end, or that of the live bar; and `last_day` (string, `yyyy-mm-dd`), the last day of the list.
+
 `bars_on_unlisted_day` appears once when the list of all trading days (`symbol_calendar_days`)
 leaves out a weekday of the hours between two others, the run's bars show that it traded, and the
 script requests bars of a day or longer, or the run joins its chart's from shorter ones. The run
 takes such a day for a day off (@ref timeframes). A day, a week, a month or another bar of several
 days can come out wrong then, also with a price that is still to come. If the market was open that
-day, put it on the list. If it was shut, name it in `session_holidays`; with that, or with hours of
-its own in `session_corrections`, it does not appear. Beside bars of several days, weeks or months only the
-exchange's days
+day, put it on the list. If the exchange counts these prices for its next trading day, as on many
+holidays of futures markets, name each such date in `session_corrections` as a day off, such as
+`[20350115, "DAYOFF"]`: then they count so here, too. If the
+market was shut, a seller has filled in the rows: take them out of the file. Naming the date would put
+them into the next day, which would open at their price. With the date named, as a day off or with hours
+of its own, the warning does not appear. Beside bars of several days, weeks or
+months only the exchange's days
 (#strategy_set_native_security_feed) or the shorter bars of an auxiliary feed show such a day.
 Without them the run says nothing. Nor does it where bars of days can hold the evening of another
 trading day, as with hours over midnight in a file that another place's midnight cuts. `args` holds
 `days` (integer), how many such days there are; `first_day` (string, `yyyy-mm-dd`), the first of
 them; and `hint` (string), what to do.
 
-`bars_in_no_chart_bar` appears once in a live run whose feed goes on behind the hours that
-`session_corrections` gives a date. The chart's bar that these hours cut short had been
-calculated, so a bar or a trade that would lie in it came too late and is in no bar of the
-chart (@ref streaming). A run over history has it in that bar and doesn't give this warning.
-`args` holds `first_day` (string, `yyyy-mm-dd`) and `first_time` (string, `hh:mm`), the opening
-of the first such bar or the time of the first such trade by the clock of the exchange, and
-`hint` (string), what became of it and what to do.
+`bars_in_no_chart_bar` appears once in a live run when a bar comes for a bar of the chart that has
+been calculated already. That is so behind the hours that `session_corrections` gives a date, behind
+a day's usual close if `session_corrections` lets the next date open late, and behind the close that
+the list of all trading days (`symbol_calendar_days`) gives a date, for a trade, too. And it is so for
+a Saturday or a Sunday that trades although the hours name no days:
+a week or a month that the run joins from shorter bars is over with its last weekday then. The third
+case is a bar behind a close where the hours go on for a while, such as `0845-1345E0845-1346`, if the
+feed has sent none there before, in the history or live: the chart's last bar was calculated at that
+close. From the next such close on the run waits for it. What
+comes so late is in no bar of the chart (@ref streaming). A run over history has it in that bar and
+doesn't give this warning. Name a date of a weekend with its hours in `session_corrections` before
+its week or month is over. `args` holds `first_day` (string, `yyyy-mm-dd`) and `first_time`
+(string, `hh:mm`), the opening of the first such bar or the time of the first such trade by the
+clock of the exchange, and `hint` (string), what became of it and what to do. In the third case it
+has `first_close` (number or null) as well, the closing price of that bar.
+
+`days_without_last_bar` appears once when the script reads `session.islastbar` and some days have no
+bar with the flag: their bars stop ahead of the end of the day, and nobody named the date. What a script
+closes with the flag stays open over such a day. On TradingView a day without a bar at its end has no
+last bar either, and a thin share can have such days every week. But where TradingView knows that the
+exchange closed early, it gives the flag to the last bar of the short day: on US shares from July 2019
+on. The run knows that only if you name all short days of that kind with their hours in
+`session_corrections`, such as `[20251128, "0930-1300"]` for a share in New York,
+and all days off in `session_holidays` (@ref timeframes), or take a market profile that has them
+([The facts of a market](@ref market_facts)). Name an older short day only if you want the exchange's own
+hours: on TradingView's charts it is a whole day. Beside a market profile `hint` leaves the days off out,
+for a list of your own would take their place.
+
+A run over history looks through its days at the end. The last day of the data doesn't count, since it
+can still go on, nor does a date that is named. On a chart of the regular hours alone it needs one named
+day at least: without any, the last bar of each day has the flag (@ref live_surface). A live run gives
+the warning for its history, or else with the first bar behind the first such day. There a day that
+stopped early has no last bar in any case, since no later bar had come yet.
+
+`args` holds `first_day` (string, `yyyy-mm-dd`) and `first_time` (string, `hh:mm`), the opening of the
+last bar of the first such day by the clock of the exchange, and `hint` (string), what to do. For a
+history there are also `days` (integer), how many such days it has, and `of_days` (integer), of how many.
 
 `live_input_at_a_close` appears once in a live run when a trade, or a bar of the chart's own
 timeframe, is stamped where trading ends, by the hours and by the dates that the run lists, and
@@ -907,8 +1292,9 @@ closing print otherwise in its requests, so these, and with them trades, can dif
 well, such as noon or the end of a night, the value is 2, or `all`. If it stamps each bar at its
 end, stamp the bars at their openings. If it goes on behind the close, leave out what comes then or
 give the run the longer hours. A chart of a larger timeframe refuses such a bar, and so does
-`pineforge-live` on every chart, but not on hours round the clock such as `1700-1700`. Hours that go
-on for a moment behind their close, such as `0845-1345E0845-1346`, don't raise the warning.
+`pineforge-live` on every chart, but not on hours round the clock such as `1700-1700`. There a bar at
+Friday's close raises the warning on every chart, also on one that is made of shorter bars. Hours that
+go on for a moment behind their close, such as `0845-1345E0845-1346`, don't raise it.
 
 With `closing_prints` at 1 a run gives the same warning only where the trading day goes on behind a
 close: at noon ahead of a break, or at the end of a night that opens the day, as Monday's does on a
@@ -925,11 +1311,11 @@ closes its feed sends a print (@ref streaming). If one doesn't come there, the r
 such close, with the next bar or trade, or with a time behind it. What ends at that close comes only
 then, one bar late, and the strategy can make other trades than its backtest. If the feed sends none
 there, set `closing_prints` to what it sends. If one is missing, hand it in before the next input: one
-more bar, stamped at the close, with the last price and volume 0, in the history file as well. Where
-`pineforge-live` joins the chart from finer bars, the warning is on its screen alone. While a live
-feed is silent, the screen also says by the computer's clock that a print hasn't come yet. That is no
-warning of this list, for a closing auction can take ten minutes and more. A run whose prints all come
-never has the warning, and it changes no value. `args` holds `first_day` (string, `yyyy-mm-dd`) and
+more bar, stamped at the close, with the last price and volume 0, in the history file as well. While
+a live feed is silent, the screen of `pineforge-live` also says by the computer's clock that a print
+hasn't come yet. That is no warning of this list, for a closing auction can take ten minutes and
+more. A run whose prints all come never has the warning, and it changes no value. `args` holds
+`first_day` (string, `yyyy-mm-dd`) and
 `first_time` (string, `hh:mm`), that close by the clock of the exchange, and `hint` (string), what to
 do.
 
@@ -938,15 +1324,59 @@ do.
 a Thursday on `1700-1700` with the Friday off. The print is the last price of that Thursday. But the
 run also takes it for the opening of the next trading day, of its week and its month: their times,
 such as `time("D")` behind the day off, show Thursday's 17:00 in place of Sunday's. A chart of days,
-weeks or months that the run joins from shorter bars can begin a bar with the print, and a live run
-stops there. Where one weekday opens at another time than the day before it closes, such as Monday
-on `1700-1700:3456|1715F-1700:2`, the trading day in front of the day off lacks the print as well. A
-run over history names the first such print as it begins: a bar at that close with no other one on
-the day off. A live run names the first that comes, if `closing_prints` is set. Leave all closing
-prints out, of the feed and of the history file, and don't set `closing_prints`: then each day opens
-with its own first bar, and such a chart goes on. Beside the list of all trading days the warning
-doesn't come. `args` holds `first_day` (string, `yyyy-mm-dd`) and `first_time` (string, `hh:mm`),
-that close by the clock of the exchange, and `hint` (string), what to do.
+weeks or months that the run joins from shorter bars can begin a bar with the print. A requested week
+or longer can come one chart bar late there, and on a chart of weeks a live run can have more of them
+late than its backtest and trade otherwise. Where one weekday opens at another time than the day
+before it closes, such as Monday on `1700-1700:3456|1715F-1700:2`, the trading day in front of the
+day off lacks the print as well. A run over history names the first such print as it begins: a bar at
+that close with no other one on the day off. A live run names the first that comes, if
+`closing_prints` is set. Leave all closing prints out, of the feed and of the history file, and don't
+set `closing_prints`: then each day opens with its own first bar. Beside the list of all trading days
+the warning doesn't come. `args` holds `first_day` (string, `yyyy-mm-dd`) and `first_time` (string,
+`hh:mm`), that close by the clock of the exchange, and `hint` (string), what to do.
+
+`live_run_can_part` appears once at the start of a live run, ahead of its first live input, if the
+start shows that the run can part from a backtest over the same bars, or have a chart bar later than
+the feed. The run goes on all the same. `args` holds `hint` (string), what can differ and what to do,
+and an object for each such case, under its name. There are three cases now:
+
+- `hours_go_on_unseen`: the hours go on for a while behind a close, such as `0845-1345E0845-1346`, and
+  no bar of the history opens there. If the feed sends one, the first one comes too late for the
+  chart bar that has ended at the close, and `bars_in_no_chart_bar` names it then. A feed of single
+  trades has no part in it (@ref streaming). The object holds `close` and `until` (strings, `hh:mm`),
+  that close and the end of the hours behind it, by the clock of the exchange.
+- `several_days_wait_for_the_next_row`: on a chart of several days, weeks or months, such as `2D`, made of
+  bars of days, the bar that ends with the first day behind a day off comes only with the next bar of the
+  feed, if the feed stamps that day with the evening of the last day that traded. Its order goes out a
+  trading day late then, and the trades are those of a backtest. It is so where a night lies apart from the
+  day, as in `1500-0500,0845-1345`, and the history shows how the feed stamps a day: a Monday with Friday's
+  evening. Behind each bar of the feed tell the run the time a few minutes after the close of its day,
+  ahead of its evening, and the bar comes in time (@ref streaming). The object holds `timeframe` (string),
+  that of the chart, and `day_off` (string, `yyyy-mm-dd`), the first such day off.
+- `day_off_ends_unseen`: the list of all trading days (`symbol_calendar_days`) has a date on which the
+  usual hours trade in the day of a later one, as a day off that trades for the next trading day. It
+  doesn't say when trading stops ahead of that day's close. Where such a stop cuts a chart bar short, the
+  bar can come only with the next bar of the feed. Its order goes out one bar later than the backtest's
+  then, and the trades are those of a backtest. It is so on a chart within the day that the run puts
+  together from shorter bars. Give the later day hours of its own in `session_corrections`, with those of
+  the day off in front, such as `0900F1-1500F1,0800-2350`, and the bar comes in time. The object holds
+  `day_off` and `counts_for` (strings, `yyyy-mm-dd`), the first such date and the later one.
+
+A run that goes on with its saved state keeps what its first start has said.
+
+`bars_on_named_day_off` appears once in a live run on bars or trades within the day, when the first
+one comes on a date that `session_holidays` names. They count for the next trading day, live and over
+history alike. But a run over history knows ahead that the date trades, and a live run took it for
+closed until then. So `time_close()` of several days, a week or a month that ends in front of the
+date has told a later end live than in a backtest. What it has told can't be taken back. If the date
+trades for itself, take it off `session_holidays`. If its hours belong to the next trading day, as an
+exchange can hold them, say so in that day's own hours in `session_corrections`, such as
+`1700F2-1200F1,1700-1600` for a Tuesday behind a Monday off, or give the list of all trading days
+(`symbol_calendar_days`) with the opening of that day: then a live run knows it ahead, too, and the
+warning doesn't come. `args` holds
+`day_off` (string, `yyyy-mm-dd`), the date; `first_day` (string, `yyyy-mm-dd`) and `first_time`
+(string, `hh:mm`), its first bar or trade by the clock of the exchange; and `hint` (string), what to
+do.
 
 An absent getter or an empty list leaves the report byte-identical to the earlier
 shape, with no `warnings` key. Unknown codes and their argument objects are

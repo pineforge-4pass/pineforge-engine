@@ -16,7 +16,9 @@ SUFFIX = ",100.5,101.5,100,101,12\n"
 REPRO = HEADER + FIRST + FRACTION + SUFFIX
 FIRST_MS = 1700000000000
 TRUNCATED = 1700000000060
-EXACT_MS = 9007199254740993  # the first positive integer binary64 cannot store
+# expectation corrected: 2**53 + 1 and the last time of int64 -> their like far ahead of 1970, because a time behind
+# 2099 is none in milliseconds and is refused.
+EXACT_MS = -9007199254740993  # the first integer below zero that binary64 cannot store
 
 
 def verify_repro(text):
@@ -118,23 +120,23 @@ def exercise(path, mode):
         path.write_text(HEADER + FIRST + "\n" + cell + SUFFIX, encoding="utf-8")
         for label, read in readers.items():
             require_rejection(path, read, label, cell, line=4)
-    path.write_text(HEADER + FIRST + str(EXACT_MS) + SUFFIX, encoding="utf-8")
+    path.write_text(HEADER + str(EXACT_MS) + SUFFIX + FIRST, encoding="utf-8")
     for label, read in readers.items():
-        require_stamps(label, read(), [FIRST_MS, EXACT_MS])
+        require_stamps(label, read(), [EXACT_MS, FIRST_MS])
 
-    # The integer just above 2**53 must be kept at its own inclusive bound,
-    # and must be excluded when the end is the preceding millisecond.
-    require_stamps(f"chart start/{mode}", stamp_list(runner._load_bars(
-        path, ohlcv_start_ms=EXACT_MS)), [EXACT_MS])
+    # The integer just below -2**53 must be kept at its own inclusive bound,
+    # and must be excluded when the start is the following millisecond.
     require_stamps(f"chart timestamp end/{mode}", runner._feed_timestamps(
-        path, ohlcv_end_ms=EXACT_MS - 1), [FIRST_MS])
+        path, ohlcv_end_ms=EXACT_MS), [EXACT_MS])
+    require_stamps(f"chart start/{mode}", stamp_list(runner._load_bars(
+        path, ohlcv_start_ms=EXACT_MS + 1)), [FIRST_MS])
 
-    max_ms = 9223372036854775807
-    path.write_text(HEADER + FIRST + str(max_ms) + SUFFIX, encoding="utf-8")
+    min_ms = -9223372036854775808
+    path.write_text(HEADER + str(min_ms) + SUFFIX + FIRST, encoding="utf-8")
     for label, read in readers.items():
-        require_stamps(label, read(), [FIRST_MS, max_ms])
-    require_stamps(f"chart timestamp wide end/{mode}", runner._feed_timestamps(
-        path, ohlcv_end_ms=max_ms + 1), [FIRST_MS, max_ms])
+        require_stamps(label, read(), [min_ms, FIRST_MS])
+    require_stamps(f"chart timestamp wide start/{mode}", runner._feed_timestamps(
+        path, ohlcv_start_ms=min_ms - 1), [min_ms, FIRST_MS])
 
 
 def main():

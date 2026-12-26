@@ -1,0 +1,6 @@
+list(APPEND TEST_SOURCES test_native_entries_not_paid_for)
+pineforge_add_unit_test(test_native_entries_not_paid_for)
+if(PINEFORGE_BUILD_SOURCE_LAYER)
+    list(APPEND TEST_SOURCES test_entries_not_paid_for)
+    pineforge_add_unit_test(test_entries_not_paid_for)
+endif()

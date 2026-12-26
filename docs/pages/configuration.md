@@ -110,8 +110,13 @@ to stabilize before trades start.
 
 ### An account in another currency
 
+A script that names no currency has its account in the chart's own: on Ether against Bitcoin
+a start capital of 100000 is that many bitcoins.
+
 If the account's currency is not the chart's, the run needs the rate of the
 currency pair: what one unit of the chart's currency is worth in the account's.
+Without one it counts 1 to 1 and warns of it (`account_currency_rate_missing`,
+@ref report_schema).
 
 ```c
 strategy_set_account_currency_fx_series(s, times_ms, rates, n);
@@ -220,7 +225,7 @@ stand in the guide of the container.
 
 A market profile is such a file that comes with PineForge. It holds the facts of one
 kind of market and says on which day they were checked and how far its days off reach, if
-it has any.
+it has any. No prices come with it.
 
 | You want to | Write |
 | --- | --- |
@@ -237,11 +242,16 @@ engine's own value. `null` and an empty text say nothing.
   side of it. `--session`, `--timezone` and `--symbol` count before the file's `session`,
   `timezone` and `tickerid`.
 - Your own list of days off, `session_holidays`, takes the place of the profile's list; the
-  two are not joined.
+  two are not joined. With one date in it every other day off of the profile counts as a trading
+  day.
 - The hours of single dates, `session_corrections`, are joined, date by date. What you say of a
   date counts, and the other dates stay: a short day of your own takes none of the profile's
   away. Those on the line of `pineforge-live` go before the ones in your file in the same way.
   To be rid of a date, name it with the market's usual hours. An empty list takes none away.
+- So a single day off, such as a closing at short notice, goes into `session_corrections`, with the
+  word `DAYOFF` for its hours: `{"session_corrections": [[20270720, "DAYOFF"]]}` in your file, or
+  `--syminfo session_corrections=20270720=DAYOFF` on the line of `pineforge-live`. It joins the
+  profile's days off.
 - A date that you name in one of these two lists leaves the profile's other one, too.
 - Your `session` without a `timezone` is meant in the profile's time zone. Without a profile
   it is in UTC.
@@ -266,22 +276,46 @@ other session than `0930-1600`.
 
 Where one price step is several units of the last decimal, as 0.05 is with two decimals, give
 `pricescale` and `minmove` (here 100 and 5) instead of `mintick`: the step alone doesn't tell
-them. Only then do a script's prices have the same last digit as on TradingView.
+them. Only then do a script's prices have the same last digit as on TradingView. The script reads
+the step of the two, here 5 / 100, as `syminfo.mintick`.
+
+Take the step from your own market, not from an example. With 0.01 for a coin of 0.02 dollars every
+fill is at 0.02. A run says so once, on the screen and in its report (`price_step_too_coarse`,
+@ref report_schema), when more than two thirds of the prices of its last 250 chart bars lie between
+two steps. A step twice as coarse isn't noticed: half of the prices lie on it. Prices adjusted for
+splits or dividends lie between steps as well; then the step is right. If you name no step, the run
+counts in 0.01 and says that, too (`price_step_not_given`), when those prices don't fit it or when the
+script gives something in steps, such as `loss=50`.
+
+A script counts in one step at every price, as on TradingView, where `syminfo.mintick` is today's. So
+name `mintick` beside a `variable_tick_size` table as well. The table counts for a C++ program alone.
 
 On the line of `pineforge-live` a price step or a `mincontract` takes the same names away from
 your file, and another `--symbol` takes away its `ticker`, `pro_name`, `prefix` and `root`. The
 hours in your file stay as they are.
 
 A profile can come without days off. A live run counts each weekday as a trading day then; over
-history the bars show the days on most markets. They don't for the types `forex`, `cfd` and
-`crypto`, nor on hours that leave no close between two days, such as `1700-1700`. Name the days
-off in `session_holidays`: write `{"session_holidays": [20300101, 20300121]}` with the dates of
-your market into a file and give that beside the profile. Name all of them, those of the past,
-too: with one date named every other weekday counts as a trading day. An empty list says that
-there are none. The list of names says which profiles have no days off, and a run with one of
-them says it, too: in the report and on the screen, and `pineforge-live` with a warning at its
-start. When a profile's days off end ahead of the last bar, you read that in the same places,
-and a live run that comes to their end says it then.
+history the bars of most markets show the days off. They don't for the types `forex`, `cfd` and
+`crypto`, nor on hours that leave no close between two days, such as `1700-1700`. And they don't
+show a holiday with some hours of trading, as many futures markets have it. The exchange counts
+these bars for its next trading day, and a chart of days that the run makes of shorter bars has
+one bar too many for each such holiday. Name the days off in `session_holidays`: write
+`{"session_holidays": [20300101, 20300121]}` with the dates of your market into a file and give that
+beside the profile. Name all of them, those of the past and those with some hours of trading, too, and
+those of the same year ahead of your first bar, such as 1 January:
+with one date named every other weekday counts as a trading day. An empty list says that there are
+none, and then a run doesn't ask after dates for which the exchange's daily file has no bar (@ref mtf).
+The list of names says which profiles have no days off, and a run with one of them says it,
+too: in the report and on the screen, and `pineforge-live` with a warning at its start. When a
+profile's days off end ahead of the last bar, you read that in the same places, and a live run that
+comes to their end says it then. With which year they begin stands in the `source` of the profile. If
+your data are older, name all days off yourself, from the beginning of their first year on: your list
+takes the place of the profile's.
+
+With a profile or without one a run also names the first date without a bar that nobody has told,
+where a day, a week or a month that a script asks for can be wrong around it
+(`untold_days_without_bars`, @ref report_schema), and the first one that looks like a holiday with
+some hours of trading (`holidays_counted_as_days`).
 
 The report names the profile, its day and the sum of its file, the names that you have
 set over it, whose days off counted, and of each date with hours of its own whether it is the
@@ -291,7 +325,8 @@ ledger, those of your file among them. When a later version of PineForge has a c
 profile, the ledger goes on by its own facts and takes the profile's days from that of its
 last bar on ([the runner's guide](../../runner/README.md) has the rules).
 
-For US shares there are two profiles:
+For US shares there are two profiles. Both name the days off from 2000 to 2028, and from July
+2019 on the days that end early, such as the day after Thanksgiving, without the two of 2020:
 
 - `us-shares` is for a file with the regular hours alone, and for every chart of days, weeks
   or months.
@@ -300,11 +335,10 @@ For US shares there are two profiles:
   4:00, 5:00 and so on. In a chart of days these bars would count, too, and in the days that
   a script requests on TradingView they don't.
 
-  The profile names no days yet. On one that ends early, such as the day after Thanksgiving,
-  no bar of such a chart has `session.islastbar`, and the bars from 13:00 on count as regular
-  trading. Name the short day with its hours, such as `[20251128, "0400-1700"]` in
-  `session_corrections`, and your days off in `session_holidays`, both together: with a short
-  day alone every other weekday counts as a trading day.
+  On a day before July 2019 that ended early, and on the two of 2020, no bar of such a chart has
+  `session.islastbar`, and the bars from 13:00 on count as regular trading, as on TradingView's
+  charts. Name such a day only if you want the exchange's own hours, as
+  `[20181123, "0400-1700"]` in `session_corrections`; the days of the profile stay.
 
 When your bars are those of the other profile, the run names it, in the report's notes and on
 the screen. `pineforge-live` refuses bars that don't fit the hours, so it names the other one
@@ -319,6 +353,13 @@ and say that number yourself: as `mincontract` in your file, or as
 
 A profile knows neither your symbol nor your feed. Say `tickerid`, `closing_prints` and the
 rates between currencies yourself.
+
+`trades_at_zero` says whether a market can trade at 0 or below, as a spread can. Some price files
+write a time without a trade as a row of noughts, and a run would trade at that price. So without
+the word a run refuses a chart with a price of 0 and names the line. If nothing traded then, leave
+the row out. If this market really trades at 0, say `"trades_at_zero": true`. A file with a price
+below 0 needs no such word. What `pineforge-live` does with a price of 0 in its feed stands in
+[the runner's guide](../../runner/README.md#a-price-of-0).
 
 A feed can pause where the hours go on, as many feeds for gold do from 17:00 to 18:00 each
 day. A live run stops on the first such evening then, because bars are missing. Put a

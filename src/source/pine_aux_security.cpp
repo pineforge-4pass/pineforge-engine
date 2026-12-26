@@ -47,7 +47,8 @@ struct OpenDates {
 };
 
 // The run says so once.
-void warn_of_open_dates(const BacktestEngine& host, const std::string& chart_tf, const OpenDates& dates) noexcept {
+void warn_of_open_dates(const BacktestEngine& host, const std::string& chart_tf, const OpenDates& dates,
+                        const char* or_by_profile) noexcept {
     try {
         const auto text = [](int64_t day) {
             const auto date = native_calendar::native_civil_date(day);
@@ -59,11 +60,14 @@ void warn_of_open_dates(const BacktestEngine& host, const std::string& chart_tf,
         std::string args = "{\"days\":" + std::to_string(dates.count) + ",\"first_day\":\"" + last + "\",\"hint\":";
         internal::canonical_json::append_json_string(args,
             "the daily bar stamped on the evening before " + by_hours + " can be that of " + by_hours + " or of " + last
-                + ". Name the day off in session_holidays; else a month or a week beside it can show the price of the"
-                  " next one's first day");
+                + ". Name all days off in session_holidays, also those of the same year ahead of your first bar, such"
+                  " as 1 January" + or_by_profile
+                + "; else a month or a week beside such a day can show the price of the next one's first day");
         args += ",\"requested_tf\":";
         internal::canonical_json::append_json_string(args, chart_tf);
-        NativeExecutionConsumer::bound(host).record_live_run_warning(-1, "weekday_without_bars_counted", args + '}');
+        auto& run = NativeExecutionConsumer::bound(host);
+        run.withdraw_run_warning(-1, "untold_days_without_bars");  // of the same days
+        run.record_live_run_warning(-1, "weekday_without_bars_counted", args + '}');
     } catch (...) {
         NativeExecutionConsumer::mark_run_warnings_unavailable(const_cast<BacktestEngine&>(host));
     }
@@ -218,7 +222,7 @@ void source::PineStrategyHost::warn_of_open_days(const std::string& timeframe, b
         for (const auto& bar : *days)
             if (begins(bar.first) != begins(bar.second) && !open.count++)
                 open.by_hours = bar.first, open.last = bar.second;
-        if (open.count) warn_of_open_dates(*this, shown, open);
+        if (open.count) warn_of_open_dates(*this, shown, open, or_by_profile());
     } catch (...) {
         NativeExecutionConsumer::mark_run_warnings_unavailable(const_cast<PineStrategyHost&>(*this));
     }
@@ -570,7 +574,7 @@ source::PineStrategyHost::DatedCuts source::PineStrategyHost::cut_by_dates(
     if (const auto own = rows_at_openings(); joins_chart_bar(opens) && !own.empty())
         last = std::min(last, last_date(own.back().timestamp, row_unit()));
     cut.end = first_from(last + 1, earlier, nullptr);
-    if (open.count) warn_of_open_dates(*this, script_tf_, open);
+    if (open.count) warn_of_open_dates(*this, script_tf_, open, or_by_profile());
     // One without a row of its own ends ahead of the next row.
     auto next = cut.end;
     for (auto bar = cut.bars.rbegin(); bar != cut.bars.rend(); ++bar)

@@ -88,6 +88,7 @@ bool PineStrategyHost::load_host_state(save::Reader& in, const Bar* history, int
     scheduler_.count_history_again(*this);
     prepare_chart_days(scheduler_.retained_input());
     save::each_member(*this, [&in](auto& member) { save::read(in, member); });
+    chart_clock_.rows.mark = 0;  // what was kept by the rows of the start is worked out anew
     if (in.number<bool>()) {
         auto* held = detail::timeframe_change_state(*this);
         if (!held) throw save::Refused("the run that the state is loaded into is not under way");

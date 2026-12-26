@@ -196,14 +196,23 @@ inline bool allows_extra_date(const native_calendar::SessionCalendar& part, std:
 }
 
 // A stream keeps its warmup but not the bars pushed after it. Retain just
-// the extra dates those bars establish, shared by all the run's timeframes.
+// the extra dates those bars establish, shared by all the run's timeframes,
+// and the days that a daily bar opens at another time than the hours do.
 // A forecast of the next input must never add a date here.
 class LiveDays {
 public:
-    bool add(const native_calendar::SessionCalendar& calendar, HeldDay day) {
+    // A `daily` bar opens its day itself, as in the warmup: at 18:00 beside hours of 1700-1700, and a Monday on
+    // Sunday's evening where the hours put its night on Friday's.
+    bool add(const native_calendar::SessionCalendar& calendar, HeldDay day, bool daily, const std::string& zone,
+             const std::string& hours) {
         const auto& part = calendar.on_day(day.ordinal);
         const auto mask = part.trading_days();
-        if (!allows_extra_date(part, mask) || includes_date(mask, day.ordinal)) return false;
+        const bool extra = allows_extra_date(part, mask) && !includes_date(mask, day.ordinal);
+        const auto opens_with_hours = [&] {
+            const auto inside = session_covered_instant_ms(day.value, zone, hours);
+            return session_period_open_ms(inside, zone, hours, CalendarPeriod::DAY) == day.value;
+        };
+        if (!extra && (!daily || opens_with_hours())) return false;
         const auto it = at(day.ordinal);
         if (it != extra_.end() && it->ordinal == day.ordinal) return false;
         extra_.insert(it, day);
@@ -221,6 +230,13 @@ public:
     }
 
 private:
+    static bool opens_later(const native_calendar::SessionCalendar& calendar, const HeldDay& day) {
+        const auto &zone = calendar.timezone(), &hours = calendar.literal();
+        // A stamp on the date itself is no evening in front of it, as in a file that another place's midnight cuts.
+        if (session_close_date(day.value + 1, zone) >= day.ordinal) return false;
+        const auto trades = session_covered_instant_ms(day.value, zone, hours);
+        return session_period_open_ms(trades, zone, hours, CalendarPeriod::DAY) + kMsPerDay <= day.value;
+    }
     std::vector<HeldDay>::const_iterator at(std::int64_t date) const {
         return std::lower_bound(extra_.begin(), extra_.end(), date,
             [](const HeldDay& day, std::int64_t d) { return day.ordinal < d; });
@@ -435,8 +451,12 @@ public:
         out.ordinal = day->ordinal;
         out.value = own_open ? stamp : session_period_open_ms(ts, zone, calendar.literal(), CalendarPeriod::DAY);
         // Behind a night the usual hours file a date that they leave out, such as a Saturday, under the
-        // next one. With hours of its own it is a date by itself, and the next one begins behind it.
-        if (filed && !filed->carried && filed->date < out.ordinal) {
+        // next one. With hours of its own it is a date by itself, and the next one begins behind it. Beside hours by
+        // weekday the ordinal is right already, but not the end.
+        const auto left_out = [&](std::int64_t date) {
+            return calendar.dated() && !includes_date(calendar.on_day(date).trading_days(), date);
+        };
+        if (filed && !filed->carried && (filed->date < out.ordinal || left_out(filed->date))) {
             out.ordinal = filed->date;
             next_origin_ = filed->bounds.close;
         }

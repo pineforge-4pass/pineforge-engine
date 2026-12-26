@@ -55,7 +55,9 @@ struct Script final : source::PineStrategyHost {
             if (warning.at("code").text() != "closing_print_missing") continue;
             const auto& args = warning.at("args");
             out += args.at("first_day").text() + ' ' + args.at("first_time").text() + ';';
-            if (args.at("hint").text().find("hand it in") == std::string::npos) out += " without a way out;";
+            // On hours with a break pineforge-live takes the word last and no 1 (runner/README.md, "Warmup and feeds").
+            for (const char* way : {"hand it in", "1 (in pineforge-live the word last)"})
+                if (args.at("hint").text().find(way) == std::string::npos) out += " without a way out;";
         }
         return out;
     }

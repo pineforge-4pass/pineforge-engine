@@ -263,6 +263,8 @@ PF_SAVED(Driver::ScriptBucket, key, interval, agg, has_data, first_open_ms, firs
 PF_SAVED(Driver::TickVolume, units, sum, compensation, divisor, decimal_places, exact);
 PF_SAVED(Driver::AppendDigest, h, count);
 PF_SAVED(Driver::ClosedTradePrefix, base, rows_digest, source_gains, source_losses, pnl);
+PF_SAVED(Driver::LateRows, at_closes, at_breaks, held, told_ms);
+PF_SAVED_NOT(Driver::LateRows, joins, "from the start");
 
 PF_SAVED(Driver, requests_, next_timeline_ordinal_, decision_floor_ms_, has_floor_, day_labels_, early_days_,
          batch_script_tail_, input_mode_, next_interval_index_, next_script_index_, current_input_open_, last_accepted_input_,
@@ -276,7 +278,7 @@ PF_SAVED(Driver, requests_, next_timeline_ordinal_, decision_floor_ms_, has_floo
          closed_trade_prefix_, closed_trade_seal_bar_, precommit_digest_, partial_, partial_has_, calculating_bar_,
          calculating_bar_has_, partial_script_open_ms_,
          point_epoch_, recalc_epoch_, recalc_epoch_count_, recalculations_, recalculations_skipped_, issued_ranges_,
-         time_said_, told_ms_, inside_day_, shown_evening_);
+         time_said_, told_ms_, inside_day_, shown_evening_, late_rows_);
 PF_SAVED_BY_HAND(Driver, state_, current_frame_, active_bar_views_, orders_, clock_);
 PF_SAVED_BY_HAND(Driver::RunClock, input); // of a run that takes the labels of its bars as they stand
 PF_SAVED_NONE(Driver::RunClock, "answers of the calendar that are kept to spare a question", script, script_before,

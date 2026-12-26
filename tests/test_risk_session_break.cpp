@@ -14,10 +14,14 @@ int main() {
     const auto morning = day(monday + (11 * 60 + 15) * minute, session);
     const auto afternoon = day(monday + (12 * 60 + 30) * minute, session);
     const auto next = day(monday + (24 + 9) * 60 * minute, session);
-    if (afternoon != morning + 1 || next != afternoon + 1) {
-        std::fprintf(stderr, "FAIL risk clock: expected one step per open, got %lld, %lld, %lld\n",
-                     static_cast<long long>(morning), static_cast<long long>(afternoon),
-                     static_cast<long long>(next));
+    // Expectation corrected: a number one higher with each opening -> the opening itself.
+    constexpr auto opens = monday + 9 * 60 * minute, opens_again = monday + (12 * 60 + 30) * minute,
+                   opens_next = opens + 24 * 60 * minute;
+    if (morning != opens || afternoon != opens_again || next != opens_next) {
+        std::fprintf(stderr, "FAIL risk clock: expected the openings %lld, %lld, %lld, got %lld, %lld, %lld\n",
+                     static_cast<long long>(opens), static_cast<long long>(opens_again),
+                     static_cast<long long>(opens_next), static_cast<long long>(morning),
+                     static_cast<long long>(afternoon), static_cast<long long>(next));
         return 1;
     }
     return 0;

@@ -551,6 +551,7 @@ NativeOrderLink::Quote NativeOrderLink::quote(const Request& request, double qua
     }
     next.steps = 0;
     next.why = Why::Money;
+    next.unpaid = answer.unpaid;
     return next;
 }
 
@@ -561,6 +562,14 @@ bool NativeOrderLink::fits_at_call(const Request& request, double quantity, doub
     order.terms.funding = funding(request);
     order.terms.highest = highest;
     return queue_->machine.in_the_way_at_call(order, price) == om::Outcome::Why::None;
+}
+
+std::optional<om::Unpaid> NativeOrderLink::unpaid_at_call(const Request& request, double quantity, double price) const {
+    const auto side = quantity > 0 ? om::Side::Buy : om::Side::Sell;
+    om::Order order{{}, side, book_size(quantity).steps.value_or(0), {}, {}};
+    order.terms.funding = funding(request);
+    if (queue_->machine.in_the_way_at_call(order, price) != om::Outcome::Why::Money) return {};
+    return account().unpaid(Fill::Money, side, price, order.steps);
 }
 
 std::optional<std::size_t> NativeOrderLink::slot_of(Ticket incarnation) const {

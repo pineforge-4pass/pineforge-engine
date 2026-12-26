@@ -32,7 +32,8 @@ SPELLINGS = {
                     '"1000","1",2,"0.5",1.5,"3"\n61000,1.5,"2.5",1,"2",4\n',
     "spaces and a sign": HEADER + " 1000 , +1,2 ,\t0.5,1.5,3\n" + NEXT,
     "a digit separator, which NumPy does not take": HEADER + GOOD + "61000,1.5,2.5,1,2,0_4\n",
-    "cells behind the last column": HEADER + "1000,1,2,0.5,1.5,3,x,\n" + NEXT,
+    # expectation corrected: ",x," -> ", ,", because a text behind the last column is refused (test_row_cells.py).
+    "empty cells behind the last column": HEADER + "1000,1,2,0.5,1.5,3, ,\n" + NEXT,
     "another order, and a column of any text":
         "note,volume,close,low,high,open,timestamp\n"
         '"a ""b"",\r\nc",3,1.5,0.5,2,1,1000\n,4,2,1,2.5,1.5,61000\n',
@@ -75,7 +76,8 @@ def odd_files(work):
         assert chart(path) == request_bars(path) == expected(UNKNOWN), name
         assert runner._feed_timestamps(path) == [1000, 61000], name
     path.write_bytes(("\ufeff" + BOTH).encode())
-    assert request_bars(path) == expected([FIRST, SECOND]), "a mark at the start"
+    assert chart(path) == request_bars(path) == expected([FIRST, SECOND]), "a mark at the start"
+    assert runner._feed_timestamps(path) == [1000, 61000], "a mark at the start"
     for name, content, line in (("a bad price", HEADER + GOOD + "61000,x,2,0.5,1.5,3\n", None),
                                 ("a bad time", HEADER + "\n" + GOOD + "x,1,2,0.5,1.5,3\n", 4)):
         path.write_bytes(content.encode())

@@ -1707,7 +1707,7 @@ def inputs_run_kwargs(params, strategy_dir: Path, default_ohlcv: Path,
         magnifier_samples = int(runtime_overrides.get("magnifier_samples", 4) or 4)
     except (TypeError, ValueError):
         magnifier_samples = 4
-    texts, syminfo_metadata = _market_fields(runtime_overrides)
+    texts, syminfo_metadata = _market_fields(_with_at_zero(runtime_overrides))
 
     def _num(v):
         try:
@@ -3347,7 +3347,7 @@ class Strategy:
         else:
             bars, n, source_feed_sha256 = _load_bars(
                 bars_csv, ohlcv_start_ms=ohlcv_start_ms,
-                ohlcv_end_ms=ohlcv_end_ms, library=self.lib)
+                ohlcv_end_ms=ohlcv_end_ms, library=self.lib, facts=syminfo_metadata or {})
         if ohlcv_tail_bar is not None:
             bars, n = _with_tail_bar(bars, n, ohlcv_tail_bar)
         if account_currency_fx_day_begins is not None:
@@ -3517,7 +3517,7 @@ class Strategy:
                     self.lib.strategy_set_syminfo_string(
                         state, str(skey).encode(), str(sval).encode())
             if syminfo_metadata and hasattr(self.lib, "strategy_set_syminfo_metadata"):
-                for mkey, mval in syminfo_metadata.items():
+                for mkey, mval in ((key, syminfo_metadata[key]) for key in syminfo_metadata if key != "trades_at_zero"):
                     try:
                         self.lib.strategy_set_syminfo_metadata(
                             state, str(mkey).encode(), float(mval))
@@ -3891,7 +3891,7 @@ def _own_names(stream, path: Path):
     if HARNESS_DIR is None or not stream.seekable():
         return stream
     try:
-        header = [title.removeprefix("\ufeff") for title in next(csv.reader(stream), ())]
+        header = next(csv.reader(stream), ())
     except csv.Error:  # an open quotation mark in the header; _price_rows has the words for it
         header = ()
     stream.seek(0)
@@ -3931,7 +3931,9 @@ def _numpy_ohlcv(np, stream, *, timestamps_only: bool = False,
     start again, when csv has to read the file instead."""
     header = next(csv.reader(stream), ())
     names = ("timestamp",) if timestamps_only else tuple(name for name, _ in _OHLCV_BAR_DTYPE)
-    if header and not timestamps_only and "volume" not in header:
+    # Two columns with one name go to csv as well: _price_rows compares them, and reads the last one.
+    if any(header.count(name) > 1 for name in (*names, "time_close")) or (
+            header and not timestamps_only and "volume" not in header):
         stream.seek(0)
         yield None
         return
@@ -4047,8 +4049,8 @@ def _read_ohlcv(stream, path: Path, room: int, start_ms, end_ms, *,
 
 
 def _load_bars(csv_path: Path, *, ohlcv_start_ms: int | None = None,
-               ohlcv_end_ms: int | None = None, library=None) -> tuple[ctypes.Array, int, str]:
-    """Read OHLCV CSV (timestamp, open, high, low, close, volume) into BarC[].
+               ohlcv_end_ms: int | None = None, library=None, facts=None) -> tuple[ctypes.Array, int, str]:
+    """Read OHLCV CSV (timestamp, open, high, low, close, volume) into BarC[]. ``facts``: of a chart's market.
 
     When ``ohlcv_start_ms`` is given, drop bars whose timestamp is below
     that bound. Used by probes that pin warmup depth to the user's TV
@@ -4059,11 +4061,11 @@ def _load_bars(csv_path: Path, *, ohlcv_start_ms: int | None = None,
     Returns ``(effective_bars, effective_count, source_feed_sha256)``. The hash
     covers every parsed source row before either bound is applied.
     """
-    with csv_path.open(newline="", encoding="utf-8") as f:
+    with csv_path.open(newline="", encoding="utf-8-sig") as f:
         read = _read_by_library(library, f, ohlcv_start_ms, ohlcv_end_ms) or _read_ohlcv(
             f, csv_path, _count_csv_rows(f.buffer), ohlcv_start_ms, ohlcv_end_ms,
             warn_empty=True)
-    return read[:3]
+    return read[:3] if facts is None else _judged_chart(read[:3], csv_path, ohlcv_start_ms, facts)
 
 
 def _load_aux_bars_snapshot(
@@ -4192,7 +4194,7 @@ def _load_window_ms(csv_path: Path) -> tuple[int, int]:
     """Return first/last bar timestamps from an OHLCV CSV."""
     first: int | None = None
     last: int | None = None
-    with csv_path.open(newline="", encoding="utf-8") as f:
+    with csv_path.open(newline="", encoding="utf-8-sig") as f:
         for _, ts in _ohlcv_dict_rows(f, csv_path):
             if first is None:
                 first = ts
@@ -4346,9 +4348,9 @@ def _tv_tape_marks_open_rows(strategy_dir: Path, meta: dict) -> bool:
     grid-bot probes among them, with open lots at the range end;
     metrics.json without ``tapeChannel``) writes the
     same row with Signal "Open". TV nets commission on BOTH legs of that row
-    exactly as it does on a close (synthetic XLM book: qty 0.1,
-    entry 102.61, mark 166.39, 0.1% per leg: 6.378 - 0.0269 = 6.3511
-    -> 6.35 at cents), so per-lot P&L is not the difference; the difference is
+    exactly as it does on a close (a made-up book: qty 0.1,
+    entry 50, mark 61.25, 0.1% per leg: 1.125 - 0.0111 = 1.1139
+    -> 1.11 at cents), so per-lot P&L is not the difference; the difference is
     only how the tape spells the row. Both shapes are measured the same
     way (_apply_range_end_regime); the marker is read for the run's log
     line, because the grader's pairing of the engine's marked rows
@@ -4559,7 +4561,7 @@ def _trim_ohlcv_csv(ohlcv_path: Path, start_ms: int | None, end_ms: int | None) 
         return None
     out = None
     try:
-        with ohlcv_path.open(newline="", encoding="utf-8") as fin, \
+        with ohlcv_path.open(newline="", encoding="utf-8-sig") as fin, \
                 tempfile.NamedTemporaryFile(mode="w", newline="", suffix=".csv",
                                             prefix="pf_ohlcv_", delete=False) as fout:
             out = Path(fout.name)
@@ -4983,7 +4985,7 @@ def _feed_timestamps(csv_path: Path, *, ohlcv_start_ms: int | None = None,
     start_ms = int(ohlcv_start_ms) if ohlcv_start_ms is not None else None
     end_ms = int(ohlcv_end_ms) if ohlcv_end_ms is not None else None
     out: list[int] = []
-    with csv_path.open(newline="", encoding="utf-8") as file:
+    with csv_path.open(newline="", encoding="utf-8-sig") as file:
         f = _own_names(file, csv_path)
         if _np is not None:
             # _load_bars already warns about an empty feed for the run.
@@ -5168,7 +5170,7 @@ def _tv_start_unknown(csv_path: Path, start_ms: int | None, tv_first_bar: tuple[
     the price file. A declared ``ohlcv_start_ms`` that leaves out no bar says nothing."""
     if tv_first_bar is not None or display_start is not None:
         return False
-    with csv_path.open(newline="", encoding="utf-8") as f:
+    with csv_path.open(newline="", encoding="utf-8-sig") as f:
         return start_ms == next((ts for _, ts in _ohlcv_dict_rows(f, csv_path)), None)
 
 
@@ -5193,7 +5195,7 @@ def _tv_early_entry(trades: list[dict] | _SinkRows, tv_first_entry_ms: int) -> s
 
 def _infer_bar_interval_ms(csv_path: Path) -> int:
     prev: int | None = None
-    with csv_path.open(newline="", encoding="utf-8") as f:
+    with csv_path.open(newline="", encoding="utf-8-sig") as f:
         for _, ts in _ohlcv_dict_rows(f, csv_path):
             if prev is not None:
                 return max(1, ts - prev)
@@ -5287,7 +5289,7 @@ def _magnifier_coverage(feed: Path, chart_ts: list[int], end_ms: int) -> int | N
     covered = 0
     index = 0
     last_covered = -1
-    with feed.open(newline="", encoding="utf-8") as f:
+    with feed.open(newline="", encoding="utf-8-sig") as f:
         reader = csv.reader(_own_names(f, feed))
         header = next(reader, None)
         if header is None:
@@ -5813,7 +5815,7 @@ def _take_corpus_minimum(strategy_dir: Path, ohlcv_path: Path, run_kwargs: dict)
 
 def _main_run(args, resources) -> int:
     if args.trade_reasons_csv is not None:
-        if args.runner in ("docker", "program"):
+        if args.runner == "docker" or args.runner == "program":
             sys.exit(
                 f"error: --trade-reasons-csv is not supported with --runner {args.runner}.")
         if os.environ.get(REPORT_SINK_ENV) == "1":
@@ -6447,7 +6449,7 @@ def _read_by_library(library, stream, start_ms, end_ms, *, whole=None):
         from pf_bars import read_csv_bars
     except ImportError:
         return None
-    read = read_csv_bars(library, stream.buffer, _parse_ohlcv_timestamp, marked=whole is not None,
+    read = read_csv_bars(library, stream.buffer, _parse_ohlcv_timestamp,
                          whole=whole, first_ms=start_ms, last_ms=end_ms)
     if read is None:
         return None
@@ -6456,8 +6458,9 @@ def _read_by_library(library, stream, start_ms, end_ms, *, whole=None):
 
 
 def _price_rows(stream, path: Path):
-    """csv.DictReader over a price file, which refuses a quotation mark that is never closed (price_rows in
-    the harness folder's pf_bars.py). Plain csv.DictReader if that folder has no such function."""
+    """csv.DictReader over a price file, which refuses a quotation mark that is never closed, and times in another
+    unit than milliseconds (price_rows in the harness folder's pf_bars.py). Plain csv.DictReader if that folder
+    has no such function."""
     if HARNESS_DIR is not None and str(HARNESS_DIR) not in sys.path:
         sys.path.insert(0, str(HARNESS_DIR))
     try:
@@ -6467,19 +6470,87 @@ def _price_rows(stream, path: Path):
     return price_rows(stream, lambda why: _OhlcvFileError(f"OHLCV CSV {path}{why}"))
 
 
+def _stamp_units():
+    """What looks at the times of a price file (StampUnits in the harness folder's pf_bars.py). None if that folder
+    has no such class."""
+    if HARNESS_DIR is not None and str(HARNESS_DIR) not in sys.path:
+        sys.path.insert(0, str(HARNESS_DIR))
+    try:
+        from pf_bars import StampUnits
+    except ImportError:
+        return None
+    return StampUnits()
+
+
+def _full_rows(stream):
+    """Whether each line of a price file is a row as long as its header (full_rows in the harness folder's
+    pf_bars.py). True if that folder has no such function."""
+    try:
+        from pf_bars import full_rows
+    except ImportError:
+        return True
+    try:
+        return full_rows(stream)
+    except (csv.Error, UnicodeDecodeError):  # csv meets it again, and the program has the words for it
+        return False
+    finally:
+        stream.seek(0)
+
+
 def _each_line_a_row(pieces, stream, lines):
     """The pieces of _numpy_ohlcv. If they hold fewer rows than the file has ``lines`` (0: not known), a cell
     has swallowed some. It can be a cell of several lines, or a quotation mark is open; NumPy does not tell,
-    but csv does. So the last piece is None then, with the stream at its start again, and csv reads the file."""
+    but csv does. Nor does it tell of a row that is longer than the header, or shorter behind the columns that it
+    reads. Or the times are in another unit than milliseconds. _price_rows has the words for all of these. So the
+    last piece is None then, with the stream at its start again, and csv reads the file."""
+    units = _stamp_units()
+    if units and stream.seekable() and not _full_rows(stream):
+        yield None
+        return
     try:
         for rows in pieces:
             yield rows
             lines -= len(rows)  # nobody asks for more behind None
+            if units and len(rows):
+                stamps = rows["timestamp"] if rows.dtype.names else rows
+                units.add(stamps, (int(stamps.min()), int(stamps.max())))
     except csv.Error:  # a name in the header is too long for csv, and that can be such a cell as well
         lines = 1
-    if lines > 0:
+    if lines > 0 or (units and units.wrong()):
         stream.seek(0)
         yield None
+
+
+def _with_at_zero(runtime: dict) -> dict:
+    """``runtime_overrides`` with ``trades_at_zero`` as 1 or 0, if it says whether the chart's market can trade at 0 or
+    below (read_trades_at_zero in the harness folder's pf_bars.py)."""
+    table = runtime.get("syminfo_metadata")
+    table = dict(table) if isinstance(table, dict) else {}
+    if HARNESS_DIR is None or "trades_at_zero" not in runtime.keys() | table.keys():
+        return runtime
+    if str(HARNESS_DIR) not in sys.path:
+        sys.path.insert(0, str(HARNESS_DIR))
+    from pf_bars import read_trades_at_zero
+    runtime = {**runtime, "syminfo_metadata": table}
+    read_trades_at_zero(runtime, lambda why: ValueError(f"runtime_overrides: {why}"))
+    return runtime
+
+
+def _judged_chart(read, path: Path, start_ms: int | None, facts: dict):
+    """What _load_bars has read of a chart, unless it has a row that no chart can have: one with a price of 0 in a
+    market that doesn't trade there, or with an open or a close outside of its high and its low. The harness folder's
+    pf_bars.py has the rules and the words (OddRows). A folder that has no such class asks nothing."""
+    if HARNESS_DIR is not None and str(HARNESS_DIR) not in sys.path:
+        sys.path.insert(0, str(HARNESS_DIR))
+    try:
+        from pf_bars import OddRows
+    except ImportError:
+        return read
+    if odd := OddRows(read[0]):
+        odd.judge(path, lambda why: _OhlcvFileError(f"OHLCV CSV {path}{why}"), whose="chart",
+                  at_zero=lambda: facts.get("trades_at_zero") == 1,
+                  ahead=lambda: 0 if start_ms is None else len(_feed_timestamps(path, ohlcv_end_ms=start_ms - 1)))
+    return read
 
 
 def _trade_rows(trades, count):

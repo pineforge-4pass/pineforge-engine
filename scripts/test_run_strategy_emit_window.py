@@ -601,10 +601,11 @@ class MainEmitWindowTests(unittest.TestCase):
             self.assertEqual(_entry_rows(out), [])
 
     def _eth_tape(self) -> list[tuple[int, str, str, str, str]]:
-        return [(2, "Exit long", _taipei(L1_EXIT), "L1_X", "1797.78"),
-                (2, "Entry long", _taipei(L1_FILL), "L1", "1790"),
-                (1, "Exit long", _taipei(S1_EXIT), "S1_X", "1868.83"),
-                (1, "Entry long", _taipei(S1_FILL), "S1", "1850")]
+        # The prices are made up; these runs ask for the times alone.
+        return [(2, "Exit long", _taipei(L1_EXIT), "L1_X", "110"),
+                (2, "Entry long", _taipei(L1_FILL), "L1", "100"),
+                (1, "Exit long", _taipei(S1_EXIT), "S1_X", "130"),
+                (1, "Entry long", _taipei(S1_FILL), "S1", "120")]
 
     def _eth_engine_trades(self) -> list[dict]:
         return [

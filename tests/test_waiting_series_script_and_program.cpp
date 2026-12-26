@@ -12,7 +12,8 @@
 
 // A script whose run lists trading days and a program with the same list whose series lie
 // on the grid of a chart and wait for their close (series_on_chart_grid and
-// series_wait_for_close) read the same requested bars and get the same warnings.
+// series_wait_for_close) read the same requested bars and get the same warnings. Only a
+// script's run looks at the dates in front of the data, though (Case::lacks_three_days).
 //
 // docs/pages/native-engine.md says which bars ("Authoritative bars" and "Bars on the grid
 // of a chart"): a day that the list names ends at its listed close, every other one at the
@@ -54,6 +55,8 @@ struct Case {
     std::vector<Reads> reads;
     std::string warnings;
     std::vector<Stamp> openings{};  // of the first period's bars, where the caller hands them in
+    // The week that the chart begins in is shown, and its Monday to Wednesday have no bars.
+    bool lacks_three_days = false;
 };
 
 // The run's word on a request whose bars had to wait: on how many days, and the first one.
@@ -155,7 +158,19 @@ bool check(Host& host, const char* who, const char* type, const Case& c, bool re
             ok = false;
         }
     const char* const text = strategy_get_run_warnings(static_cast<BacktestEngine*>(&host));
-    const std::string warnings = text ? text : "no text";
+    std::string warnings = text ? text : "no text";
+    // expectation corrected: [] -> one warning of a script, because it is told now that the first week is shown without
+    // days that the hours name
+    if (c.lacks_three_days && std::string(who) == "a script") {
+        const std::string begins = "{\"args\":{\"days\":3,\"first_day\":\"2030-01-14\",\"hint\":\"",
+                          ends = "\"},\"code\":\"untold_days_without_bars\"}";
+        const auto from = warnings.find(begins), to = warnings.find(ends, from);
+        if (from == std::string::npos || to == std::string::npos) {
+            std::cerr << "FAIL " << name << "expected a warning of the three days, got " << warnings << '\n';
+            return false;
+        }
+        warnings.erase(from, to + ends.size() - from);
+    }
     if (warnings != c.warnings) {
         std::cerr << "FAIL " << name << "expected the warnings " << c.warnings << ", got " << warnings << '\n';
         ok = false;
@@ -249,11 +264,11 @@ int main() {
         // ends with bar 3, and Friday with its week on bar 6.
         {"a night apart", night, 15, 15,
          {{16, 1500, 1515}, {17, 1315, 1345}, {17, 1500, 1515}, {18, 1315, 1345}, {18, 1500, 1515}, {21, 845, 900}},
-         {20300201}, {}, {{"D", {0, 0, 3, 3, 3, 6, 6, 6}}, {"W", {0, 0, 0, 0, 0, 6, 6, 6}}}, "[]"},
+         {20300201}, {}, {{"D", {0, 0, 3, 3, 3, 6, 6, 6}}, {"W", {0, 0, 0, 0, 0, 6, 6, 6}}}, "[]", {}, true},
         // It is the chart's bar that counts: one of five minutes would still fit.
         {"a night apart, from five minutes", night, 5, 15,
          {{16, 1500, 1515}, {17, 1315, 1345}, {17, 1500, 1515}, {18, 1315, 1345}, {18, 1500, 1515}, {21, 845, 900}},
-         {20300201}, {}, {{"D", {0, 0, 3, 3, 3, 6, 6, 6}}, {"W", {0, 0, 0, 0, 0, 6, 6, 6}}}, "[]"},
+         {20300201}, {}, {{"D", {0, 0, 3, 3, 3, 6, 6, 6}}, {"W", {0, 0, 0, 0, 0, 6, 6, 6}}}, "[]", {}, true},
         // The two rules hold for bars that the caller hands in, too, here of a period that is no
         // multiple of the chart's. That of 13:25 is a day's last one and ends with bar 3 and bar 6.
         {"a night apart, 40 minutes handed in", night, 5, 15,

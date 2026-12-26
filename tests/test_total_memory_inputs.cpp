@@ -2,6 +2,7 @@
 #define PINEFORGE_TEST_ALLOCATION_BYTES
 #include "global_allocation_replacement.hpp"
 #include "../src/native_execution_consumer.hpp"
+#include "../src/trading_day.hpp"
 #include <pineforge/source/pine_strategy_host.hpp>
 #include <pineforge/pineforge.h>
 #include "native_calc_timing_fixture.hpp"
@@ -451,6 +452,18 @@ bool growth(const char* name, Input which, int n, Store store) try {
     return false;
 }
 
+// A thread keeps the days of the last few symbols that were asked for. Each run takes a place for its own, and a place
+// stays once it is made. So the bytes of the first runs say nothing of their rows, and nobody compares them.
+bool first_runs() try {
+    for (std::size_t runs = 0; runs < internal::most_kept_symbols; runs += 2)
+        (void)run_pair<Calendar>(Input::feeds, 4096, Store::calendar);
+    return true;
+} catch (const std::exception& error) {
+    heap::recording = false;
+    std::cerr << "FAIL first runs: " << error.what() << '\n';
+    return false;
+}
+
 // pineforge-live names the days first and sets the limit on the same strategy. Both lists of them are in memory whole
 // then, and the run has to bring them into their share.
 struct DaysBeforeLimit final : Calendar {
@@ -468,7 +481,8 @@ bool days_before_limit() try {
 } // namespace
 
 int main() {
-    bool ok = growth<Calendar>("feeds", Input::feeds, 4096, Store::calendar);
+    bool ok = first_runs();
+    ok &= growth<Calendar>("feeds", Input::feeds, 4096, Store::calendar);
     ok &= growth<Calendar>("days", Input::days, 4096, Store::days);
     ok &= days_before_limit();
     // No sub-bar store: the driver log is the existing consumer of this walk.

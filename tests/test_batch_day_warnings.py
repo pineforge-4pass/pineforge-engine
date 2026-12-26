@@ -102,7 +102,7 @@ def hours(runner, module, work):
     whole = {**SHARE, "session": "0400-2000", "session_kind": "extended", "regular_hours": "0930-1600"}
     regular = weekdays(20, *(100 * hour + 30 for hour in range(9, 16)))
     said(both(runner, module, work, regular, ("60", "60"), whole),
-         "no_bars_outside_regular_hours", "set session_kind to regular",
+         "no_bars_outside_regular_hours", "or take a market profile that is for the regular hours alone",
          "days: 20, regular_hours: 0930-1600, session: 0400-2000")
     # One early bar is enough, and the screen is silent.
     for screen, report in both(runner, module, work, [MONDAY + timedelta(hours=8), *regular], ("60", "60"), whole):
@@ -112,8 +112,15 @@ def hours(runner, module, work):
 def counted(runner, module, work):
     """Two days go on over a Wednesday without a bar. The bars are stamped with their dates."""
     said(both(runner, module, work, weekdays(10, 0, but=(2,)), ("D", "2D"), {**SHARE, "session": "1700-1700"}),
-         "weekday_without_bars_counted", "name it in session_holidays",
+         "weekday_without_bars_counted", "name all days off in session_holidays, also those of the same year",
          "days: 1, first_day: 2024-01-10, requested_tf: 2D")
+    # Where the hours don't count the days, such a date has a warning of its own if something hangs on it. Here the bars
+    # begin on Tuesday, 2 January, and several days are counted from the first trading day of the year on.
+    # expectation corrected: 2024-01-10 -> 2024-01-01, because the days made of bars are right around a Wednesday
+    # without any, and the run no longer warns of it
+    january = [stamp - timedelta(days=7) for stamp in weekdays(10, 930, 1030, but=(0,))]
+    said(both(runner, module, work, january, ("60", "2D"), SHARE),
+         "untold_days_without_bars", "name all days off in session_holidays", "days: 1, first_day: 2024-01-01")
 
 
 def failed(runner, module, work):
@@ -132,7 +139,8 @@ def daily_bars(runner, module, work):
     day is named, here a made-up short Wednesday. On it the script then sees the other symbol's price of 13:00."""
     days, ends = weekdays(5, 930), weekdays(5, 1300, 1600)
     said(beside(runner, module, work, days, ("D", "D"), SHARE, ends),
-         "other_symbol_beside_daily_bars", "Name days off in session_holidays", "session: 0930-1600, symbol: TEST:S0")
+         "other_symbol_beside_daily_bars", "Name all days off in session_holidays, also those of the same year ahead",
+         "session: 0930-1600, symbol: TEST:S0")
     short = {**SHARE, "session_corrections": [[20240110, "0930-1300"]]}
     silent(beside(runner, module, work, days, ("D", "D"), short, ends), [1600, 1600, 1300])
 
@@ -153,7 +161,8 @@ def bar_ends(runner, module, work):
 
 
 def lists(runner, module, work):
-    """Both programs name the same warnings, and the engine raises each of them."""
+    """Both programs name the same warnings, and the engine raises each of them, but for two of files beside the chart,
+    which the programs raise."""
     names = []
     for path, start, end in ((RUN_JSON, "_DAY_WARNINGS = ", "))"),
                              (ROOT / "runner" / "batch_report.cpp", "void say_day_warnings", "continue;")):
@@ -171,7 +180,33 @@ def lists(runner, module, work):
     # expectation corrected: 16 -> 18, because the screen has the two warnings of closes without a number as well
     # expectation corrected: 18 -> 19, because one more tells of days that stop ahead of the end of late trading
     # expectation corrected: 19 -> 20, because one more tells of a closing print in front of a day off
-    assert names[0] == names[1] and len(names[0]) == 20, names
+    # expectation corrected: 20 -> 21, because one more tells of an account that counts another currency 1 to 1
+    # (docs/pages/report-schema.md, account_currency_rate_missing)
+    # expectation corrected: 21 -> 20, because the engine no longer tells of days that stop ahead of the end of late
+    # trading: that warning went with its rule
+    # expectation corrected: 20 -> 21, because one more tells by which date a day counts whose night is written last
+    # expectation corrected: 21 -> 22, because one more tells of bars that are stamped on another date than they open
+    # expectation corrected: 22 -> 23, because one more tells of entries that the account can't pay
+    # expectation corrected: 23 -> 24, because one more tells of entries that are smaller than the smallest quantity
+    # expectation corrected: 24 -> 25, because one more tells of days without a bar at their end, on any chart
+    # expectation corrected: 25 -> 26, because one more tells of days without a bar that nobody has named
+    # expectation corrected: 26 -> 28, because the engine tells of a price step that nobody gave, and of one that is
+    # expectation corrected: 28 -> 29, because one more tells of holidays with bars that count as days of their own
+    # expectation corrected: 29 -> 30, because one more tells of a list of trading days that ends ahead of the data
+    # expectation corrected: 30 -> 31, because one more tells of hours that are cut at midnight
+    # (docs/pages/report-schema.md, session_cut_at_midnight)
+    # expectation corrected: 31 -> 32, because one more names the dates for which the exchange's daily file has no bar
+    # (docs/pages/report-schema.md, days_missing_in_daily_file)
+    # expectation corrected: 32 -> 33, because one more tells of bars of several days and nobody has named a day off
+    # (docs/pages/report-schema.md, days_off_not_named)
+    # expectation corrected: 33 -> 34, because one more tells of rows that a program can have filled in
+    # (docs/pages/report-schema.md, filled_rows_on_days_off): the programs see them, not the engine
+    # expectation corrected: 34 -> 35, because one more tells of a file that version 2.0.2 refused
+    # (docs/pages/report-schema.md, file_refused_before): that is known to the programs, too, and not to the engine
+    assert names[0] == names[1] and len(names[0]) == 35, names
+    engine = "".join(path.read_text(encoding="utf-8") for path in (ROOT / "src").rglob("*.[ch]pp"))
+    assert [name for name in names[0] if f'"{name}"' not in engine] == [
+        "file_refused_before", "filled_rows_on_days_off"]
 
 
 def short_list(runner, module, work):
@@ -192,7 +227,7 @@ def short_list(runner, module, work):
          "first_bar: 2024-01-08, first_day: 2024-01-10")
     lacking = [day for day in [*before, *days] if day != days[7]]
     said(both(runner, module, work, days, ("D", "W"), listed(lacking)),
-         "bars_on_unlisted_day", "The list of trading days leaves out 2024-01-17",
+         "bars_on_unlisted_day", "If the market was shut, take these rows out of the file.",
          "days: 1, first_day: 2024-01-17")
     for screen, report in both(runner, module, work, days, ("D", "W"), listed([*before, *days])):
         assert "warning" not in screen and "listed_day" not in report, (screen, report[:2000])
@@ -211,9 +246,56 @@ def closes(runner, module, work):
              code, words, facts)
 
 
+def money(runner, module, work):
+    """An account of 1,000,000 and two entries of 150,000.05 shares at 10, on the second bar and on the sixth. An order
+    has whole shares. Both are refused, and one line says so, with the money that the first one needed and the money
+    that was there."""
+    days = weekdays(6, 930)
+    said(both(runner, module, work, days, ("D", "D"), SHARE, told={"TEST_ENTRY_UNITS": "150000.05"}),
+         "entries_not_paid_for", "use a smaller size, more initial_capital",
+         f"available: 1000000, entries: 2, needed: 1500000, of_entries: 2, time_ms: {milliseconds(days[1])}")
+    # Entries of 600,000 on every second bar, and none is closed: the account takes the first one. Two of three are
+    # refused, so the screen says it. On two days less it is one of two, which many a script means so: there the
+    # report alone has it.
+    more, told = ("--overrides", '{"pyramiding":"3"}'), {"TEST_ENTRY_UNITS": "60000", "TEST_TRADE_STEP": "2"}
+    said(both(runner, module, work, days, ("D", "D"), SHARE, options=more, told=told),
+         "entries_not_paid_for", "use a smaller size, more initial_capital",
+         f"available: 400000, entries: 2, needed: 600000, of_entries: 3, time_ms: {milliseconds(days[3])}")
+    for screen, report in both(runner, module, work, days[:4], ("D", "D"), SHARE, options=more, told=told):
+        found, = (w["args"] for w in json.loads(report)["diagnostics"]["warnings"]
+                  if w["code"] == "entries_not_paid_for")
+        assert (found["entries"], found["of_entries"], "warning" in screen) == (1, 2, False), (found, screen)
+
+
+def without_bar(runner, module, work):
+    """A future that traded up to noon on a Wednesday off. The exchange's bar that is stamped on the evening in front of
+    it holds the Thursday, too, or the file has lost this one: nothing shows that for certain. So the run names both
+    dates, and both screens have them all as the file with the facts takes them. With a day off of the user's own, and
+    with an empty list, which says that there is none, the screen is silent, and nothing but the warning has gone."""
+    future = {"timezone": "America/New_York", "session": "1800-1700", "type": "futures", "mintick": 0.01}
+    evening = MONDAY - timedelta(hours=6)
+    stamps = [evening + timedelta(days=day, hours=hour) for day in range(5) for hour in range(18 if day == 2 else 23)]
+    (work / "days.csv").write_text(HEADER + "".join(
+        f"{milliseconds(evening + timedelta(days=day))},10,11,9,10,{volume}\n"
+        for day, volume in ((0, 23), (1, 23), (2, 41), (4, 23))), encoding="utf-8")
+    index = work / "index.json"
+    index.write_text(json.dumps({"symbols": {}, "own_feeds": {"1D": "days.csv"}}), encoding="utf-8")
+    answers = both(runner, module, work, stamps, ("60", "60"), future, options=("--symbol-feeds", index))
+    said(answers, "days_missing_in_daily_file",
+         "has one bar too few for each of these: 2024-01-10 or 2024-01-11, although the market traded",
+         'dates: 2024-01-10 or 2024-01-11, days: 1, "dates_in_doubt": [20240110,20240111]')
+    for days_off in ([], [20240110]):
+        told = both(runner, module, work, stamps, ("60", "60"), {**future, "session_holidays": days_off},
+                    options=("--symbol-feeds", index))
+        for (screen, report), (_, named) in zip(told, answers):
+            assert "warning" not in screen and "_daily_file" not in report, (screen, report[:2000])
+            if not days_off:
+                assert json.loads(report)["trades"] == json.loads(named)["trades"], (report[:2000], named[:2000])
+
+
 if __name__ == "__main__":
     case, program, library = sys.argv[1], *map(Path, sys.argv[2:])
     with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
         {"close": close, "hours": hours, "counted": counted, "failed": failed, "lists": lists,
-         "daily_bars": daily_bars, "bar_ends": bar_ends, "short_list": short_list, "closes": closes}[case](
-             program, library, Path(directory))
+         "daily_bars": daily_bars, "bar_ends": bar_ends, "short_list": short_list, "closes": closes,
+         "money": money, "without_bar": without_bar}[case](program, library, Path(directory))

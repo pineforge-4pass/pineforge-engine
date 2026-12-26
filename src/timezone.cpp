@@ -443,6 +443,8 @@ thread_local std::uint64_t ZoneRestoreScope::timeframes_read_for_test = 0;
 thread_local std::uint64_t ZoneRestoreScope::days_searched_for_test = 0;
 thread_local std::uint64_t ZoneRestoreScope::buckets_asked_for_test = 0;
 thread_local std::uint64_t ZoneRestoreScope::clocks_read_for_test = 0;
+thread_local std::uint64_t ZoneRestoreScope::live_days_for_test = 0;
+thread_local std::uint64_t ZoneRestoreScope::dates_worked_out_for_test = 0;
 #endif
 
 std::uint64_t ZoneRestoreScope::calendar_generation() noexcept {

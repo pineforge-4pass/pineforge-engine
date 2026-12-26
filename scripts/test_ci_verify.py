@@ -339,6 +339,11 @@ class Scripted:
                 return Completed(0, (prefix + 'b46cd80c247a53b19e23cb0c12c4451d624ce9a6 corpus\n').encode(), b'')
         if argv[0] == 'git' and 'lfs' in argv:
             return Completed(int(self.exits.get('corpus-live-feed', 0)), b'corpus LFS feed\n', b'')
+        if argv[0] == 'git' and 'ls-files' in argv:
+            # The public tree registers its rows in one file; what else lies
+            # under tests/lanes.d is the overlay's.
+            return Completed(int(self.exits.get('overlay-tracked-files', 0)),
+                             b'tests/CMakeLists.txt\0tests/private_fixture_rows.txt\0', b'')
         if argv[0] == 'git' and 'cat-file' in argv:
             if V18_FROZEN_COMMIT + '^{commit}' in argv:
                 key = 'v18-frozen-cat-file'
@@ -420,9 +425,21 @@ class Scripted:
                 registry = self.exits['ctest_shard_inventory']
                 names = list(registry)
                 if '--show-only=json-v1' in argv:
-                    return Completed(0, json.dumps({
-                        'tests': [{'name': name, 'command': self._row_command(name)} for name in names],
-                    }).encode())
+                    # As CTest writes it: every row says through which files it
+                    # was registered. A row of 'ctest_overlay_rows' came through
+                    # a file under tests/lanes.d that calls the same function.
+                    own = self.exits.get('ctest_overlay_rows', ())
+                    document = {'tests': [{'name': name, 'command': self._row_command(name),
+                                           'backtrace': 2 if name in (own or ()) else 0}
+                                          for name in names]}
+                    if own is not None:
+                        document['backtraceGraph'] = {
+                            'commands': ['add_test', 'include', 'pineforge_add_unit_test'],
+                            'files': [str(self.source / 'tests/CMakeLists.txt'),
+                                      str(self.source / 'tests/lanes.d/own-rows-of-the-overlay.cmake')],
+                            'nodes': [{'file': 0}, {'file': 1, 'command': 1, 'line': 3, 'parent': 0},
+                                      {'file': 0, 'command': 0, 'line': 9, 'parent': 1}]}
+                    return Completed(0, json.dumps(document).encode())
                 labelled = set(self.exits.get('ctest_shard_labelled', ()))
                 if '-L' in argv:
                     names = [name for name in names if name in labelled]
@@ -5995,7 +6012,8 @@ class PrivateFixtureFloors(unittest.TestCase):
         # 20 more live rows and arena-bound-formulas-and-runtime.cmake dropped the corpus row.
         # expectation corrected: 188 -> 189, because the row that counts what saving a live run costs is slow.
         # expectation corrected: 189 -> 192, because three more rows count a restart's work.
-        self.assertEqual(len(ci_verify.PINNED_SLOW_TEST_ROWS), 192)
+        # expectation corrected: 192 -> 243, because 51 markets of the calendar check are slow rows.
+        self.assertEqual(len(ci_verify.PINNED_SLOW_TEST_ROWS), 243)
         self.assertEqual(LIVE_SANITIZERS_MIN_TESTS, 21)
         for name, (full, pinned) in ci_verify.PRIVATE_FIXTURE_PROFILE_FLOORS.items():
             with self.subTest(profile=name):
@@ -6082,6 +6100,88 @@ class PrivateFixtureFloors(unittest.TestCase):
         self.assertEqual(len(errors), 1, summary['failures'])
         self.assertIn(two_world, errors[0])
         self.assertIn(f'floor of {floor}', errors[0])
+
+    def private_leg_with_own_rows(self, pins, **exits):
+        """The private leg over pinned rows, two rows of the overlay's own and a public one."""
+        own = ('test_own_row_one', 'test_own_row_two')
+        exits.setdefault('ctest_overlay_rows', own)
+        with self.overlay_present():
+            code, summary, _, _ = self.run_profile(
+                'release', ctest_shard_inventory=(*pins, *own, 'test_public_row'), **exits)
+        return code, summary, own
+
+    def test_overlay_present_the_rows_that_the_private_files_register_run(self):
+        # The private files register rows of their own under tests/lanes.d. The
+        # public list can't name them and no run without the overlay has them:
+        # the private leg runs them, and says how many there are and how many
+        # it ran.
+        floor = FULL_FLOOR['release'] - ABSENT_FLOOR['release']
+        code, summary, own = self.private_leg_with_own_rows(self.pinned_probe(floor))
+        self.assertEqual(code, 0, summary['failures'])
+        self.assertEqual(summary['ctestRows'], floor + len(own))
+        self.assertLessEqual(set(own), set(summary['ctestUnshardedSelectedNames']))
+        self.assertEqual(summary['ctestExcludedNames'], ['test_public_row'])
+        self.assertEqual(summary['ctestPrivateRegistered'], floor + len(own))
+        self.assertEqual(summary['ctestPrivatePlayed'], floor + len(own))
+
+    def test_red_overlay_present_a_private_row_that_the_leg_leaves_out_fails(self):
+        # Whatever left it out: a row that the private files register and that
+        # nobody ran is not green. Here the selection forgets one of the two.
+        floor = FULL_FLOOR['release'] - ABSENT_FLOOR['release']
+        whole = ci_verify.Driver.private_selection
+
+        def forgetful(driver, registry, stage):
+            return tuple(name for name in whole(driver, registry, stage) if name != 'test_own_row_two')
+
+        with mock.patch.object(ci_verify.Driver, 'private_selection', forgetful):
+            code, summary, own = self.private_leg_with_own_rows(self.pinned_probe(floor))
+        self.assertEqual(code, 1)
+        self.assertEqual(failure_stages(summary), ['ctest-private-fixtures'])
+        error = summary['failures'][0]['error']
+        self.assertIn('test_own_row_two: the private files register it, and this run left it out', error)
+        self.assertNotIn('test_own_row_one', error)
+        self.assertIn(f'the private files register {floor + 2} rows, {floor + 1} of them were played', error)
+
+    def test_red_overlay_present_own_rows_do_not_stand_in_for_a_pinned_row(self):
+        # One pinned row left the registry; two rows of the overlay's own don't
+        # make up for it at the floor.
+        floor = FULL_FLOOR['release'] - ABSENT_FLOOR['release']
+        code, summary, own = self.private_leg_with_own_rows(self.pinned_probe(floor)[1:])
+        self.assertEqual(summary['ctestRows'], floor - 1 + len(own))
+        self.assertEqual(code, 1)
+        self.assertEqual(failure_stages(summary), ['ctest-floor'])
+        self.assertIn('2 more rows that the private files register are not counted',
+                      summary['failures'][0]['error'])
+
+    def test_red_overlay_present_rows_without_an_origin_fail_closed(self):
+        # Without origins, or without git's list of files, a private row looks
+        # like a public one: nothing is selected and nothing is built.
+        floor = FULL_FLOOR['release'] - ABSENT_FLOOR['release']
+        for case in ({'ctest_overlay_rows': None}, {'overlay-tracked-files': 128}):
+            with self.subTest(case=case):
+                code, summary, _ = self.private_leg_with_own_rows(self.pinned_probe(floor), **case)
+                self.assertEqual(code, 1)
+                self.assertEqual(failure_stages(summary)[-1], 'ctest-build-mapping')
+                self.assertIn('cannot be told from the public ones', summary['failures'][-1]['error'])
+                self.assertFalse(summary.get('ctestRows'))
+
+    def test_overlay_registered_rows_follow_each_call_to_its_file(self):
+        # A row belongs to the overlay when any file on the way to add_test is
+        # one that git doesn't track under tests/; files elsewhere don't count.
+        graph = {'files': ['/w/tests/CMakeLists.txt', '/w/tests/lanes.d/public.cmake',
+                           '/w/tests/lanes.d/private.cmake', '/w/build/generated.cmake'],
+                 'nodes': [{'file': 0}, {'file': 1, 'parent': 0}, {'file': 2, 'parent': 0},
+                           {'file': 0, 'parent': 1}, {'file': 0, 'parent': 2}, {'file': 3, 'parent': 0}]}
+        rows = {'direct': 0, 'public_lane': 3, 'private_lane': 4, 'private_direct': 2, 'generated': 5}
+        inventory = json.dumps({'backtraceGraph': graph, 'tests': [
+            {'name': name, 'backtrace': node} for name, node in rows.items()]}).encode()
+        tracked = frozenset({'tests/CMakeLists.txt', 'tests/lanes.d/public.cmake'})
+        self.assertEqual(ci_verify.overlay_registered_rows(inventory, Path('/w'), tracked),
+                         {'private_lane', 'private_direct'})
+        with self.assertRaises(KeyError):
+            ci_verify.overlay_registered_rows(
+                json.dumps({'backtraceGraph': graph, 'tests': [{'name': 'row'}]}).encode(),
+                Path('/w'), tracked)
 
     def test_red_overlay_present_a_private_row_that_skips_fails(self):
         # CTest does not print a skipped test's stdout with --output-on-failure.

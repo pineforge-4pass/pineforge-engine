@@ -158,12 +158,15 @@ bool check(const Row& row) {
         return false;
     }
     bool ok = true;
+    // expectation corrected: "that symbol's days off" -> all of them, also those ahead of its data, because beside a
+    // named one every other weekday counts as a trading day, and its first week and month begin with them.
     const auto expected = !row.days ? std::string()
         : R"({"args":{"days":)" + std::to_string(row.days) + R"(,"first_day":")" + row.first_day
             + R"(","hint":"On these days the other symbol's hours are open, but its file has no trades, and nobody)"
               " told the run of a day off. The week, the month or the several days that begin with them first trade"
               " behind them. But inside a request that looks ahead, too, the script sees these from the opening of that"
-              " request's bar on. Name that symbol's days off in its own session_holidays, or give it the list of all"
+              " request's bar on. Name all days off of that symbol in its own session_holidays, also those of the same"
+              " year ahead of its first bar, such as 1 January, or give it the list of all"
               R"( its trading days as session_calendar.","symbol":")" + other
             + R"("},"code":"other_symbol_beside_unlisted_day"})";
     if (const auto got = told_by(script); got != expected) {

@@ -207,6 +207,7 @@ struct Row {
     int chart, width;              // minutes of a chart bar and of a finer row
     std::vector<int> bars;         // the chart bars' opens
     std::vector<Period> off, on;   // what each of them reads; empty: not checked
+    const char* own = nullptr;     // hours that the run is told for the start day alone
 };
 
 // The run gets the finer rows as its input or as a feed beside the chart, or it
@@ -233,6 +234,7 @@ bool check(const Row& row, const std::vector<Bar>& tape) {
                    : source == Source::Feed ? ", finer feed" : ", feed of the requested timeframe");
             const std::vector<Bar>& input = source == Source::Input ? tape : charts;
             Host host(row.target, ahead, input, row.session);
+            if (row.own) strategy_add_syminfo_session_correction(static_cast<BacktestEngine*>(&host), 19700105, row.own);
             const bool ready = source == Source::Input
                 || (source == Source::Feed
                     ? host.set_aux_security_feed(tape.data(), static_cast<int>(tape.size()), width)
@@ -326,7 +328,7 @@ bool beside_another() {
 }  // namespace
 
 int main() {
-    std::vector<Bar> night, days, quarters, evens, short_morning, whole_morning;
+    std::vector<Bar> night, days, quarters, evens, short_morning, whole_morning, late_day, last_day;
 
     // Six hourly bars from 21:00 to 3:00. Midnight is minute 0.
     append(night, -180, 12, 30);
@@ -385,6 +387,25 @@ int main() {
                  {{540, 585}, {540, 585}, {585, 630}, {630, 675}, {630, 675}, {750, 795}, {750, 795},
                   {795, 840}}},
                 whole_morning);
+
+    // The day's last period opens at 13:30, 810, inside its last chart bar, and ends with it at 14:00. The data end
+    // there, too, so no later row tells that it is over.
+    append(last_day, 540, 10, 30);
+    ok &= check({"90 on 60, the data end with the day", "90", "0900-1400", 60, 30,
+                 {540, 600, 660, 720, 780},
+                 {none, {540, 630}, {630, 720}, {630, 720}, {810, 840}},
+                 {{540, 630}, {540, 630}, {630, 720}, {720, 810}, {720, 810}}},
+                last_day);
+
+    // The market opens at 9:00 as a rule, and the run is told that it opens at 10:00, 600, on this day.
+    // "Bars in minutes count from the day's own opening there" (docs/pages/timeframes.md).
+    append(late_day, 600, 9, 30);
+    ok &= check({"90 on 60 on a day that opens late", "90", "0900-1500", 60, 30,
+                 {600, 660, 720, 780, 840},
+                 {none, {600, 690}, {690, 780}, {690, 780}, {780, 870}},
+                 {{600, 690}, {600, 690}, {690, 780}, {780, 870}, {780, 870}},
+                 "1000-1430"},
+                late_day);
 
     ok &= chart_bars_only(evens);
     ok &= partly_covered(evens);

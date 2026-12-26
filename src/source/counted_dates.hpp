@@ -86,13 +86,14 @@ public:
     }
 
 private:
-    // Trading on a listed day off is on file with the next date that trades. What comes
+    // Trading on a listed day off is on file with the next date that trades. So is what
+    // comes behind it, ahead of the hours that this date has of its own. What comes
     // before that trading still belongs to the day before.
     int64_t filed_open(int64_t ms) const {
         const auto &tz = market_.symbol().timezone, &session = market_.symbol().session;
         const auto told = Days::corrected_day(ms, tz, session);
         const auto day = told || !by_daily_bars_ ? told : Days::day_off_by_bar(ms, tz, session);
-        if (!day || !day->carried) return ms;
+        if (!day || (!day->carried && day->bounds.open <= ms)) return ms;
         return Days::early_open(ms, tz, session, day).value_or(day->bounds.open) <= ms ? day->filed_at : ms;
     }
     // The dates were counted with the bars up to `last_bar_`. A live run goes on after

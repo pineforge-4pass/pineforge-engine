@@ -86,29 +86,30 @@ def _write_trade_pairs(path: Path, rows: list[TradePair], *, tv_timezone: bool) 
 
 
 class FragmentConsolidationIdentityTests(unittest.TestCase):
+    # expectation corrected: the prices of the old bars -> those below, because the prices are made up.
     def test_distinct_tv_entry_signals_preserve_same_tick_trades(self) -> None:
         rows = [
-            trade(221, 100, 4627.73, 100, 4627.73,
+            trade(1, 100, 50.25, 100, 50.25,
                   entry_signal="Long"),
-            trade(222, 100, 4627.73, 100, 4627.73,
+            trade(2, 100, 50.25, 100, 50.25,
                   entry_signal="Close entry(s) order Short"),
         ]
 
         self.assertEqual(len(consolidate_fragments(rows)), 2)
         self.assertEqual(
-            distinct_entry_fill_keys(rows), {(100, 4627.73, "long")})
+            distinct_entry_fill_keys(rows), {(100, 50.25, "long")})
 
     def test_engine_fragments_share_one_physical_identity(self) -> None:
         tv_rows = [
-            trade(221, 100, 4627.73, 100, 4627.73,
+            trade(1, 100, 50.25, 100, 50.25,
                   entry_signal="Long"),
-            trade(222, 100, 4627.73, 100, 4627.73,
+            trade(2, 100, 50.25, 100, 50.25,
                   entry_signal="Close entry(s) order Short"),
         ]
         engine_rows = [
-            trade(221, 100, 4627.73, 100, 4627.73,
+            trade(1, 100, 50.25, 100, 50.25,
                   entry_identity="41"),
-            trade(222, 100, 4627.73, 100, 4627.73,
+            trade(2, 100, 50.25, 100, 50.25,
                   entry_identity="41"),
         ]
 
@@ -122,14 +123,14 @@ class FragmentConsolidationIdentityTests(unittest.TestCase):
 
     def test_direction_substitution_fails_distinct_entry_identity(self) -> None:
         tv_rows = [
-            trade(221, 100, 4627.73, 100, 4627.73,
+            trade(1, 100, 50.25, 100, 50.25,
                   entry_signal="Long"),
-            trade(222, 100, 4627.73, 100, 4627.73,
+            trade(2, 100, 50.25, 100, 50.25,
                   entry_signal="Close entry(s) order Short"),
         ]
         engine_rows = [
-            trade(221, 100, 4627.73, 100, 4627.73),
-            trade(222, 100, 4627.73, 100, 4627.73, direction="short"),
+            trade(1, 100, 50.25, 100, 50.25),
+            trade(2, 100, 50.25, 100, 50.25, direction="short"),
         ]
 
         preserve = distinct_entry_fill_keys(tv_rows)
@@ -138,15 +139,15 @@ class FragmentConsolidationIdentityTests(unittest.TestCase):
 
     def test_distinct_engine_incarnations_pass_identity_gate(self) -> None:
         tv_rows = [
-            trade(221, 100, 4627.73, 100, 4627.73,
+            trade(1, 100, 50.25, 100, 50.25,
                   entry_signal="Long"),
-            trade(222, 100, 4627.73, 100, 4627.73,
+            trade(2, 100, 50.25, 100, 50.25,
                   entry_signal="Close entry(s) order Short"),
         ]
         engine_rows = [
-            trade(221, 100, 4627.73, 100, 4627.73,
+            trade(1, 100, 50.25, 100, 50.25,
                   entry_identity="41"),
-            trade(222, 100, 4627.73, 100, 4627.73,
+            trade(2, 100, 50.25, 100, 50.25,
                   entry_identity="42"),
         ]
 
@@ -279,19 +280,19 @@ class FragmentConsolidationIdentityTests(unittest.TestCase):
             distinct_entry_fill_mismatches(
                 tv_rows, consolidated, preserve), 0)
 
-    # A calc_on_order_fills refill cascade of unique-id adds, as TradingView
-    # exported it (tests/fixtures/coof_cascade_identity, BINANCE:BTCUSDT 15,
-    # the 2025-04-05 08:45 UTC bar): L0 and L1 fill at the open, L2 at the
-    # high one tick above it, L3 at the low. The open is a proven two-Signal
-    # key; the high is a one-Signal key inside the strict entry tolerance.
-    CASCADE_OPEN, CASCADE_HIGH, CASCADE_LOW = 83566.71, 83566.72, 83505.69
+    # A calc_on_order_fills refill cascade of unique-id adds on a made-up bar:
+    # L0 and L1 fill at the open, L2 at the high one tick above it, L3 at the
+    # low. The open is a proven two-Signal key; the high is a one-Signal key
+    # inside the strict entry tolerance, and the low lies outside of it.
+    # expectation corrected: the prices of the old bar -> those below, because the prices are made up.
+    CASCADE_OPEN, CASCADE_HIGH, CASCADE_LOW = 80000.25, 80000.26, 79950.5
 
     def cascade_tv_rows(self) -> list[TradePair]:
         return [
-            trade(1, 100, self.CASCADE_OPEN, 200, 83600.0, entry_signal="L0"),
-            trade(2, 100, self.CASCADE_OPEN, 200, 83600.0, entry_signal="L1"),
-            trade(3, 100, self.CASCADE_HIGH, 200, 83600.0, entry_signal="L2"),
-            trade(4, 100, self.CASCADE_LOW, 200, 83600.0, entry_signal="L3"),
+            trade(1, 100, self.CASCADE_OPEN, 200, 80100.0, entry_signal="L0"),
+            trade(2, 100, self.CASCADE_OPEN, 200, 80100.0, entry_signal="L1"),
+            trade(3, 100, self.CASCADE_HIGH, 200, 80100.0, entry_signal="L2"),
+            trade(4, 100, self.CASCADE_LOW, 200, 80100.0, entry_signal="L3"),
         ]
 
     def test_exact_unproven_neighbour_keeps_its_own_entry(self) -> None:
@@ -300,13 +301,13 @@ class FragmentConsolidationIdentityTests(unittest.TestCase):
             relative_max(self.CASCADE_OPEN, self.CASCADE_HIGH),
             STRICT_ENTRY_DELTA)
         engine_rows = [
-            trade(1, 100, self.CASCADE_OPEN, 200, 83600.0,
+            trade(1, 100, self.CASCADE_OPEN, 200, 80100.0,
                   entry_identity="41"),
-            trade(2, 100, self.CASCADE_OPEN, 200, 83600.0,
+            trade(2, 100, self.CASCADE_OPEN, 200, 80100.0,
                   entry_identity="42"),
-            trade(3, 100, self.CASCADE_HIGH, 200, 83600.0,
+            trade(3, 100, self.CASCADE_HIGH, 200, 80100.0,
                   entry_identity="43"),
-            trade(4, 100, self.CASCADE_LOW, 200, 83600.0,
+            trade(4, 100, self.CASCADE_LOW, 200, 80100.0,
                   entry_identity="44"),
         ]
 
@@ -318,11 +319,11 @@ class FragmentConsolidationIdentityTests(unittest.TestCase):
     def test_exact_unproven_neighbour_cannot_hide_a_merged_entry(self) -> None:
         tv_rows = self.cascade_tv_rows()
         engine_rows = [
-            trade(1, 100, self.CASCADE_OPEN, 200, 83600.0, qty=2.0,
+            trade(1, 100, self.CASCADE_OPEN, 200, 80100.0, qty=2.0,
                   entry_identity="41"),
-            trade(3, 100, self.CASCADE_HIGH, 200, 83600.0,
+            trade(3, 100, self.CASCADE_HIGH, 200, 80100.0,
                   entry_identity="43"),
-            trade(4, 100, self.CASCADE_LOW, 200, 83600.0,
+            trade(4, 100, self.CASCADE_LOW, 200, 80100.0,
                   entry_identity="44"),
         ]
 
@@ -338,10 +339,10 @@ class FragmentConsolidationIdentityTests(unittest.TestCase):
         self.assertLess(
             relative_max(self.CASCADE_HIGH, drifted), STRICT_ENTRY_DELTA)
         engine_rows = [
-            trade(1, 100, self.CASCADE_OPEN, 200, 83600.0, qty=2.0,
+            trade(1, 100, self.CASCADE_OPEN, 200, 80100.0, qty=2.0,
                   entry_identity="41"),
-            trade(3, 100, drifted, 200, 83600.0, entry_identity="43"),
-            trade(4, 100, self.CASCADE_LOW, 200, 83600.0,
+            trade(3, 100, drifted, 200, 80100.0, entry_identity="43"),
+            trade(4, 100, self.CASCADE_LOW, 200, 80100.0,
                   entry_identity="44"),
         ]
 
@@ -353,12 +354,12 @@ class FragmentConsolidationIdentityTests(unittest.TestCase):
         tv_rows = self.cascade_tv_rows()
         drifted = self.CASCADE_HIGH + 0.001
         engine_rows = [
-            trade(1, 100, self.CASCADE_OPEN, 200, 83600.0,
+            trade(1, 100, self.CASCADE_OPEN, 200, 80100.0,
                   entry_identity="41"),
-            trade(2, 100, self.CASCADE_OPEN, 200, 83600.0,
+            trade(2, 100, self.CASCADE_OPEN, 200, 80100.0,
                   entry_identity="42"),
-            trade(3, 100, drifted, 200, 83600.0, entry_identity="43"),
-            trade(4, 100, self.CASCADE_LOW, 200, 83600.0,
+            trade(3, 100, drifted, 200, 80100.0, entry_identity="43"),
+            trade(4, 100, self.CASCADE_LOW, 200, 80100.0,
                   entry_identity="44"),
         ]
 
@@ -541,32 +542,32 @@ class FragmentConsolidationIdentityTests(unittest.TestCase):
     def test_end_to_end_engine_identity_matrix(self) -> None:
         tv_csv = (
             "Trade #,Type,Date and time,Signal,Price,Qty,Net PnL\n"
-            "1,Exit long,2025-08-15 12:45,X,100,0.5,0\n"
-            "1,Entry long,2025-08-15 12:45,A,100,0.5,0\n"
-            "2,Exit long,2025-08-15 12:45,X,100,0.5,0\n"
-            "2,Entry long,2025-08-15 12:45,A,100,0.5,0\n"
-            "3,Exit long,2025-08-15 12:45,X,100,1,0\n"
-            "3,Entry long,2025-08-15 12:45,B,100,1,0\n"
+            "1,Exit long,2030-01-07 12:45,X,100,0.5,0\n"
+            "1,Entry long,2030-01-07 12:45,A,100,0.5,0\n"
+            "2,Exit long,2030-01-07 12:45,X,100,0.5,0\n"
+            "2,Entry long,2030-01-07 12:45,A,100,0.5,0\n"
+            "3,Exit long,2030-01-07 12:45,X,100,1,0\n"
+            "3,Entry long,2030-01-07 12:45,B,100,1,0\n"
         )
         scenarios = {
             "same-incarnation": (
                 "Trade #,Type,Date and time,Price,Qty,Net PnL,"
                 "Engine entry incarnation\n"
-                "1,Exit long,2025-08-15 12:45,100,0.5,0,41\n"
-                "1,Entry long,2025-08-15 12:45,100,0.5,0,41\n"
-                "2,Exit long,2025-08-15 12:45,100,0.5,0,41\n"
-                "2,Entry long,2025-08-15 12:45,100,0.5,0,41\n",
+                "1,Exit long,2030-01-07 12:45,100,0.5,0,41\n"
+                "1,Entry long,2030-01-07 12:45,100,0.5,0,41\n"
+                "2,Exit long,2030-01-07 12:45,100,0.5,0,41\n"
+                "2,Entry long,2030-01-07 12:45,100,0.5,0,41\n",
                 "weak", 1, False, 1,
             ),
             "every-row-and-distinct-incarnations": (
                 "Trade #,Type,Date and time,Price,Qty,Net PnL,"
                 "Engine entry incarnation\n"
-                "1,Exit long,2025-08-15 12:45,100,0.5,0,41\n"
-                "1,Entry long,2025-08-15 12:45,100,0.5,0,41\n"
-                "2,Exit long,2025-08-15 12:45,100,0.5,0,41\n"
-                "2,Entry long,2025-08-15 12:45,100,0.5,0,41\n"
-                "3,Exit long,2025-08-15 12:45,100,1,0,42\n"
-                "3,Entry long,2025-08-15 12:45,100,1,0,42\n",
+                "1,Exit long,2030-01-07 12:45,100,0.5,0,41\n"
+                "1,Entry long,2030-01-07 12:45,100,0.5,0,41\n"
+                "2,Exit long,2030-01-07 12:45,100,0.5,0,41\n"
+                "2,Entry long,2030-01-07 12:45,100,0.5,0,41\n"
+                "3,Exit long,2030-01-07 12:45,100,1,0,42\n"
+                "3,Entry long,2030-01-07 12:45,100,1,0,42\n",
                 "excellent", 0, True, 0,
             ),
             # expectation corrected: excellent -> strong, because excellent means
@@ -575,27 +576,27 @@ class FragmentConsolidationIdentityTests(unittest.TestCase):
             "distinct-incarnations": (
                 "Trade #,Type,Date and time,Price,Qty,Net PnL,"
                 "Engine entry incarnation\n"
-                "1,Exit long,2025-08-15 12:45,100,1,0,41\n"
-                "1,Entry long,2025-08-15 12:45,100,1,0,41\n"
-                "2,Exit long,2025-08-15 12:45,100,1,0,42\n"
-                "2,Entry long,2025-08-15 12:45,100,1,0,42\n",
+                "1,Exit long,2030-01-07 12:45,100,1,0,41\n"
+                "1,Entry long,2030-01-07 12:45,100,1,0,41\n"
+                "2,Exit long,2030-01-07 12:45,100,1,0,42\n"
+                "2,Entry long,2030-01-07 12:45,100,1,0,42\n",
                 "strong", 0, True, 0,
             ),
             "tolerant-distinct-incarnations": (
                 "Trade #,Type,Date and time,Price,Qty,Net PnL,"
                 "Engine entry incarnation\n"
-                "1,Exit long,2025-08-15 12:45,100,1,0,41\n"
-                "1,Entry long,2025-08-15 12:45,100.000001,1,0,41\n"
-                "2,Exit long,2025-08-15 12:45,100,1,0,42\n"
-                "2,Entry long,2025-08-15 12:45,100.000001,1,0,42\n",
+                "1,Exit long,2030-01-07 12:45,100,1,0,41\n"
+                "1,Entry long,2030-01-07 12:45,100.000001,1,0,41\n"
+                "2,Exit long,2030-01-07 12:45,100,1,0,42\n"
+                "2,Entry long,2030-01-07 12:45,100.000001,1,0,42\n",
                 "strong", 0, True, 0,
             ),
             "missing-identity": (
                 "Trade #,Type,Date and time,Price,Qty,Net PnL\n"
-                "1,Exit long,2025-08-15 12:45,100,1,0\n"
-                "1,Entry long,2025-08-15 12:45,100,1,0\n"
-                "2,Exit long,2025-08-15 12:45,100,1,0\n"
-                "2,Entry long,2025-08-15 12:45,100,1,0\n",
+                "1,Exit long,2030-01-07 12:45,100,1,0\n"
+                "1,Entry long,2030-01-07 12:45,100,1,0\n"
+                "2,Exit long,2030-01-07 12:45,100,1,0\n"
+                "2,Entry long,2030-01-07 12:45,100,1,0\n",
                 "strong", 0, False, 1,
             ),
         }
@@ -690,19 +691,19 @@ class FragmentConsolidationIdentityTests(unittest.TestCase):
             )
             (strategy / "tv_trades.csv").write_text(
                 "Trade #,Type,Date and time,Signal,Price,Qty,Net PnL\n"
-                "1,Exit long,2025-08-15 12:45,Short,100,1,0\n"
-                "1,Entry long,2025-08-15 12:45,Long,100,1,0\n"
-                "2,Exit long,2025-08-15 12:45,Short,100,1,0\n"
-                "2,Entry long,2025-08-15 12:45,"
+                "1,Exit long,2030-01-07 12:45,Short,100,1,0\n"
+                "1,Entry long,2030-01-07 12:45,Long,100,1,0\n"
+                "2,Exit long,2030-01-07 12:45,Short,100,1,0\n"
+                "2,Entry long,2030-01-07 12:45,"
                 "Close entry(s) order Short,100,1,0\n",
                 encoding="utf-8",
             )
             (strategy / "engine_trades.csv").write_text(
                 "Trade #,Type,Date and time,Price,Qty,Net PnL\n"
-                "1,Exit long,2025-08-15 12:45,100,1,0\n"
-                "1,Entry long,2025-08-15 12:45,100,1,0\n"
-                "2,Exit short,2025-08-15 12:45,100,1,0\n"
-                "2,Entry short,2025-08-15 12:45,100,1,0\n",
+                "1,Exit long,2030-01-07 12:45,100,1,0\n"
+                "1,Entry long,2030-01-07 12:45,100,1,0\n"
+                "2,Exit short,2030-01-07 12:45,100,1,0\n"
+                "2,Entry short,2030-01-07 12:45,100,1,0\n",
                 encoding="utf-8",
             )
 
@@ -729,10 +730,9 @@ class FragmentConsolidationIdentityTests(unittest.TestCase):
 
 PRIVATE_FIXTURE_SKIP_LITERAL = "SKIP private fixtures not present: "
 
-# The private-fixture PRs move tests/fixtures/coof_cascade_identity/ out of
-# the public tree; the tape controls below skip with the project's pinned
-# literal when their input is absent, and every other control in this file --
-# the ones that read the tree or build their own world -- keeps running.
+# The three controls below read files that a tree can lack. They skip then with
+# the project's pinned literal, and every other control in this file keeps
+# running.
 _coof_cascade_tape = (Path(__file__).resolve().parents[1] / "tests" / "fixtures"
                       / "coof_cascade_identity" / "w7-coof-cascade-identity")
 _coof_cascade_skip = unittest.skipUnless(
@@ -743,8 +743,8 @@ _coof_cascade_skip = unittest.skipUnless(
 
 @_coof_cascade_skip
 class CoofCascadeIdentityTapeTests(unittest.TestCase):
-    """TradingView's tape of a calc_on_order_fills refill cascade and the
-    engine's trades for it (tests/fixtures/coof_cascade_identity/README.md)."""
+    """A list of trades with a calc_on_order_fills refill cascade, and the
+    engine's trades beside it (tests/fixtures/coof_cascade_identity/README.md)."""
 
     PROBE = (Path(__file__).resolve().parents[1] / "tests" / "fixtures"
              / "coof_cascade_identity" / "w7-coof-cascade-identity")
@@ -763,8 +763,7 @@ class CoofCascadeIdentityTapeTests(unittest.TestCase):
 
         self.assertEqual(len(tv), 72)
         self.assertEqual(len(proven), 18)
-        self.assertEqual(sorted(price for _, price, _ in neighbours),
-                         [83566.72, 83757.42])
+        self.assertEqual(len(neighbours), 2)
 
     def test_refill_cascade_tape_catches_a_merged_entry(self) -> None:
         tv = parse_trades(self.PROBE / "tv_trades.csv",
@@ -772,7 +771,8 @@ class CoofCascadeIdentityTapeTests(unittest.TestCase):
         engine = parse_trades(self.PROBE / "engine_trades.csv",
                               tz=timezone.utc)
         proven = distinct_entry_fill_keys(tv)
-        bar = int(datetime(2025, 4, 5, 8, 45, tzinfo=timezone.utc).timestamp())
+        # The bar with the cascade: the engine's entries 41 to 44 fill on it.
+        bar = next(t.entry_time for t in engine if t.entry_identity == "41")
         tv_bar = [t for t in tv if t.entry_time == bar]
         merged = [
             replace(t, entry_identity="41") if t.entry_identity == "42" else t

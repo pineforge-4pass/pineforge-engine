@@ -43,6 +43,19 @@ fdlibm 5.3 (https://www.netlib.org/fdlibm/)
   is preserved.
   ====================================================
 
+Market profiles (share/pineforge/market-profiles, not part of libpineforge)
+--------------------------------------------------------------------------
+pandas_market_calendars 5.7.2
+  (https://github.com/rsheftel/pandas_market_calendars)
+  Copyright (c) 2016 rsheftel
+  The days off in cme-es.json and cme-nq.json, and those from 2000 to 2018 in
+  us-shares.json and us-shares-extended.json, come from its calendars. The
+  "source" in each file says which days come from elsewhere.
+  Licensed under the MIT License. Its core is derived from zipline by
+  Quantopian, which is under the Apache License 2.0. Both texts stand beside
+  the profiles.
+  SPDX-License-Identifier: MIT AND Apache-2.0
+
 Optional native live runner dependencies (not part of libpineforge)
 -------------------------------------------------------------------
 SQLite (https://sqlite.org/): public domain.

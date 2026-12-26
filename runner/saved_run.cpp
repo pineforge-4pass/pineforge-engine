@@ -22,9 +22,7 @@
 
 namespace pineforge::save {
 
-PF_SAVED(pf_bar_t, open, high, low, close, volume, timestamp);
-PF_SAVED(live::Cursor, tick_seq, seen_tick, bar_timestamp, chart_bar, quiet_until);
-PF_SAVED_NOT(live::Cursor, recorded_hash, "empty where a run is saved: no input is being replayed");
+PF_SAVED(live::Cursor, tick_seq, seen_tick, bar_timestamp, quiet_until, at_zero, zeros, first_zero, last_zero);
 PF_SAVED(live::OrderEventTracker, event_cursor_);
 
 } // namespace pineforge::save

@@ -4,7 +4,7 @@
 
   python3 tests/test_market_profiles.py CASE PINEFORGE-RUN PINEFORGE-LIVE LIBRARY
 
-CASE is history, together, dates, live, ledger, names, plan, sisters or shipped.
+CASE is history, together, dates, live, ledger, closing, names, plan, sisters or shipped.
 """
 from datetime import date, datetime, timedelta
 import hashlib
@@ -41,16 +41,24 @@ PROFILES = {"made-up-futures": {"profile": {"name": "Made-up futures", "checked"
             "round-the-clock": {"profile": {"name": "Made-up coins", "checked": "2030-01-06"},
                                 "syminfo": {"type": "crypto", "timezone": "UTC", "session": "24x7"}}}
 # expectation corrected: "each weekday counts as a trading day" -> these words, because that holds for a live run alone.
-# Over history the bars show the days on most markets (docs/pages/configuration.md, "The facts of a market").
+# Over history the bars show the days off on most markets (docs/pages/configuration.md, "The facts of a market").
+# expectation corrected: "the bars show the days" -> "but not those with some hours of trading", because on such a
+# holiday a futures market has bars, and the run took them for a trading day
+# expectation corrected: "all days off", here and in the two texts below -> also those ahead of the data, because the
+# first week, the first month and a count of days begin with them, and no bar shows them (docs/pages/report-schema.md)
 NO_DAYS_OFF = ("warning: the market profile made-up-futures has no days off in it. A live run counts each weekday as a "
-               "trading day then; over history the bars show the days on most markets. Name the days off in "
-               "session_holidays.")
+               "trading day then; over history the bars of most markets show the days off, but not those with some "
+               "hours of trading. Name all days off in session_holidays, also those of the same year ahead of your "
+               "first bar, such as 1 January.")
 ZONE_ALONE = ("--market-profile: made-up-shares: your timezone Etc/GMT+4 isn't the profile's Etc/GMT+5; say the "
               "session, too, or leave the timezone out")
 # The same facts as the strategy finds them.
 REACHED = {**{name: FACTS[name] for name in ("type", "timezone", "session", "extended_hours", "mintick", "currency",
                                              "session_holidays")},
            "price_steps": [0.01, 0.05], "price_limits": [10], "session_corrections": ["20300110 0900-1200"]}
+# Up to which day the profile's days off go, where these count: up to there the engine warns of no day without a bar
+# (docs/pages/report-schema.md, untold_days_without_bars).
+UNTIL, NO_END = {"number days_off_until": 20300329}, {"number days_off_until": None}
 
 
 def installed(program, work):
@@ -78,7 +86,7 @@ def run(command, facts=None, code=0):
     if facts is not None:
         facts.unlink(missing_ok=True)
         environment.update(PINEFORGE_TEST_FACTS=str(facts),
-                           PINEFORGE_TEST_NAMES="closing_prints,sector,pro_name,root,pricescale,minmove")
+                           PINEFORGE_TEST_NAMES="closing_prints,sector,pro_name,root,pricescale,minmove,days_off_until")
     result = subprocess.run(list(map(str, command)), capture_output=True, text=True, env=environment)
     assert result.returncode == code, (command, result.returncode, result.stdout[-2000:], result.stderr[-2000:])
     return result, json.loads(facts.read_text()) if facts is not None and facts.exists() else None
@@ -135,7 +143,7 @@ def history(runner, _live, library, work):
     # The profile alone.
     answers = play("--market-profile", "made-up-shares")
     for report, _, facts in answers:
-        held(facts, REACHED, "the profile alone")
+        held(facts, {**REACHED, **UNTIL}, "the profile alone")
         assert report["applied_runtime"]["market_profile"] == told(), report["applied_runtime"]
         assert "notes" not in report["diagnostics"], report["diagnostics"]
     assert answers[0][0]["applied_runtime"] == answers[1][0]["applied_runtime"], answers
@@ -145,8 +153,8 @@ def history(runner, _live, library, work):
     own.write_text(json.dumps({"mintick": 0.25, "session_holidays": [20300110], "sector": "water"}))
     answers = play("--market-profile", "made-up-shares", "--syminfo", own)
     for report, _, facts in answers:
-        held(facts, {**REACHED, "mintick": 0.25, "price_steps": [], "price_limits": [], "session_holidays": [20300110],
-                     "session_corrections": [], "text sector": "water"}, "beside a file")
+        held(facts, {**REACHED, **NO_END, "mintick": 0.25, "price_steps": [], "price_limits": [], "text sector": "water",
+                     "session_holidays": [20300110], "session_corrections": []}, "beside a file")
         assert report["applied_runtime"]["market_profile"] == told(
             ("mintick", "variable_tick_size", "session_holidays", "session_corrections"), "own",
             of_profile=(), days_set_over_it=(20300110,)), report
@@ -154,7 +162,8 @@ def history(runner, _live, library, work):
 
     # The chart goes on to 1 April, a Monday, and the profile's days off end with 29 March.
     end = ("the days off of the market profile made-up-shares end with 2030-03-29, and the last bar is of 2030-04-01. "
-           "Behind that day each weekday counts as a trading day. Give a whole list of your own in session_holidays.")
+           "Behind that day each weekday counts as a trading day. Give a whole list of your own in session_holidays, "
+           "also with the days off of the same year ahead of your first bar, such as 1 January.")
     for report, screen, _ in play("--market-profile", "made-up-shares", days=(0, 84)):
         assert report["diagnostics"]["notes"] == [end] and screen.count(f"warning: {end}\n") == 1, (report, screen)
     for report, screen, _ in play("--market-profile", "made-up-shares", "--syminfo", own, days=(0, 84)):
@@ -196,10 +205,13 @@ def together(runner, _live, library, work):
             # The list of all trading days has the days off and the short ones in it. The table of numbers counts, too.
             ("made-up-shares", {"syminfo_metadata": listed}, "own",
              {**REACHED, "session_holidays": [], "session_corrections": []}),
-            # The price step is a number, two counts or a table by price. The engine's own number is 0.01. One count
-            # alone stands beside the profile's number.
+            # The price step is a number, two counts or a table by price. One count alone stands beside the profile's
+            # number.
+            # expectation corrected: 0.01 -> 0.05, because a script reads the step of the two counts: TradingView's
+            # manual, "Chart information", has syminfo.mintick = syminfo.minmove / syminfo.pricescale. 0.01 is the
+            # engine's own number, for a symbol without a step.
             ("made-up-futures", {"syminfo_metadata": {"pricescale": 100, "minmove": 5}}, "none",
-             {"mintick": 0.01, "number pricescale": 100, "number minmove": 5}),
+             {"mintick": 0.05, "number pricescale": 100, "number minmove": 5}),
             ("made-up-futures", {"pricescale": 100}, "none",
              {"mintick": 0.25, "number pricescale": 100, "number minmove": None}),
             ("made-up-futures", {"variable_tick_size": "0.25 10 0.5"}, "none",
@@ -230,13 +242,13 @@ def together(runner, _live, library, work):
 
 def live_runs(program, library, work):
     """pineforge-live as one call, what a ledger of it has noted, and the folder of its profiles. The calls take the
-    day of their history and that of their feed from trade()."""
+    day of their history and those of their feed from trade()."""
     program = installed(program, work)
     warmup, feed = work / "warmup.csv", work / "feed.jsonl"
 
-    def trade(before, day):
+    def trade(before, *days):
         write_csv(warmup, bars(before))
-        feed.write_text("".join(json.dumps({"type": "bar", "bar": bar}) + "\n" for bar in bars(day)))
+        feed.write_text("".join(json.dumps({"type": "bar", "bar": bar}) + "\n" for bar in bars(*days)))
 
     def play(ledger, *options, code=0):
         command = [program, "run", "--strategy", library, "--warmup", warmup, "--feed", feed, "--mode", "bars",
@@ -283,6 +295,8 @@ def dates(runner, live_program, library, work):
             ("the usual hours for one", {"session_corrections": [[20300117, "0900-1500"]]},
              [1, 15], ["20300117 0900-1500", tenth, the_24th], ([10, 24], [17], [17])),
             ("a day off on one", {"session_holidays": [20300117]}, [17], [tenth, the_24th], ([10, 24], [], [17])),
+            ("a day off by the word for it", {"session_corrections": [[20300117, "DAYOFF"]]},
+             [1, 15, 17], [tenth, the_24th], ([10, 24], [17], [17])),
             ("hours for a day off", {"session_corrections": [[20300115, "0900-1200"]]},
              [1], ["20300115 0900-1200", tenth, the_17th, the_24th], ([10, 17, 24], [15], [15])),
             # The profile's dates go with its usual hours, with its time zone and beside a list of all trading days.
@@ -354,7 +368,7 @@ def live(_runner, program, library, work):
 
     # The profile, and values of the user's own over it.
     screen, facts = play("profile", *profile)
-    held(facts, {**REACHED, "tickerid": "MADEUP:ONE"}, "the profile alone")
+    held(facts, {**REACHED, **UNTIL, "tickerid": "MADEUP:ONE"}, "the profile alone")
     said = "pineforge-live: notice: market profile made-up-shares, checked on 2030-01-05, days off "
     assert screen.count(said + "up to 2030-03-29\n") == 1, screen
     text = json.dumps(PROFILES["made-up-shares"], indent=2)
@@ -366,8 +380,8 @@ def live(_runner, program, library, work):
             "facts": FACTS, "syminfo": FACTS, "run": {**FACTS, **texts}}
     assert noted("profile") == note, noted("profile")
     screen, facts = play("over", *profile, *pair, "--syminfo", "session_holidays=20300110")
-    held(facts, {**REACHED, "mintick": 0.25, "price_steps": [], "price_limits": [], "session_holidays": [20300110],
-                 "session_corrections": []}, "values over the profile")
+    held(facts, {**REACHED, **NO_END, "mintick": 0.25, "price_steps": [], "price_limits": [],
+                 "session_holidays": [20300110], "session_corrections": []}, "values over the profile")
     assert screen.count(said + "of your own; your own values go before its mintick, variable_tick_size, "
                         "session_holidays, session_corrections\n") == 1, screen
 
@@ -378,6 +392,17 @@ def live(_runner, program, library, work):
                                  ("named", ("--syminfo", "session_holidays=20300115"), 0)):
         screen, _ = play(ledger, *futures, *said)
         assert screen.count(f"pineforge-live: {NO_DAYS_OFF}\n") == warned, (ledger, screen)
+
+    # The ledger keeps that word as long as it is true. Behind a start that has the days off it is neither on the screen
+    # nor in the ledger.
+    def warned_of():
+        with sqlite3.connect(work / "none") as store:
+            listed = store.execute("SELECT run_warnings FROM metadata").fetchone()[0]
+        return [entry["code"] for entry in json.loads(listed or "[]")]
+
+    assert "market_profile_days_off" in warned_of(), warned_of()
+    screen, _ = play("none", *futures, "--syminfo", "session_holidays=20300115")
+    assert "days off in it" not in screen and "market_profile_days_off" not in warned_of(), (warned_of(), screen)
 
     # A run whose last bar lies behind the profile's days off hears it at its start.
     trade(84, 85)
@@ -491,12 +516,37 @@ def ledger(_runner, program, library, work):
         "2030-01-08.") == 1, screen
 
 
+def closing(_runner, program, library, work):
+    """The exchange closes at short notice on Thursday, 17 January 2030. No profile can know that day, so the next bar
+    is refused, and the refusal has the words to type. With them the ledger goes on, and the profile's days off count as
+    before. A list of one's own in session_holidays takes their place (docs/pages/configuration.md)."""
+    play, _, trade, _ = live_runs(program, library, work)
+    profile = ("--market-profile", "made-up-shares", "--symbol", "MADEUP:ONE")
+    trade(7, 9)  # Monday and Wednesday: the Tuesday is a day off of the profile
+    play("ledger", *profile)
+    trade(7, 9, 11)
+    screen, _ = play("ledger", *profile, code=1)
+    assert "the first missing bar opens at 2030-01-17 09:00" in screen, screen
+    line = re.search(r"session_corrections, beside all other days off .*: a day off as (\S+), a short day with", screen)
+    assert line and line[1] == "20300117=DAYOFF", screen
+
+    screen, _ = play("ledger", *profile, "--syminfo", "session_holidays=20300117", code=1)
+    assert "session_holidays gone 20300101" in screen, screen
+
+    named = (*profile, "--syminfo", f"session_corrections={line[1]}")
+    play("ledger", *named)
+    (work / "ledger.state").unlink(missing_ok=True)  # the strategy writes its facts only where it begins anew
+    _, facts = play("ledger", *named)
+    held(facts, {**UNTIL, "session_holidays": [20300101, 20300115, 20300117],
+                 "session_corrections": ["20300110 0900-1200"]}, "the day beside those of the profile")
+
+
 def names(runner, live_program, _library, work):
     for program in (installed(runner, work), installed(live_program, work)):
         result, _ = run([program, "--list-market-profiles"])
         assert result.stdout == (
-            "made-up-futures: Made-up futures; 0900-1500 Etc/GMT+5; checked on 2030-01-04; no days off in it, name "
-            "them in session_holidays\n"
+            "made-up-futures: Made-up futures; 0900-1500 Etc/GMT+5; checked on 2030-01-04; no days off in it, name all "
+            "of them in session_holidays, also those of the same year ahead of your first bar, such as 1 January\n"
             "made-up-shares: Made-up shares; 0900-1500 Etc/GMT+5; checked on 2030-01-05; days off up to 2030-03-29\n"
             "round-the-clock: Made-up coins; 24x7 UTC; checked on 2030-01-06; no days off\n"), result.stdout
         result, _ = run([program, "--show-market-profile", "round-the-clock"])
@@ -527,16 +577,20 @@ def plan(runner, live_program, library, work):
     """--memory-plan counts the facts of a profile as it counts the same ones in a file, and a run with a long list of
     them starts with the size that the plan names."""
     days_off = [int((date(2031, 1, 1) + timedelta(day)).strftime("%Y%m%d")) for day in range(2_000)]
-    text = json.dumps({"profile": HEAD, "syminfo": {**FACTS, "session_holidays": days_off}})
-    own = work / "own.json"
+    facts_of_both = {**FACTS, "session_holidays": days_off}
+    text = json.dumps({"profile": HEAD, "syminfo": facts_of_both})
+    own, numbered = work / "own.json", work / "numbered.json"
     own.write_text(text)
+    numbered.write_text(json.dumps({"profile": HEAD, "syminfo": {**facts_of_both, "days_off_until": 20300329}}))
     for program, options in starts(runner, live_program, library, work, bars(0), "60"):
         place = installed(program, work)
         (place.parents[1] / FOLDER / "made-up-shares.json").write_text(text)
         command, profile = started(place, options), ("--market-profile", "made-up-shares")
         # The facts count in one of these two parts. The others can differ by some pages from start to start.
+        # expectation corrected: the file with the same facts -> in two programs the one with a number more, because the
+        # engine is told up to which day the days off of a profile go (UNTIL). pineforge-run goes by the facts' text.
         counted = []
-        for said in (profile, ("--syminfo", own)):
+        for said in (profile, ("--syminfo", own if program == runner else numbered)):
             document = json.loads(run([*command, *said, "--memory-plan"])[0].stdout)
             counted.append((document["engine"], document["report"]))
         assert counted[0] == counted[1], (place.name, "engine and report with a profile and with a file", counted)
@@ -594,6 +648,10 @@ def shipped(runner, live_program, library, work):
     run with it. Whether its values are right isn't asked here."""
     files = sorted((DOCKER.parent / FOLDER).glob("*.json"))
     assert files, "no profile comes with this version"
+    subprocess.run(["cmake", "--install", runner.parents[1], "--component", "batch", "--prefix", work / "installed"],
+                   check=True, capture_output=True)
+    installed_files = {file.name for file in (work / "installed" / FOLDER).iterdir()}
+    assert {file.name for file in files} <= installed_files, installed_files
     must = ("type", "timezone", "session", "mintick")
     may = ("session_kind", "regular_hours", "extended_hours", "pricescale", "minmove", "variable_tick_size",
            "pointvalue", "qty_step", "mincontract", "currency", "country", "session_holidays", "session_corrections")
@@ -601,7 +659,12 @@ def shipped(runner, live_program, library, work):
         name, document = file.stem, json.loads(file.read_text())
         head, facts = document["profile"], document["syminfo"]
         assert re.fullmatch("[a-z0-9]+(-[a-z0-9]+)*", name) and set(document) == {"profile", "syminfo"}, name
-        assert set(HEAD) <= set(head) <= {*HEAD, "sister"} and head["name"] and head["source"], (name, head)
+        own = {*HEAD, "closed_at_short_notice"}
+        assert own <= set(head) <= {*own, "sister"} and head["name"] and head["source"], (name, head)
+        # The days of an open list go out with its licence.
+        for open_list in re.findall(r"open list (\w+ [\d.]*\d)", head["source"]):
+            texts = {f"{open_list.replace(' ', '-')}-{text}" for text in ("LICENSE", "NOTICE")}
+            assert texts <= installed_files, (name, texts)
         assert {*must} <= set(facts) <= {*must, *may}, (name, facts)
         assert not any(value in (None, "") for value in facts.values()), (name, facts)
 
@@ -612,14 +675,25 @@ def shipped(runner, live_program, library, work):
             kinds = [one.get("session_kind", "regular") for one in (facts, other["syminfo"])]
             assert sorted(kinds) == ["extended", "regular"], (name, kinds)
 
-        # Both lists of days are sorted, no date stands there twice, and the head says up to which day they reach.
+        # Both lists of days are sorted, no date stands there twice, and the head says up to which day they reach. The
+        # first trading day behind it can have hours of its own: its night begins ahead of it.
         off, short = facts.get("session_holidays", []), facts.get("session_corrections", [])
         days, until = off + [day for day, _ in short], head["days_off_until"]
         assert off == sorted(off) and short == sorted(short) and len(set(days)) == len(days), (name, days)
         assert not any(hours.strip().upper() == "DAYOFF" for _, hours in short), (name, short)
         for day in filter(None, (head["checked"], until)):
             assert date.fromisoformat(day).isoformat() == day, (name, day)
-        assert max(days) <= int(until.replace("-", "")) if days else until is None, (name, until)
+        assert bool(days) == bool(until), (name, until)
+        if until:
+            end = date.fromisoformat(until)
+            late = [one for one in short if one[0] > int(f"{end:%Y%m%d}")]
+            assert off[-1] <= int(f"{end:%Y%m%d}") and len(late) < 2, (name, until, late)
+            assert all("F" in hours and day <= int(f"{end + timedelta(days=7):%Y%m%d}") for day, hours in late), (name, late)
+
+        # The days that were closed at short notice are dates, sorted, each of them once.
+        sudden = head["closed_at_short_notice"]
+        assert sudden == sorted(set(sudden)), (name, sudden)
+        assert all(datetime.strptime(str(day), "%Y%m%d").year > 1999 for day in sudden), (name, sudden)
 
         # Six minutes from the first opening that the hours name, on a Wednesday.
         opening = facts["session"][:4]
@@ -634,6 +708,7 @@ def shipped(runner, live_program, library, work):
 
 if __name__ == "__main__":
     case, *arguments = sys.argv[1:]
-    cases = {one.__name__: one for one in (history, together, dates, live, ledger, names, plan, sisters, shipped)}
+    cases = {one.__name__: one
+             for one in (history, together, dates, live, ledger, closing, names, plan, sisters, shipped)}
     with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
         cases[case](*map(Path, arguments), Path(directory))

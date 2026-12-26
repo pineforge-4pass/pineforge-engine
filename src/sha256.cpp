@@ -160,6 +160,99 @@ void compress_instructions(std::uint32_t* words, const std::uint8_t* data, std::
 }
 #endif
 
+// A test sets PINEFORGE_SHA256_ONE_BY_ONE to have what every other processor gets.
+#if defined(PINEFORGE_SHA256_INSTRUCTIONS) && defined(__x86_64__) && !defined(PINEFORGE_SHA256_ONE_BY_ONE)
+#define PINEFORGE_SHA256_TWO_AT_ONCE 1
+#define PINEFORGE_SHA256_STEP __attribute__((target("sha,sse4.1"), always_inline)) inline
+
+// One of two digests that go on together: its words as compress_instructions() keeps them, and the last sixteen of the
+// schedule.
+struct Lane {
+    __m128i abef, cdgh, abef_before, cdgh_before, schedule[4];
+};
+
+PINEFORGE_SHA256_STEP void take_words(Lane& lane, const std::uint32_t* words) noexcept {
+    const __m128i cdab = _mm_shuffle_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i*>(words)), 0xB1);
+    const __m128i efgh = _mm_shuffle_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i*>(words + 4)), 0x1B);
+    lane.abef = _mm_alignr_epi8(cdab, efgh, 8);
+    lane.cdgh = _mm_blend_epi16(efgh, cdab, 0xF0);
+}
+
+PINEFORGE_SHA256_STEP void give_words(const Lane& lane, std::uint32_t* words) noexcept {
+    const __m128i feba = _mm_shuffle_epi32(lane.abef, 0x1B);
+    const __m128i dchg = _mm_shuffle_epi32(lane.cdgh, 0xB1);
+    _mm_storeu_si128(reinterpret_cast<__m128i*>(words), _mm_blend_epi16(feba, dchg, 0xF0));
+    _mm_storeu_si128(reinterpret_cast<__m128i*>(words + 4), _mm_alignr_epi8(dchg, feba, 8));
+}
+
+PINEFORGE_SHA256_STEP __m128i four_words(const std::uint8_t* data) noexcept {
+    return _mm_shuffle_epi8(_mm_loadu_si128(reinterpret_cast<const __m128i*>(data)),
+                            _mm_set_epi8(12, 13, 14, 15, 8, 9, 10, 11, 4, 5, 6, 7, 0, 1, 2, 3));
+}
+
+PINEFORGE_SHA256_STEP void begin_block(Lane& lane, const std::uint8_t* data) noexcept {
+    lane.schedule[0] = four_words(data);
+    lane.schedule[1] = four_words(data + 16);
+    lane.schedule[2] = four_words(data + 32);
+    lane.schedule[3] = four_words(data + 48);
+    lane.abef_before = lane.abef;
+    lane.cdgh_before = lane.cdgh;
+}
+
+PINEFORGE_SHA256_STEP void end_block(Lane& lane) noexcept {
+    lane.abef = _mm_add_epi32(lane.abef, lane.abef_before);
+    lane.cdgh = _mm_add_epi32(lane.cdgh, lane.cdgh_before);
+}
+
+// Four rounds, the ones from 4 * `at` on among the sixteen of `constants`. Then the next four words of the schedule take
+// the place of those that they have used, if more rounds follow behind the sixteen.
+template<int at, bool more>
+PINEFORGE_SHA256_STEP void four_rounds(Lane& lane, const std::uint32_t* constants) noexcept {
+    const __m128i now = lane.schedule[at], second = lane.schedule[(at + 1) % 4];
+    const __m128i third = lane.schedule[(at + 2) % 4], fourth = lane.schedule[(at + 3) % 4];
+    const __m128i sum = _mm_add_epi32(now, _mm_load_si128(reinterpret_cast<const __m128i*>(constants + 4 * at)));
+    lane.cdgh = _mm_sha256rnds2_epu32(lane.cdgh, lane.abef, sum);
+    lane.abef = _mm_sha256rnds2_epu32(lane.abef, lane.cdgh, _mm_shuffle_epi32(sum, 0x0E));
+    if constexpr (more)
+        lane.schedule[at] = _mm_sha256msg2_epu32(
+            _mm_add_epi32(_mm_sha256msg1_epu32(now, second), _mm_alignr_epi8(fourth, third, 4)), fourth);
+}
+
+template<bool more>
+PINEFORGE_SHA256_STEP void sixteen_rounds(Lane& one, Lane& other, const std::uint32_t* constants) noexcept {
+    four_rounds<0, more>(one, constants);
+    four_rounds<0, more>(other, constants);
+    four_rounds<1, more>(one, constants);
+    four_rounds<1, more>(other, constants);
+    four_rounds<2, more>(one, constants);
+    four_rounds<2, more>(other, constants);
+    four_rounds<3, more>(one, constants);
+    four_rounds<3, more>(other, constants);
+}
+
+// The rounds of compress_instructions() for as many blocks of two digests.
+__attribute__((target("sha,sse4.1")))
+void compress_two(std::uint32_t* words, const std::uint8_t* data, std::uint32_t* other_words,
+                  const std::uint8_t* other_data, std::size_t blocks) noexcept {
+    Lane one, other;
+    take_words(one, words);
+    take_words(other, other_words);
+    for (; blocks; --blocks, data += 64, other_data += 64) {
+        begin_block(one, data);
+        begin_block(other, other_data);
+        sixteen_rounds<true>(one, other, round_constants);
+        sixteen_rounds<true>(one, other, round_constants + 16);
+        sixteen_rounds<true>(one, other, round_constants + 32);
+        sixteen_rounds<false>(one, other, round_constants + 48);
+        end_block(one);
+        end_block(other);
+    }
+    give_words(one, words);
+    give_words(other, other_words);
+}
+#undef PINEFORGE_SHA256_STEP
+#endif
+
 } // namespace
 
 Sha256::Sha256() noexcept
@@ -197,6 +290,35 @@ void Sha256::update(std::string_view bytes) {
         std::memcpy(block_.data(), bytes.data(), bytes.size());
         used_ = bytes.size();
     }
+}
+
+void Sha256::update_both(Sha256& one, std::string_view bytes, Sha256& other, std::string_view others) {
+#ifdef PINEFORGE_SHA256_TWO_AT_ONCE
+    static const bool instructions = has_sha_instructions();
+    if (instructions) {
+        // A block that has begun is filled up first, each by itself.
+        const auto fill_up = [](Sha256& its, std::string_view& more) {
+            const auto take = its.used_ == 0 ? 0 : std::min(its.block_.size() - its.used_, more.size());
+            its.update(more.substr(0, take));
+            more.remove_prefix(take);
+        };
+        fill_up(one, bytes);
+        fill_up(other, others);
+        const auto blocks = std::min(bytes.size(), others.size()) / one.block_.size();
+        const auto size = blocks * one.block_.size();
+        const auto most = std::numeric_limits<std::uint64_t>::max() / 8;
+        if (blocks && size <= most - one.bytes_ && size <= most - other.bytes_) {
+            compress_two(one.words_.data(), reinterpret_cast<const std::uint8_t*>(bytes.data()),
+                         other.words_.data(), reinterpret_cast<const std::uint8_t*>(others.data()), blocks);
+            one.bytes_ += size;
+            other.bytes_ += size;
+            bytes.remove_prefix(size);
+            others.remove_prefix(size);
+        }
+    }
+#endif
+    one.update(bytes);
+    other.update(others);
 }
 
 std::array<std::uint8_t, 32> Sha256::digest() const noexcept {

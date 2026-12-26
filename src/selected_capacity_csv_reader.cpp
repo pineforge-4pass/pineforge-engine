@@ -1,5 +1,6 @@
 #include "selected_capacity_csv_reader.hpp"
 #include "open_quote.hpp"
+#include "twin_columns.hpp"
 
 #include <pineforge/run_failure.hpp>
 
@@ -214,6 +215,11 @@ bool assign_field(Bar& bar, std::size_t column, const char* text, std::size_t si
     return true;
 }
 
+double field_value(const Bar& bar, std::size_t column) {
+    const double values[] = {static_cast<double>(bar.timestamp), bar.open, bar.high, bar.low, bar.close, bar.volume};
+    return values[column];
+}
+
 }  // namespace
 
 int CsvReader::read_byte(CsvRead& result, bool peek) {
@@ -358,6 +364,12 @@ bool CsvReader::finish_line(int delimiter, CsvRead& result) {
     return false;
 }
 
+// Whether the file ends behind the row at hand. Nothing behind it is read.
+bool CsvReader::last_row() {
+    CsvRead unread;
+    return ended_ || read_byte(unread, true) == kEnd;
+}
+
 CsvRead CsvReader::read_header() {
     CsvRead result;
     if (header_read_) {
@@ -365,16 +377,26 @@ CsvRead CsvReader::read_header() {
         return result;
     }
     int value = read_byte(result);
+    // Some programs write a byte order mark in front of the names. It belongs to none of them, and no editor shows it
+    // as a character. A name that only begins as the mark does is none of ours, with these bytes or without them.
+    if (value == 0xef && read_byte(result, true) == 0xbb) {
+        read_byte(result);
+        value = read_byte(result);
+        if (value == 0xbf) {
+            ++ahead_;
+            value = read_byte(result);
+        }
+    }
+    std::uint64_t named = 0;  // the columns up to the last one with a name
     for (std::uint64_t column = 0;; ++column) {
         if (!read_field(value, column, result)) return result;
+        if (!std::all_of(field_.begin(), field_.end(), numeric_space)) named = column + 1;
         for (std::size_t i = 0; i < columns_.size(); ++i) {
             const std::string_view name(kColumns[i]);
-            if (field_.size() == name.size() && std::equal(field_.begin(), field_.end(), name.begin()))
-                columns_[i] = column;
+            if (field_.size() != name.size() || !std::equal(field_.begin(), field_.end(), name.begin())) continue;
+            if (columns_[i] != kNoColumn) twins_.push_back({columns_[i], i, {}});
+            columns_[i] = column;
         }
-        // No editor shows a BOM as a character of the line.
-        if (column == 0 && field_.size() > 2 && field_[0] == '\xef' && field_[1] == '\xbb' && field_[2] == '\xbf')
-            ++ahead_;
         if (value != ',') {
             names_ = column + 1;
             break;
@@ -386,12 +408,43 @@ CsvRead CsvReader::read_header() {
         if (columns_[i] == kNoColumn) {
             format_error(result, CsvReason::Columns, i == 5
                 ? "CSV chart requires volume; optional-volume feeds require a feed reader"
-                : "CSV chart requires timestamp,open,high,low,close,volume without BOM stripping");
+                : "CSV chart requires timestamp,open,high,low,close,volume");
             return result;
         }
     }
+    std::sort(twins_.begin(), twins_.end(), [](const Twin& a, const Twin& b) { return a.column < b.column; });
+    cells_ = RowCells(names_, named, columns_[5] + 1 == named);
     header_read_ = true;
     return result;
+}
+
+// Whether all columns with one name say the same in this row. The bar holds the last one of each name in `seen`.
+bool CsvReader::twins_agree(unsigned seen, CsvRead& result) {
+    const auto same = [](const std::optional<double>& a, const std::optional<double>& b) {
+        return a == b || (a && b && std::isnan(*a) && std::isnan(*b));
+    };
+    for (const std::size_t name : {1, 2, 3, 4, 5, 0}) {  // the prices first, as in pineforge-run
+        const Twin* first = nullptr;
+        const auto differs = [&](const Twin& other) {
+            if (!first) first = &other;
+            if (same(first->says, other.says)) return false;
+            refusal_ = "CSV" + twin_columns_text(line_, first->column + 1, other.column + 1, kColumns[name]);
+            format_error(result, CsvReason::Value, refusal_.c_str());
+            return true;
+        };
+        for (const auto& twin : twins_)
+            if (twin.name == name && differs(twin)) return false;
+        if (!first) continue;
+        Twin last{columns_[name], name, {}};
+        if ((seen & (1u << name)) != 0) last.says = field_value(result.bar, name);
+        if (differs(last)) return false;
+    }
+    return true;
+}
+
+void CsvReader::refuse_unit(std::uint64_t line, std::int64_t stamp, CsvRead& result) {
+    refusal_ = "CSV line " + std::to_string(line) + StampUnits::text(stamp);
+    format_error(result, CsvReason::Value, refusal_.c_str());
 }
 
 CsvRead CsvReader::next() {
@@ -400,17 +453,17 @@ CsvRead CsvReader::next() {
         format_error(result, CsvReason::Syntax, "CSV header must be read first");
         return result;
     }
-    if (ended_) {
-        result.status = CsvStatus::End;
-        return result;
+    int value = kEnd;
+    if (!ended_) {
+        ++line_;
+        ahead_ = 0;
+        value = read_byte(result);
+        if (value == kIo || value == kInvalid) return result;
     }
-    ++line_;
-    ahead_ = 0;
-    int value = read_byte(result);
-    if (value == kIo || value == kInvalid) return result;
     if (value == kEnd) {
         ended_ = true;
         result.status = CsvStatus::End;
+        if (units_.seconds()) refuse_unit(first_line_, first_stamp_, result);
         return result;
     }
 
@@ -419,18 +472,32 @@ CsvRead CsvReader::next() {
         return result;
     }
     unsigned seen = 0;
+    const char* bad = nullptr;  // why the first such cell holds no value; the row as a whole goes ahead of it
+    RowCells::Row row{line_, 0};
+    bool beyond = false;  // whether a text stands in a cell that the header doesn't have
+    auto twin = twins_.begin();
+    for (auto& other : twins_) other.says.reset();
     for (std::uint64_t column = 0;; ++column) {
         if (!read_field(value, column, result)) return result;
+        ++row.cells;
+        beyond = beyond || (column >= names_ && !std::all_of(field_.begin(), field_.end(), numeric_space));
+        if (twin != twins_.end() && twin->column == column) {
+            if (!number_text(field_, result)) return result;
+            const auto token = decimal_token(field_, twin->name == 0);
+            Bar bar{};
+            if (assign_field(bar, twin->name, token.data(), token.size())) twin->says = field_value(bar, twin->name);
+            ++twin;
+        }
         for (std::size_t i = 0; i < columns_.size(); ++i) {
             if (columns_[i] != column) continue;
             if (!number_text(field_, result)) return result;
             const auto token = decimal_token(field_, i == 0);
             if (!assign_field(result.bar, i, token.data(), token.size())) {
-                format_error(result, CsvReason::Value, i == 0
+                if (!bad) bad = i == 0
                     ? "CSV timestamp must be an int64 integer count of Unix milliseconds"
                     : i == 5 ? "CSV chart volume must be nonnegative finite or NaN, never missing"
-                             : "CSV OHLC price must be a finite decimal double");
-                return result;
+                             : "CSV OHLC price must be a finite decimal double";
+                continue;
             }
             seen |= 1u << i;
         }
@@ -438,6 +505,21 @@ CsvRead CsvReader::next() {
         value = read_byte(result);
     }
     if (!finish_line(value, result)) return result;
+    row.line = line_;
+    if (const auto wrong = cells_.wrong(row, beyond)) {
+        refusal_ = "CSV" + cells_.text(*wrong, wrong->line == row.line && last_row());
+        format_error(result, CsvReason::Value, refusal_.c_str());
+        return result;
+    }
+    if (!twins_.empty() && !twins_agree(seen, result)) return result;
+    if ((seen & 1u) != 0 && StampUnits::no_time(result.bar.timestamp)) {
+        refuse_unit(line_, result.bar.timestamp, result);
+        return result;
+    }
+    if (bad) {
+        format_error(result, CsvReason::Value, bad);
+        return result;
+    }
     if (seen != (1u << columns_.size()) - 1) {
         format_error(result, CsvReason::Value, "CSV record is missing a required chart value");
         return result;
@@ -449,6 +531,11 @@ CsvRead CsvReader::next() {
         || bar.close < bar.low || bar.close > bar.high) {
         format_error(result, CsvReason::Value, "CSV OHLC range violates the chart reader invariant");
     }
+    if (!first_line_) {
+        first_line_ = line_;
+        first_stamp_ = bar.timestamp;
+    }
+    units_.add(bar.timestamp);
     return result;
 }
 

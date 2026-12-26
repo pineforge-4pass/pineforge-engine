@@ -33,6 +33,15 @@
 #include <utility>
 #include <vector>
 
+namespace pineforge {
+inline namespace engine_script_run_v23 {
+struct NativeExecutionConsumerProbe {
+    // Whether a live row waits for one that can come behind the close.
+    static bool row_waits(const NativeExecutionConsumer& run) { return run.late_rows_.held.has_value(); }
+};
+}  // namespace engine_script_run_v23
+}  // namespace pineforge
+
 namespace saved_test {
 using namespace pineforge;
 constexpr double none = std::numeric_limits<double>::quiet_NaN();
@@ -54,10 +63,11 @@ enum class Orders { None, Market, Exits, ByName, Limited, Huge, Called };
 // lies in the history, and the run knows it by its date as well. So its bars tell what the list
 // tells, and no dates are counted. With NightAndSaturday a live Saturday trades behind its night, and
 // its first bar ends the chart's day with that date. With NightAndPrints the day session goes on for a
-// minute behind its close, and the history has a row of its own there. The run joins it to the bar before
-// it, and so must a load. With EveningOff the day off in the history trades in the evening alone. So the
-// run takes it for a trading day and out of its list, and so must a load. With OffBeforeSaturday a live
-// day off trades in front of such a Saturday. It counts for that one, which only its bars show.
+// minute behind its close, and a row of its own comes there. The run joins it to the bar before it, and so
+// must a load of the history. A live bar waits for it, also in the file. With EveningOff the day off in the
+// history trades in the evening alone. So the run takes it for a trading day and out of its list, and so
+// must a load. With OffBeforeSaturday a live day off trades in front of such a Saturday. It counts for that
+// one, which only its bars show.
 enum class Hours { Always, NightAndDay, NightAndSaturday, NightAndPrints, NewYork, Saturdays, DaysOff, AllDays,
                    KnownDays, EveningOff, OffBeforeSaturday };
 constexpr bool with_a_night(Hours hours) {
@@ -557,6 +567,7 @@ struct Met {
     std::size_t loads = 0, positions = 0, waiting = 0, turned = 0, trades = 0, bytes = 0;
     std::size_t days_ended = 0, ended = 0; // by a limit of the day, and for good
     std::size_t grown = 0;                 // the book counted in a larger unit
+    std::size_t held = 0;                  // a bar waited for the row behind the close
     int calls = 0;                         // for more money, while the run was live
 };
 // Whether the loaded runs held what a program is played for.
@@ -601,15 +612,16 @@ Met play(const Game& game) {
             history.push_back(bar);
         }
     }
-    if (game.hours == Hours::NightAndPrints) {
+    for (auto* const rows : {&history, &coming}) {
+        if (game.hours != Hours::NightAndPrints) continue;
         std::vector<Bar> without;
-        without.swap(history);
+        without.swap(*rows);
         for (const Bar& bar : without) {
-            history.push_back(bar);
+            rows->push_back(bar);
             // The last bar of a day session opens at 12:45, eight hours ahead of UTC.
             if ((bar.timestamp + 8 * kHour) % (24 * kHour) == 12 * kHour + 45 * kHour / 60)
-                history.push_back({bar.close, bar.close + 1, bar.close - 1, bar.close + 0.5, 10,
-                                   bar.timestamp + kHour});
+                rows->push_back({bar.close, bar.close + 1, bar.close - 1, bar.close + 0.5, 10,
+                                 bar.timestamp + kHour});
         }
     }
     const auto inputs = inputs_of(game, coming);
@@ -687,6 +699,7 @@ Met play(const Game& game) {
         if (const auto limit = run.stopped())
             ++(*limit == order_machine::Limits::Kind::Drawdown ? met.ended : met.days_ended);
         met.grown += run.counts_in_a_larger_unit();
+        met.held += NativeExecutionConsumerProbe::row_waits(NativeExecutionConsumer::bound(run));
         if (run.stream_state_hash() != number || number != numbers[stop]) wrong("another state number", stop, run);
         if (run.names() != names[stop]) wrong("other names of lots or orders", stop, run);
         if (!same(live_report.read(stop), shown[stop])) wrong("another live report", stop, run);
@@ -705,6 +718,8 @@ Met play(const Game& game) {
         const auto differs = difference_of_reports(report.data, other.data);
         require(differs.empty(), "saved behind input " + std::to_string(stop) + ", the report differs: " + differs);
     }
+    require(kThin > 1 || (met.held != 0) == (game.hours == Hours::NightAndPrints),
+            "NOT COMPARED: a bar that waits for the row behind the close");
     return met;
 }
 

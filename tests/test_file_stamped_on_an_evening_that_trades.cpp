@@ -13,13 +13,14 @@
 // dates: at the close of the hours or an hour behind it, where a stamp stands for the session "that opens next",
 // or inside that evening's own hours, where "every stamp at that time stands for the next day"
 // (docs/pages/mtf.md). A date that is off otherwise can trade in the evening alone, and another one can go on
-// into the evening. The list of all trading days or hours of the date's own tell it. Then that date trades at
-// the stamp, and the bar is still the next day's. If the run took it for the date's own bar, a request for "D"
-// would show the next day's close a day early. The next day can also open there itself. So the file reads the
-// same as one that is stamped at the openings, with lookahead and without it, known before the run or made
-// during it, on a chart of hours and on one of days that the run joins from them. This last one shows the
-// file's stamps as its times, and there only the prices are compared. A file of four days has no Sunday's bar.
-// Its other bars tell the same if they lie behind the hours. The dates and the prices are made up.
+// into the evening. The list of all trading days or hours of the date's own tell it, or nobody does and the rows
+// alone show an evening of its own. Then that date trades at the stamp, and the bar is still the next day's. If
+// the run took it for the date's own bar, a request for "D" would show the next day's close a day early. The next
+// day can also open there itself. So the file reads the same as one that is stamped at the openings, with
+// lookahead and without it, known before the run or made during it, on a chart of hours and on one of days that
+// the run joins from them. This last one shows the file's stamps as its times, and there only the prices are
+// compared. A file of four days has no Sunday's bar. Its other bars tell the same if they lie behind the hours.
+// The dates and the prices are made up.
 
 namespace {
 using namespace pineforge;
@@ -46,6 +47,8 @@ constexpr Market markets[]{{"0900-1500", 9, 15, 15, nullptr},
 // its close.
 enum Evening { alone, goes_on, opens_thursday };
 constexpr const char* evenings[]{"in the evening alone", "goes on", "ends where Thursday opens"};
+enum Told { by_list, by_own_hours, by_nobody };
+constexpr const char* tellers[]{" by the list", " by the date's own hours", ", told by nobody"};
 
 // No row has the close of an official bar.
 constexpr double official_close(Stamp date) { return 5000 + static_cast<double>(date - first); }
@@ -99,7 +102,7 @@ struct Played {
 };
 
 // The data have three weeks or, with `few_days`, the Tuesday to the Friday around that evening.
-Played play(const Market& market, Evening evening, bool own_hours, const std::string& chart, bool few_days,
+Played play(const Market& market, Evening evening, Told told, const std::string& chart, bool few_days,
             bool evening_before) {
     std::vector<SessionDates::value_type> list;
     std::vector<Bar> rows, official;
@@ -138,20 +141,20 @@ Played play(const Market& market, Evening evening, bool own_hours, const std::st
         && script.set_syminfo_string("extended_hours", market.hours)
         && script.set_syminfo_string("regular_hours", market.regular));
     taken = taken
-        && (own_hours ? script.add_session_correction(own_date, own.c_str()) : script.set_symbol_calendar(list))
+        && (told == by_nobody || (told == by_own_hours ? script.add_session_correction(own_date, own.c_str())
+                                                       : script.set_symbol_calendar(list)))
         && script.set_native_security_feed("1D", official.data(), static_cast<int>(official.size()));
     if (taken) script.run(rows.data(), static_cast<int>(rows.size()), "60", chart);
     const bool ran = taken && !script.last_run_status() && script.last_error().empty();
     return {script.shown, ran ? "" : "refused: " + script.last_error()};
 }
 
-bool check(const Market& market, Evening evening, bool own_hours, const std::string& chart, bool few_days) {
+bool check(const Market& market, Evening evening, Told told, const std::string& chart, bool few_days) {
     const auto name = std::string(market.hours) + (market.regular ? ", regular hours told" : "") + ", stamped at "
-        + std::to_string(market.stamped) + ":00 on the evening before, Wednesday " + evenings[evening]
-        + (own_hours ? " by the date's own hours" : " by the list") + ", chart " + chart
-        + (few_days ? ", a file of four days" : "");
-    const auto wanted = play(market, evening, own_hours, chart, few_days, false);
-    const auto got = play(market, evening, own_hours, chart, few_days, true);
+        + std::to_string(market.stamped) + ":00 on the evening before, Wednesday " + evenings[evening] + tellers[told]
+        + ", chart " + chart + (few_days ? ", a file of four days" : "");
+    const auto wanted = play(market, evening, told, chart, few_days, false);
+    const auto got = play(market, evening, told, chart, few_days, true);
     if (!wanted.error.empty() || !got.error.empty() || wanted.shown.empty()
         || wanted.shown.size() != got.shown.size()) {
         std::cerr << "NOT COMPARED " << name << ": expected " << wanted.shown.size() << " chart bars, got "
@@ -177,12 +180,13 @@ int main() {
     bool ok = true;
     for (const auto& market : markets)
         for (const auto evening : {alone, goes_on, opens_thursday})
-            for (const bool own_hours : {false, true}) {
-                if (own_hours && market.regular) continue;  // the list tells it on an extended chart
+            for (const Told told : {by_list, by_own_hours, by_nobody}) {
+                if (told != by_list && market.regular) continue;  // the list tells it on an extended chart
+                if (told == by_nobody && evening != alone) continue;
                 for (const char* chart : {"60", "1D"}) {
-                    ok &= check(market, evening, own_hours, chart, false);
+                    ok &= check(market, evening, told, chart, false);
                     // Inside the hours only a Sunday's bar tells it.
-                    if (market.stamped >= market.closes) ok &= check(market, evening, own_hours, chart, true);
+                    if (market.stamped >= market.closes) ok &= check(market, evening, told, chart, true);
                 }
             }
     return ok ? 0 : 1;

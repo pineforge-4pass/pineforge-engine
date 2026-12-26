@@ -44,6 +44,36 @@ CHANNEL_OPTIONS = {
 # BASE still has these. docs/pages/public-contract.md lists them under
 # "Options that 2.0.0 removed".
 REMOVED_OPTIONS = {b"--report-mode", b"--tv-compat"}
+# The warnings that this tree gives for strategies of the subset and BASE doesn't: an account can't pay
+# for some of its entries, and a script counts in price steps (slippage=, trail_points=) though nobody
+# has named the symbol's. Each such line may be more on stderr, once, for these strategies alone. When
+# BASE moves to a commit that has a warning, its rows go out.
+NEW_WARNINGS = {
+    b"entries_not_paid_for": ("validation/anomaly-equity-mirror-strategy-equity-01",),
+    b"price_step_not_given": (
+        "validation/array-atlas-momentum-rotation-01",
+        "validation/bracket-atr-trail-series-int-points-01",
+        "validation/bracket-compass-partial-ladder-01",
+        "validation/bracket-rivet-calc-on-fill-01",
+        "validation/calendar-waypoint-weekday-macd-01",
+        "validation/cap-gatekeeper-intraday-risk-01",
+        "validation/control-heliograph-while-channel-01",
+        "validation/map-mosaic-regime-weight-01",
+        "validation/matrix-cadence-transpose-pairs-01",
+        "validation/mtf-cascade-tuple-01",
+        "validation/order-harbor-stop-limit-01",
+        "validation/session-compass-utc-market-window-01",
+        "validation/stats-ledger-outcome-throttle-01",
+        "validation/ta-conduit-obv-accdist-01",
+        "validation/ta-gyroscope-cmo-median-01",
+        "validation/ta-plumbline-pvt-vwma-01",
+        "validation/ta-quarry-alma-correlation-01",
+        "validation/ta-sextant-cci-hma-01",
+        "validation/ta-tally-volume-index-roc-01",
+        "validation/ta-zenith-rci-wpr-01",
+        "validation/volume-tide-vwap-mfi-01",
+    ),
+}
 
 # Only the child's clock observations are fixed. Its actual script entry point,
 # _host_main, native execution, report writers and encoders remain in charge.
@@ -285,6 +315,19 @@ def without_ticker_of_id(stdout, tickerid):
     stdout = cut(stdout, fingerprint["token"].encode(), base64.b64encode(bare), 1)
     return cut(stdout, fingerprint["digest"].encode(),
                b"sha256:" + hashlib.sha256(bare).hexdigest().encode(), 1)
+
+
+def new_warnings(probe):
+    """The codes of the warnings that only this tree gives for this strategy."""
+    return [code for code, probes in NEW_WARNINGS.items() if probe in probes]
+
+
+def without_new_warning(stderr, code):
+    """``stderr`` without the line that warns of ``code``, which has to stand there exactly once."""
+    lines = stderr.splitlines(keepends=True)
+    kept = [line for line in lines if not line.startswith(b"warning: " + code + b": ")]
+    require(len(lines) - len(kept) == 1, f"{code!r} warns {len(lines) - len(kept)} times, not once")
+    return b"".join(kept)
 
 
 def added_usage_options(main, tree):
@@ -543,13 +586,15 @@ class OffIdentity(unittest.TestCase):
             self.assert_bytes_equal("stderr", reference.stderr, actual.stderr)
         self.assert_bytes_equal("sink", reference.sink, actual.sink)
 
-    def compare(self, request, route, name, *, usage_may_grow=False):
+    def compare(self, request, route, name, *, usage_may_grow=False, more=()):
         directory = self.work / name
         reference = invoke(self.reference, request, route, directory / "main", self.environment)
         actual = invoke(self.runner, request, route, directory / "tree", self.environment)
         compared, tickerid = actual, id_without_ticker(request)
         if tickerid and reference.exit_status == actual.exit_status == 0:
             compared = replace(actual, stdout=without_ticker_of_id(actual.stdout, tickerid))
+        for code in more:
+            compared = replace(compared, stderr=without_new_warning(compared.stderr, code))
         self.assert_identical(reference, compared, usage_may_grow=usage_may_grow)
         return reference, actual
 
@@ -591,7 +636,8 @@ class OffIdentity(unittest.TestCase):
         for index, (probe, request) in enumerate(zip(self.probes, self.requests)):
             for route in ROUTES:
                 with self.subTest(probe=probe, route=route):
-                    reference, actual = self.compare(request, route, f"probe-{index}-{route}")
+                    reference, actual = self.compare(
+                        request, route, f"probe-{index}-{route}", more=new_warnings(probe))
                     self.assert_success(reference, route)
                     self.assert_success(actual, route)
                     completed.append((probe, route))
@@ -736,7 +782,8 @@ class OffIdentity(unittest.TestCase):
             needle, needle + b'    sys.stdout.write("OFF identity negative control\\n")\n'
             b"    sys.stdout.flush()\n", 1)
         altered = write_reference(self.work / "altered-main", sources)
-        reference, actual = self.compare(self.requests[0], "full", "negative-control-real")
+        reference, actual = self.compare(self.requests[0], "full", "negative-control-real",
+                                         more=new_warnings(self.probes[0]))
         self.assert_success(reference, "full")
         self.assert_success(actual, "full")
         doctored = invoke(altered, self.requests[0], "full",
@@ -771,6 +818,21 @@ class OffIdentity(unittest.TestCase):
                 ("a fingerprint of another text", named.replace(b"sha256:", b"sha256:0", 1))):
             with self.subTest(wrong=name), self.assertRaises(AssertionError):
                 without_ticker_of_id(wrong, "EXCHANGE:ABC")
+
+    def test_off_identity_new_warning(self):
+        # Only the named line may be more, and it has to be there.
+        for code, probes in NEW_WARNINGS.items():
+            self.assertLessEqual(set(probes), set(self.probes), code)
+            self.assertEqual(len(set(probes)), len(probes), code)
+        self.assertIn(b"price_step_not_given", new_warnings("validation/mtf-cascade-tuple-01"))
+        self.assertEqual(new_warnings("validation/mtf-cascade-tuple"), [])
+        code, line = b"entries_not_paid_for", b"warning: entries_not_paid_for: Some words.\n"
+        other = b"warning: entries_not_paid: Some words.\n"
+        self.assertEqual(without_new_warning(line, code), b"")
+        self.assertEqual(without_new_warning(other + line + b"more\n", code), other + b"more\n")
+        for wrong in (b"", other, line + line, b" " + line):
+            with self.subTest(wrong=wrong), self.assertRaises(AssertionError):
+                without_new_warning(wrong, code)
 
     def test_off_identity_help(self):
         # A new option adds its own help text, so the two texts are not compared

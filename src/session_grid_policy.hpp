@@ -69,7 +69,8 @@ inline int opens_on(const native_calendar::SessionCalendar& cal, const native_ca
 
 // `day` is the one that `minute` lies in, counted in the same way, where it is known. Two
 // nights can open at the same minute of different days: while windows of this day trade
-// and commas part them from the others, the others have no say.
+// and commas part them from the others, the others have no say. A closing print comes at the
+// very minute at which its window closes, and still counts with it.
 inline Grid grid_at(const native_calendar::SessionCalendar& cal, int minute, std::int64_t bucket_ms,
                     int day = -1) {
     Grid result;
@@ -85,7 +86,7 @@ inline Grid grid_at(const native_calendar::SessionCalendar& cal, int minute, std
         };
         if (apart(from) && apart(to) && std::any_of(from, to, [&](const auto& w) {
                 const int start = offset(cal, w.start_minutes());
-                return start <= minute && minute < start + grid_minutes(w, w.extended_end_minutes());
+                return start <= minute && minute <= start + grid_minutes(w, w.extended_end_minutes());
             })) {
             first = static_cast<std::size_t>(from - windows.begin());
             count = static_cast<std::size_t>(to - windows.begin());

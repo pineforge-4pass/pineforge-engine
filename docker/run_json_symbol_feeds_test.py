@@ -705,9 +705,10 @@ def test_line_numbers_count_blank_lines(tmp_path):
 @pytest.mark.parametrize("tf,make,message", [
     ("240", lambda p: p.write_bytes(b"timestamp,open,high,low,close,volume\n1,caf\xe9,1,1,1,1\n"),
      "not a UTF-8 CSV"),
-    ("240", lambda p: p.write_text(csv_text([(2**53, 1, 1, 1, 1, 1)])), "within +-9007199254740991"),
-    # Microsecond stamps read as milliseconds: a monthly close beyond the calendar.
-    ("1M", lambda p: p.write_text(csv_text([(1759536000000000, 1, 1, 1, 1, 1)])), "within"),
+    # expectation corrected: 2**53 -> -2**53, and "within" -> "looks like microseconds", because a time behind 2099 is
+    # none in milliseconds and has words of its own.
+    ("240", lambda p: p.write_text(csv_text([(-2**53, 1, 1, 1, 1, 1)])), "within +-9007199254740991"),
+    ("1M", lambda p: p.write_text(csv_text([(1759536000000000, 1, 1, 1, 1, 1)])), "looks like microseconds"),
 ], ids=["cp1252", "beyond-2^53", "microseconds-month"])
 def test_undecodable_or_out_of_range_feeds_are_refused(tmp_path, tf, make, message):
     make(tmp_path / "f.csv")

@@ -1146,7 +1146,8 @@ double BacktestEngine::terminal_open_profit() const {
     // Rows beside the totals carry their own price and conversion rate.
     if (range_end_trades_.present_ && !range_end_trades_.counted_)
         return open_profit_at(range_end_trades_.mark_price_, range_end_trades_.account_fx_);
-    const double price = NativeExecutionConsumer::bound(*this).report_price(current_bar_.close);
+    const auto& run = NativeExecutionConsumer::bound(*this);
+    const double price = run.report_price(daily_stamp_calendar_, current_bar_.close);
     return open_profit_at(calculation_mark(price), active_account_currency_fx());
 }
 

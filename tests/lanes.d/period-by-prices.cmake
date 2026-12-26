@@ -1,0 +1,2 @@
+list(APPEND TEST_SOURCES test_period_by_prices)
+pineforge_add_unit_test(test_period_by_prices)

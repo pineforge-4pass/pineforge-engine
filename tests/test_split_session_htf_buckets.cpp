@@ -496,6 +496,12 @@ void check_quarter_hours(const CivilDay& day, bool as_written) {
 // still receive the 23:30 reopen. Both instants are in one session.
 // As written the break ends the first grid whether or not a successor is
 // known. The next grid starts at 23:30 and continues through the epoch.
+//
+// The evening opens the day here, because a day part stands behind the night. Hours corrected, and
+// no expected value with them: "1600-2230,2330-0600" -> these, because "a part over midnight ends
+// on its trading date, wherever it stands in the text" (native-engine.md, "Session strings"). Alone
+// with the evening the night opens the day at 23:30, and no session goes over the 22:30 break.
+constexpr const char* kEveningFirst = "1600-2230,2330-0600,0700-0800";
 void check_midnight_successor(bool as_written) {
     const auto bar = [](int minutes_before_epoch) {
         return Bar{1, 1, 1, 1, 1, -minutes_before_epoch * kMinute};
@@ -503,7 +509,7 @@ void check_midnight_successor(bool as_written) {
     const Bar last = bar(105);  // 22:15
     const Bar later = bar(-15);  // 00:15, in the cell that opens at the epoch
     for (const bool singleton : {false, true}) {
-        auto agg = quarter_hours("240", "1600-2230,2330-0600", as_written);
+        auto agg = quarter_hours("240", kEveningFirst, as_written);
         if (singleton) {
             // Complete the 16:00 cell, so 22:15 starts a fresh 20:00 cell.
             agg.feed(bar(270));  // 19:30
@@ -532,7 +538,7 @@ void check_midnight_successor(bool as_written) {
         }
     }
 
-    const auto agg = quarter_hours("240", "1600-2230,2330-0600", as_written);
+    const auto agg = quarter_hours("240", kEveningFirst, as_written);
     FixedPeriodClock clock;
     clock.cursor_ms = last.timestamp;
     agg.observe_fixed(clock, last);

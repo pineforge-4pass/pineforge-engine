@@ -1227,6 +1227,84 @@ void cumulative_reports() {
     CHECK(LedgerView(path).report_json() == "{\"input_cursor\":1}");
 }
 
+// A run can learn of a day off or an early close right behind its last bar. Its last inputs are recorded anew then, and
+// the ledger is the one of a run that knew the day from the start. If that fails halfway, every old row is whole. An
+// input that has brought an order stays as it is, and so does the report of the history once an input is recorded.
+void last_inputs_recorded_anew() {
+    TempDir temp;
+    const auto path = temp.file("anew.sqlite"), known = temp.file("known.sqlite");
+    const auto delta = [](std::uint64_t cursor, const char* value) {
+        return Json::object({{"schema_version", Json::string("pineforge-native-report-delta/v1")},
+            {"fields", Json::object({{"input_cursor", Json::number(std::to_string(cursor))},
+                                     {"value", Json::string(value)}})},
+            {"arrays", Json::object({})}}).dump();
+    };
+    const Event order{"order", "{\"order\":1}"};
+    LedgerOptions options;
+    options.report_checkpoint_interval = 2;
+    const auto begin = [&](Ledger& ledger) {
+        ledger.verify_report(0, delta(0, "history"));
+        ledger.commit_input(0, "{\"bar\":0}", 10, {}, delta(1, "first"));
+    };
+    {
+        Ledger ledger(known, "anew", options);
+        begin(ledger);
+        ledger.commit_input(1, "{\"bar\":1}", 21, {order}, delta(2, "ended"));
+        ledger.commit_input(2, "{\"time\":2}", 22, {}, delta(3, "over"));
+    }
+    const std::vector<RecordedInput> anew{{1, "{\"bar\":1}", "21", delta(2, "ended"), {{order, 0, 0}}},
+                                          {2, "{\"time\":2}", "22", delta(3, "over"), {}}};
+    {
+        Ledger ledger(path, "anew", options);
+        begin(ledger);
+        ledger.commit_input(1, "{\"bar\":1}", 11, {}, delta(2, "open"));
+        ledger.commit_input(2, "{\"time\":2}", 12, {}, delta(3, "still open"));
+        CHECK(throws([&] { ledger.commit_last_inputs_anew({anew[0]}); }));  // it isn't the last one
+        auto other_text = anew;
+        other_text[1].canonical_json = "{\"time\":3}";
+        CHECK(throws([&] { ledger.commit_last_inputs_anew(other_text); }));
+        execute_sql(path, "CREATE TRIGGER halfway BEFORE INSERT ON report_snapshots WHEN NEW.input_cursor=3 "
+                          "BEGIN SELECT RAISE(ABORT,'test'); END;");
+        const auto before = LedgerView(path).report_json();
+        CHECK(throws([&] { ledger.commit_last_inputs_anew(anew); }));
+        CHECK(ledger.input(1)->state_hash == "11" && ledger.input(1)->events.empty());
+        CHECK(ledger.input(2)->state_hash == "12" && ledger.input(2)->report_json == delta(3, "still open"));
+        CHECK(LedgerView(path).report_json() == before && LedgerView(path).report_json_full() == before);
+        execute_sql(path, "DROP TRIGGER halfway;");
+        ledger.commit_last_inputs_anew(anew);
+        CHECK(ledger.pending_count() == 1);
+        CHECK(throws([&] { ledger.commit_last_inputs_anew(anew); }));  // the first of them has an order now
+        CHECK(throws([&] { ledger.forget_first_report(); }));
+    }
+    for (const char* rows : {"SELECT * FROM inputs ORDER BY 1", "SELECT * FROM event_routes ORDER BY 1",
+                             "SELECT ordinal,input_index,input_position,event_id,payload FROM events ORDER BY 1",
+                             "SELECT * FROM report_snapshots ORDER BY 1", "SELECT * FROM report_integrity ORDER BY 1",
+                             "SELECT * FROM report_checkpoints ORDER BY 1",
+                             "SELECT type,name,sql FROM sqlite_master ORDER BY 1,2"}) {
+        const bool same = source_rows(path, rows) == source_rows(known, rows);
+        if (!same) std::fprintf(stderr, "other rows: %s\n", rows);
+        CHECK(same);
+    }
+    CHECK(scalar_text(path, "SELECT COUNT(*) FROM report_checkpoints") == "1");
+    CHECK(LedgerView(path).report_json() == LedgerView(known).report_json_full());
+
+    const auto first = temp.file("first.sqlite");
+    {
+        Ledger ledger(first, "first");
+        ledger.verify_report(0, delta(0, "open"));
+        bool mismatch = false;
+        try {
+            ledger.verify_report(0, delta(0, "ended"));
+        } catch (const ReportMismatch&) {
+            mismatch = true;
+        }
+        CHECK(mismatch);
+        ledger.forget_first_report();
+        ledger.verify_report(0, delta(0, "ended"));
+    }
+    CHECK(parse_json(LedgerView(first).report_json(0)).at("value").text() == "ended");
+}
+
 std::string table_count(const std::string& path) {
     return scalar_text(path, "SELECT COUNT(*) FROM sqlite_master WHERE type='table'");
 }
@@ -1739,6 +1817,7 @@ int main(int argc, char** argv) {
             opening_waits_for_the_lock();
             ledger_transactions();
             cumulative_reports();
+            last_inputs_recorded_anew();
             pre_integrity_ledger();
             ledger_layouts();
             incremental_reports();

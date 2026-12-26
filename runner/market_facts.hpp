@@ -15,6 +15,15 @@ inline bool names_a_file(std::string_view value) {
     const auto equals = value.find('=');
     return equals == value.npos || value.substr(0, equals).find('/') != value.npos;
 }
+// The number for a word of these two facts: true and false, for closing prints also "last" and "all", and for
+// trades_at_zero also yes and no. Any other text comes back as it is.
+inline std::string number_of(std::string_view name, const std::string& said) {
+    const bool prints = name == "closing_prints";
+    if (!prints && name != "trades_at_zero") return said;
+    if (said == "true" || said == (prints ? "last" : "yes")) return "1";
+    if (said == "false" || (!prints && said == "no")) return "0";
+    return prints && said == "all" ? "2" : said;
+}
 
 // A market can have two profiles: one for its regular hours alone, and one with the early and late bars, too. Each
 // names the other one in its head as its sister.
@@ -60,6 +69,9 @@ std::string other_facts(const FactPairs& facts, const LedgerNote& ledger);
 // list of the user's own, and nothing for hours round the clock.
 std::string days_off_missing(const std::string& profile, const std::string& days_off, const std::string& until,
                              const std::string& session, std::int64_t last_bar_ms);
+// 20300329 for "2030-03-29", 0 for what is no date. The engine takes the last day that the profile's days off cover as
+// such a number, days_off_until, where these count. It doesn't know the profile, and up to that day it warns of none.
+int day_number(const std::string& day);
 
 // --list-market-profiles and --show-market-profile NAME as a program's only options: prints, and gives the exit code.
 std::optional<int> print_market_profiles(int argc, char** argv, const char* program);

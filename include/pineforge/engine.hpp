@@ -1427,9 +1427,9 @@ protected:
 
     detail::SuppliedSymbolFacts supplied_symbol_facts() const {
         auto facts = supplied_symbol_facts_;
-        // A table can be removed, and either count can be replaced. Use the
-        // current grid's inputs, with the same test as fill_run_grid.
-        facts.mintick = facts.mintick || !syminfo_.tick_table.empty()
+        // Either count can be replaced. Use the current grid's inputs, with the same test as fill_run_grid.
+        // A table of steps names none for a script: it has one at every price, today's.
+        facts.mintick = facts.mintick
             || (order_machine::whole_price_count(get_syminfo_metadata("pricescale"))
                 && order_machine::whole_price_count(get_syminfo_metadata("minmove")));
         return facts;
@@ -2512,9 +2512,23 @@ protected:
         // The stamps that these bars came with, where they have those of their dates for this run
         // (internal::dates_of_stamps). Else empty. A later run begins with them again.
         std::vector<int64_t> given;
+        // All bars as they came, where this run reads the file without some of them: flat ones for dates that are no
+        // days (open_native_feeds). Else empty. A later run begins with them again, too.
+        std::vector<Bar> all;
+        // In a file of weeks or months that bears dates and no times: the first bar whose date isn't the first day of
+        // what it holds, the stamp with which it came, and whether the prices tell it (internal::dated_elsewhere). The
+        // run says so and reads each date as that day all the same.
+        struct DatedElsewhere {
+            std::size_t bar;
+            int64_t came;
+            bool told;
+        };
+        std::optional<DatedElsewhere> dated_elsewhere;
         void take_given_stamps() {
+            dated_elsewhere.reset();
             for (std::size_t i = 0; i < given.size(); ++i) bars[i].timestamp = given[i];
             given.clear();
+            if (!all.empty()) bars = std::exchange(all, {});
         }
         // The same bars at the openings that they have among the run's rows, or beside rows of a
         // day with the stamps of these, where one of them has another stamp (open_native_feeds).
@@ -2554,6 +2568,9 @@ protected:
         // (internal::file_cut). Only rows shorter than a day tell it.
         internal::FileCut cut = internal::FileCut::none;
         int64_t cut_stamp = 0;
+        // Which of them holds what trades on a date (internal::bar_of_date). Null for all but single days, and for days
+        // that a clock has cut.
+        std::shared_ptr<const internal::DaysOnFile> on_file;
         // Where each of them lasts from its stamp up to the next one (FileCut::at_stamps), these bars themselves as the
         // days, weeks or months of a request, up to their last prices (internal::periods_on_file, and among rows of a
         // day periods_beside_days). Else null.
@@ -2570,6 +2587,9 @@ protected:
         // Whether each of them holds its rows from the opening on that it has in `opened`, although its stamp lies
         // hours behind that, as the midnight of another place. The prices of the run's rows tell it.
         bool ahead_of_stamps = false;
+        // Whether these weeks or months are put together by the dates on which the days open, and not by the trading
+        // dates (internal::made_of_openings).
+        bool made_of_openings = false;
         // The first of these bars that the run counts for another trading day than the one with whose first price it
         // opens, if most of those stamped at that time of the day are alike (opens_elsewhere).
         std::optional<internal::OtherOpening> elsewhere;

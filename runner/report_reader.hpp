@@ -100,7 +100,7 @@ private:
             if (token_.size() > remaining_) invalid();
             remaining_ -= token_.size();
         }
-        return parse_json(token_);
+        return parse_own_json(token_);
     }
 
     template<class Member>

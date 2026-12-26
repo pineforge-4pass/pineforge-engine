@@ -75,7 +75,9 @@
 // 8 bytes larger, and the members from trades_ on sit 8 bytes later.
 // expectation corrected: 37u -> 39u (no release has 38), because the engine also keeps whether somebody has set the session's kind,
 // regular or extended. bar_magnifier_enabled_ sits 1 byte later; no size and no other offset below moves.
-PF_STREAM_LAYOUT_STAMP(39u)
+// expectation corrected: 39u -> 40u, because the consumer keeps at its end the live row that waits for what trades
+// behind its close, and behind which closes such rows have come: it grows from 8704 to 8776 bytes, and no offset moves.
+PF_STREAM_LAYOUT_STAMP(40u)
 PF_STREAM_LAYOUT_SIZE(BacktestEngine, 6184)
 PF_STREAM_LAYOUT_MEMBER(BacktestEngine, active_equity_report_mode_, 3324, 4)
 PF_STREAM_LAYOUT_MEMBER(BacktestEngine, bar_magnifier_enabled_, 1078, 1)
@@ -108,7 +110,7 @@ PF_STREAM_LAYOUT_MEMBER(BacktestEngine, stream_phase_, 5784, 4)
 PF_STREAM_LAYOUT_MEMBER(BacktestEngine, trace_buffer_, 4976, 24)
 PF_STREAM_LAYOUT_MEMBER(BacktestEngine, trace_names_, 5000, 24)
 PF_STREAM_LAYOUT_MEMBER(BacktestEngine, trades_, 2984, 8)
-PF_STREAM_LAYOUT_SIZE(NativeExecutionConsumer, 8704)
+PF_STREAM_LAYOUT_SIZE(NativeExecutionConsumer, 8776)
 PF_STREAM_LAYOUT_MEMBER(NativeExecutionConsumer, consumed_high_water_, 2176, 8)
 PF_STREAM_LAYOUT_MEMBER(NativeExecutionConsumer, rows_current_, 2184, 1)
 PF_STREAM_LAYOUT_MEMBER(NativeExecutionConsumer, running_spec_, 1624, 8)

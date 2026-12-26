@@ -26,6 +26,20 @@ double margin(const Terms& terms, double rate, Steps direction) {
     return terms.point_value * rate * initial(terms, direction);
 }
 
+// An order that isn't paid for: what it needs, and what a position leaves free of these funds. One that takes them
+// all can leave some last bits of the subtraction, and they are nothing.
+Unpaid beside_position(double needed, double funds, double free) {
+    return {needed, std::abs(free) <= 1e-12 * std::abs(funds) ? 0.0 : free};
+}
+
+// The money that a highest price reaches for. The price has ten digits at most, so its product is good for nine.
+double nine_digits(double amount) {
+    if (!(amount > 0)) return amount;
+    const double places = 8 - std::floor(std::log10(amount)), scale = std::pow(10.0, std::abs(places));
+    const double cut = places < 0 ? std::round(amount / scale) * scale : std::round(amount * scale) / scale;
+    return std::isfinite(cut) ? cut : amount;
+}
+
 // The highest price up to which `free` carries these steps, at this margin and rate of exchange.
 double highest(double free, const Terms& terms, double fraction, double fx, Steps steps, const Market& market) {
     constexpr double endless = std::numeric_limits<double>::infinity();
@@ -434,18 +448,24 @@ Allowed Account::asked(const Asked& call) const {
     const auto cost = [&](Steps steps, double factor) {
         return terms_.money(terms_.units(steps, market_.step) * here * factor);
     };
+    constexpr double endless = std::numeric_limits<double>::infinity();
     Steps units = call.units;
     std::optional<Steps> priced;
     double entry_cost = 0;
+    std::optional<Unpaid> lost; // the units of its own that an entry has lost
     if (call.entry) {
         // What an entry opens counts with the other side closed, by itself or by an earlier
         // call. If it opens nothing on its side, all that it would leave held counts.
         const Steps closes = std::clamp<Steps>(units, 0, units - call.own);
         priced = units > closes ? same + (units - closes) : std::abs(left);
         entry_cost = cost(*priced, rate);
-        if (entry_cost > funds) units = closes;
+        if (entry_cost > funds) {
+            units = closes;
+            const double free = available_at_call(call.side, call.held, here, funds);
+            if (call.own > 0) lost = beside_position(entry_cost - (funds - free), funds, free);
+        }
     }
-    if (!units) return {};
+    if (!units) return {0, false, endless, lost};
 
     // The higher rate prices the cost. The side left open sets the ceiling.
     const Steps net = difference(along, -units);
@@ -461,11 +481,14 @@ Allowed Account::asked(const Asked& call) const {
     const auto bought = [&](double money, double price, Steps steps) {
         return call.bought && added > 0 && buys(money, open_side, price, steps);
     };
-    if (net_cost > funds && !bought(funds, here, required)) return {0, true};
-
     // The free money pays for the new ones. Without any it's a cut, and the whole equity has
     // to carry what is left.
     const double free = added > 0 ? available_at_call(open_side, call.held, here, funds) : funds;
+    const auto refused = [&](double needed) {
+        return Allowed{0, true, endless, lost ? *lost : beside_position(needed, funds, free)};
+    };
+    if (net_cost > funds && !bought(funds, here, required)) return refused(net_cost - (funds - free));
+
     const Steps paid = added > 0 ? added : required;
     const double ceiling = price_ceiling(free, rate_, open_side, paid);
     // Quote the limit where the stop can first arm it. Only the limit trades.
@@ -486,7 +509,8 @@ Allowed Account::asked(const Asked& call) const {
     const bool carried = terms_.lot_by_lot()
         && (price == here || bought(free, price, paid)
             || terms_.units(paid, market_.step) * price * staying <= free);
-    return carried ? Allowed{units, false, price} : Allowed{0, true};
+    if (carried) return {units, false, price};
+    return refused(terms_.money(terms_.units(paid, market_.step) * price * staying));
 }
 
 void Account::count_percent(Lot& lot, double price, double value) const {
@@ -1253,6 +1277,28 @@ bool Account::shut(Side side, double price, Steps units) const {
     if (terms_.free_side_opens || units < 0) return false;
     const Steps left = difference(held(), -along(side, units)); // the position behind it
     return left && terms_.shut(left, equity(price));
+}
+
+std::optional<Unpaid> Account::unpaid(Deal::Refusal why, Side side, double price, Steps units,
+                                      const std::optional<double>& highest) const {
+    const bool too_high = why == Deal::TooHigh;
+    if (!too_high && (why != Deal::Money || shut(side, price, units))) return {};
+    // On the order's side: what was held, and what the order would have left.
+    const Steps before = along(side, held()), behind = wrapped_sum(before, units);
+    const Side open_side = behind < 0 ? other_side(side) : side;
+    const Steps left = std::abs(behind), paid = std::max<Steps>(0, behind < 0 ? -before : before);
+    const bool opens = left > paid;
+    const auto cost = [&](double at, Steps steps) {
+        return terms_.money(terms_.units(steps, market_.step) * at * terms_.point_value * rate_
+                            * terms_.initial(open_side));
+    };
+    const Steps asked = opens ? left - paid : left;
+    const double needed = cost(price, asked);
+    if (too_high) return Unpaid{needed, highest ? nine_digits(cost(*highest, asked)) : 0};
+    // The bounds of the equity lie a few last bits apart and need no walk over the lots.
+    const auto [least, most] = equity_range(price);
+    const double funds = least + (most - least) / 2 - fee_for(price, units, rate_).amount;
+    return beside_position(needed, funds, opens ? funds - cost(price, paid) : funds);
 }
 
 bool Account::buys(Side side, double price, Steps units) const {

@@ -144,6 +144,10 @@ public:
     static thread_local std::uint64_t buckets_asked_for_test;
     // How often the clock of a zone was read for an instant about which nothing was kept (decompose_ms_local).
     static thread_local std::uint64_t clocks_read_for_test;
+    // How many rows of live runs have looked for the day in which they lie.
+    static thread_local std::uint64_t live_days_for_test;
+    // How often somebody has worked out what trades on a date (trading_on_date).
+    static thread_local std::uint64_t dates_worked_out_for_test;
 #endif
 
 private:

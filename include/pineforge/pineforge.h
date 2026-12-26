@@ -1831,7 +1831,7 @@ PF_API int strategy_add_syminfo_session_holiday(pf_strategy_t s, int32_t yyyymmd
 /** Set the instrument tick size (``syminfo.mintick``, default 0.01). Drives the
  *  directional stop-entry snap and ``slippage = N*mintick`` economics. Set
  *  per-instrument (e.g. 0.25 for ES, 0.00001 for FX). Non-positive and NaN values record a typed refusal.
- *  Call before #run_backtest / #run_backtest_full. */
+ *  Call before #run_backtest / #run_backtest_full. Without it a Pine run takes minmove / pricescale if both are set. */
 PF_API void strategy_set_syminfo_mintick(pf_strategy_t s, double mintick);
 
 /** Install the instrument's price-banded tick table (issue #1189), for an
@@ -1881,10 +1881,10 @@ PF_API void strategy_set_syminfo_pointvalue(pf_strategy_t s, double pointvalue);
  *  the invalid write does not replace the offset or clear the calendar.
  *  For each i from 0 to N - 1, set `symbol_calendar_open:<i>` and `symbol_calendar_close:<i>` in epoch
  *  ms. The Pine host installs the ascending, nonoverlapping intervals at run begin.
- *  `closing_prints` set to 1 says that the feed of a live run sends one more bar, or trades,
- *  stamped at the last close of each trading day. Set to 2 it says that the feed sends one in front
- *  of each break inside the day as well, such as noon or the end of a night. A feed that trades on
- *  behind an early close must not set it.
+ *  `closing_prints` set to 1 says that the feed of a live run sends one more bar, or trades, stamped at the
+ *  last close of each trading day. Set to 2 it says that the feed sends one in front of each break inside the
+ *  day as well, such as noon or the end of a night. A feed that trades on behind an early close must not set it.
+ *  `days_off_until`, as yyyymmdd, says that all days off up to that one are named, so no run warns of one there.
  *  Instrument facts written during a run wait for the next one. Terminal
  *  report quotes belong to the report being sealed. */
 PF_API void strategy_set_syminfo_metadata(pf_strategy_t s, const char* key,
@@ -2036,7 +2036,7 @@ PF_API int strategy_set_symbol_feed_column(pf_strategy_t s, const char* key,
 /** Set one fact of the symbol a request site names by @p key: @p field is
  *  one of @c "canonical" (or @c "tickerid"), @c "pro_name" (the full id of the pro_name listing of the key's ticker; a key whose pro_name is itself is the listing a request of its bare ticker reads), @c "valid" (@c "true" / @c "false"), @c "type",
  *  @c "timezone", @c "session", @c "currency", @c "country", @c "mintick" or @c "pointvalue".
- *  The last two take positive finite decimals and read na when omitted.
+ *  The last two take positive finite decimals. Without them pointvalue is na, and mintick minmove / pricescale or na.
  *  @c "session" takes the local hours, such as "1700-1600" or "24x7". Without them the symbol's day
  *  begins at local midnight, and a request of minutes or hours that reads session.ismarket or
  *  another session flag stops the run.
@@ -2487,8 +2487,8 @@ PF_API int strategy_set_aux_security_feed_borrowed_v1(
 /* Layout 35 takes unused members out of BacktestEngine and NativeExecutionConsumer. */
 /* Layout 36 makes NativeStrategyHost of a StrategyHandle and nine parts with fields of their own; there is no class below it. */
 /* Layout 37 keeps in the consumer the rows that a joined chart reads where others lie outside the hours. */
-/* No release has layout 38. Layout 39 also keeps in the engine whether somebody has set the session's kind, regular or extended. */
-#define PF_STREAM_ENGINE_LAYOUT_VERSION 39u
+/* No release has layout 38 or 39. Layout 39 also keeps in the engine whether somebody has set the session's kind, regular or extended. Layout 40 keeps in the consumer the live row that waits for what trades behind its close. */
+#define PF_STREAM_ENGINE_LAYOUT_VERSION 40u
 
 /** Optional module declaration that its strategy handles point directly to
  *  a NativeStrategyHost with the returned #PF_STREAM_ENGINE_LAYOUT_VERSION.

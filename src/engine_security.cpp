@@ -9,6 +9,7 @@
 #include "engine_internal.hpp"
 #include "native_execution_consumer.hpp"
 #include "session_grid_policy.hpp"
+#include "trading_day_of_row.hpp"
 
 #include <pineforge/ta.hpp>
 #include <pineforge/timeframe.hpp>
@@ -96,6 +97,14 @@ static int64_t counted_bar_seconds(const TimeframeAggregator& aggregator, int ch
     return chart_seconds > 0 ? chart_seconds : input;
 }
 
+// The instant that answers for the chart bar of an input at `at`: its first trading. A closing print can open one in a
+// break that goes on behind it, and answers for itself.
+static int64_t counting_open(const native_calendar::NativeInterval& chart, int64_t at, const std::string& timezone,
+                             const std::string& session) {
+    return at < chart.eligible_open_ms && TradingCalendarScope::closing_print(at, timezone, session)
+        ? at : chart.eligible_open_ms;
+}
+
 bool BacktestEngine::counts_for_request(const TimeframeAggregator& aggregator, int64_t at) const {
     using Hours = TradingCalendarScope;
     if (aggregator.takes_whole_days() || Hours::every_bar_counts()) return true;
@@ -105,8 +114,8 @@ bool BacktestEngine::counts_for_request(const TimeframeAggregator& aggregator, i
         // The opening of a chart bar answers for all of its inputs.
         const auto chart = seconds > aggregator.input_seconds()
             ? NativeExecutionConsumer::bound(*this).script_calendar_interval(at) : std::nullopt;
-        return Hours::takes_bar(aggregator, chart ? chart->eligible_open_ms : at, seconds, timezone, session,
-                                aggregator.holds_every_date());
+        const auto open = chart ? counting_open(*chart, at, timezone, session) : at;
+        return Hours::takes_bar(aggregator, open, seconds, timezone, session, aggregator.holds_every_date());
     }
     // One of a day or longer asks for the hours themselves. A date that trades behind them alone has a chart
     // bar of its own, and it counts, also for several days and beside early and late trading. So does one that
@@ -119,8 +128,100 @@ bool BacktestEngine::counts_for_request(const TimeframeAggregator& aggregator, i
         || (Hours::evening_until(at, timezone, session, of_days) && !aggregator.lacks_date(at));
 }
 
+// A chart can lack a day between two of its rows, at `at` and at `next`, and the exchange's `days` on file have it. A
+// week or a month goes on with that day, so the row at `at` doesn't end it. Gives the place of the first such day that
+// trades. Each row holds a day (`held`), or it is a part of one, with 0.
+//
+// By the hours alone each row and each bar on file has a date. The file has a bar for the first row and one for the
+// next, and only one more between them is a day that the chart lacks. But those two can have other dates than their
+// rows. The evening in front of a day off that nobody has told opens the day behind it, and by the hours the day off.
+// So does the evening of a Saturday that trades. And a file can give each day the date in front. So where no bar has
+// the first row's date, its own is the first one behind that, and the next row's is the last one up to its date. More
+// than one can count for the next row's day by the hours, as a Sunday's evening that is cut off at midnight does, or
+// two bars with a Monday's date. None of these is a day that the chart lacks.
+static std::optional<std::size_t> day_without_row(const std::vector<Bar>& days, RowStamps day_stamps, int64_t held,
+                                                  int64_t at, int64_t next, RowStamps row_stamps,
+                                                  const std::string& timezone, const std::string& session) {
+    const TradingCalendarScope usual(nullptr, nullptr, nullptr);
+    const NativeDayPartitionScope by_hours(nullptr);
+    const auto date_of = [&](int64_t stamp) -> std::optional<int64_t> {
+        if (held) return date_named(stamp, row_stamps, timezone, session);
+        const auto day = trading_day_of_row(stamp, RowStamps::plain, timezone, session);
+        return day ? std::optional(day->date) : std::nullopt;
+    };
+    const auto first = date_of(at), behind = date_of(next);
+    if (!first || !behind) return std::nullopt;
+    const auto dated = [&](const Bar& day) { return date_named(day.timestamp, day_stamps, timezone, session); };
+    auto day = std::lower_bound(days.begin(), days.end(), at,
+                                [](const Bar& one, int64_t stamp) { return one.timestamp < stamp; });
+    while (day != days.begin() && dated(day[-1]) >= first) --day;
+    while (day != days.end() && dated(*day) < first) ++day;
+    bool own = false;  // whether the first row's bar is behind us
+    std::optional<std::size_t> found;
+    for (; day != days.end() && dated(*day) <= behind; ++day) {
+        if (dated(*day) == first) {
+            own = true;
+        } else if (day->volume > 0) {
+            if (found) return found;
+            const auto its = own ? trading_day_of_row(day->timestamp, day_stamps, timezone, session) : std::nullopt;
+            if (its && its->date < behind) found = static_cast<std::size_t>(day - days.begin());
+            own = true;
+        }
+    }
+    return std::nullopt;
+}
+
+// The same between rows of several days each, by the bars on file where the run opens them (`opened`): from the one row
+// to the next more of them open than it holds. The dates don't tell it there. A row says when its first day is, but not
+// its last one, and where the file has the days' closes or the dates in front, a bar beside a day off has another date.
+static std::optional<std::size_t> day_without_row_of_several(const std::vector<Bar>& opened, RowStamps day_stamps,
+                                                             int64_t held, int64_t at, int64_t next,
+                                                             RowStamps row_stamps, const std::string& timezone,
+                                                             const std::string& session) {
+    const auto from = [&](int64_t ms) {
+        return std::lower_bound(opened.begin(), opened.end(), ms,
+                                [](const Bar& day, int64_t stamp) { return day.timestamp < stamp; });
+    };
+    const auto opens = [&](int64_t stamp, RowStamps how) {
+        return TradingPeriod::row_instant(stamp, CalendarPeriod::DAY, timezone, session, how);
+    };
+    const auto behind = from(next);
+    auto day = from(at);
+    if (behind - day <= held) return std::nullopt;
+    // The file can stamp the first day of a row ahead of it, as at midnight, and that of the next row, too.
+    const auto first = opens(at, row_stamps), until = opens(next, row_stamps);
+    while (day != opened.begin() && first <= opens(day[-1].timestamp, day_stamps)) --day;
+    for (day += std::min<std::ptrdiff_t>(held, behind - day); day != behind; ++day) {
+        const auto its = opens(day->timestamp, day_stamps);
+        if (day->volume > 0 && first <= its && its < until) return static_cast<std::size_t>(day - opened.begin());
+    }
+    return std::nullopt;
+}
+
 std::optional<int64_t> BacktestEngine::next_for_request(const TimeframeAggregator& aggregator, int64_t at,
         std::optional<int64_t> next, const std::function<std::optional<int64_t>()>& later) const {
+    // The next row lies further off than a day mostly over a weekend alone. Rows of weeks and months hold no fixed number
+    // of days.
+    const int64_t width = aggregator.input_seconds();
+    const bool fixed = width < kSecPerDay ? width > 0 : width % kSecPerDay == 0 && width % (7 * kSecPerDay) != 0;
+    if (next && fixed && *next - at > std::max<int64_t>(width, kSecPerDay) * 1000
+        && aggregator.calendar_period() >= CalendarPeriod::WEEK) {
+        if (const int file = days_on_file_for(CalendarPeriod::WEEK); file >= 0) {
+            const auto& feed = native_security_feeds_[static_cast<std::size_t>(file)];
+            const auto days = feed.ends_at_stamps ? RowStamps::own_close : RowStamps::plain;
+            const auto &tz = syminfo_.timezone, &session = syminfo_.session;
+            const auto& run = NativeExecutionConsumer::bound(*this);
+            const auto rows = run.read_row_stamps().value_or(RowStamps::plain);
+            const int64_t held = width / kSecPerDay;
+            // Single days that have come with their closes are at their openings here.
+            const auto day = held > 1
+                ? day_without_row_of_several(feed.rows(), days, held, at, *next, rows, tz, session)
+                : day_without_row(feed.bars, days, held, at, *next, run.rows_end_at_stamps() ? RowStamps::plain : rows,
+                                  tz, session);
+            if (day)
+                return TradingPeriod::row_instant(feed.rows()[*day].timestamp, CalendarPeriod::DAY, tz, session, days);
+        }
+    }
     if (!next || counts_for_request(aggregator, *next)) return next;
     if (!counted_bar_seconds(aggregator, script_tf_seconds_)) {
         // A chart bar of a day or more goes on over the inputs outside the hours that it holds.
@@ -194,7 +295,7 @@ AggregatedBar BacktestEngine::aggregate_request_input(TimeframeAggregator& aggre
                 open = *caller_close - width;
             } else if (const auto chart = NativeExecutionConsumer::bound(*this)
                                               .script_calendar_interval(bar.timestamp)) {
-                open = chart->eligible_open_ms;
+                open = counting_open(*chart, bar.timestamp, timezone, session);
                 if (next && aggregator.calendar_period() == CalendarPeriod::DAY
                     && chart->open_ms <= std::numeric_limits<int64_t>::max() - width)
                     caller_close = calling ? calling->end_ms : chart->open_ms + width;
@@ -206,6 +307,17 @@ AggregatedBar BacktestEngine::aggregate_request_input(TimeframeAggregator& aggre
                                                      aggregator.holds_every_date()))
             return {aggregator.current(), false, 0};
         held_until = open ? TradingCalendarScope::chart_open_until(*open, timezone, session) : bar.timestamp;
+    }
+    // Behind a closing print nothing comes before the hours open again. Where the count of the bars goes on over a
+    // break, each keeps its full length, and the chart bar that holds the print in front of it reaches that far. A
+    // request of the chart's own length joins no bars. Each comes as it is, and none waits for a print.
+    if (within_day && !calling && next && aggregator.is_active()
+        && *next - aggregator.input_seconds() * 1000 > bar.timestamp
+        && script_tf_seconds_ > 0 && script_tf_seconds_ < kSecPerDay) {
+        const auto print = TradingCalendarScope::ended_by_print(bar.timestamp, timezone, session);
+        const auto chart = print && print->in_day ? consumer.script_calendar_interval(bar.timestamp) : std::nullopt;
+        if (chart) caller_close = std::max(caller_close.value_or(bar.timestamp),
+                                           chart->open_ms + int64_t{1000} * script_tf_seconds_);
     }
     // Where the chart bar ends that holds this input. A finer input stands for all of it.
     const auto chart_end = [&] {
@@ -265,10 +377,15 @@ AggregatedBar BacktestEngine::aggregate_request_input(TimeframeAggregator& aggre
             return internal::requested_period(aggregator, listed_days, ms, *requested, timezone, session, periods);
         };
         const auto period = requested ? requested_at(at) : std::nullopt;
-        // Behind the close a bar within the day ends by its width, and then comes one of its own.
+        // Behind the close a bar within the day ends by its width, and then comes one of its own. The first bar of a
+        // day can count from ahead of its opening, as the "180" of 0930-1200A0900 does, which is full at 12:00.
         const auto in_period = [&](int64_t ms) {
-            return ms < day->second || !requested->is_fixed()
-                || ms - period->open < native_calendar::fixed_bucket_ms(*requested);
+            if (ms < day->second || !requested->is_fixed()) return true;
+            const auto width = native_calendar::fixed_bucket_ms(*requested);
+            if (ms - period->open >= width) return false;
+            internal::BarGrid cells;
+            dated_period(dates, *day, at, *requested, timezone, session, &cells);
+            return !cells.width || ms - (cells.origin + (at - cells.origin) / width * width) < width;
         };
         if (period && in_period(bar.timestamp)) {
             // While the next bar opens before the end of the period and of the
@@ -363,6 +480,13 @@ AggregatedBar BacktestEngine::aggregate_request_input(TimeframeAggregator& aggre
         if (!several_days && step > 0 && *next - step > bar.timestamp) {
             auto end = chart_end();
             if (slot_close) end = std::max(end, *slot_close);
+            // The print at the close of a listed day is the last input of a chart bar that has opened before it, and
+            // of a calling bar of a day or longer.
+            if (within_day && at != bar.timestamp) {
+                const auto chart = calling ? std::nullopt : consumer.script_calendar_interval(bar.timestamp);
+                if (chart && chart->open_ms < bar.timestamp) end = std::max(end, chart->next_period_open_ms);
+                if (calling && !calling->timeframe.is_fixed()) end = std::max(end, *next);
+            }
             ahead = aggregator.close_ahead(bar.timestamp, end);
         }
         aggregator.set_early_close_completes(!ahead);

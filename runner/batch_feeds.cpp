@@ -2,11 +2,14 @@
 #include "batch.hpp"
 #include "currency_rates.hpp"
 #include "symbol_file.hpp"
-#include <pineforge/native_calendar.hpp>
+#include "../src/timezone.hpp"
+#include "../src/trading_day.hpp"
 #include <pineforge/session_time.hpp>
 #include <pineforge/source/pine_ticker_id.hpp>
+#include <ctime>
 #include <filesystem>
 #include <sstream>
+#include <tuple>
 
 namespace pineforge::batch {
 namespace fs = std::filesystem;
@@ -129,8 +132,9 @@ Value facts(const Value& doc) {
     Value::Places places;
     // The chart's record can list its trading days one by one. For another symbol these names set nothing, and
     // thousands of them would hold the strategy up. So they stay here, and note_ignored_names() tells of them.
+    // Whether a market trades at 0 is asked of its file alone.
     const auto add = [&](const string& key, const Value& v) {
-        if (key.rfind("symbol_calendar_", 0) != 0) out.insert(key, v, false, places);
+        if (key.rfind("symbol_calendar_", 0) != 0 && key != "trades_at_zero") out.insert(key, v, false, places);
     };
     other_fields(info, checked, add);
     other_fields(info.get("syminfo_metadata"), checked, add);
@@ -148,12 +152,23 @@ void load_info(const Options& o, Inputs& in) {
     in.market = std::move(profile.told);
     in.sister = std::move(profile.sister);
 }
+void judge_chart(const Options& o, Inputs& in) {
+    if (in.chart.odd.zero.count && in.info.null()) load_info(o, in);
+    judge_rows(in.chart, Whose::Chart, o.chart, {}, read_trades_at_zero(in.info));
+}
+// The same for a file beside the chart, whose words go into the report.
+static void judge_feed(Inputs& in, const Feed& feed, Whose whose, const string& path, const string& name,
+                       bool at_zero) {
+    for (auto& words : judge_rows(feed.bars, whose, path, name + ' ' + feed.frame, at_zero))
+        in.notes.push_back(std::move(words));
+}
 
 static void load_feed(const Options& o, const Inputs& in, const string& frame, const fs::path& file,
                       vector<Feed>& feeds, Value& records, std::unique_ptr<Columns> extras = {}) {
     const bool binary = file.extension() == ".bin";
     if (binary && extras) extras->find({}, 0); // refuses them: a binary file holds bars alone
-    auto b = load_bars(file.string(), binary, o.verify, in.rows_of(file.string()), frame, false, extras.get());
+    auto b = load_bars(file.string(), binary, o.verify, in.rows_of(file.string()), frame, false, extras.get(), {},
+                       &feeds == &in.own_feeds);
     auto record = object({{"bars",b.count},{"source_values_sha256",b.digest}});
     if (b.count) {
         record["first_ts"] = b.data()[0].timestamp;
@@ -169,6 +184,125 @@ static void load_feed(const Options& o, const Inputs& in, const string& frame, c
     feeds.push_back({frame, std::move(b), std::move(extras)});
 }
 
+// Says it of each file of the exchange's own bars that version 2.0.2 refused, because one of them closes behind the
+// opening of the next one, and that a run reads today (validate_feed). A week behind a day off, a month that begins on
+// its first trading day and a day behind an evening are right so. But bars that are cut or dated by another clock than
+// the market's, or stamped where they end, look the same. refused_before in docker/pf_bars.py has the same words for
+// run_json.py.
+static void tell_refused_before(Inputs& in, const Feed& feed) {
+    const auto& bars = feed.bars;
+    if (!bars.misfit) return;
+    const auto* const row = bars.data() + bars.misfit - 1;
+    const string refused = "Version 2.0.2 refused this file, because bar " + std::to_string(bars.misfit)
+        + odd_row_time(row->timestamp);
+    auto args = object({{"bar",bars.misfit}});
+    if (bars.ends()[bars.misfit - 1] <= row->timestamp) {
+        args["hint"] = refused + " doesn't close behind its own opening. The run reads it now and doesn't go by the "
+            "times at which the bars of this file close. Put the right ones into the column time_close, or take that "
+            "column out";
+    } else {
+        const auto next = row[1].timestamp;
+        args["hint"] = refused + " closes behind the opening of the next one" + odd_row_time(next) + ". The run reads "
+            "it now. If its bars are cut or dated by another clock than the market's, or stamped where they end, a "
+            "request can show one a bar too early or too late: compare a few of them with the chart, and stamp each "
+            "bar at its opening, a week or a month at that of its first trading day. If they are right, a column "
+            "time_close with the time at which each of them closes ends this warning";
+        args["next_ms"] = next;
+    }
+    args["time_ms"] = row->timestamp;
+    args["timeframe"] = feed.frame;
+    in.warnings.push_back(object({{"args",std::move(args)},{"code","file_refused_before"}}));
+}
+
+// Warns if the exchange's own days of the chart look as in a file that a program has filled up with the days on which
+// the market is closed, as ffill() in pandas does. Each of these rows is the bar in front once more, or one that is
+// flat at its close. The run takes it for a trading day: an average of twenty days has such rows in it, and a week can
+// show the one before on its last bar.
+//
+// The rows say it themselves, because a day with trades has prices of its own. So a file with bars of weekends that
+// have traded gives no warning, whatever the hours name. One such row, as for a day off that somebody forgot, is no
+// reason either. The same two days of the week have to repeat the bar in front of them in three of four weeks. Where
+// nobody has told the hours it takes four weeks at least, more than half of the other days have to be new, and a row
+// with a volume of its own is one like the others: a coin at a fixed price can repeat its prices, too. Such rows can
+// also be right there: an exchange that trades every day writes them for the days on which nobody has traded.
+//
+// A row without a volume doesn't count if the run leaves it out by itself: the hours are told, and it is stamped with
+// its date (internal::stands_for_no_day).
+// filled_days in docker/pf_bars.py has the same rule and words for run_json.py.
+static void judge_filled_days(Inputs& in, const Bars& days) {
+    const string &hours = in.info.get("session").value, &zone = in.info.get("timezone").value;
+    std::set<char> named; // the days of the week in the hours; without any they mean Monday to Friday
+    for (auto colon = hours.find(':'); colon != string::npos; colon = hours.find(':', colon + 1))
+        for (auto at = colon + 1; at < hours.size() && '1' <= hours[at] && hours[at] <= '7'; ++at)
+            named.insert(hours[at]);
+    if (days.count < 7 || named.size() > 5 || hours.compare(0, 4, "24x7") == 0
+        || in.info.get("type").value == "crypto") return;
+
+    const auto* const rows = days.data();
+    const auto repeats = [&](int at) {
+        const auto &row = rows[at], &front = rows[at - 1];
+        const auto has = [&row](double open, double high, double low, double close) {
+            return row.open == open && row.high == high && row.low == low && row.close == close;
+        };
+        if (hours.empty() && row.volume > 0 && row.volume != front.volume) return false;
+        return has(front.open, front.high, front.low, front.close)
+            || has(front.close, front.close, front.close, front.close);
+    };
+    const auto clock_at = [&](int at) { // the exchange's clock, or that of UTC for its midnights
+        std::tm clock{};
+        const auto stamp = rows[at].timestamp;
+        decompose_ms_local(stamp, stamp % 86'400'000 ? zone : string("UTC"), clock);
+        return clock;
+    };
+    const auto stays = [&](int at) { // without a volume, although the hours are told
+        const auto clock = clock_at(at);
+        return !hours.empty() && (clock.tm_hour != 0 || clock.tm_min != 0);
+    };
+    // The number of a row's day from the first one on. Where the clocks change, the stamps move by an hour.
+    const auto day = [rows](int at) { return (rows[at].timestamp - rows[0].timestamp + 43'200'000) / 86'400'000; };
+    const auto weeks = (day(days.count - 1) + 1) / 7;
+    // In how many of them the same two days are like that, or none if it is too seldom, and the first such row. `all`:
+    // whether every row without a volume counts.
+    const auto filled_in = [&](bool all) -> std::pair<int, int> {
+        const auto counts = [&](int at) { return repeats(at) && (all || rows[at].volume > 0 || stays(at)); };
+        struct Pair { int weeks = 0, news = 0; }; // how often, and how many of the four days in front are new
+        std::array<Pair, 7> pairs; // by the day of the week of the second one
+        for (int at = 6; at < days.count; ++at) {
+            if (day(at) - day(at - 6) != 6 || !counts(at - 1) || !counts(at)) continue;
+            auto& pair = pairs[static_cast<std::size_t>(day(at) % 7)];
+            ++pair.weeks;
+            for (int front = at - 5; front < at - 1; ++front) pair.news += !counts(front);
+        }
+        const int least = hours.empty() ? 4 : 1;
+        for (const auto& pair : pairs) {
+            if (pair.weeks < least || 4 * pair.weeks < 3 * weeks || pair.news <= 2 * pair.weeks) continue;
+            int first = 1;
+            while (!counts(first)) ++first;
+            return {pair.weeks, first};
+        }
+        return {};
+    };
+
+    auto [found, first] = filled_in(false);
+    if (!found && hours.empty()) std::tie(found, first) = filled_in(true);
+    if (!found) return;
+    int count = 0;
+    for (int at = 1; at < days.count; ++at)
+        count += repeats(at) && (hours.empty() || rows[at].volume > 0 || stays(at));
+    const auto clock = clock_at(first);
+    char date[32] = "";
+    std::strftime(date, sizeof date, "%Y-%m-%d", &clock);
+    in.warnings.push_back(object({{"args", object({{"count",count},{"first_day",string(date)},
+        {"hint","In " + std::to_string(found) + " of " + std::to_string(weeks) + " weeks the same two days of the "
+                "exchange's own daily bars only repeat the bar in front of them, as in a file that a program has "
+                "filled up. The run takes these rows for trading days. "
+                + (hours.empty() ? "" : "By its hours this market is closed then. ")
+                + "Until those rows are left out, a request for a day, a week or a month can show one a bar too early "
+                "or too late"
+                + (hours.empty() ? ". If the market trades every day, say `session`: \"24x7\" in its facts" : "")},
+        {"timeframe","1D"}})},{"code","filled_rows_on_days_off"}}));
+}
+
 static void load_own_feeds(const Options& o, const Value& table, Inputs& in) {
     auto& records = in.own_feed_record;
     records = object();
@@ -181,8 +315,13 @@ static void load_own_feeds(const Options& o, const Value& table, Inputs& in) {
                 throw feed_error("own_feeds: two feeds at timeframe " + frame, "duplicate_timeframe");
             files.emplace_back(frame, relative_to_index(o, table.at(name)));
         }
-        for (const auto& [frame, file] : files)
+        const bool at_zero = read_trades_at_zero(in.info);
+        for (const auto& [frame, file] : files) {
             load_feed(o, in, frame, file, in.own_feeds, records);
+            judge_feed(in, in.own_feeds.back(), Whose::OwnDays, file.string(), "own_feeds", at_zero);
+            tell_refused_before(in, in.own_feeds.back());
+            if (frame == "1D") judge_filled_days(in, in.own_feeds.back().bars);
+        }
     } catch (const FeedInputError& error) {
         throw feed_error("own_feeds: " + string(error.what()), error.reason);
     }
@@ -225,14 +364,12 @@ static bool lasts_all_day(const string& hours) {
 // How many of these days aren't stamped when the hours of their symbol open. The hours end the others in the engine
 // (closes_by_hours).
 static int days_beside_hours(const Bars& days, const string& hours, const string& zone) {
-    const auto calendar = zone.empty() ? std::nullopt : native_calendar::parse_session(hours, zone);
-    if (!calendar) return days.count;
-    const auto one_day = *native_calendar::parse_timeframe("1D");
+    if (zone.empty()) return days.count;
     int beside = 0;
     for (int i = 0; i < days.count; ++i) {
         const auto stamp = days.data()[i].timestamp;
-        const auto day = native_calendar::interval_containing(*calendar, one_day, stamp);
-        beside += !day || day->eligible_open_ms != stamp;
+        const auto day = internal::trading_day_at(stamp, zone, hours);
+        beside += !day || day->opens != stamp;
     }
     return beside;
 }
@@ -302,7 +439,10 @@ void load_feeds(const Options& o, Inputs& in) {
             check(field == "feeds" || field == "syminfo" || field == "extras", "unknown feed field");
         auto& instrument = in.instruments.emplace_back();
         instrument.key = key;
-        instrument.facts = facts(entry.get("syminfo"));
+        auto record = entry.get("syminfo");
+        const bool at_zero = read_trades_at_zero(record.has("syminfo") ? record["syminfo"] : record,
+                                                 "--symbol-feeds: " + key + ": ");
+        instrument.facts = facts(record);
         const auto& feeds = entry.get("feeds");
         check(!entry.has("feeds") || feeds.kind == Value::Kind::Object, "invalid feed table");
         count_feeds(feeds);
@@ -322,6 +462,7 @@ void load_feeds(const Options& o, Inputs& in) {
                     for (const auto& column : names) extras->names.push_back(column.value);
                 }
                 load_feed(o, in, frame, file, instrument.feeds, rows, std::move(extras));
+                judge_feed(in, instrument.feeds.back(), Whose::Another, file.string(), key, at_zero);
             }
         } catch (const FeedInputError& error) {
             throw feed_error(key + ": " + error.what(), error.reason);
@@ -557,7 +698,7 @@ static Value metadata(const Library& lib, pf_strategy_t state, const Inputs& in)
     }
     other_fields(si, {"qty_step", "mincontract", "series_origin_ms", "variable_tick_size", "country",
                       "session_kind", "regular_hours", "extended_hours", canonical_key, "pro_name",
-                      "mintick", "pointvalue", "timezone", "session"},
+                      "mintick", "pointvalue", "timezone", "session", "trades_at_zero"},
                  [&](const string& key, const Value& v) {
         const bool text = v.kind == Value::Kind::String;
         if (text ? !strings : !meta) {
@@ -602,7 +743,7 @@ static Value metadata(const Library& lib, pf_strategy_t state, const Inputs& in)
     Value submitted = array();
     if (meta) for (std::size_t i = 0; i < numbers.keys.size(); ++i) {
         const auto& key = numbers.keys[i];
-        if (key == "qty_step" || key == "mincontract") continue;
+        if (key == "qty_step" || key == "mincontract" || key == "trades_at_zero") continue;
         double d;
         try { d = as_number(numbers.items[i]); }
         catch (const std::runtime_error&) { continue; }
@@ -611,6 +752,15 @@ static Value metadata(const Library& lib, pf_strategy_t state, const Inputs& in)
         submitted.items.push_back(array({key, echo}));
     }
     if (!submitted.items.empty()) applied["syminfo_metadata"] = std::move(submitted);
+    // No fact of the symbol, so it isn't in `applied`: the report says it of the profile.
+    if (meta && in.market.get("days_off").value == "profile") {
+        const int until = runner::day_number(in.market.get("days_off_until").value);
+        calls.emplace_back([=] { meta(state,"days_off_until",until); });
+    }
+    // An empty list of the user's own says that the market has none. Then the run asks for none beside the daily file.
+    if (const auto& off = si.get("session_holidays"); meta && off.kind == Value::Kind::Array && off.items.empty()
+        && (in.market.null() || in.market.get("days_off").value == "own"))
+        calls.emplace_back([=] { meta(state,"no_days_off",1); });
     vector<CurrencyPair> pairs;
     if (const auto& rates = si.get("currency_rates"); !rates.null()) {
         try { pairs = currency_pairs(rates); }
@@ -684,7 +834,7 @@ void note_ignored_names(Inputs& in) {
     const auto look = [&](const Value& info, const string& symbol) {
         const auto& table = info.get("syminfo_metadata");
         // Texts are facts of another symbol, too, but not the fields that the record itself has to name.
-        std::set<string> facts;
+        std::set<string> facts{"trades_at_zero"};
         if (!symbol.empty())
             other_fields(table, checked_facts(), [&](const string& key, const Value&) { facts.insert(key); });
         const auto sets = [&](const string& key, const Value& v) {
@@ -712,44 +862,15 @@ void note_ignored_names(Inputs& in) {
         if (symbol.empty() || !named("symbol_calendar_days") || named("session_calendar")) return;
         all.items.push_back(symbol + " symbol_calendar_days");
         say("warning: the record of " + symbol + " lists its trading days one by one (symbol_calendar_days). That form "
-            "counts for the chart's symbol alone, so the run goes on without this list. Name the days off in "
-            "session_holidays, or all trading days in session_calendar, one open_ms,close_ms pair per line.\n");
+            "counts for the chart's symbol alone, so the run goes on without this list. Name all days off in "
+            "session_holidays, also those of the same year ahead of its first bar, such as 1 January, or all "
+            "trading days in session_calendar, one open_ms,close_ms pair per line.\n");
     };
     if (!in.info.null()) look(in.info, {});
     const auto& symbols = in.index.get("symbols");
     for (std::size_t i = 0; i < symbols.keys.size(); ++i)
         if (const auto& info = symbols.items[i].get("syminfo"); !info.null()) look(unwrap(info), symbols.keys[i]);
     if (!all.items.empty()) in.ignored_names = std::move(all);
-}
-
-// Without a step from the symbol file the engine counts in steps of 0.01 (SymInfo::mintick). When
-// one of the first 1,000 chart bars has a price between two of those, the screen and the report say
-// so, with the first such price. A native module sets its own step and is told nothing; only such a
-// module has the export asked for here.
-void note_price_step(const Library& lib, Inputs& in) {
-    if (lib.optional<std::int32_t (*)()>("strategy_metrics_only_capability_v1")) return;
-    if (in.info.has("mintick") || !in.info.get("variable_tick_size").null() ||
-        (in.info.has("pricescale") && in.info.has("minmove"))) return;
-    const auto* bars = in.chart.data();
-    for (int i = 0; i < std::min(in.chart.count, 1000); ++i) {
-        for (const double price : {bars[i].open, bars[i].high, bars[i].low, bars[i].close}) {
-            char spelled[400];
-            double two = 0; // the price rounded to two decimals
-            auto end = std::to_chars(spelled, spelled + sizeof spelled, price, std::chars_format::fixed, 2).ptr;
-            std::from_chars(spelled, end, two);
-            if (!std::isfinite(price) || two == price) continue;
-            end = std::to_chars(spelled, spelled + sizeof spelled, price, std::chars_format::fixed).ptr;
-            const string shown(spelled, end);
-            const auto decimals = shown.size() - shown.find('.') - 1;
-            try {
-                write_all(2, "No price step was given, so this run counts in steps of 0.01. The price " + shown +
-                             " lies between two steps, and fills are rounded. Name the step in the file for "
-                             "PINEFORGE_SYMINFO, for example {\"mintick\": 0." + string(decimals - 1, '0') + "1}.\n");
-            } catch (const std::runtime_error&) {} // a closed screen does not end the run
-            in.price_step = object({{"price_step",0.01},{"price",price},{"time_ms",bars[i].timestamp}});
-            return;
-        }
-    }
 }
 
 Value install_feeds(const Library& lib, pf_strategy_t state, const Inputs& in) {

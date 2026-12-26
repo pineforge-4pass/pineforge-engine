@@ -180,7 +180,7 @@ std::string RoutingConfig::stored_document() const {
 }
 
 RoutingConfig restore_routes(const std::string& document) {
-    const auto value = parse_json(document);
+    const auto value = parse_own_json(document);
     only_fields(value, {"routed", "allow_insecure_http", "file_identity", "configuration"});
     for (const auto* name : {"routed", "allow_insecure_http"})
         if (value.at(name).kind != Json::Kind::Bool)

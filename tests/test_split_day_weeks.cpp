@@ -4,11 +4,13 @@
 //
 // Where the expected values come from:
 //   - every interval: include/pineforge/native_calendar.hpp, "D/W/M intervals
-//     include all its cycles. Weeks and months count such a day by the nominal
-//     date of its last traded cycle, before that roll: a Friday with its night
-//     behind it stays in its own week.";
-//   - the bars where the day part is written first: version 1.16.0 hands out the
-//     same ones, with the same bar, for the same input;
+//     include all its cycles.";
+//   - the bars where the day part is written first and the night behind it: the
+//     same header, "A window over midnight ends on its trading date, wherever it
+//     stands in its entry". They are those of the hours with the night first.
+//     expectation corrected: a week from Monday's day part to the end of Friday's
+//     night, as in version 1.16.0, and a month so -> from the night in front of the
+//     first day part to the last day part, because of that sentence;
 //   - the bars where the night or the evening part is written first: the same
 //     header, "Split by a comma and without a mask, the evening before each
 //     trading date is in the session too: Friday's and Sunday's both belong to
@@ -56,6 +58,7 @@ struct Period {
     std::int64_t opens;          // its interval
     std::int64_t next_opens;
     std::int64_t trades_until;
+    bool late = false;           // whether only the next one's first bar shows that it is over
 };
 
 struct PeriodSeries {
@@ -210,7 +213,7 @@ void play(const Row& row) {
             check(have.interval.last_traded_close_ms == want.trades_until, row, series, i + 1,
                   "until when it trades");
             if (program.own) continue;
-            check(have.comes == want.comes && !have.late, row, series, i + 1, "with which bar it comes");
+            check(have.comes == want.comes && have.late == want.late, row, series, i + 1, "with which bar it comes");
         }
     }
 }
@@ -246,45 +249,52 @@ int main() {
     const std::vector<Part> day_evening{{540, 900}, {1140, 1380}};                    // 9:00 to 15:00, 19:00 to 23:00
     const std::vector<Part> evening_day{{-300, -60}, {540, 900}};
 
-    // Two weeks and a Monday: 20 January to 3 February.
+    // Four weeks and a Monday, 6 January to 3 February, from that first Monday's day
+    // part on. So its week and its two weeks open on Sunday's evening, as in 1.16.0:
+    // "opens on Friday's evening only if that has a bar, else on Sunday's"
+    // (docs/pages/native-engine.md, "Session strings"). The groups of two weeks are
+    // those of 1.16.0: 30 December and 13 January begin one.
+    const std::vector<PeriodSeries> four_weeks{
+        {"W", {{0, 323, at(10, 13, 30), at(5, 15), at(10, 15), at(10, 13, 45)},
+               {324, 703, at(17, 13, 30), at(10, 15), at(17, 15), at(17, 13, 45)},
+               {704, 1083, at(24, 13, 30), at(17, 15), at(24, 15), at(24, 13, 45)},
+               {1084, 1463, at(31, 13, 30), at(24, 15), at(31, 15), at(31, 13, 45)}}},
+        {"M", {{0, 1463, at(31, 13, 30), at(0, 15), at(31, 15), at(31, 13, 45)}}},
+        {"2W", {{0, 323, at(10, 13, 30), at(-2, 15), at(10, 15), at(10, 13, 45)},
+                {324, 1083, at(24, 13, 30), at(10, 15), at(24, 15), at(24, 13, 45)}}}};
+
+    // Two weeks and a Monday, 20 January to 3 February, from the day part on as well.
     const std::vector<PeriodSeries> day_first{
-        {"W", {{0, 379, at(25, 4, 45), at(20, 8, 45), at(27, 8, 45), at(25, 5)},
-               {380, 759, at(32, 4, 45), at(27, 8, 45), at(34, 8, 45), at(32, 5)}}},
-        {"M", {{0, 683, at(31, 4, 45), at(0, 8, 45), at(31, 8, 45), at(31, 5)}}}};
+        {"W", {{0, 323, at(24, 13, 30), at(19, 15), at(24, 15), at(24, 13, 45)},
+               {324, 703, at(31, 13, 30), at(24, 15), at(31, 15), at(31, 13, 45)}}},
+        {"M", {{0, 703, at(31, 13, 30), at(0, 15), at(31, 15), at(31, 13, 45)}}}};
+    // Where the days are named, Sunday's evening is shut, and that week opens on Friday's.
+    auto named_days = day_first;
+    named_days[0].periods[0].opens = at(17, 15);
+
+    // Two weeks and a Monday from bars of a day, each stamped where its night opens.
+    const std::vector<PeriodSeries> from_days{
+        {"W", {{0, 4, at(23, 15), at(17, 15), at(24, 15), at(24, 13, 45)},
+               {5, 9, at(30, 15), at(24, 15), at(31, 15), at(31, 13, 45)}}},
+        {"M", {{0, 9, at(30, 15), at(0, 15), at(31, 15), at(31, 13, 45)}}}};
 
     const std::vector<Row> rows{
-        // Four weeks and a Monday: 6 January to 3 February. The groups of two
-        // weeks are those of 1.16.0: 30 December and 13 January begin one.
-        {"a day part and a night part, four weeks", "0845-1345,1500-0500", day_night, 6, 1540,
-         {{"W", {{0, 379, at(11, 4, 45), at(6, 8, 45), at(13, 8, 45), at(11, 5)},
-                 {380, 759, at(18, 4, 45), at(13, 8, 45), at(20, 8, 45), at(18, 5)},
-                 {760, 1139, at(25, 4, 45), at(20, 8, 45), at(27, 8, 45), at(25, 5)},
-                 {1140, 1519, at(32, 4, 45), at(27, 8, 45), at(34, 8, 45), at(32, 5)}}},
-          {"M", {{0, 1443, at(31, 4, 45), at(0, 8, 45), at(31, 8, 45), at(31, 5)}}},
-          {"2W", {{0, 379, at(11, 4, 45), at(-1, 8, 45), at(13, 8, 45), at(11, 5)},
-                  {380, 1139, at(25, 4, 45), at(13, 8, 45), at(27, 8, 45), at(25, 5)}}}}},
-        // The first bar is a Monday's by day, so its week and its two weeks open on
-        // Sunday's evening, as in 1.16.0: "opens on Friday's evening only if that has
-        // a bar, else on Sunday's" (docs/pages/native-engine.md, "Session strings").
-        {"the same bars, the night part written first", "1500-0500,0845-1345", day_night, 6, 1540,
-         {{"W", {{0, 323, at(10, 13, 30), at(5, 15), at(10, 15), at(10, 13, 45)},
-                 {324, 703, at(17, 13, 30), at(10, 15), at(17, 15), at(17, 13, 45)},
-                 {704, 1083, at(24, 13, 30), at(17, 15), at(24, 15), at(24, 13, 45)},
-                 {1084, 1463, at(31, 13, 30), at(24, 15), at(31, 15), at(31, 13, 45)}}},
-          {"M", {{0, 1463, at(31, 13, 30), at(0, 15), at(31, 15), at(31, 13, 45)}}},
-          {"2W", {{0, 323, at(10, 13, 30), at(-2, 15), at(10, 15), at(10, 13, 45)},
-                  {324, 1083, at(24, 13, 30), at(10, 15), at(24, 15), at(24, 13, 45)}}}}},
+        {"the day part first, four weeks", "0845-1345,1500-0500", day_night, 6, 1540, four_weeks},
+        {"the same bars, the night part written first", "1500-0500,0845-1345", day_night, 6, 1540, four_weeks},
+        // The second week has Friday's night and no Friday by day. Of such "a hole over its last slot" tells "the
+        // next period's first input bar" (docs/pages/native-engine.md, "Delivery"). No bar of the evening before
+        // the missing Monday, so the third week opens on Sunday's.
         {"begins on a Wednesday, a Friday and the Monday behind it are missing",
          "0845-1345,1500-0500", day_night, 8, 1236,
-         {{"W", {{0, 227, at(11, 4, 45), at(6, 8, 45), at(13, 8, 45), at(11, 5)},
-                 {228, 531, at(17, 4, 45), at(13, 8, 45), at(20, 8, 45), at(18, 5)},
-                 {532, 835, at(25, 4, 45), at(20, 8, 45), at(27, 8, 45), at(25, 5)},
-                 {836, 1215, at(32, 4, 45), at(27, 8, 45), at(34, 8, 45), at(32, 5)}}},
-          {"M", {{0, 1139, at(31, 4, 45), at(0, 8, 45), at(31, 8, 45), at(31, 5)}}}},
+         {{"W", {{0, 171, at(10, 13, 30), at(5, 15), at(10, 15), at(10, 13, 45)},
+                 {172, 531, at(21, 8, 45), at(10, 15), at(17, 15), at(17, 13, 45), true},
+                 {532, 779, at(24, 13, 30), at(19, 15), at(24, 15), at(24, 13, 45)},
+                 {780, 1159, at(31, 13, 30), at(24, 15), at(31, 15), at(31, 13, 45)}}},
+          {"M", {{0, 1159, at(31, 13, 30), at(0, 15), at(31, 15), at(31, 13, 45)}}}},
          Input::Quarters, "futures", {17, 20}},
 
         {"the day part first", "0845-1345,1500-0500", day_night, 20, 836, day_first},
-        {"the day part first, days behind the text", "0845-1345,1500-0500:23456", day_night, 20, 836, day_first},
+        {"the day part first, days behind the text", "0845-1345,1500-0500:23456", day_night, 20, 836, named_days},
         {"the day part first, a contract for difference", "0845-1345,1500-0500", day_night, 20, 836,
          day_first, Input::Quarters, "cfd"},
         // 1.16.0 stops this stream at the weekend: the same weeks as from a batch.
@@ -297,9 +307,9 @@ int main() {
                  {380, 759, at(31, 13, 30), at(24, 15), at(31, 15), at(31, 13, 45)}}},
           {"M", {{0, 759, at(31, 13, 30), at(0, 15), at(31, 15), at(31, 13, 45)}}}}},
         {"three parts, the night last", "0900-1130,1330-1500,2100-0230", two_parts_night, 20, 418,
-         {{"W", {{0, 189, at(25, 2, 15), at(20, 9), at(27, 9), at(25, 2, 30)},
-                 {190, 379, at(32, 2, 15), at(27, 9), at(34, 9), at(32, 2, 30)}}},
-          {"M", {{0, 341, at(31, 2, 15), at(0, 9), at(31, 9), at(31, 2, 30)}}}}},
+         {{"W", {{0, 167, at(24, 14, 45), at(19, 21), at(24, 21), at(24, 15)},
+                 {168, 357, at(31, 14, 45), at(24, 21), at(31, 21), at(31, 15)}}},
+          {"M", {{0, 357, at(31, 14, 45), at(0, 21), at(31, 21), at(31, 15)}}}}},
         {"three parts, the night first", "2100-0230,0900-1130,1330-1500", night_two_parts, 20, 418,
          {{"W", {{0, 189, at(24, 14, 45), at(17, 21), at(24, 21), at(24, 15)},
                  {190, 379, at(31, 14, 45), at(24, 21), at(31, 21), at(31, 15)}}},
@@ -317,16 +327,8 @@ int main() {
          {day_first[0]}, Input::QuartersToOwn},
         {"the day part first, the bars of the run are months", "0845-1345,1500-0500", day_night, 20, 836,
          {day_first[1]}, Input::QuartersToOwn},
-        {"the day part first, from bars of a day", "0845-1345,1500-0500", day_night, 20, 11,
-         {{"W", {{0, 4, at(24, 8, 45), at(20, 8, 45), at(27, 8, 45), at(25, 5)},
-                 {5, 9, at(31, 8, 45), at(27, 8, 45), at(34, 8, 45), at(32, 5)}}},
-          {"M", {{0, 8, at(30, 8, 45), at(0, 8, 45), at(31, 8, 45), at(31, 5)}}}},
-         Input::Days},
-        {"the night part first, from bars of a day", "1500-0500,0845-1345", night_day, 20, 11,
-         {{"W", {{0, 4, at(23, 15), at(17, 15), at(24, 15), at(24, 13, 45)},
-                 {5, 9, at(30, 15), at(24, 15), at(31, 15), at(31, 13, 45)}}},
-          {"M", {{0, 9, at(30, 15), at(0, 15), at(31, 15), at(31, 13, 45)}}}},
-         Input::Days},
+        {"the day part first, from bars of a day", "0845-1345,1500-0500", night_day, 20, 11, from_days, Input::Days},
+        {"the night part first, from bars of a day", "1500-0500,0845-1345", night_day, 20, 11, from_days, Input::Days},
     };
     for (const Row& row : rows) play(row);
     for (const Row* row : {&rows[0], &rows[1]})

@@ -2,8 +2,12 @@
 #include "native_startup.hpp"
 #include "capabilities.hpp"
 #include "transport.hpp"
+#include "../src/odd_rows.hpp"
 #include "../src/open_quote.hpp"
+#include "../src/row_cells.hpp"
+#include "../src/stamp_units.hpp"
 #include "../src/timezone.hpp"
+#include "../src/trading_day_of_row.hpp"
 
 #include <pineforge/bar.hpp>
 #include <pineforge/engine.hpp>
@@ -436,6 +440,8 @@ std::string file_sha256(const std::string& path, std::size_t limit) {
 std::size_t warmup_columns(std::string_view header) {
     if (!header.empty() && header.back() == '\r')
         header.remove_suffix(1);
+    if (header.substr(0, 3) == "\xef\xbb\xbf")  // some programs write a byte order mark in front of the names
+        header.remove_prefix(3);
     if (header != "timestamp,open,high,low,close,volume" && header != "timestamp,open,high,low,close")
         throw std::runtime_error("warmup CSV header must be timestamp,open,high,low,close,volume");
     return 1 + static_cast<std::size_t>(std::count(header.begin(), header.end(), ','));
@@ -453,9 +459,14 @@ bool no_volume(std::string_view cell) {
 class WarmupRows {
     std::size_t columns_ = 0;  // of the header, which comes first
     std::uint64_t line_ = 0;
+    bool ends_ = false;  // whether the file ends in the line at hand
     std::string begun_;
     std::vector<pf_bar_t> bars_;
+    pineforge::StampUnits units_{0};  // the times of all of them
 
+    [[noreturn]] static void refuse_time(std::uint64_t line, std::int64_t stamp) {
+        throw std::runtime_error("warmup line " + std::to_string(line) + pineforge::StampUnits::text(stamp));
+    }
     void row(std::string_view text) {
         if (!columns_) {
             columns_ = warmup_columns(text);
@@ -477,8 +488,11 @@ class WarmupRows {
             begin = end + 1;
         }
         if (count != columns_)
-            throw std::runtime_error("warmup requires " + std::to_string(columns_) + " CSV columns");
+            throw std::runtime_error("warmup"
+                + pineforge::RowCells(columns_, columns_, false).text({line_, count}, ends_));
         auto stamp = parse_json(cells[0]).integer<std::int64_t>();
+        if (pineforge::StampUnits::no_time(stamp))
+            refuse_time(line_, stamp);
         pf_bar_t b{};
         b.timestamp = stamp;
         b.open = parse_json(cells[1]).real();
@@ -487,12 +501,17 @@ class WarmupRows {
         b.close = parse_json(cells[4]).real();
         b.volume = no_volume(cells[5]) ? std::numeric_limits<double>::quiet_NaN()
                                        : parse_json(cells[5]).real();
-        if (b.high < std::max(b.open, b.close) ||
-            b.low > std::min(b.open, b.close) || b.high < b.low || b.volume < 0)
+        // A price at or below 0 can say that nothing traded, and then the others say nothing. The run judges it.
+        const bool judged = std::min({b.open, b.high, b.low, b.close}) <= 0;
+        if (!judged && (b.high < std::max(b.open, b.close) || b.low > std::min(b.open, b.close)))
+            throw std::runtime_error("warmup line " + std::to_string(line_) + pineforge::odd_row_time(stamp) + ": "
+                + pineforge::odd_price_text(b) + (b.low > b.high ? "" : pineforge::kWidenRow));
+        if (b.volume < 0)
             throw std::runtime_error("invalid warmup bar");
         if (!bars_.empty() && stamp <= bars_.back().timestamp)
             throw std::runtime_error("native warmup timestamps must be strictly increasing");
         bars_.push_back(b);
+        units_.add(stamp);
         if (bars_.size() >= static_cast<std::size_t>(INT_MAX))
             throw std::runtime_error("too many warmup rows");
     }
@@ -533,12 +552,16 @@ public:
         }
     }
     std::vector<pf_bar_t> finish() {
-        if (!begun_.empty())
+        if (!begun_.empty()) {
+            ends_ = true;
             line(begun_);
+        }
         if (!columns_)
             throw std::runtime_error("empty warmup");
         if (bars_.empty())
             throw std::runtime_error("warmup requires at least one bar");
+        if (units_.seconds())
+            refuse_time(2, bars_.front().timestamp);  // the first line behind the names
         return std::move(bars_);
     }
 };
@@ -597,9 +620,19 @@ std::vector<pf_bar_t> history(const std::string& csv) {
     return rows.finish();
 }
 
-std::string closing_prints_advice(bool in_native_config) {
-    return std::string(". If the feed sends closing prints, set ") +
-           (in_native_config ? "closing_prints in the native config, \"last\"" : "--syminfo closing_prints=last") +
+DayHoursSetting day_hours_setting(bool in_native_config) {
+    using Text = const std::string&;
+    if (!in_native_config)
+        return [](Text date, Text hours) { return "--syminfo session_corrections=" + date + '=' + hours; };
+    return [](Text date, Text hours) {
+        return "[" + date + ",\"" + hours + "\"] in the native config's session_corrections";
+    };
+}
+
+std::string closing_prints_advice(bool in_native_config, bool longer) {
+    return std::string(longer ? ". If the feed sends the closing auction's price as a row of its own, set "
+                              : ". If the feed sends closing prints, set ") +
+           (in_native_config ?"closing_prints in the native config, \"last\"" : "--syminfo closing_prints=last") +
            " for one at the last close of each trading day, " + (in_native_config ? "\"all\"" : "closing_prints=all") +
            " if it sends one in front of each break inside that day as well, such as noon or the end of a night";
 }
@@ -611,6 +644,79 @@ std::string early_and_late_advice(const std::string& session, const std::string&
            " regular ones in --syminfo regular_hours, and --syminfo session_kind=extended. For a share in New York"
            " --market-profile us-shares-extended has them";
 }
+
+// Both types have the same fields in the same order; the C interface of the
+// engine takes the array the same way.
+static const pineforge::Bar* rows_of(const std::vector<pf_bar_t>& bars) {
+    static_assert(sizeof(pf_bar_t) == sizeof(pineforge::Bar) &&
+                  offsetof(pf_bar_t, timestamp) == offsetof(pineforge::Bar, timestamp));
+    return reinterpret_cast<const pineforge::Bar*>(bars.data());
+}
+
+// The hours of the run, and the dates that it lists by themselves.
+static pineforge::SymInfo symbol_of(const NativeConfigValues& spec) {
+    pineforge::SymInfo symbol;
+    symbol.timezone = spec.timezone;
+    symbol.session = spec.session;
+    symbol.session_corrections = spec.session_corrections;
+    symbol.session_holidays = spec.session_holidays;
+    return symbol;
+}
+
+RowOpenings::RowOpenings(const NativeConfigValues& spec, const std::vector<pf_bar_t>& warmup,
+                         pineforge::SessionDates listed)
+    : listed_(std::move(listed)) {
+    namespace internal = pineforge::internal;
+    const auto unit = pineforge::calendar_period_for(spec.input_tf);
+    if (spec.present || unit == pineforge::CalendarPeriod::NONE) return;
+    symbol_ = symbol_of(spec);
+    const internal::TradingCalendarScope dates(nullptr, &listed_, &symbol_);
+    stamps_ = internal::row_stamps(rows_of(warmup), warmup.size(), unit, spec.timezone, spec.session);
+    elsewhere_ = std::any_of(warmup.begin(), warmup.end(), [&](const pf_bar_t& row) {
+        return !internal::opening_of_row(row.timestamp, *stamps_, spec.timezone, spec.session).in_place;
+    });
+}
+
+std::int64_t RowOpenings::of(std::int64_t stamp) const {
+    namespace internal = pineforge::internal;
+    if (!stamps_) return stamp;
+    const internal::TradingCalendarScope dates(nullptr, &listed_, &symbol_);
+    const auto row = internal::opening_of_row(stamp, *stamps_, symbol_.timezone, symbol_.session);
+    return row.in_place || elsewhere_ ? row.opens : stamp;
+}
+
+bool RowOpenings::on_no_day(std::int64_t stamp) const {
+    namespace internal = pineforge::internal;
+    if (!stamps_) return false;
+    const internal::TradingCalendarScope dates(nullptr, &listed_, &symbol_);
+    return internal::stands_for_no_day(stamp, *stamps_, symbol_.timezone, symbol_.session);
+}
+
+namespace {
+
+// The hours whose bars count from the full hour ahead of the opening, if every bar of the history opens with one of
+// them. TradingView's bars of an hour do in Hong Kong. `times` is what the history was judged by.
+std::string hours_that_fit(pineforge::NativeRunSpec times, bool native, const pineforge::Bar* rows, int count) {
+    namespace calendar = pineforge::native_calendar;
+    const auto given = calendar::parse_session(times.session, times.timezone);
+    times.session = given ? calendar::hours_from_full_hour(*given) : std::string();
+    const auto hours = times.session.empty() ? std::nullopt : calendar::parse_session(times.session, times.timezone);
+    if (!hours) return {};
+    // A chart with early and late bars needs longer hours. A bar at a close can be the feed's print.
+    calendar::SessionDayMemo memo;
+    memo.own_hours(*hours, times.session_corrections);
+    if (!std::all_of(rows, rows + count, [&](const pineforge::Bar& bar) {
+            return calendar::in_session(*hours, bar.timestamp, memo)
+                || calendar::in_session(*hours, bar.timestamp - 1, memo);
+        })) return {};
+    constexpr auto labels = pineforge::NativeInputPolicy::Batch;  // a bar that is missing is another matter
+    const auto result = native ? pineforge::preflight_native_inputs(times, rows, count, labels)
+                               : pineforge::preflight_native_inputs(times, rows, count, labels, calendar::as_written);
+    return result.ok() ? ". Every bar of this history fits the hours " + times.session
+                             + ", which count their bars from the full hour: give the run these" : std::string();
+}
+
+}  // namespace
 
 void require_native_warmup(const NativeConfigValues& spec, const std::vector<pf_bar_t>& bars, bool advises) {
     if (bars.empty())
@@ -632,16 +738,24 @@ void require_native_warmup(const NativeConfigValues& spec, const std::vector<pf_
     default:
         throw std::runtime_error("native spec timeframes are incompatible");
     }
-    // Both types have the same fields in the same order; the C interface of the
-    // engine takes the array the same way.
-    static_assert(sizeof(pf_bar_t) == sizeof(pineforge::Bar) &&
-                  offsetof(pf_bar_t, timestamp) == offsetof(pineforge::Bar, timestamp));
-    const auto* const rows = reinterpret_cast<const pineforge::Bar*>(bars.data());
-    const auto count = static_cast<int>(bars.size());
+    const auto* rows = rows_of(bars);
+    auto count = static_cast<int>(bars.size());
+    // A script's row behind a close where the hours go on for a while is in the last bar in front of it. The engine
+    // joins the two in the same way, and it gets the rows as they are.
+    std::vector<pineforge::Bar> joined;
+    const auto symbol = symbol_of(spec);
+    if (!spec.present && input->is_fixed()) {
+        if (const auto behind = pineforge::native_calendar::rows_behind_close(rows, bars.size(), *input, symbol)) {
+            joined.resize(behind->count);
+            behind->copy(rows, bars.size(), joined.data());
+            rows = joined.data();
+            count = static_cast<int>(joined.size());
+        }
+    }
     // The times are judged here. Which prices and volumes a run takes, the
     // engine says when it begins. Without a native configuration a strategy takes
-    // its feed's labels: a week or a month opens with its first day that trades.
-    // In a script's hours every comma starts a new grid.
+    // its feed's labels: a day, a week or a month stands for the trading day that
+    // its stamp names. In a script's hours every comma starts a new grid.
     auto times = native_run_spec(spec);
     times.legacy_tolerance = pineforge::NativeFeedTolerance::BatchStructuralBars;
     const auto result = spec.present
@@ -657,19 +771,30 @@ void require_native_warmup(const NativeConfigValues& spec, const std::vector<pf_
     case pineforge::NativeInputPreflightError::OffGridLabel:
     case pineforge::NativeInputPreflightError::Unaligned:
     case pineforge::NativeInputPreflightError::InSessionGap: {
-        const auto timestamp = bars[static_cast<std::size_t>(result.index)].timestamp;
+        // What is wrong with a row of days is told by the opening of its day, which the hours know.
+        const RowOpenings openings(spec, bars);
+        const auto timestamp = openings.of(rows[result.index].timestamp);
         const auto calendar = pineforge::native_calendar::parse_session(spec.session, spec.timezone);
         pineforge::native_calendar::SessionDayMemo memo;
         if (calendar) memo.own_hours(*calendar, spec.session_corrections);
-        if (result.error == pineforge::NativeInputPreflightError::OffGridLabel)
-            throw std::runtime_error(
-                calendar && input->is_fixed() && pineforge::native_calendar::in_extension(*calendar, timestamp, memo)
-                    ? pineforge::native_calendar::behind_close_text(alignment, *calendar, timestamp)
-                    : std::string(alignment));
+        const bool prints = (spec.optional_mask & PF_NATIVE_SPEC_OPTIONAL_CLOSING_PRINTS) != 0;
+        if (result.error == pineforge::NativeInputPreflightError::OffGridLabel) {
+            if (calendar && input->is_fixed() && pineforge::native_calendar::in_extension(*calendar, timestamp, memo))
+                throw std::runtime_error(
+                    pineforge::native_calendar::behind_close_text(alignment, *calendar, timestamp));
+            // Its neighbours open by the hours as the judge above has read them.
+            const auto judge = spec.present ? calendar
+                : pineforge::native_calendar::parse_session(spec.session, spec.timezone,
+                                                            pineforge::native_calendar::as_written);
+            pineforge::native_calendar::SessionDayMemo its;
+            if (judge) its.own_hours(*judge, spec.session_corrections);
+            throw std::runtime_error(alignment + (judge ? pineforge::native_calendar::beside_bars_text(
+                *judge, symbol, *input, timestamp, prints, its) : std::string())
+                + hours_that_fit(times, spec.present, rows, count));
+        }
         const auto trades = [&](std::int64_t ms) {
             return calendar && pineforge::native_calendar::in_session(*calendar, ms, memo);
         };
-        const bool prints = (spec.optional_mask & PF_NATIVE_SPEC_OPTIONAL_CLOSING_PRINTS) != 0;
         // No interval of the calendar holds an unaligned bar. A gap can point
         // to an interval with no trading, even if earlier bars are missing. In
         // Monday's night on Sunday's evening the market trades beside the hours.
@@ -679,15 +804,19 @@ void require_native_warmup(const NativeConfigValues& spec, const std::vector<pf_
                 || pineforge::native_calendar::in_moved_night(*calendar, timestamp, memo)))
             throw std::runtime_error(pineforge::warmup_gap_text(
                 "native warmup has an in-session gap", "native warmup has a bar outside the trading hours", times,
-                bars[static_cast<std::size_t>(result.index) - 1].timestamp, timestamp)
+                openings.of(rows[result.index - 1].timestamp), timestamp)
                 + (!spec.present && pineforge::native_calendar::counts_days(*input)
                     ? " A chart of several days needs finer bars where the market closes: --mode bars --input-tf 1D."
                     : ""));
         std::string words = std::string(alignment) + ". The market is closed at timestamp " +
                             std::to_string(timestamp) +
                             ". A ledger begun with such a bar cannot go on: begin a new one";
+        // This check knows no list of all trading days, so it asks for the hours of such a day in any case.
+        const auto longer = calendar ? pineforge::native_calendar::longer_day_text(
+            *calendar, symbol, {}, timestamp, day_hours_setting(spec.present)) : std::string();
+        words += longer;
         if (!prints && trades(timestamp - 1))  // the close itself
-            words += closing_prints_advice(spec.present);
+            words += closing_prints_advice(spec.present, !longer.empty());
         if (advises) words += early_and_late_advice(spec.session, spec.timezone, timestamp);
         throw std::runtime_error(words);
     }
@@ -909,6 +1038,19 @@ std::string identity_parts(const Json& document, const std::vector<IdentityPiece
     for (const auto& [part, name, text] : bound) put(part, name, Json::string(text));
     for (const auto& [part, members] : parts) sums.members[part] = Json::string(sha256_hex(members.dump()));
     return sums.dump();
+}
+
+std::string other_identity_parts(const std::string& noted, const std::string& now) {
+    if (noted.empty()) return {};
+    const auto was = parse_json(noted), is = parse_json(now);
+    auto all = was.members;
+    all.insert(is.members.begin(), is.members.end());
+    std::string names;
+    for (const auto& [name, sum] : all) {
+        const auto *before = was.find(name), *after = is.find(name);
+        if (!before || !after || !(*before == *after)) names += (names.empty() ? "" : ", ") + name;
+    }
+    return names;
 }
 
 }  // namespace pineforge::live

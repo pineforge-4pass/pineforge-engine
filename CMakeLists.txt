@@ -101,6 +101,7 @@ set(PINEFORGE_SOURCE_LAYER_SOURCES src/source/pine_memory_plan.cpp
     src/source/pine_scheduler_native.cpp
     src/source/pine_scheduler.cpp
     src/source/pine_strategy_host.cpp
+    src/source/session_words.cpp
     src/source/pine_strategy_commands.cpp
     src/source/pine_value_admission.cpp
     src/source/pine_aux_security.cpp
@@ -167,6 +168,13 @@ set(PINEFORGE_KERNEL_SOURCES src/array.cpp
     src/timeframe.cpp
     src/timezone.cpp
     src/native_calendar.cpp
+    src/period_by_prices.cpp
+    src/trading_day.cpp
+    src/trading_on_date.cpp
+    src/trading_day_of_row.cpp
+    src/bar_of_date.cpp
+
+    src/shown_by_rows.cpp
     src/report_sink_writer.cpp
     src/report_sink_blocks.cpp
     src/report_sink_output.cpp

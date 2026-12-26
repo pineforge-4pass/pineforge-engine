@@ -123,9 +123,9 @@ int main() {
     // 09:15 + 1h = 10:15. After the close, +7h = 16:15, past the last traded cell at 15:15.
     ok &= check_traded_and_gap("0915-1530", 1025, 1015, 1620, 1615);
 
-    // expectation corrected: 13:00, 08:30 and 19:00 -> 12:30, 08:00 and 19:30, because windows
-    // joined by a comma count from the first one's open (native-engine.md: "Windows joined by a
-    // comma lie on one grid").
+    // expectation corrected: 13:00 and 08:30 -> 12:30 and 08:00, because windows joined by a
+    // comma count from the first one's open (native-engine.md: "Windows joined by a comma lie on
+    // one grid").
     // 09:30 + 3h = 12:30 contains 13:10, despite trading reopening at 13:00.
     ok &= check("0930-1130,1300-1600", "60", 1310, 1230);
     ok &= check("0930-1200,1300-1600", "60", 1010, 930);
@@ -133,8 +133,10 @@ int main() {
     ok &= check_traded_and_gap("1800-0200,1200-1300", 1210, 1200, 310, 300);
     // Count through the break from 19:00: 19:00 + 13h = 08:00 contains the traded minute 08:40.
     ok &= check("1900-0745,0830-1320", "60", 840, 800);
-    // With 08:30 listed first, 08:30 + 11h = 19:30 contains 19:40, rather than the 19:00 reopen.
-    ok &= check("0830-1320,1900-0745", "60", 1940, 1930);
+    // The count begins at 19:00 with 08:30 listed first, too, and the 19:00 cell contains 19:40.
+    // expectation corrected: 19:30 -> 19:00, because "a part over midnight ends on its trading date,
+    // wherever it stands in the text" (native-engine.md, "Session strings"), so the night opens the day.
+    ok &= check("0830-1320,1900-0745", "60", 1940, 1900);
 
     // Read as written, each comma restarts at the next regular open.
     ok &= check("0930-1130,1300-1600", "60", 1310, 1300, Sample::traded, Reading::as_written);

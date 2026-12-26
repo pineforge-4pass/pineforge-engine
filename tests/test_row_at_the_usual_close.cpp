@@ -13,11 +13,12 @@
 
 // Some feeds have one more row that opens exactly at the close: the print of the closing price. "A
 // bar that opens exactly at the close of a day is the print there if no other bar follows it before
-// the next session. It belongs to the day that ends. If one follows, it is late trading and stays
-// out. So does every such bar once the data have shown trading outside the hours: an early bar, or a
-// second one behind a close. A live run can't know yet what follows, and takes the bar. If the day
-// before had a print, the day waits for its own, and ends with the next bar if none comes"
-// (docs/pages/mtf.md). So a chart of five minutes and one of an hour close a day at the same price,
+// the next session. It belongs to the day that ends. If the next bar comes" within one bar of the
+// file, "the one at the close is late trading and stays out. So does every such bar once the data
+// have shown trading outside the hours: an early bar, or two in a row behind a close. A live run
+// can't know yet what follows, and takes the bar. If the day before had a print, the day waits for
+// its own, and ends with the next day's first bar if none comes" (docs/pages/mtf.md).
+// So a chart of five minutes and one of an hour close a day at the same price,
 // and time("D") has the day on that bar, too. On a date that closes early the row at the close is the
 // print only where the day before ended with one, since a feed without late trading can go on behind
 // an early close. And a day has none of the rows behind such a close. If the feed has announced its

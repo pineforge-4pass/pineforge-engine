@@ -598,10 +598,13 @@ void test_stream_across_a_closed_session() {
         // expectation corrected: the first clause alone -> the whole text, because a
         // refusal names the first missing bar, the call that says the market was
         // closed, and the lists that take a closed day (docs/pages/streaming.md).
+        // expectation corrected: "add a day off to the run's session_holidays" -> the date in session_corrections,
+        // because its entries join a market profile's, and a list of one's own replaces the whole of its days off.
         CHECK(gapped.last_error() == "native stream has an in-session gap: the first missing bar opens at "
             "2026-04-07 09:45 (America/New_York). If the market was closed, call stream_advance_time with the "
-            "opening time of your next bar, or add a day off to the run's session_holidays, or a short day "
-            "with its hours to its session_corrections.");
+            "opening time of your next bar, or name the date in the run's session_corrections, beside all other days "
+            "off and short days, also those of the same year ahead of your first bar, such as 1 January: a day off as "
+            "20260407=DAYOFF, a short day with its hours.");
         CHECK(gapped.bars == before);
         CHECK(push(gapped, et(1, 9, 45)));
         CHECK(gapped.bars == before + 1);
@@ -689,8 +692,10 @@ void test_hours_that_end_within_the_missing_bar() {
         };
         const std::string missing = std::string(": the first missing bar opens at 2026-04-06 ") + row.missing
             + " (UTC). If the market was closed, ";
-        const std::string lists = std::string("add a day off to the run's session_holidays, or a short day with "
-            "its hours to its session_corrections.") + row.advice;
+        // expectation corrected: as in the gap above, for the same reason.
+        const std::string lists = std::string("name the date in the run's session_corrections, beside all other days "
+            "off and short days, also those of the same year ahead of your first bar, such as 1 January: a day off as "
+            "20260406=DAYOFF, a short day with its hours.") + row.advice;
         const std::string live = "native stream has an in-session gap" + missing
             + "call stream_advance_time with the opening time of your next bar, or " + lists;
         check("live", NativeSlotLabelPolicy::Canonical, before, live);

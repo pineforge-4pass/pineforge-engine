@@ -8,12 +8,16 @@
 #include <string>
 #include <vector>
 
-// Hours can open in the morning and end behind midnight, such as a future's day with the night behind it:
-// 0845-1345,1500-0500. A trading day of theirs has the date that follows it. A live run has no bar of the days to
-// come, so only the hours say when each of them opens. It makes the same bars of two and of three days as the run
-// over all bars, on a chart of them and as requests, and the weekday on which it goes live changes nothing. In a run
-// over history a day can be without bars, too: two days that begin with it open when it does. The hours with the
-// night in front of the day are the control. The dates and the prices are made up.
+// The text of a future's hours can have the day part first and the night behind it: 0845-1345,1500-0500. That night
+// opens the next trading day all the same: "A part over midnight ends on its trading date, wherever it stands in the
+// text" (docs/pages/native-engine.md, "Session strings"). A live run has no bar of the days to come, so only the hours
+// say when each of them opens. It makes the same bars of two and of three days as the run over all bars, on a chart of
+// them and as requests, and the weekday on which it goes live changes nothing. In a run over history a day can be
+// without bars, too: two days that begin with it open when it does. The text with the night first is the control. The
+// dates and the prices are made up.
+//
+// This asked for days with the night behind them. expectation corrected: a day from its day part to the end of the next
+// night -> from the night in front of it to the end of its day part, because of the sentence above.
 
 namespace {
 using namespace pineforge;
@@ -29,10 +33,11 @@ struct Market {
     std::vector<Part> parts;
 };
 const std::vector<Market> markets{
-    {"0845-1345,1500-0500", "Asia/Taipei", {{45, 345}, {420, 1260}}},
-    {"0845-1345,1500-0500:23456", "Asia/Taipei", {{45, 345}, {420, 1260}}},
-    {"0915-1200,1300-1630,1715-0300", "Asia/Hong_Kong", {{75, 240}, {300, 510}, {555, 1140}}},
-    {"0900-1015,1030-1130,1330-1500,2100-0230", "Asia/Shanghai", {{60, 135}, {150, 210}, {330, 420}, {780, 1110}}},
+    {"0845-1345,1500-0500", "Asia/Taipei", {{420, 1260}, {1485, 1785}}},
+    {"0845-1345,1500-0500:23456", "Asia/Taipei", {{420, 1260}, {1485, 1785}}},
+    {"0915-1200,1300-1630,1715-0300", "Asia/Hong_Kong", {{555, 1140}, {1515, 1680}, {1740, 1950}}},
+    {"0900-1015,1030-1130,1330-1500,2100-0230", "Asia/Shanghai",
+     {{780, 1110}, {1500, 1575}, {1590, 1650}, {1770, 1860}}},
     {"1500-0500,0845-1345", "Asia/Taipei", {{420, 1260}, {1485, 1785}}},  // the control
 };
 

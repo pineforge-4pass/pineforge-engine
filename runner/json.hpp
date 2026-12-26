@@ -408,7 +408,11 @@ class BasicJsonParser {
     }
 };
 using JsonParser = BasicJsonParser<Json>;
+// A text from outside, such as a message, a request of the service, a file of settings or an option: 1 MiB at most.
 inline Json parse_json(std::string_view s) { return JsonParser(s).run(); }
+// A text that this program has written itself, such as a row of its ledger. It has the length that it needs: the row
+// with an input's report names every open position.
+inline Json parse_own_json(std::string_view s) { return JsonParser(s, true, s.size()).run(); }
 inline void only_fields(const Json &j, std::initializer_list<std::string> allowed) {
     if (j.kind != Json::Kind::Object)
         throw std::runtime_error("expected object");

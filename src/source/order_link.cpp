@@ -287,9 +287,12 @@ void OrderLink::move(double price, const Calculate& calculate, NativePathPhase d
 void OrderLink::live_prices(const Bar& bar, LivePoint point) {
     auto& run = *run_;
     const auto& previous = run.so_far;
-    // The trade that opens the bar and the first marked state are one. Until then no price is
-    // the bar's highest or lowest. The bar's end is a state of its own, also behind one trade.
+    // The trade that opens the bar and the first marked state are one: no state has set the bar's
+    // bounds yet. The bar's end is a state of its own, also behind one trade.
     const bool first = previous.high < previous.low;
+    // The orders have seen the opening, so an end of the bar that is only the opening is not new,
+    // as on TradingView.
+    const double high = first ? previous.open : previous.high, low = first ? previous.open : previous.low;
     // Neither that first state nor the end of a bar or of the run brings a trade of its own. What the
     // host has sent at the last one waits for the next.
     const bool traded = first ? bar.high != bar.low
@@ -297,7 +300,7 @@ void OrderLink::live_prices(const Bar& bar, LivePoint point) {
             || bar.low != previous.low;
     const auto before = run.requests.before_round;
     if (traded) run.requests.before_round = run.machine.state().tail;
-    run.walk.prices({previous.close, previous.high, previous.low}, {bar.close, bar.high, bar.low},
+    run.walk.prices({previous.close, high, low}, {bar.close, bar.high, bar.low},
                     point == LivePoint::BarEnd || (point == LivePoint::State && !first), before);
     run.so_far = {bar.open, bar.high, bar.low, bar.close};
 }
@@ -560,6 +563,8 @@ void OrderLink::Run::calculate(double price, bool at_close) {
     update_open_excursions();
     const auto previous = machine.state().tail;
     if (requests.in_turn) requests.calculation_begins();
+    if (money_asked.bar_ms != bar.time_ms) money_asked = {bar.time_ms, {}, {}, {}};
+    money_asked.calls.now = money_asked.refused.now = money_asked.small.now = 0;
     (*script)(so_far, closing);
     // What the host sends when it hears of its trades has the rest of the way, too, or the round on the close.
     if (requests.in_turn) requests.tell_trades();

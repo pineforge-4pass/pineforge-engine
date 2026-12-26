@@ -123,6 +123,18 @@ Market one_part(const char* name, const char* zone, const char* hours, Stamp ope
     return market;
 }
 
+// A Monday that opens on Saturday at 10:00 has three parts. Its own one opens at 07:00 and goes on behind 10:00. The
+// Friday is the 9th.
+Market monday_from_saturday() {
+    const auto friday = at(1, 9, 700), saturday = at(1, 10, 1000), tuesday = at(1, 13, 700);
+    return {"a Monday from Saturday on", "UTC", "0700-2200:3456|1000F2-1800F2,1000F1-1800F1,0700-2200:2",
+            {{friday, at(1, 9, 2200), friday},
+             {saturday, at(1, 10, 1800), saturday},
+             {at(1, 11, 1000), at(1, 11, 1800), saturday},
+             {at(1, 12, 700), at(1, 12, 2200), saturday},
+             {tuesday, at(1, 13, 2200), tuesday}}};
+}
+
 // Two days whose parts follow each other without a break: only the comma ends the first one.
 Market parts_that_touch() {
     Market market{"two parts that touch", "UTC", "0900-1200,1200-1500", {}};
@@ -306,7 +318,7 @@ bool check(const Market& market, const std::string& input, const std::string& ch
 int main() {
     const Market markets[]{
         night_and_day(true, false), night_and_day(false, false), night_and_day(true, true), night_and_day(false, true),
-        day_off_that_trades(true), day_off_that_trades(false), parts_that_touch(),
+        day_off_that_trades(true), day_off_that_trades(false), monday_from_saturday(), parts_that_touch(),
         // The control: 09:30 to 16:00 in New York is 14:30 to 21:00 UTC. 19:00 to 13:20 in
         // Chicago is 01:00 to 19:20, and the pause from 07:45 to 08:30 begins after 12:45 hours.
         one_part("stock hours", "America/New_York", "0930-1600", at(1, 6, 1430), at(1, 6, 2100)),

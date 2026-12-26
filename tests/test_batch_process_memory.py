@@ -1139,8 +1139,8 @@ def file_of_a_pipe(script, work, program, refused):
 
 def long_lines(script, work):
     """A line of a CSV file can have any length: here a column has a name of 100 KiB, or the file has 40,000
-    columns. The plan counts eight bytes for each byte above 64 KiB, and all else in it stays. At the smallest
-    limit too the report is that of a run without one, from the file and from a pipe."""
+    columns, which are empty in each row. The plan counts eight bytes for each byte above 64 KiB, and all else in
+    it stays. At the smallest limit too the report is that of a run without one, from the file and from a pipe."""
     command = [*script, "--input-tf", "5", "--script-tf", "5", "--spill-dir", work, "--ohlcv"]
     short = bars(work / "short.csv", 50, 5)
     head, _, rows = short.read_bytes().partition(b"\n")
@@ -1148,7 +1148,7 @@ def long_lines(script, work):
     for name, more in (("column", b"," + b"x" * (100 * 1024)),
                        ("columns", b"".join(b",%020d" % number for number in range(40_000)))):
         chart = work / f"{name}.csv"
-        chart.write_bytes(head + more + b"\n" + rows)
+        chart.write_bytes(head + more + b"\n" + rows.replace(b"\n", b"," * more.count(b",") + b"\n"))
         document = plan([*command, chart])
         assert document["reading"] - usual["reading"] == 8 * (len(head + more) - 64 * 1024), (name, document, usual)
         assert all(document[part] == usual[part] for part in PARTS if part not in ("reading", "spare")), \

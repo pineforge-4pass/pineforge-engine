@@ -43,6 +43,10 @@ public:
     // from the host. Nothing of an earlier run stays.
     void begin();
 
+    // The chart's bars, once the run has them. The run says so where their newest prices don't fit the
+    // step that it counts in, and where nobody named one and the script gives a distance in steps.
+    void look_at_price_step(const Bar* bars, std::size_t count);
+
     // The end of a run, before the host adds rows for what is still open.
     // Every settled close and every open lot must come from the machine.
     // Direct trades spend no lots. A mismatch ends the run with the error

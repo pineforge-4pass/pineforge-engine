@@ -112,6 +112,7 @@ struct Rows {
     std::vector<Line> lines;
     bool beside = false;       // a second feed
     bool other_hours = false;  // the run knows a date behind the data that closes early
+    bool listed = false;       // the run has a list of all trading days, which says what the hours say
 };
 const std::vector<Rows> data{
     {"late trading", 1730, Run::history, late_trading},
@@ -121,6 +122,8 @@ const std::vector<Rows> data{
     {"a print, live", 1615, Run::live, with_print(Run::live, false)},
     {"a print, a later date closes early", 1615, Run::history, up_to_1615, false, true},
     {"late trading for 45 minutes, a later date closes early", 1645, Run::history, up_to_1645, false, true},
+    {"a print, all days on a list", 1615, Run::history, with_print(Run::history), false, false, true},
+    {"a print, live, all days on a list", 1615, Run::live, with_print(Run::live, false), false, false, true},
 };
 
 std::string told(Stamp opens, int count) {
@@ -235,6 +238,14 @@ bool check(const Rows& rows, const std::vector<Line>& lines, const std::string& 
     script.set_syminfo_timezone("UTC");
     script.set_syminfo_session("0930-1600");
     if (rows.other_hours) (void)script.add_session_correction(20350622, "0930-1300");
+    if (rows.listed) {
+        // From the first weekday of the year on. The day 0 was a Thursday.
+        SessionDates days;
+        for (auto day = native_calendar::native_civil_days(2035, 1, 1); day * 1440 * minute <= midnight(22); ++day)
+            if ((day + 3) % 7 < 5)
+                days.emplace_back((day * 1440 + 570) * minute, (day * 1440 + 960) * minute);
+        (void)script.set_symbol_calendar(days);
+    }
     const int count = static_cast<int>(input.size());
     if (rows.run == Run::live) {
         script.set_syminfo_metadata("closing_prints", 1);

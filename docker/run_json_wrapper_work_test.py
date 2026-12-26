@@ -1553,7 +1553,7 @@ def _bar_fixture(kind):
     if kind == "nonfinite":
         return raw.replace(b",1000.0\n", b",inf\n", 1)
     if kind == "trailing-junk":
-        return raw + b"not,a,bar\n"
+        return raw + b"six,cells,and,not,a,bar\n"
     raise AssertionError(kind)
 
 
@@ -1572,7 +1572,7 @@ def test_bars_keep_original_array_bytes_hash_and_refusal(tmp_path, kind):
 def test_bars_identity_detects_an_omitted_tail_check(tmp_path, monkeypatch, kind):
     path = tmp_path / "bars.csv"
     raw = _bar_tape(37)
-    path.write_bytes(raw + (b"garbage\n" if kind == "trailing-junk" else
+    path.write_bytes(raw + (b"six,cells,and,not,a,bar\n" if kind == "trailing-junk" else
                            b"1704069420000,not-a-number,102.0,99.0,101.0,1000.0\n"))
     assert _bars_pair(path)[0] == "error"
     changed = _mutate(

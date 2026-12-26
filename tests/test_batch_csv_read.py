@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """What the batch runner reads from a CSV of bars: its rows, sums and refusals."""
+from datetime import datetime, timezone
 import hashlib
 import json
 import math
@@ -36,8 +37,9 @@ def with_close(rows):
     return [bar + struct.pack("<q", row[5] + MINUTE) for bar, row in zip(packed(rows), rows)]
 
 
-def load(runner, work, chart, feed=None, timeframe="1", syminfo=None, **parts):
-    """Read the files in the runner's load-only mode: its result and the rows it holds."""
+def load(runner, work, chart, feed=None, timeframe="1", syminfo=None, mode="1", **parts):
+    """Read the files in the runner's load-only mode: its result and the rows it holds. In the mode "looks" it tells
+    how many of them it looked at one by one."""
     options = []
     if feed is not None:
         index, entry = work / "index.json", {"feeds": {timeframe: str(feed)}}
@@ -49,18 +51,20 @@ def load(runner, work, chart, feed=None, timeframe="1", syminfo=None, **parts):
            if not key.startswith(("PINEFORGE_", "PF_"))}
     rows = {"chart": [], "feed": []}
     with (work / "rows.txt").open("w+b") as trace:
-        env.update(PF_BATCH_TEST_LOAD="1", PF_BATCH_DIAGNOSTIC_FD=str(trace.fileno()))
+        env.update(PF_BATCH_TEST_LOAD=mode, PF_BATCH_DIAGNOSTIC_FD=str(trace.fileno()))
         result = subprocess.run([runner, "--so", "unused", "--ohlcv", chart, *options,
                                  "--spill-dir", work], capture_output=True, env=env,
                                 pass_fds=[trace.fileno()])
         trace.seek(0)
         for line in trace.read().decode("ascii").splitlines():
-            kind, what, _, *fields = line.split(" ")
+            kind, what, count, *fields = line.split(" ")
             if what == "bar":
                 close = b"".join(struct.pack("<q", int(cell)) for cell in fields[2:])
                 rows[kind].append(bytes.fromhex(fields[1]) + close)
             elif what == "total":
                 rows[kind + " sum"] = fields[0]
+            elif what == "looks":
+                rows[kind + " looks"] = int(count)
     return result, rows
 
 
@@ -92,11 +96,14 @@ def rows(runner, work):
                         '"1000","1",2,"0.5",1.5,"3"\n61000,1.5,"2.5",1,"2",4\n',
         "spaces, a sign and digit separators":
             HEADER + " 1_000 , +1,2 ,\t0.5,1.5,3\n61000,1.5,2.5,1,2,0_4\n",
-        "cells behind the last column": HEADER + "1000,1,2,0.5,1.5,3,x,\n" + NEXT,
+        # expectation corrected: ",x," -> ", ,", because a text behind the last column is refused (test_row_cells.py).
+        "empty cells behind the last column": HEADER + "1000,1,2,0.5,1.5,3, ,\n" + NEXT,
         "another order, and a column of any text":
             "note,volume,close,low,high,open,timestamp\n"
             '"a ""b"",\r\nc",3,1.5,0.5,2,1,1000\n,4,2,1,2.5,1.5,61000\n',
-        "a column named twice": "open," + HEADER + "9," + GOOD + "9," + NEXT,
+        "a column named twice": "open," + HEADER + "1," + GOOD + "1.5," + NEXT,
+        # expectation corrected: refused as a chart -> read, because the mark belongs to no name.
+        "a mark at the start": "\ufeff" + HEADER + GOOD + NEXT,
     }
     for name, text in both.items():
         path.write_bytes(text.encode())
@@ -109,13 +116,9 @@ def rows(runner, work):
         got = read(runner, work, path, path)
         assert got["chart"] == packed(UNKNOWN), (name, got)
         assert got["feed"] == with_close(UNKNOWN), (name, got)
-    for name, text, expected in (
-            ("a mark at the start", "\ufeff" + HEADER + GOOD + NEXT, with_close([FIRST, SECOND])),
-            ("close times", "time_close," + HEADER + "31000," + GOOD + "," + NEXT,
-             [packed([FIRST])[0] + struct.pack("<q", 31000), with_close([SECOND])[0]])):
-        path.write_bytes(text.encode())
-        got = read(runner, work, plain, path)["feed"]
-        assert got == expected, (name, got)
+    path.write_bytes(("time_close," + HEADER + "31000," + GOOD + "," + NEXT).encode())
+    got = read(runner, work, plain, path)["feed"]
+    assert got == [packed([FIRST])[0] + struct.pack("<q", 31000), with_close([SECOND])[0]], ("close times", got)
     # TradingView's price file: `time` in seconds or as dates, `Volume` with a capital and two
     # further columns. Each gives the bars and the sum of the same file written our way.
     theirs = "time,open,high,low,close,Volume,Volume MA,note\n"
@@ -132,13 +135,25 @@ def rows(runner, work):
             ("dates with an offset", dates),
             ("dates in UTC and ahead of it", dates.replace("01:59:00-05:00", "06:59:00Z")
                                                   .replace("03:00:00-04:00", "12:30:00+05:30")),
+            ("dates with a blank in place of the T", dates.replace("T", " ")),
             ("a mark at the start", "\ufeff" + seconds),
-            ("our names go first, then the last", "time,open,Open,HIGH,low,close,Volume,VOLUME\n"
-                                                  "1710053940,1,9,2,0.5,1.5,9,3\n"
-                                                  "1710054000,1.5,9,2.5,1,2,9,4\n")):
+            ("our names go first, two other spellings say the same",
+             "time,open,Open,HIGH,low,close,Volume,VOLUME\n"
+             "1710053940,1,9,2,0.5,1.5,3,3\n1710054000,1.5,9,2.5,1,2,4,4\n")):
         path.write_bytes(text.encode())
         got = read(runner, work, path, path)
         assert got == ours, (name, got)
+    # Long files, whose rows are read many at a time, and among them two rows that are read one by one.
+    many = [(*FIRST[:5], 1710053940000 + k * MINUTE) for k in range(5000)]
+    for name, spelt in (
+            ("seconds", lambda time: str(time // 1000)),
+            ("dates", lambda time: datetime.fromtimestamp(time // 1000, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))):
+        times = [spelt(row[5]) for row in many]
+        times[1234], times[4321] = f" {times[1234]}", f'"{times[4321]}" '
+        path.write_text("time,open,high,low,close,Volume\n" + "".join(
+            f"{time},1,2,0.5,1.5,3\n" for time in times), encoding="ascii")
+        got = read(runner, work, path, path)
+        assert got["chart"] == packed(many) and got["feed"] == with_close(many), f"a long file, its times are {name}"
 
 
 def border(runner, work):
@@ -172,18 +187,22 @@ def border(runner, work):
 def refusals(runner, work):
     path, plain, absent = work / "odd.csv", work / "plain.csv", work / "absent.csv"
     plain.write_text(HEADER + GOOD, encoding="utf-8")
+    many = "time,open,high,low,close,Volume\n" + "".join(  # these are read many at a time
+        f"{1710053940 + 60 * k},1,2,0.5,1.5,3\n" for k in range(5000))
     chart = {
         "a missing column": (
             "timestamp,open,high,low,volume\n1000,1,2,0.5,3\n", ": no column close", "columns"),
         "a bad cell before the missing column": (
             "timestamp,open,high,low,volume\n1000,x,2,0.5,3\n", " line 2: not a number", "value"),
-        "a mark at the start": ("\ufeff" + HEADER + GOOD, ": no column timestamp", "columns"),
         "a time with a fraction": (HEADER + GOOD + "61000.5,1,2,0.5,1.5,3\n",
                                    " line 3: not a number", "value"),
         "a time beyond 64 bits": (HEADER + "9223372036854775808,1,2,0.5,1.5,3\n",
                                   " line 2: not a number", "value"),
+        # expectation corrected: "not a number" -> both lengths, because src/row_cells.hpp names what is wrong here.
         "a short row behind blank lines and a cell of two lines": (
-            HEADER + '\n\r\n"1000\n",1,2,0.5,1.5,3\n61000,1\n', " line 6: not a number", "value"),
+            HEADER + '\n\r\n"1000\n",1,2,0.5,1.5,3\n61000,1\n',
+            " line 6 has 2 cells and the header has 6 names: the file ends in the middle of a row, or a comma is "
+            "missing", "value"),
         "a date without a time": (
             "time,open,high,low,close,Volume\n2024-01-02,1,2,0.5,1.5,3\n",
             " line 2: time is a date without a time, which does not say when the bar opened; "
@@ -200,6 +219,19 @@ def refusals(runner, work):
             "time,open,high,low,close,Volume\n1710053940,1,2,0.5,1.5,3\n"
             "2024-03-10T03:00:00-04:00,1,2,0.5,1.5,3\n",
             " line 3: time is not whole seconds, as in the first row", "value"),
+        "a date behind many seconds": (
+            many + "2024-03-14T03:00:00-04:00,1,2,0.5,1.5,3\n",
+            " line 5002: time is not whole seconds, as in the first row", "value"),
+        "milliseconds behind many seconds": (
+            many + "1710399540000,1,2,0.5,1.5,3\n",
+            " line 5002: a column named time holds seconds; milliseconds belong in a column named timestamp", "value"),
+        "a day alone behind many seconds": (
+            many + "20240314,1,2,0.5,1.5,3\n",
+            " line 5002: time is a date without a time, which does not say when the bar opened; export the file with "
+            "UNIX timestamp", "value"),
+        "eight digits that are no day behind many seconds": (
+            many + "20241314,1,2,0.5,1.5,3\n",
+            " line 5002: time is no date, and no whole minute either; export the file with UNIX timestamp", "value"),
     }
     for name, (text, error, reason) in chart.items():
         path.write_bytes(text.encode())
@@ -215,7 +247,8 @@ def refusals(runner, work):
                         f"--symbol-feeds: {path} line 2: not a number", "feed_value_not_number"),
         "a negative volume": (HEADER + "1000,1,2,0.5,1.5,-3\n",
                               f"--symbol-feeds: {KEY}: invalid auxiliary row", "feed_value_invalid"),
-        "a time out of range": (HEADER + "9007199254740992,1,2,0.5,1.5,3\n",
+        # expectation corrected: 2**53 -> -2**53, because a time behind 2099 has words of its own (test_stamp_units.py).
+        "a time out of range": (HEADER + "-9007199254740992,1,2,0.5,1.5,3\n",
                                 f"--symbol-feeds: {KEY}: invalid auxiliary row",
                                 "feed_time_out_of_range"),
         "a close out of range": ("time_close," + HEADER + "9007199254740992," + GOOD,
@@ -383,6 +416,33 @@ def once(runner, work):
         assert 1 <= passes < 1.1, f"{road}: the file is read {passes:.2f} times"
 
 
+def looks(runner, work):
+    """Behind the library's reader no row of a file is looked at by itself where none stands out, be its times
+    milliseconds or seconds. Where one does, only the rows of its own piece are."""
+    def looked(kind, chart, feed):
+        result, got = load(runner, work, chart, feed, mode="looks")
+        assert result.returncode == 0 and kind + " looks" in got, f"NOT COMPARED: {result.stderr!r}"
+        return got[kind + " looks"]
+
+    path, plain = work / "many.csv", work / "plain.csv"
+    plain.write_text(HEADER + GOOD, encoding="utf-8")
+    opens = range(START, START + 20_000 * MINUTE, MINUTE)
+    lines = [f"{at},1,2,0.5,1.5,3\n" for at in opens]
+    for name, text in (("milliseconds", HEADER + "".join(lines)),
+                       ("seconds", "time,open,high,low,close,Volume\n" + "".join(
+                           f"{at // 1000},1,2,0.5,1.5,3\n" for at in opens))):
+        path.write_text(text, encoding="ascii")
+        for kind in ("chart", "feed"):
+            count = looked(kind, path, path)
+            assert count == 0, (f"the {kind}, its times are {name}: {count} of {len(opens)} rows were looked at one by "
+                                "one, expected none")
+    # A request only shows the four prices, so the file of another symbol can have an open above the high.
+    lines[12_345] = f"{opens[12_345]},9,2,0.5,1.5,3\n"
+    path.write_text(HEADER + "".join(lines), encoding="ascii")
+    count = looked("feed", plain, path)
+    assert 0 < count <= PIECE // len(lines[0]), f"one row stands out: {count} rows were looked at one by one"
+
+
 if __name__ == "__main__":
     case, runner, module = sys.argv[1], *map(Path, sys.argv[2:])
     with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
@@ -391,4 +451,4 @@ if __name__ == "__main__":
             {"sums": sums, "notes": notes}[case](runner, work, module)
         else:
             {"rows": rows, "border": border, "refusals": refusals, "long_bars": long_bars, "pipe": pipe,
-             "once": once}[case](runner, work)
+             "once": once, "looks": looks}[case](runner, work)

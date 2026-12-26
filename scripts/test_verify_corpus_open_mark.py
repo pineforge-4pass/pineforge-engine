@@ -10,18 +10,17 @@ the trim window, the schedule aggregate and every percentile, and the P&L
 agreement is reported at TradingView's precision (cents) instead.
 
 Why the P&L must stay out of the aggregates: TV's Net PnL is rounded to
-cents and the engine's is exact (synthetic XLM qty 0.1, entry 102.61, mark
-166.39, commission 0.1% per leg: 6.378 - 0.0269 = 6.3511 -> 6.35).
+cents and the engine's is exact (0.1 bought at 100 and marked at 160, with
+a commission of 0.1% per leg: 6 - 0.026 = 5.974 -> 5.97).
 For grid-bot probes with open lots, pnlP90 is scored by the fragmented-FIFO
 schedule path as ONE aggregate |sum(tv) - sum(eng)| / |sum(tv)|, and the
-marks' rounding summed into it moved the metric by itself (round 3,
-2026-09-02: 0.5536 -> 0.6675 on XLM despite the cent agreement of most marks).
+rounding of many marks, summed into it, would move the metric by itself.
 
-Why the exit must stay out: a reference Open row can carry the quote
-at recording time, not a bar's print — a synthetic OANDA:EURUSD example:
-an Open row quotes 2.00000 while the final bar is
-o 2.00030 h 2.00050 l 1.99990 c 2.00040; the engine's
-row uses that close, and the 0.02% difference is not parity information.
+Why the exit must stay out: a reference Open row can carry a quote and not
+a bar's print, such as 48.80 where the final bar closes at 49. The engine's
+row has that close, and the difference is no parity information.
+
+All prices, days and trades here are made up.
 
 Unpaired marks are ordinary rows. A TV Open row the engine closed for real
 on an earlier bar keeps its exit/pnl deltas (TV held to the end, the
@@ -53,38 +52,40 @@ ENG_HEADER = ("Trade #,Type,Date and time,Price,Qty,Net PnL,"
 # The engine CSV as the baseline wrote it: no range-end column at all.
 ENG_HEADER_LEGACY = "Trade #,Type,Date and time,Price,Qty,Net PnL\n"
 
-# Trade 1 closes normally; trade 2 is open at the range's end.
+# Trade 1 closes normally: 5 units, bought at 40 and sold at 42. Trade 2, 5 units
+# bought at 50, is open at the range's end. The quote in its Open row, 48.80, is
+# (48.80 - 50) * 5 = -6; the last bar's close, 49, is (49 - 50) * 5 = -5.
 TV_BROWSER = TV_HEADER + (
-    "1,Exit long,2026-04-28 12:00,X,1.1700,1000,10\n"
-    "1,Entry long,2026-04-27 12:00,A,1.1600,1000,10\n"
-    "2,Exit long,2026-05-01 00:00,Open,1.17256,1000,-2.44\n"
-    "2,Entry long,2026-04-30 12:00,B,1.1750,1000,-2.44\n"
+    "1,Exit long,2030-01-08 12:00,X,42,5,10\n"
+    "1,Entry long,2030-01-07 12:00,A,40,5,10\n"
+    "2,Exit long,2030-01-11 00:00,Open,48.80,5,-6.00\n"
+    "2,Entry long,2030-01-10 12:00,B,50,5,-6.00\n"
 )
 TV_WS = TV_HEADER + (
-    "1,Exit long,2026-04-28 12:00,X,1.1700,1000,10\n"
-    "1,Entry long,2026-04-27 12:00,A,1.1600,1000,10\n"
-    "2,Exit long,2026-05-01 00:00,,1.1729,1000,-2.1\n"
-    "2,Entry long,2026-04-30 12:00,B,1.1750,1000,-2.1\n"
+    "1,Exit long,2030-01-08 12:00,X,42,5,10\n"
+    "1,Entry long,2030-01-07 12:00,A,40,5,10\n"
+    "2,Exit long,2030-01-11 00:00,,49,5,-5.00\n"
+    "2,Entry long,2030-01-10 12:00,B,50,5,-5.00\n"
 )
 # The engine bounded at the range end: lot 2 marked on TV's last bar.
 ENG_MARKED = ENG_HEADER + (
-    "1,Exit long,2026-04-28 12:00,1.1700,1000,10,,\n"
-    "1,Entry long,2026-04-27 12:00,1.1600,1000,10,,\n"
-    "2,Exit long,2026-05-01 00:00,1.1729,1000,-2.1,,open\n"
-    "2,Entry long,2026-04-30 12:00,1.1750,1000,-2.1,,\n"
+    "1,Exit long,2030-01-08 12:00,42,5,10,,\n"
+    "1,Entry long,2030-01-07 12:00,40,5,10,,\n"
+    "2,Exit long,2030-01-11 00:00,49,5,-5.00,,open\n"
+    "2,Entry long,2030-01-10 12:00,50,5,-5.00,,\n"
 )
 # The engine closed lot 2 for real, on an earlier bar.
 ENG_EARLIER_BAR = ENG_HEADER + (
-    "1,Exit long,2026-04-28 12:00,1.1700,1000,10,,\n"
-    "1,Entry long,2026-04-27 12:00,1.1600,1000,10,,\n"
-    "2,Exit long,2026-04-30 18:00,1.1729,1000,-2.1,,\n"
-    "2,Entry long,2026-04-30 12:00,1.1750,1000,-2.1,,\n"
+    "1,Exit long,2030-01-08 12:00,42,5,10,,\n"
+    "1,Entry long,2030-01-07 12:00,40,5,10,,\n"
+    "2,Exit long,2030-01-10 18:00,49,5,-5.00,,\n"
+    "2,Entry long,2030-01-10 12:00,50,5,-5.00,,\n"
 )
 
 
 def _analyze(tv_csv: str, eng_csv: str):
     with tempfile.TemporaryDirectory() as tmp:
-        strategy = Path(tmp) / "eurusd-probe"
+        strategy = Path(tmp) / "made-up-probe"
         strategy.mkdir()
         (strategy / "inputs.json").write_text(json.dumps({"tv_trades_csv_tz": "utc"}),
                                               encoding="utf-8")
@@ -95,7 +96,7 @@ def _analyze(tv_csv: str, eng_csv: str):
 
 class OpenMarkPairTests(unittest.TestCase):
     def test_the_mark_itself_is_outside_strict_exit(self) -> None:
-        self.assertGreater(relative_max(1.17256, 1.1729), STRICT_EXIT_DELTA)
+        self.assertGreater(relative_max(48.80, 49), STRICT_EXIT_DELTA)
 
     def test_marked_lot_pairs_with_the_engines_mark(self) -> None:
         r = _analyze(TV_BROWSER, ENG_MARKED)
@@ -107,7 +108,7 @@ class OpenMarkPairTests(unittest.TestCase):
         self.assertEqual(r.count_abs_delta, 0)
         self.assertEqual(r.net_count_abs_delta, 0)
         self.assertTrue(r.entry_ok)
-        self.assertTrue(r.exit_ok)            # the mark's 0.029% is not gated
+        self.assertTrue(r.exit_ok)            # the mark's 0.4% is not gated
         self.assertEqual(r.exit_p90, 0.0)
         self.assertEqual(r.exit_deltas, [0.0])   # trade 1 only
         self.assertTrue(r.pnl_ok)
@@ -117,26 +118,28 @@ class OpenMarkPairTests(unittest.TestCase):
         self.assertEqual(r.coverage_tv_count, 2)
         self.assertEqual(r.unmatched_in_window, 0)
         self.assertEqual(r.label, "excellent")
-        # The pair's P&L is reported at cents: TV -2.44 against the engine's
-        # -2.1 rounded is a 0.34 miss — visible, not gated.
+        # The pair's P&L is reported at cents: TV -6.00 against the engine's
+        # -5.00 is a miss of 1.00 — visible, not gated.
+        # expectation corrected: the miss of the old prices -> that of these,
+        # because the prices are made up.
         self.assertEqual(r.open_mark_pnl_cent_exact, 0)
-        self.assertAlmostEqual(r.open_mark_pnl_max_abs_usd, 0.34)
+        self.assertAlmostEqual(r.open_mark_pnl_max_abs_usd, 1.00)
         self.assertEqual([(t.trade_num, e.trade_num) for t, e in r.open_mark_matched], [(2, 2)])
 
     def test_marks_pair_on_the_lot_not_the_bar(self) -> None:
         # An engine mark booked on a later bar (a feed left unbounded) is
         # still the same lot's mark: paired, exit not gated.
-        eng = ENG_MARKED.replace("2,Exit long,2026-05-01 00:00,1.1729",
-                                 "2,Exit long,2026-05-04 15:00,1.2100")
+        eng = ENG_MARKED.replace("2,Exit long,2030-01-11 00:00,49",
+                                 "2,Exit long,2030-01-14 15:00,51")
         r = _analyze(TV_BROWSER, eng)
         self.assertEqual(r.open_mark_pairs, 1)
         self.assertTrue(r.exit_ok)
         self.assertEqual(r.label, "excellent")
 
     def test_mark_pnl_is_reported_at_cents(self) -> None:
-        # The xlm #615 lot: TV 6.35, engine 6.351137 — exact at cents.
-        tv = TV_BROWSER.replace("-2.44", "6.35")
-        eng = ENG_MARKED.replace("1000,-2.1,,", "1000,6.351137,,")   # both rows of lot 2
+        # The engine's 7.2512 is TV's 7.25 — exact at cents.
+        tv = TV_BROWSER.replace("-6.00", "7.25")
+        eng = ENG_MARKED.replace("5,-5.00,,", "5,7.2512,,")   # both rows of lot 2
         r = _analyze(tv, eng)
         self.assertEqual(r.open_mark_pairs, 1)
         self.assertEqual(r.open_mark_pnl_cent_exact, 1)
@@ -153,10 +156,10 @@ class OpenMarkPairTests(unittest.TestCase):
         # The baseline's CSV shape: the engine's row on the same bar is an
         # ordinary close against TV's Open row, and its exit is gated.
         eng = ENG_HEADER_LEGACY + (
-            "1,Exit long,2026-04-28 12:00,1.1700,1000,10\n"
-            "1,Entry long,2026-04-27 12:00,1.1600,1000,10\n"
-            "2,Exit long,2026-05-01 00:00,1.1729,1000,-2.1\n"
-            "2,Entry long,2026-04-30 12:00,1.1750,1000,-2.1\n"
+            "1,Exit long,2030-01-08 12:00,42,5,10\n"
+            "1,Entry long,2030-01-07 12:00,40,5,10\n"
+            "2,Exit long,2030-01-11 00:00,49,5,-5.00\n"
+            "2,Entry long,2030-01-10 12:00,50,5,-5.00\n"
         )
         r = _analyze(TV_BROWSER, eng)
         self.assertEqual(r.open_mark_pairs, 0)
@@ -176,8 +179,8 @@ class OpenMarkPairTests(unittest.TestCase):
         # The engine never opened trade 2: the Open row is dropped from the
         # coverage denominator as before, and no pair is a mark pair.
         eng = ENG_HEADER + (
-            "1,Exit long,2026-04-28 12:00,1.1700,1000,10,,\n"
-            "1,Entry long,2026-04-27 12:00,1.1600,1000,10,,\n"
+            "1,Exit long,2030-01-08 12:00,42,5,10,,\n"
+            "1,Entry long,2030-01-07 12:00,40,5,10,,\n"
         )
         r = _analyze(TV_BROWSER, eng)
         self.assertEqual(r.open_mark_pairs, 0)
@@ -192,10 +195,10 @@ class OpenMarkPairTests(unittest.TestCase):
         # and marked it. Matched by entry, the engine's row is gated like
         # any close: the exit differs, and the tier says so.
         tv = TV_HEADER + (
-            "1,Exit long,2026-04-28 12:00,X,1.1700,1000,10\n"
-            "1,Entry long,2026-04-27 12:00,A,1.1600,1000,10\n"
-            "2,Exit long,2026-04-30 18:00,X,1.1800,1000,5\n"
-            "2,Entry long,2026-04-30 12:00,B,1.1750,1000,5\n"
+            "1,Exit long,2030-01-08 12:00,X,42,5,10\n"
+            "1,Entry long,2030-01-07 12:00,A,40,5,10\n"
+            "2,Exit long,2030-01-10 18:00,X,51,5,5\n"
+            "2,Entry long,2030-01-10 12:00,B,50,5,5\n"
         )
         r = _analyze(tv, ENG_MARKED)
         self.assertEqual(r.open_mark_pairs, 0)
@@ -205,14 +208,14 @@ class OpenMarkPairTests(unittest.TestCase):
         # TV never opened lot 2 at all (a later trade 3 keeps lot 2 inside
         # the common window): the engine's mark is an unmatched engine row.
         tv = TV_HEADER + (
-            "1,Exit long,2026-04-28 12:00,X,1.1700,1000,10\n"
-            "1,Entry long,2026-04-27 12:00,A,1.1600,1000,10\n"
-            "3,Exit long,2026-04-30 15:00,X,1.1800,1000,5\n"
-            "3,Entry long,2026-04-30 13:00,C,1.1750,1000,5\n"
+            "1,Exit long,2030-01-08 12:00,X,42,5,10\n"
+            "1,Entry long,2030-01-07 12:00,A,40,5,10\n"
+            "3,Exit long,2030-01-10 15:00,X,51,5,5\n"
+            "3,Entry long,2030-01-10 13:00,C,50,5,5\n"
         )
         eng = ENG_MARKED + (
-            "3,Exit long,2026-04-30 15:00,1.1800,1000,5,,\n"
-            "3,Entry long,2026-04-30 13:00,1.1750,1000,5,,\n"
+            "3,Exit long,2030-01-10 15:00,51,5,5,,\n"
+            "3,Entry long,2030-01-10 13:00,50,5,5,,\n"
         )
         r = _analyze(tv, eng)
         self.assertEqual(r.open_mark_pairs, 0)
@@ -224,12 +227,12 @@ class OpenMarkPairTests(unittest.TestCase):
 
     def test_a_tape_of_one_open_lot_is_one_matched_trade(self) -> None:
         tv = TV_HEADER + (
-            "1,Exit long,2026-05-01 00:00,Open,1.17256,1000,-2.44\n"
-            "1,Entry long,2026-04-30 12:00,B,1.1750,1000,-2.44\n"
+            "1,Exit long,2030-01-11 00:00,Open,48.80,5,-6.00\n"
+            "1,Entry long,2030-01-10 12:00,B,50,5,-6.00\n"
         )
         eng = ENG_HEADER + (
-            "1,Exit long,2026-05-01 00:00,1.1729,1000,-2.1,,open\n"
-            "1,Entry long,2026-04-30 12:00,1.1750,1000,-2.1,,\n"
+            "1,Exit long,2030-01-11 00:00,49,5,-5.00,,open\n"
+            "1,Entry long,2030-01-10 12:00,50,5,-5.00,,\n"
         )
         r = _analyze(tv, eng)
         self.assertFalse(r.no_aligned_trades)
@@ -253,13 +256,13 @@ def _grid(tv: bool, *, mark_pnl: str, with_mark: bool = True) -> str:
     sig = (lambda s: s) if tv else (lambda s: "")
     rows = [
         # (trade#, exit time, exit price, entry time, entry price, qty, pnl, exit signal, entry signal)
-        (1, "2026-04-20 03:00", "11", "2026-04-20 01:00", "10", "1", "1", "", "E1"),
-        (2, "2026-04-20 04:00", "12", "2026-04-20 01:00", "10", "1", "2", "", "E1"),
-        (3, "2026-04-20 04:00", "12", "2026-04-20 02:00", "9", "1", "3.10" if tv else "3.00", "", "E2"),
-        (4, "2026-04-20 06:00", "10.5", "2026-04-20 05:00", "10", "1", "0.5", "", "E3"),
+        (1, "2030-01-07 03:00", "11", "2030-01-07 01:00", "10", "1", "1", "", "E1"),
+        (2, "2030-01-07 04:00", "12", "2030-01-07 01:00", "10", "1", "2", "", "E1"),
+        (3, "2030-01-07 04:00", "12", "2030-01-07 02:00", "9", "1", "3.10" if tv else "3.00", "", "E2"),
+        (4, "2030-01-07 06:00", "10.5", "2030-01-07 05:00", "10", "1", "0.5", "", "E3"),
     ]
     if with_mark:
-        rows.append((5, "2026-05-01 00:00", "10.2", "2026-04-20 05:00", "10", "1", mark_pnl,
+        rows.append((5, "2030-01-18 00:00", "10.2", "2030-01-07 05:00", "10", "1", mark_pnl,
                      "Open" if tv else "open", "E3"))
     out = TV_HEADER if tv else ENG_HEADER
     for n, xt, xp, et, ep, q, pnl, xsig, esig in rows:
@@ -305,8 +308,8 @@ class ScheduleAggregateTests(unittest.TestCase):
         # The engine closed E3's second lot for real on an earlier bar: the
         # TV Open row and the engine's close are ordinary rows, both summed.
         eng = _grid(False, mark_pnl="0.2041").replace(
-            "5,Exit long,2026-05-01 00:00,10.2,1,0.2041,,open",
-            "5,Exit long,2026-04-25 00:00,10.2,1,0.2041,,")
+            "5,Exit long,2030-01-18 00:00,10.2,1,0.2041,,open",
+            "5,Exit long,2030-01-12 00:00,10.2,1,0.2041,,")
         r = _analyze(_grid(True, mark_pnl="0.20"), eng)
         self.assertEqual(r.open_mark_pairs, 0)
         self.assertAlmostEqual(r.pnl_p90, abs(6.80 - 6.7041) / 6.80)
@@ -322,23 +325,25 @@ class ScheduleAggregateTests(unittest.TestCase):
 # entry incarnation the key fails closed, exactly as it did when the marks
 # paired through the matcher (650b0cb).
 
+# Lot B was bought at 40 as well: its Open row is (48.80 - 40) * 5 = 44, and
+# ours (49 - 40) * 5 = 45.
 TV_TWO_SIGNALS_ONE_KEY = TV_HEADER + (
-    "1,Exit long,2026-04-28 12:00,X,1.1700,1000,10\n"
-    "1,Entry long,2026-04-27 12:00,A,1.1600,1000,10\n"
-    "2,Exit long,2026-05-01 00:00,Open,1.17256,1000,-2.44\n"
-    "2,Entry long,2026-04-27 12:00,B,1.1600,1000,-2.44\n"
+    "1,Exit long,2030-01-08 12:00,X,42,5,10\n"
+    "1,Entry long,2030-01-07 12:00,A,40,5,10\n"
+    "2,Exit long,2030-01-11 00:00,Open,48.80,5,44\n"
+    "2,Entry long,2030-01-07 12:00,B,40,5,44\n"
 )
 ENG_TWO_LOTS_NO_IDENTITY = ENG_HEADER + (
-    "1,Exit long,2026-04-28 12:00,1.1700,1000,10,,\n"
-    "1,Entry long,2026-04-27 12:00,1.1600,1000,10,,\n"
-    "2,Exit long,2026-05-01 00:00,1.1729,1000,-2.1,,open\n"
-    "2,Entry long,2026-04-27 12:00,1.1600,1000,-2.1,,\n"
+    "1,Exit long,2030-01-08 12:00,42,5,10,,\n"
+    "1,Entry long,2030-01-07 12:00,40,5,10,,\n"
+    "2,Exit long,2030-01-11 00:00,49,5,45,,open\n"
+    "2,Entry long,2030-01-07 12:00,40,5,45,,\n"
 )
 ENG_TWO_LOTS_WITH_IDENTITY = ENG_HEADER + (
-    "1,Exit long,2026-04-28 12:00,1.1700,1000,10,,\n"
-    "1,Entry long,2026-04-27 12:00,1.1600,1000,10,1,\n"
-    "2,Exit long,2026-05-01 00:00,1.1729,1000,-2.1,,open\n"
-    "2,Entry long,2026-04-27 12:00,1.1600,1000,-2.1,2,\n"
+    "1,Exit long,2030-01-08 12:00,42,5,10,,\n"
+    "1,Entry long,2030-01-07 12:00,40,5,10,1,\n"
+    "2,Exit long,2030-01-11 00:00,49,5,45,,open\n"
+    "2,Entry long,2030-01-07 12:00,40,5,45,2,\n"
 )
 
 

@@ -48,6 +48,7 @@ syminfo_ # Metadata transport; provider copies symbol/session/timezone facts int
 syminfo_metadata_ # Staged metadata map; it is consumed at begin and does not evolve as broker state during a run.
 syminfo_mintick_ # Generated code's reference to syminfo_.mintick; the staged symbol already folds the declared tick.
 trade_start_time_ # Configured execution-window boundary; native admission receives the projected boundary before requests exist.
+without_bar_ # Read from the run's daily file and its rows once, at its begin, and never changed by it: the dates for which this file has no bar. It is the text of a warning, and no calculation reads it.
 run_counter_ # run-scoped; excluded for reuse invariance (ab9714be test_script_run_prepare:111)
 source_last_bar_index_ # derived script-input horizon, not broker state: a prefix run's per-bar hashes must equal the full run's (test_live_state_hash_recording_l4d:69; ab9714be behaviour); folding it would differ before any behaviour does
 source_pending_view_cache_ # Read-only test projection cache rebuilt from adapter state and never consumed by execution.

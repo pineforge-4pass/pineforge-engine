@@ -21,8 +21,9 @@
 //
 // That goes for a share, for hours over the night and for hours that hold the early and late trading, too, over
 // history and live. Of whole hours, and with lookahead, "a live run shows what has come by then"
-// (docs/pages/mtf.md), so these aren't checked there. And where the date has hours of its own, they also cut the
-// chart's own day at the close of a live run (docs/pages/timeframes.md).
+// (docs/pages/mtf.md), so these aren't checked there. And in a live run the chart's own day "is over at this close:
+// it is calculated there, and what still comes for it is in no bar of the chart", whether the date has hours of its
+// own or the list of all trading days names the close (docs/pages/timeframes.md).
 //
 // The outer request can be known before the run or made during it. A bar is told by its opening and by the
 // number of its rows, an array by the opening of its first bar and by how many it has. The dates, the hours and
@@ -234,8 +235,10 @@ bool check(const Market& market, const std::string& chart, bool by_list, bool du
         }
         const auto& [bar, shown] = read->second;
         const bool is_day = *line.outer == 'D', short_day = is_day && opens == market.opening(wednesday);
-        // A chart of days has the day as its own bar. Live, hours of that date end it at the close as well.
-        const bool whole = !short_day || (chart == "1D" && (by_list || !live));
+        // A chart of days has the day as its own bar. Live it ends at the close as well. expectation corrected: with
+        // the list alone the live day had all of its rows, 26 of `0930-1600` -> those up to the close, 14, because "a
+        // longer bar of the chart is over at this close", whoever names it (docs/pages/timeframes.md).
+        const bool whole = !short_day || (chart == "1D" && !live);
         const auto day = told(opens, market.rows(whole ? market.closes : market.early));
         if (is_day && bar != day) fail("", day, bar);
         for (std::size_t i = 0; i < line.shows.size(); ++i) {

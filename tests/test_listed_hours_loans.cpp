@@ -237,13 +237,14 @@ bool special_hours() {
     const tz_util::ZoneRestoreScope as_in_a_run;
     const internal::TradingCalendarScope scope(nullptr, nullptr, &symbol);
     const Stamp bar = at(1, 7, 11, 0, 2030);
-    const auto day = compat::pine::IntradayCap::session_day_key(bar, symbol.session, symbol.timezone);
+    const auto opens = compat::pine::IntradayCap::session_day_key(bar, symbol.session, symbol.timezone);
     const auto week = pineforge::pine_time_close(bar, "W", "", "", "15", symbol.timezone, symbol.session);
-    constexpr auto want_day = native_calendar::native_civil_days(2030, 5, 27);
-    constexpr Stamp want_week = at(5, 31, 18, 30, 2030);
-    if (day == want_day && week == want_week) return true;
-    std::cerr << "FAIL special hours: expected date " << want_day << ", time_close(\"W\") " << want_week
-              << "; got " << day << ", " << week << '\n';
+    // Expectation corrected: the number of May 27 -> the opening at 10:15 on January 7, because a session is known by
+    // its opening. The bar is trading on a day off, which is a session of its own.
+    constexpr Stamp want_opens = at(1, 7, 10, 15, 2030), want_week = at(5, 31, 18, 30, 2030);
+    if (opens == want_opens && week == want_week) return true;
+    std::cerr << "FAIL special hours: expected the opening " << want_opens << ", time_close(\"W\") " << want_week
+              << "; got " << opens << ", " << week << '\n';
     return false;
 }
 }  // namespace

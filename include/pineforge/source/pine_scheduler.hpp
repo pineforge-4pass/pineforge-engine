@@ -142,6 +142,9 @@ public:
     // The last row of the PineStrategyHost `host` before `ms`, or in a live run the first one of the same
     // day (TradingCalendarScope::AskRow). A member of the host would hide a strategy's own function.
     static std::int64_t row_before(const void* host, std::int64_t ms);
+    // How long each row of its input is, in milliseconds: of the run's own, or of those of the other symbol
+    // that a request reads (PineStrategyHost::calendar_input).
+    static std::int64_t row_width(const PineStrategyHost& host);
     // The open of the script bar published last, before the run's first none.
     std::optional<std::int64_t> last_published_script_open() const noexcept {
         if (last_published_script_open_ms_ == std::numeric_limits<std::int64_t>::min())

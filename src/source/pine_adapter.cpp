@@ -13,8 +13,8 @@
 #include "../native_calendar_memo.hpp"
 #include "../native_execution_consumer.hpp"
 #include "../native_feed_period.hpp"
-#include "../session_grid_policy.hpp"
 #include "../timezone.hpp"
+#include "../trading_day.hpp"
 #include "pine_host_reads.hpp"
 #include "pine_run_failure.hpp"
 
@@ -830,30 +830,6 @@ double PineExecutionAdapter::default_sizing_units(const PineSizingSnapshot& sizi
     return std::isinf(quantity) ? kNaN : ::pine::orders::cut_units(quantity, settings.step);
 }
 
-namespace {
-bool utc_day_zone(const std::string& tz) { return tz.empty() || tz == "UTC" || tz == "Etc/UTC"; }
-
-// Decompose on the exchange clock, with a UTC fallback.
-enum class DayFields { Unavailable, Utc, Local };
-
-[[gnu::noinline]] DayFields libc_day_fields(const std::string& timezone, std::time_t seconds,
-                                           std::tm& fields) {
-    const auto utc = [&]() {
-        return ::gmtime_r(&seconds, &fields) ? DayFields::Utc : DayFields::Unavailable;
-    };
-    bool local = false;
-    try {
-        tz_util::ScopedTimezone guard(timezone);
-        local = ::localtime_r(&seconds, &fields) != nullptr;
-    } catch (const std::exception& error) {
-        if (tz_util::timezone_failure_is_resource(error)) throw;
-    } catch (...) {  // Other conversion failures retain the UTC fallback.
-    }
-    return local ? DayFields::Local : utc();
-}
-
-}  // namespace
-
 PineStrategyHost::BarTime PineStrategyHost::fixture_chart_time(std::int64_t timestamp_ms) const {
     const auto seconds = static_cast<std::time_t>(timestamp_ms / 1000);
     std::tm fields{};
@@ -1310,119 +1286,13 @@ std::string refused_date_hours(std::int32_t date, const std::string& hours) {
 
 namespace pineforge::compat::pine {
 
-bool IntradayCap::DayCursor::holds(std::int64_t timestamp) const noexcept {
-    // An empty cursor has no generation, and a run without kept calendars has none either.
-    return from <= timestamp && timestamp < until && generation
-        && generation == tz_util::ZoneRestoreScope::calendar_generation();
-}
-
-// Up to when the exchange's date stays `date`, the one of `timestamp`: its
-// midnight, or the first instant that may have another offset. The time
-// itself where neither is known.
-static std::int64_t date_until(std::int64_t timestamp, std::int64_t date, const std::string& timezone,
-                               const native_calendar::SessionCalendar& schedule) {
-    using Limits = std::numeric_limits<std::int64_t>;
-    if (date == Limits::min() || timestamp > Limits::max() - kMsPerDay) return timestamp;
-    // exchange_day_key truncates to whole seconds, including before the epoch.
-    const auto seconds = timestamp / 1000;
-    auto until = Limits::max();
-    std::int64_t offset = 0;
-    if (!source::utc_day_zone(timezone)) {
-        std::tm fields{};
-        decompose_ms_local(seconds * 1000, timezone, fields);
-        offset = fields.tm_gmtoff;
-        until = native_calendar::offset_until(schedule, seconds * 1000);
-    }
-    const auto midnight = (date + 1) * kSecPerDay - offset;
-    if (midnight > Limits::max() / 1000) return timestamp;
-    until = std::min(until, midnight * 1000);
-    return until <= 0 && until >= Limits::min() + 999 ? until - 999 : until;
-}
-
 std::int64_t IntradayCap::session_day_key(std::int64_t timestamp, const std::string& session,
-                                         const std::string& timezone, DayCursor* cursor) {
-    // Hours of a single date say themselves where its sessions begin.
-    const auto listed = internal::TradingCalendarScope::corrected_day(timestamp, timezone, session);
-    if (listed && listed->session_open) return *listed->session_open;
-    if (listed) cursor = nullptr;
-    if (cursor && cursor->holds(timestamp)) return cursor->key;
-    const auto generation = cursor ? tz_util::ZoneRestoreScope::calendar_generation() : 0;
-    if (!generation) cursor = nullptr;
-    const auto* schedule = native_calendar::kept_calendar(session, timezone);
-    if (!schedule) return exchange_day_key(timestamp, timezone);
-    std::int64_t schedule_end = 0;
-    const auto* calendar = &native_calendar::schedule_at(*schedule, timestamp, schedule_end);
-    if (calendar->all_day()) {
-        const auto key = exchange_day_key(timestamp, timezone);
-        if (cursor) *cursor = {generation, timestamp,
-            std::min(date_until(timestamp, key, timezone, *schedule), schedule_end), key};
-        return key;
-    }
-    // The cycle locates the opens on the wall clock. The calendar assigns
-    // an overnight cycle to the next listed trading date, even when its
-    // evening and morning belong to different civil cycles.
-    std::int64_t until = timestamp;
-    const auto cycle = cursor ? internal::session_trading_day_index(timestamp, timezone, session, until)
-                              : internal::session_trading_day_index(timestamp, timezone, session);
-    auto day = cycle;
-    if (!schedule->every_schedule([](const auto& hours) { return !native_calendar::splits_overnight(hours); })) {
-        auto& memo = native_calendar::window_calendar_memo(*schedule);
-        if (const auto resolved = native_calendar::session_day_at(*schedule, timestamp, memo))
-            day = resolved->ordinal;
-        // Friday's night and Sunday's are two sessions of one trading day.
-        if (native_calendar::opens_both_evenings(*schedule)) day = cycle + 1;
-        if (cursor) {
-            const auto span = native_calendar::cycle_certificate(*schedule, timestamp, memo);
-            until = span ? std::min(until, span->next_origin_ms) : timestamp;
-        }
-    } else if (listed && session_grid_policy::joined_over_night(*calendar)) {
-        // Joined by U over a night, trading on a holiday goes on in the evening of the
-        // next trading date. On TradingView the first flag and the fill limit do so.
-        day = listed->date - internal::session_trading_date_shift_days(session);
-    }
-    // Only a comma starts another session of a day.
-    const auto& windows = calendar->windows();
-    const auto opened = schedule->dated() ? native_calendar::opened_day(*schedule, timestamp)
-        : native_calendar::ListedDay{calendar, cycle + 1, cycle * (kSecPerDay / 60) + calendar->origin_minutes()};
-    std::int64_t key = day;
-    for (std::size_t i = 1; i < windows.size(); ++i) {
-        if (windows[i].separator_before() != ',') continue;
-        const auto open = wall_minute_ms(opened.open_of(windows[i]), timezone);
-        if (timestamp < open) until = std::min(until, open);
-        key += day - (timestamp < open);
-    }
-    if (cursor) *cursor = {generation, timestamp, std::min(until, schedule_end), key};
-    return key;
-}
-
-std::int64_t IntradayCap::exchange_day_key(std::int64_t timestamp_ms, const std::string& timezone) {
-    const auto seconds = static_cast<std::time_t>(timestamp_ms / 1000);
-    if (source::utc_day_zone(timezone)) {
-        const auto secs = static_cast<std::int64_t>(seconds);
-        return secs / 86400 - (secs % 86400 < 0);
-    }
-    // Several risk checks use the same bar open. Reuse that second's date
-    // without extending it across an offset change or a midnight boundary.
-    const std::string_view zone(timezone);
-    thread_local std::array<char, 64> zone_bytes{};
-    thread_local std::string_view previous_zone;
-    thread_local std::optional<std::pair<std::time_t, std::int64_t>> previous_day;
-    if (previous_day && previous_day->first == seconds && previous_zone == zone)
-        return previous_day->second;
-
-    std::tm fields{};
-    const auto converted = source::libc_day_fields(timezone, seconds, fields);
-    if (converted == source::DayFields::Unavailable) return std::numeric_limits<std::int64_t>::min();
-    const auto day = native_calendar::native_civil_days(fields.tm_year + 1900, fields.tm_mon + 1,
-                                                       fields.tm_mday);
-    if (converted == source::DayFields::Local && zone.size() <= zone_bytes.size()) {
-        if (previous_zone != zone) {
-            std::copy(zone.begin(), zone.end(), zone_bytes.begin());
-            previous_zone = {zone_bytes.data(), zone.size()};
-        }
-        previous_day.emplace(seconds, day);
-    }
-    return day;
+                                         const std::string& timezone) {
+    auto opens = std::numeric_limits<std::int64_t>::min();
+    if (const auto day = internal::trading_day_at(timestamp, timezone, session))
+        for (const auto& part : day->parts)
+            if (part.begins == internal::TradingDay::Part::Begins::anew && part.from <= timestamp) opens = part.from;
+    return opens;
 }
 
 } // namespace pineforge::compat::pine

@@ -3,7 +3,8 @@
     "name": "Ether against Tether, Binance perpetual",
     "checked": "2026-12-26",
     "days_off_until": null,
-    "source": "Read on 26 December 2026 from Binance's own trading rules: fapi.binance.com/fapi/v1/exchangeInfo, symbol ETHUSDT (price filter, lot size, time zone)."
+    "source": "Read on 26 December 2026 from Binance's own trading rules: fapi.binance.com/fapi/v1/exchangeInfo, symbol ETHUSDT (price filter, lot size, time zone). The smallest quantity is the exchange's own. TradingView works with another one for this symbol: to compare fills with a chart there, set mincontract to the value that your own chart shows as syminfo.mincontract.",
+    "closed_at_short_notice": []
   },
   "syminfo": {
     "type": "crypto",

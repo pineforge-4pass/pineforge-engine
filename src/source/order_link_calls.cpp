@@ -16,9 +16,13 @@
 #include <pineforge/source/pine_ta_length.hpp>
 
 #include <algorithm>
+#include <array>
+#include <charconv>
 #include <cmath>
+#include <iterator>
 #include <limits>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 #include <unordered_set>
 #include <utility>
@@ -133,6 +137,178 @@ void OrderLink::Run::warn_uncounted(const char* function, const std::string& id)
     } catch (...) {
         NativeExecutionConsumer::mark_run_warnings_unavailable(host);
     }
+}
+
+namespace {
+
+// The steps that markets count in, the coarsest first: 1, 2, 2.5 and 5 of a decimal, and the parts of a bond.
+constexpr double market_steps[] = {
+    50000, 25000, 20000, 10000, 5000, 2500, 2000, 1000, 500, 250, 200, 100, 50, 25, 20, 10, 5, 2.5, 2, 1,
+    0.5, 0.25, 0.2, 0.125, 0.1, 0.05, 0.03125, 0.025, 0.02, 0.015625, 0.01, 0.0078125, 0.005, 0.0025, 0.002, 0.001,
+    5e-4, 2.5e-4, 2e-4, 1e-4, 5e-5, 2.5e-5, 2e-5, 1e-5, 5e-6, 2.5e-6, 2e-6, 1e-6, 5e-7, 2.5e-7, 2e-7, 1e-7,
+    5e-8, 2.5e-8, 2e-8, 1e-8, 5e-9, 2.5e-9, 2e-9, 1e-9, 5e-10, 2.5e-10, 2e-10, 1e-10};
+
+// The coarsest of them on which all prices lie, or 0. A four-byte number is a little beside its price, and a step that
+// is not ten times as wide as that can't be told.
+double coarsest_step(const double* first, const double* last) {
+    constexpr double beside = 1.2e-7;
+    double largest = 0;
+    for (const double* price = first; price != last; ++price) largest = std::max(largest, std::abs(*price));
+    if (largest == 0) return 0;
+    for (const double step : market_steps) {
+        if (step < largest * beside * 10) break;
+        if (std::all_of(first, last, [&](double price) {
+                return std::abs(std::remainder(price, step)) <= std::abs(price) * beside;
+            })) return step;
+    }
+    return 0;
+}
+
+// Without an exponent, and with ten digits at most: seven steps of 0.01 are 0.07, not 0.07000000000000001.
+std::string plain_number(double number) {
+    if (const double size = std::abs(number); size > 0 && size < 1e10) {
+        const double scale = std::pow(10.0, 9 - std::floor(std::log10(size)));
+        if (std::isfinite(scale)) number = std::round(number * scale) / scale;
+    }
+    char digits[400];
+    return {digits, std::to_chars(digits, std::end(digits), number, std::chars_format::fixed).ptr};
+}
+
+} // namespace
+
+// A wrong step ends in wrong fills, stops and slippage without a word. TradingView knows the step of the market. Here
+// the symbol's record names it, or nobody does.
+void OrderLink::Run::look_at_price_step(const Bar* bars, std::size_t count) {
+    // Older bars can be adjusted for a split, or come from a time with another step.
+    constexpr std::size_t newest = 250;
+    price_step.named = host.supplied_symbol_facts().mintick;
+    const double slippage = price_step.named ? 0 : host.config_.slippage;
+    price_step.counted = price_step.named || slippage > 0;
+    std::array<double, 4 * newest> prices;
+    std::size_t known = 0, between = 0;
+    if (market.tick > 0)
+        for (const Bar* bar = bars + (count - std::min(count, newest)); bar != bars + count; ++bar)
+            for (const double price : {bar->open, bar->high, bar->low, bar->close}) {
+                if (!std::isfinite(price)) continue;
+                prices[known++] = price;
+                // In a file of four-byte numbers 5.31 is 5.309999942779541, and that is on a step of 0.01.
+                if (std::abs(std::remainder(price, market.tick)) <= std::abs(price) * 1e-6 || between++) continue;
+                price_step.between = price;
+                price_step.time_ms = bar->timestamp;
+            }
+    // Some shares trade at half a cent in more than half of their prices, and their step is 0.01 all the same. So one
+    // that somebody has named is only in question where still more lie beside it.
+    const bool finer = between * 3 > known * (price_step.named ? 2 : 1);
+    if (!finer) price_step.between = 0;
+    // On a few bars all prices can be whole numbers by chance.
+    if (finer || (!price_step.named && known >= 100))
+        price_step.multiple_of = coarsest_step(prices.data(), prices.data() + known);
+    if (!finer && price_step.multiple_of < 5 * market.tick) price_step.multiple_of = 0;
+    if (slippage > 0) say_price_step("slippage", slippage);
+    else if (finer || price_step.multiple_of > 0) say_price_step();
+}
+
+void OrderLink::Run::count_in_steps(const ExitWords& call) {
+    using Distance = std::pair<const char*, double>;
+    for (const auto& [name, steps] : {Distance{"loss", call.loss}, Distance{"profit", call.profit},
+                                      Distance{"trail_points", call.trail_points},
+                                      Distance{"trail_offset", call.trail_offset}}) {
+        if (!std::isfinite(steps) || steps == 0) continue;
+        price_step.counted = true;
+        return say_price_step(name, steps);
+    }
+}
+
+void OrderLink::Run::say_price_step(const char* name, double steps) const noexcept {
+    try {
+        const auto& [named, counted, multiple_of, between, time_ms] = price_step;
+        const bool table = !named && !host.syminfo_.tick_table.empty();
+        const auto tick = plain_number(market.tick);
+        std::string words = named ? "The price step was given as "
+            : table ? "variable_tick_size gives a script no step, since it has one for all prices, today's: this run"
+                      " counts in steps of "
+            : "No price step was given, so this run counts in steps of ";
+        words += tick;
+        if (name)
+            words += std::string(": `") + name + '=' + plain_number(steps) + "` is " + plain_number(steps * market.tick)
+                + " here";
+        else if (!named) words += ", and so do loss=, profit=, slippage and syminfo.mintick";
+        words += '.';
+        if (between != 0)
+            words += std::string(" More than ") + (named ? "two thirds" : "a third")
+                + " of the newest prices lie between two steps, such as "
+                + plain_number(multiple_of > 0 ? std::round(between / multiple_of) * multiple_of : between)
+                + ", and fills are rounded.";
+        // These two count ahead of a mintick beside them.
+        const bool scaled = order_machine::whole_price_count(host.get_syminfo_metadata("pricescale"))
+            && order_machine::whole_price_count(host.get_syminfo_metadata("minmove"));
+        const std::string place = table ? " beside the table"
+            : std::string(" in the symbol's file (--syminfo, or PINEFORGE_SYMINFO)")
+                + (scaled ? ", in the place of pricescale and minmove" : "");
+        if (multiple_of > 0) {
+            const auto step = plain_number(multiple_of);
+            words += " Every newer price is a multiple of " + step
+                + ": if that is your market's own step, name it" + place + ": {\"mintick\": " + step + "}.";
+        } else if (named) {
+            words += " If it is not your market's own step, name that one" + place + '.';
+        } else {
+            words += " Name your market's own step" + place + ", as its exchange gives it"
+                + (between != 0 ? "." : ", for example {\"mintick\": 0.25}.");
+        }
+        if (!named && (between != 0 || multiple_of == 0))
+            words += " If it is " + tick + ", name that, and this line goes away.";
+        if (between != 0 && (named || multiple_of == 0))
+            words += " Prices adjusted for splits or dividends lie between steps as well: then the market's own step is"
+                     " right, for shares mostly 0.01.";
+        std::string args = "{\"found\":{";
+        const auto add = [&](const char* key, double value) {
+            args += std::string(args.back() == '{' ? "\"" : ",\"") + key + "\":";
+            internal::canonical_json::append_json_number(args, value);
+        };
+        if (multiple_of > 0) add("multiple_of", multiple_of);
+        if (between != 0) add("price", between);
+        add("price_step", market.tick);
+        if (between != 0) args += ",\"time_ms\":" + std::to_string(time_ms);
+        args += "},\"hint\":";
+        internal::canonical_json::append_json_string(args, words);
+        const char* const code = named ? "price_step_too_coarse" : "price_step_not_given";
+        auto& consumer = NativeExecutionConsumer::bound(host);
+        // Said at the start for its prices, it is said anew with the script's first distance.
+        if (name) consumer.withdraw_run_warning(-1, code);
+        consumer.record_live_run_warning(-1, code, args + '}');
+    } catch (...) {
+        NativeExecutionConsumer::mark_run_warnings_unavailable(host);
+    }
+}
+
+void OrderLink::look_at_price_step(const Bar* bars, std::size_t count) { run_->look_at_price_step(bars, count); }
+
+// A count goes through Unmoved. bound() is a question, and a question ends the quiet bars under way: one on every bar
+// takes a third of the time of a small script.
+void OrderLink::Run::count_asked(const std::optional<order_machine::Unpaid>& unpaid) {
+    const NativeExecutionConsumer::Unmoved consumer(host);
+    if (money_asked.calls.grows() && consumer.running()) consumer.count_asked();
+    if (unpaid) count_unpaid(*unpaid);
+}
+
+void OrderLink::Run::count_unpaid(const order_machine::Unpaid& order) {
+    const NativeExecutionConsumer::Unmoved consumer(host);
+    if (money_asked.refused.grows() && consumer.running()) consumer.count_unpaid(bar.time_ms, order);
+}
+
+void OrderLink::Run::count_small(double units) {
+    if (risk.refuses()) return; // a limit of the run stops a larger one, too
+    const NativeExecutionConsumer::Unmoved consumer(host);
+    if (money_asked.small.grows() && consumer.running())
+        consumer.count_small(bar.time_ms, units, settings.step);
+}
+
+void OrderLink::Run::look_at_refusal(const order_machine::Fill& fill) {
+    // A close and the account's own orders are no entries, and the driver counts the orders of the host.
+    const auto function = machine.sender(fill).function;
+    if (function != pine::orders::Function::Entry && function != pine::orders::Function::Order) return;
+    if (const auto order = account.unpaid(fill.refused, fill.side, fill.price, fill.left, fill.terms.highest))
+        count_unpaid(*order);
 }
 
 void OrderLink::Run::take_away(const ::pineforge::detail::Borrowed<void()>& ends) {
@@ -447,6 +623,7 @@ void OrderLink::exit_on_target(const ExitWords& call, const ExitAlertTexts* aler
     require_order_id(call.id, "strategy.exit", "RE10130");
     pine::orders::check_share(call.percent, call.qty, run.settings.step, "strategy.exit");
     run.require_live_id(call.id);
+    if (!run.price_step.counted) run.count_in_steps(call);
     // A reservation alone has no order note. Zero is reserved at run start.
     const auto ref = declares_leg(call) ? run.note(Run::Note::Exit, call.id, call.comment) : 0;
     // Choose a label separately for each exit leg. The exit's own texts are

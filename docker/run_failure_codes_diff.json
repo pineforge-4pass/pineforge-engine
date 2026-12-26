@@ -8,7 +8,7 @@
   "to": {
     "version": null,
     "unreleased": true,
-    "catalogSha256": "4ffd1bded331a928e58756054211bb143fd4a9ede75f40e53f798f64e6196363"
+    "catalogSha256": "a9aebb50ee14bb34ccbec56d1a59cb9dc00383f745c6d6a9700047341db22849"
   },
   "catalogSchema": {
     "before": "pineforge-run-failure-catalog/v1",
@@ -16,7 +16,65 @@
   },
   "metadataChanges": [],
   "added": [],
-  "changed": [],
+  "changed": [
+    {
+      "code": "strategy_library_incompatible",
+      "collection": "codes",
+      "fields": [
+        {
+          "path": "english",
+          "beforePresent": true,
+          "afterPresent": true,
+          "before": [
+            "--outputs: event {index} could not be read",
+            "--outputs: series slot {slot} could not be read",
+            "--outputs: the bar times could not be read",
+            "--outputs: the library lacks {export}, which recording needs; rebuild.",
+            "--outputs: the library returned no outputs manifest: {error}",
+            "--outputs: the library's outputs API version is {version}, the harness reads 1; rebuild.",
+            "--outputs: the outputs manifest is not JSON: {error}",
+            "--outputs: the outputs manifest is not a JSON object",
+            "--outputs: the outputs manifest lists no output {index}, which an event names",
+            "--outputs: the outputs manifest names series slot {slot}, which the library does not record",
+            "--outputs: the outputs manifest's {key} is not a list of entries with {fields}",
+            "cannot load the strategy library: {error}",
+            "cannot read the compiled strategy's currency declaration",
+            "checked settings API mismatch: the strategy library must export strategy_settings_api_version() == 1, strategy_create_checked, strategy_set_input_checked and strategy_set_override_checked, or none of them; rebuild.",
+            "incomplete compiled strategy currency declaration",
+            "invalid compiled strategy currency declaration",
+            "pineforge ABI mismatch: .so reports {abi}, harness expects 10; rebuild.",
+            "strategy .so predates pf_abi_version (ABI v1); rebuild it against the current pineforge runtime (pf_report_t grew).",
+            "the strategy library has no strategy_set_syminfo_metadata, so syminfo.mincontract cannot be applied",
+            "the strategy library has no {export}",
+            "the strategy library has no {setter}, so syminfo.{key} cannot be applied"
+          ],
+          "after": [
+            "--outputs: event {index} could not be read",
+            "--outputs: series slot {slot} could not be read",
+            "--outputs: the bar times could not be read",
+            "--outputs: the library lacks {export}, which recording needs; rebuild.",
+            "--outputs: the library returned no outputs manifest: {error}",
+            "--outputs: the library's outputs API version is {version}, the harness reads 1; rebuild.",
+            "--outputs: the outputs manifest is not JSON: {error}",
+            "--outputs: the outputs manifest is not a JSON object",
+            "--outputs: the outputs manifest lists no output {index}, which an event names",
+            "--outputs: the outputs manifest names series slot {slot}, which the library does not record",
+            "--outputs: the outputs manifest's {key} is not a list of entries with {fields}",
+            "cannot load the strategy library: {error}",
+            "cannot read the compiled strategy's currency declaration",
+            "checked settings API mismatch: the strategy library must export strategy_settings_api_version() == 1, strategy_create_checked, strategy_set_input_checked and strategy_set_override_checked, or none of them; rebuild.",
+            "incomplete compiled strategy currency declaration",
+            "invalid compiled strategy currency declaration",
+            "pineforge ABI mismatch: .so reports {abi}, harness expects 10: the strategy's library was built with another version of PineForge than this program. Compile the script again with this version",
+            "strategy .so predates pf_abi_version (ABI v1); rebuild it against the current pineforge runtime (pf_report_t grew).",
+            "the strategy library has no strategy_set_syminfo_metadata, so syminfo.mincontract cannot be applied",
+            "the strategy library has no {export}",
+            "the strategy library has no {setter}, so syminfo.{key} cannot be applied"
+          ]
+        }
+      ]
+    }
+  ],
   "removed": [],
   "deprecated": []
 }

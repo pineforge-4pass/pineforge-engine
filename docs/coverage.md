@@ -1327,7 +1327,7 @@ compared as they are printed, trade by trade, before anything is joined or trimm
 | Profit | at most half a cent apart; above about 130,000 the same as a 32-bit number |
 
 - "The same number" is the same decimal number: 1.50 is 1.5. The noise of a floating-point
-  number doesn't count: 3085.7400000000002 is 3085.74.
+  number doesn't count: 2500.7000000000003 is 2500.7.
 - TradingView prints whole cents, hence the half cent. Its lists show a profit as a 32-bit
   number holds it, and from about 130,000 on such a number has no room for every cent. There
   both profits have to be the same 32-bit number.
@@ -1357,9 +1357,11 @@ strategy's 90th percentile (p90), by sorting the deltas and linearly interpolati
 adjustments.
 
 A strategy of the corpus takes the steps from its `market.json`. One that
-runs on other prices names all three in its `inputs.json`, as `mintick`, `point_value` and
-`qty_step`. If one is missing there, or if a strategy on the corpus's prices names another
-step than `market.json`, the check stops and names the strategy.
+runs on other prices names all three in its `inputs.json` under `runtime_overrides`, as
+`mintick`, `pointvalue` and `qty_step`: the run works with them, and the check reads them
+there. At the top of the file only the check sees them; the run then goes by its own steps,
+and its list can differ. If one is missing, or if a strategy on the corpus's prices names
+another step than `market.json`, the check stops and names the strategy.
 
 A folder of your own names its steps in the same way. In a corpus without that file, and
 in a folder outside a corpus, a step can be missing. `excellent` doesn't need it; the grades

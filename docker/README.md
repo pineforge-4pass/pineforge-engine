@@ -112,8 +112,8 @@ how to give them. For example,
 `{"session":"24x7","mintick":0.01}` means the run used round-the-clock hours
 and a price step of 0.01. Give `session`, `timezone`, `mintick`, `pointvalue`
 and `currency` in the `--syminfo` JSON file. An explicit default counts too.
-For the price step you can also give `pricescale` and `minmove` together or
-a `variable_tick_size` table.
+For the price step you can also give `pricescale` and `minmove` together. A
+`variable_tick_size` table doesn't give a script its step.
 
 `bars_outside_named_hours` appears once if an intraday chart bar opens
 outside the session on a trading day. `args.session` gives the hours the
@@ -152,9 +152,9 @@ and no `minutes_late`.
 without lookahead, the chart's bars last longer than an hour and the run was told
 no day off and no short day. Such bars don't show that the market closed early on
 a day, and on it the script saw prices of the other symbol up to the usual close.
-Name days off in `session_holidays` and short days with their hours in
-`session_corrections` ([below](#instrument-metadata-pineforge_syminfo)). Once a day
-is named the warning is gone, so name all of them. `args.session` gives the hours the
+Name all days off in `session_holidays`, also those of the same year ahead of your first bar, such as
+1 January, and all short days with their hours in `session_corrections`. Once one is named the warning
+is gone ([below](#instrument-metadata-pineforge_syminfo)). `args.session` gives the hours the
 run used, `args.symbol` the first other symbol, and `args.hint` also says if an order of
 the script can fill in that same bar. The warning doesn't appear if you gave hours without
 a close, such as `24x7`, or if both symbols have the same hours in the same time zone. If
@@ -196,15 +196,26 @@ then. Hand in days, weeks and months that begin where the hours open.
 
 When a run has ended well, its warnings of a wrong or untold day
 (`bars_on_unlisted_day`, `bars_on_unnamed_day`, `bars_outside_named_hours`,
-`bars_stamped_at_their_end`, `chart_bars_stamped_ahead`, `closing_print_before_day_off`,
-`days_cut_elsewhere`, `days_stamped_at_a_close`, `exchange_bars_stamped_at_a_close`,
-`listed_days_begin_late`,
-`no_bars_outside_regular_hours`, `other_symbol_beside_daily_bars`,
+`bars_stamped_at_their_end`, `bars_stamped_on_another_date`, `chart_bars_stamped_ahead`,
+`closing_print_before_day_off`, `dates_named_by_day_session`, `days_cut_elsewhere`,
+`days_missing_in_daily_file`, `days_off_not_named`,
+`days_stamped_at_a_close`, `days_without_last_bar`,
+`exchange_bars_stamped_at_a_close`, `file_refused_before`, `filled_rows_on_days_off`, `holidays_counted_as_days`,
+`listed_days_begin_late`, `listed_days_end_early`, `no_bars_outside_regular_hours`, `other_symbol_beside_daily_bars`,
 `other_symbol_beside_unlisted_day`, `other_symbol_stamped_early`,
-`other_symbol_stamped_late`, `weekday_without_bars_counted` and
-`whole_session_on_day_off`), and those of a C++ program's closes without a number (`closes_count_as_one` and
-`entry_served_by_earlier_close`), stand on the screen (stderr), too, one line each with the words of `args.hint`;
+`other_symbol_stamped_late`, `session_cut_at_midnight`, `untold_days_without_bars`,
+`weekday_without_bars_counted` and `whole_session_on_day_off`), those of a price step that nobody
+named or that is too coarse
+(`price_step_not_given` and `price_step_too_coarse`), those of a C++ program's closes without a number (`closes_count_as_one` and
+`entry_served_by_earlier_close`), that of an account without a rate from the symbol's currency
+(`account_currency_rate_missing`), that of an account that can't pay for more than half of the entries
+(`entries_not_paid_for`) and that of entries smaller than the symbol's smallest quantity
+(`entries_below_smallest_quantity`) stand on the screen (stderr), too, one line each with the words of `args.hint`;
 `--diagnostic-max-bytes` counts them like every other message.
+
+`session_cut_at_midnight` is the first of them, because no day of such a run can be trusted. Its
+sentence also stands ahead of the figures in the report, as `read_first`
+([below](#output-schema)).
 
 What the converter warns of in `strategy.pine` stands on the screen as well, ahead of the run. A
 warning of something that can move a value or a trade, or that the run lacks, has a line with its
@@ -250,7 +261,7 @@ Mount points (provide exactly one of `strategy.pine` / `strategy.cpp`):
 | ---------------- | --------------------- | :------: | --------------------------------- |
 | `strategy.pine`  | `/in/strategy.pine`   | preferred | PineScript v6 source; transpiled in-container |
 | `strategy.cpp`   | `/in/strategy.cpp`    | back-compat | Pre-transpiled PineForge translation unit (used only if no `.pine`). Must pass the bundled codegen allowlist. The host must set `PINEFORGE_STRATEGY_CPP_SHA256` to the SHA-256 of those exact bytes unless `PINEFORGE_ALLOW_UNATTESTED_CPP=1` (local trust only; a hosted caller must never set it). |
-| `ohlcv.csv`      | `/in/ohlcv.csv`       | yes      | `timestamp,open,high,low,close,volume`, or TradingView's "Download chart data" file as it is: `time` (UNIX seconds, or dates with a time and an offset) in place of `timestamp`. `timestamp` is the time at which the bar opens. A file of minutes or hours that stamps its bars at their end shows another symbol's prices one bar early. Without a volume (an empty cell, or no such column) a bar's `volume` is na; TradingView writes the column only when the volume is shown on the chart |
+| `ohlcv.csv`      | `/in/ohlcv.csv`       | yes      | `timestamp,open,high,low,close,volume`, or TradingView's "Download chart data" file as it is: `time` (UNIX seconds, or dates with a time and an offset, also with a blank in place of the `T`) in place of `timestamp`. `timestamp` is the time at which the bar opens. A file of minutes or hours that stamps its bars at their end shows another symbol's prices one bar early. Without a volume (an empty cell, or no such column) a bar's `volume` is na; TradingView writes the column only when the volume is shown on the chart |
 
 The entrypoint copies mounted C++ into its work directory. It verifies that
 copy against the host's digest, checks it with the same allowlist used for
@@ -259,11 +270,11 @@ digest check. Empty or whitespace-only source, a finding from the allowlist,
 or an allowlist check that cannot run stops the request before compilation.
 
 The container compiles the strategy first, whatever limit is set for the run. The largest of 29 public
-strategies took 512 MiB and 7 seconds for that. [With a disk](../docs/pages/memory-management.md#memory_compile)
+strategies took 512 MiB and 7 seconds for that. [With a disk](../docs/pages/memory-management.md#compile-in-a-step-of-its-own-memory_compile)
 256 MiB are enough and take a minute, without one 384 MiB. A longer script needs more.
 `PINEFORGE_MEMORY_PLAN=1` prints how much memory the run itself needs, in the place of the run.
 `PINEFORGE_CONTAINER_MEMORY_LIMIT_BYTES=auto` then keeps the run and its files inside the container. See
-[the size of a container](../docs/pages/memory-management.md#memory_container).
+[the size of a container](../docs/pages/memory-management.md#give-a-run-a-container-of-the-right-size-memory_container).
 
 ### Check the compiled strategy before loading
 
@@ -696,18 +707,21 @@ the setter arguments before applying them. The fields with a rule of their own a
 metadata, `series_origin_ms`, `mintick`, `variable_tick_size`, `pointvalue`,
 `timezone`, `session`, `session_kind`, `regular_hours`, `extended_hours`,
 `session_holidays`, `session_corrections`, `currency_rates`, `country`, `tickerid`,
-`pro_name` and `closing_prints`; under any other name `null`, `true`, `false`, an empty text, a list
-and an object set nothing.
+`pro_name`, `closing_prints` and `trades_at_zero`; under any other name `null`, `true`, `false`, an
+empty text, a list and an object set nothing.
 
 `PINEFORGE_MARKET_PROFILE` (the harness's `--market-profile`) names a market profile of the
 image. It has the hours, the price step and the other facts of a kind of market, for all that
 your own file leaves open. The file counts first, name by name:
-[The facts of a market](../docs/pages/configuration.md#market_facts). Where the profile has no
+[The facts of a market](../docs/pages/configuration.md#the-facts-of-a-market-market_facts). Where the profile has no
 days off, the report says so: name them in your file, in `session_holidays`.
 `docker run --rm --entrypoint /opt/pineforge/bin/pineforge-run IMAGE --list-market-profiles`
 prints the names.
 
 On the chart `session` gives the local trading hours. Hours without days mean Monday to Friday; a market that trades at the weekend names its days, `1700-1600:1234567`, or uses `24x7`.
+Write a night in one piece and in front of its day, `1500-0500,0845-1345`. A table by the day of
+the calendar cuts it at midnight, `0000-0500,0845-1345,1500-0000`, and gives the run other days:
+it warns of that (`session_cut_at_midnight`) and names the line to write.
 `session_kind` sets `syminfo.session` to `regular` (default) or `extended`
 through `strategy_set_syminfo_string`.
 
@@ -723,6 +737,13 @@ reads it in `syminfo.tickerid`, what stands before the first colon in `syminfo.p
 and what stands behind it in `syminfo.ticker`. A `ticker` in the file counts over
 that. Without either a script reads `"UNKNOWN"` in `syminfo.ticker`.
 
+`trades_at_zero`, `true` or `false`, says whether this market can trade at 0 or below, as a
+spread can. Some price files write a time without a trade as a row of noughts. So without
+`true` the run refuses the chart's file, and that of the exchange's own days (`own_feeds`), at
+their first price of 0 and names its line. Another symbol's file is read as it is:
+`diagnostics.notes` says how many such rows it has and where the first one stands, unless the
+word stands in that symbol's `syminfo`. A file with a price below 0 needs no such word.
+
 `session_holidays` lists the symbol's days off and `session_corrections` its days
 with other hours. For a US share over November and December 2025:
 
@@ -732,16 +753,16 @@ with other hours. For a US share over November and December 2025:
  "session_corrections": [[20251128, "0930-1300"], [20251224, "0930-1300"]]}
 ```
 
-A date in `session_holidays` names the trading day whose last part ends on it. On hours that
-begin with the day session and have the night behind it, such as `0845-1345,1500-0500`, that
-is the next date, and Monday's for a Friday. With the night first, as in `1500-0500,0845-1345`,
-it is the date of the day session.
+A date in `session_holidays` names the trading day whose last part ends on it. With a night and
+a day session that is the date of the day session, whichever of them the hours write first:
+`1500-0500,0845-1345` or `0845-1345,1500-0500`. Up to 2.0.2 the second form needed the next
+date, and Monday's for a Friday. The warning `dates_named_by_day_session` says so once.
 
 The word `DAYOFF` in the place of a date's hours, such as `[20250109, "DAYOFF"]`, makes it a day
-off, too. Give both lists for all of the run, or neither. Without a list a day ends with
-its last bar; on the types `"crypto"`, `"forex"` and `"cfd"`, and in hours without a
-close between two days, such as `1700-1700`, a day that stops early
-shows its daily value with the first bar of the next trading day instead.
+off, too. Give both lists for all of the run, also with the days off of the same year ahead of its
+first bar, such as 1 January, or neither. Without a list a day ends with its last bar; on the types
+`"crypto"`, `"forex"` and `"cfd"`, and in hours without a close between two days, such as
+`1700-1700`, a day that stops early shows its daily value with the first bar of the next trading day instead.
 A list is a timetable: the days that it names end at their own
 time, and all others at the usual one. A short day that the list leaves out
 shows its daily value with the first bar of the next trading day, and no longer
@@ -752,8 +773,10 @@ value came that late.
 as Korean and Taiwanese shares. It takes TradingView's table as one text: a step,
 the price up to which it applies, the next step, and so on, and last the step
 above the highest of these prices, for example
-`"0.01 10 0.05 50 0.1 100 0.5 500 1 2500 5"`. Without the table a run takes
-`mintick` for the only step.
+`"0.01 10 0.05 50 0.1 100 0.5 500 1 2500 5"`. It counts for a C++ program. A
+script has one step at every price, as on TradingView, where `syminfo.mintick` is
+today's: name that one as `mintick` beside the table, or the script counts in
+steps of 0.01.
 
 `scripts/run_strategy.py --runner docker` sends the remaining by-name numeric
 settings in a separate `syminfo_metadata` object. For example:
@@ -833,10 +856,17 @@ for both runners to agree.
   Raw metadata calls are recorded under `applied_runtime.syminfo.syminfo_metadata`
   as `[name, value]` pairs so that the fingerprint retains their order. Nonfinite
   doubles are recorded as `"nan"`, `"inf"` or `"-inf"`.
-- Without a `mintick` (or a `variable_tick_size`, or `pricescale` with `minmove`) a run counts prices in steps of
-  0.01. When one of the first 1,000 chart bars has a price between two of those
-  steps, the screen (stderr) says once which price and which `mintick` to give,
-  and the report has `/diagnostics/price_step_not_given`.
+- Without a `mintick` (or `pricescale` with `minmove`) a script counts prices in steps of 0.01, and so do its
+  `loss=`, `profit=`, `slippage` and `syminfo.mintick`. The run says so once, on the screen (stderr) and as
+  `price_step_not_given` among the warnings of the report, if the script gives a distance in steps or if the
+  prices of the last 250 chart bars don't fit: more than a third of them lie between two steps, or all of them
+  are multiples of a coarser step. It names the step that the prices show. Take it from your market's exchange,
+  and if it is 0.01, name that.
+- A step that you name has to be your market's own. With the 0.01 of a coin of a hundred dollars every
+  fill of one of 0.02 dollars is at 0.02. If more than two thirds of these prices lie between two steps,
+  the run says so once (`price_step_too_coarse`). A step twice as
+  coarse isn't noticed: half of the prices lie on it. The prices of a share that are adjusted for splits
+  or dividends lie between its steps as well. Then the step is right, and you can leave it.
 
 - `series_origin_ms` declares the open time in epoch
   milliseconds of the **first bar of the series the reference ran on**,
@@ -893,6 +923,8 @@ for both runners to agree.
   opens at or after it.
 - `currency_rates` lists the rates between two currencies: for an account in
   another currency than the symbol's, and for the script's own conversions.
+  Without a rate such an account counts 1 to 1, and the run warns of it
+  (`account_currency_rate_missing`).
   [Its form, and which rate counts when](../docs/pages/configuration.md#rates-between-any-two-currencies).
   Each pair goes to `strategy_set_currency_rate_series`, and
   `applied_runtime.syminfo.currency_rates` records its `from` and `to`, the number
@@ -1026,7 +1058,9 @@ docker run --rm \
   that is stamped when its `session` opens ends with these hours, and a short day
   of `session_corrections` with its own. Its other bars can show too late, and
   one line on standard error names each such file. Bars before the
-  chart's first bar are delivered as history on it; bars after its last are
+  chart's first bar are delivered as history on it, from the start of the
+  requests on (midnight UTC of the chart's first date, or
+  `security_range_start_ms`); bars after its last are
   never read. A header-only feed installs the symbol without bars: its requests
   read na on every bar (a symbol with no bars in the window). If a symbol doesn't exist,
   give it such a feed, too.
@@ -1053,7 +1087,7 @@ docker run --rm \
   the same rule to inventory bytes in the binder; the runner reads none. Empty,
   negative and non-integer values are usage errors. `PINEFORGE_TV_COMPAT` is
   gone: the entrypoint refuses it (exit 2) and names
-  [the settings in its place](../docs/pages/public-contract.md#removed_options).
+  [the settings in its place](../docs/pages/public-contract.md#options-that-200-removed-removed_options).
   The chart can be its own input or be cut from finer bars
   (`PINEFORGE_SCRIPT_TF` above the input timeframe): the merge goes by the chart
   bar's own times either way. The run
@@ -1069,14 +1103,14 @@ docker run --rm \
   them at N bars back; a length of N + 1 fits. TradingView's cap is 15,000.
 - A script's arrays, matrices and maps end where TradingView's end. `PINEFORGE_LIMIT_ARRAY_ELEMENTS`,
   `PINEFORGE_LIMIT_MATRIX_ELEMENTS` and `PINEFORGE_LIMIT_MAP_PAIRS` set another end:
-  [one table](../docs/pages/memory-management.md#memory_script_ends) has the three ends and settings.
+  [one table](../docs/pages/memory-management.md#where-a-list-a-matrix-and-a-map-end-memory_script_ends) has the three ends and settings.
 - In all four, `0` means no limit; empty, negative and non-integer values are usage errors. The flag of
   `run_json.py`, such as `--limit-ta-lookback N`, takes precedence over its variable.
 - An index or feed the harness cannot install (for example: not JSON, a bad
   timeframe spelling, two feeds at one timeframe, a CSV without `close`,
-  timestamps that do not strictly increase, a close after the next bar's open,
-  a non-positive `mintick`, exceeding a feed limit that was set,
-  a library without the setters,
+  timestamps that do not strictly increase, a bar of another symbol that closes
+  after the next one opens, a non-positive `mintick`, exceeding a feed limit
+  that was set, a library without the setters,
   a feed the engine refuses)
   fails the run before it starts: one line
   `{"engine":"pineforge","error":"--symbol-feeds: ...","code":"symbol_feeds_refused",...}`
@@ -1091,7 +1125,37 @@ For requests on the chart's own instrument, add `own_feeds` to the
 `--symbol-feeds` index, for example
 `{"symbols": {}, "own_feeds": {"1D": "chart-1D.csv", "1W": "chart-1W.csv"}}`.
 `symbols` is required but may be empty. The same timeframe, CSV or `.bin`
-file and total feed limit rules apply; a column `time_close` isn't read here.
+file and total feed limit rules apply. When these bars close isn't asked, so a CSV
+file needs no column `time_close`: a week behind a day off, or a month that begins on its
+first trading day, may be shorter than its name says. But bars of another timeframe are
+refused, such as hours under the name `1D`: they open much sooner behind each other than
+that name says. (`run_json.py csv2bin --feed` writes closes, so for it such a CSV file still
+needs the column.)
+
+In a file of days, weeks or months, stamp each row at the time when its market opens: a week at
+the opening of its first trading day. A file whose days, weeks or months are cut or stamped
+elsewhere can be read a bar early or late. Name your days off (`session_holidays`), and a weekend
+date that trades with its hours (`session_corrections`).
+
+Version 2.0.2 refused a file of your own instrument if one of its bars closed behind the opening of
+the next one. Without `time_close` a bar counts as long as its timeframe, so a week behind a day off
+was enough. The run reads these files now and says so once for each (`file_refused_before`): most of
+them are right, but one that is cut or dated by another clock than the market's, or stamped where
+its bars end, looks the same. Compare a few bars with the chart. If they are right, a column
+`time_close` with the time at which each of them closes ends the warning, and no value changes.
+
+A daily file that a program has filled up with the days on which the market is closed gives a
+warning (`filled_rows_on_days_off`). `resample("D").ffill()` in pandas makes such a file: its
+rows for Saturdays and Sundays are the bar in front of them once more, or flat at its close.
+The run takes them for trading days. So an average of twenty days has them in it, and a
+request for a day, a week or a month can show one a bar too early or too late, until you leave
+out the rows of all days on which the market was closed. The warning takes the same two days
+of the week in three of four weeks, and without a `session` four weeks at least. One day off
+that has such a row gives none.
+
+An exchange that is open every day writes such rows for days on which nobody has traded, and
+then they are right: say `session`: `"24x7"`, and the warning is gone.
+
 A completed period uses the matching
 bar's open, high, low, close and volume. Weekly and monthly requests without
 their own feed can use the supplied daily bars. Without a matching daily bar,
@@ -1225,7 +1289,7 @@ retained; no old failure was rewritten to add new keys.
 | Failure | `code` | `args` |
 | --- | --- | --- |
 | `--inputs` / `--overrides` not a JSON object or holding a boolean, `null`, array or object value, `--magnifier-dist` unknown, `--input-tf` / `--script-tf` / `--chart-tz` not UTF-8, a command line argparse refuses (exit 2) | `run_request_invalid` | `option`: the flag (`inputs`, `magnifier_samples`, ...) or `arguments` |
-| `--ohlcv` unreadable, a missing column, a value that is not a number, a quotation mark that its own cell doesn't close, a first or last timestamp outside the calendar (years 1 to 9999), no bars | `chart_bars_unreadable` | `reason`: `io`, `columns`, `value`, `empty` |
+| `--ohlcv` unreadable, a missing column, a value that is not a number, a row with fewer cells than the header has names or with more, a quotation mark that its own cell doesn't close, times in another unit than milliseconds (seconds, or one behind the year 2099), a date without a time (`2025-12-01` or `20251201`), a price of 0 without `trades_at_zero`, an open or a close outside of the high and the low, a first or last timestamp ahead of the year 1, no bars | `chart_bars_unreadable` | `reason`: `io`, `columns`, `value`, `empty` |
 | `--syminfo` unreadable or unusable (above) | `syminfo_unreadable` | `reason`: `io`, `not_json`, `not_object`, `value_type` |
 | `syminfo.mincontract` not a positive finite number | `lot_grid_rejected` | |
 | `--symbol-feeds` index or feed refused (one reason per refusal) | `symbol_feeds_refused` | `reason`: `timeframe_invalid`, `feed_not_increasing`, ... |
@@ -1390,6 +1454,11 @@ also holds `metrics`, `equity_curve` and the [`fingerprint`](#backtest-fingerpri
 This run was given a strategy and a price file and nothing else. So it warns that it
 took the facts of the symbol by default. Name them (`PINEFORGE_SYMINFO`), and the
 warning is gone.
+
+Where the figures can't be trusted though the run ended well, `read_first` stands right ahead of
+`summary`: whole sentences, for example on hours that are cut at midnight. Whoever shows the
+figures shows these first
+([report schema](../docs/pages/report-schema.md#what-to-show-ahead-of-the-figures-report_read_first)).
 
 ## Backtest fingerprint
 

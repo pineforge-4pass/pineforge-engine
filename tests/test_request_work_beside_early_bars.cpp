@@ -190,6 +190,8 @@ int main() {
     bool ok = true;
     for (const Market* market : {&share, &evening}) {
         const bool trades_off = market->day_off >= 0;
+        // The days of a market stay from run to run, so nothing is counted in the runs that look them up.
+        (void)play(*market, {"D", 1, Way::written, false}, 5);
         for (const auto& [name, way] : ways) {
             for (const bool ahead : {false, true}) {
                 for (const auto& [timeframe, days] : timeframes) {

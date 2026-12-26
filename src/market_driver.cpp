@@ -2,6 +2,7 @@
 #include <pineforge/market_driver.hpp>
 #include <pineforge/native_run_spec.hpp>
 #include "native_calendar_memo.hpp"
+#include "trading_day_of_row.hpp"
 
 #include <cmath>
 #include <limits>
@@ -131,6 +132,22 @@ static NativeInputPreflightResult preflight_on(
             symbol = listed_days(spec, *parsed_session);
             symbol.session_corrections = own_hours;
         }
+        // A feed stamps its days, weeks and months as its source does: where they open or where the day part begins, at
+        // a midnight, or at a close. Each is held against the hours by the opening of the day for which it stands.
+        std::optional<internal::RowStamps> of_feed;
+        bool in_place = false;  // whether the row in front is (RowOpening)
+        if (policy == NativeInputPolicy::FeedWarmup && parsed_tf->is_calendar()) {
+            const internal::TradingCalendarScope dates(nullptr, nullptr, &symbol);
+            of_feed = internal::row_stamps(bars, static_cast<std::size_t>(n), calendar_period_for(spec.input_tf),
+                                           symbol.timezone, symbol.session);
+        }
+        const auto opening_of = [&](std::int64_t stamp) -> internal::RowOpening {
+            // A bar of days can have the usual opening of a date with hours of its own.
+            const auto named = native_calendar::named_opening(*parsed_session, *parsed_tf, stamp, memo);
+            if (!of_feed || named != stamp) return {named, true};
+            const internal::TradingCalendarScope dates(nullptr, nullptr, &symbol);
+            return internal::opening_of_row(stamp, *of_feed, symbol.timezone, symbol.session);
+        };
         for (int i = 0; i < n; ++i) {
             const Bar& bar = bars[i];
             if (!rule.allows(bar)) {
@@ -139,7 +156,7 @@ static NativeInputPreflightResult preflight_on(
                 return out;
             }
             // A bar at the next one of them passes every check below.
-            if (bar.timestamp == next_open && next_open <= through) {
+            if (!of_feed && bar.timestamp == next_open && next_open <= through) {
                 previous_open = next_open;
                 next_open += length;
                 continue;
@@ -150,8 +167,9 @@ static NativeInputPreflightResult preflight_on(
                 out.index = i;
                 return out;
             }
-            // A bar of days can have the usual opening of a date with hours of its own.
-            const auto opens = native_calendar::named_opening(*parsed_session, *parsed_tf, bar.timestamp, memo);
+            const auto row = opening_of(bar.timestamp);
+            const auto opens = row.opens;
+            const bool behind_place = std::exchange(in_place, row.in_place);
             auto stretch = native_calendar::interval_stretch(
                 *parsed_session, *parsed_tf, *parsed_tf, opens, memo);
             if (!stretch) {
@@ -162,7 +180,8 @@ static NativeInputPreflightResult preflight_on(
             auto& interval = stretch->interval;
             // Before a Monday a bar can be stamped on either evening. It is one bar.
             if (parsed_tf->is_calendar() && (i == 0 || previous_open != interval.open_ms))
-                (void)native_calendar::open_with_input(*parsed_session, nullptr, bar.timestamp, interval, memo);
+                (void)native_calendar::open_with_input(*parsed_session, nullptr, of_feed ? opens : bar.timestamp,
+                                                       interval, memo);
             // A week or a month can open with trading on a listed day off, before its own dates.
             if (const auto early = weeks ? native_calendar::early_chart_bar(*parsed_session, symbol, *parsed_tf,
                                                                             opens, memo) : std::nullopt) {
@@ -170,9 +189,7 @@ static NativeInputPreflightResult preflight_on(
                                                                          opens, *early, memo);
                 if (opened) *stretch = {*opened, opens, opens};
             }
-            if (!native_confirmed_bar_label_admitted(interval, opens)
-                && (policy != NativeInputPolicy::FeedWarmup || parsed_tf->is_fixed()
-                    || !native_calendar::opens_a_day(*parsed_session, symbol, bar.timestamp, memo))) {
+            if (of_feed ? behind_place && !row.in_place : !native_confirmed_bar_label_admitted(interval, opens)) {
                 out.error = NativeInputPreflightError::OffGridLabel;
                 out.index = i;
                 return out;
