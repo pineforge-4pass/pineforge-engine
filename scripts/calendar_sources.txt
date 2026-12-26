@@ -83,9 +83,12 @@ src/market_driver.cpp preflight_on 1
 src/market_driver.cpp warmup_gap_text 1
 src/native_calendar.cpp ListedDates::before 1
 src/native_calendar.cpp ListedDates::from 1
+src/native_calendar.cpp ListedDates::on_each_date 1
+src/native_calendar.cpp ListedDates::with_each_date 2
 src/native_calendar.cpp add_window 2
 src/native_calendar.cpp behind_close_text 1
 src/native_calendar.cpp civil_window_instance 1
+src/native_calendar.cpp clock_opening 1
 src/native_calendar.cpp clock_text 1
 src/native_calendar.cpp closes_into_day_off 1
 src/native_calendar.cpp closes_trading_day 1
@@ -114,12 +117,15 @@ src/native_calendar.cpp masks_window_opens 1
 src/native_calendar.cpp named_opening 1
 src/native_calendar.cpp night_and_day 7
 src/native_calendar.cpp on_left_out_date 1
+src/native_calendar.cpp opened_on_any_date 1
 src/native_calendar.cpp opens_after_break 7
 src/native_calendar.cpp opens_before_evening 1
 src/native_calendar.cpp opens_both_evenings 3
 src/native_calendar.cpp origin_on 2
+src/native_calendar.cpp over_at 1
 src/native_calendar.cpp print_before_day_off 2
 src/native_calendar.cpp resolve_day_from_open 6
+src/native_calendar.cpp resolve_listed_day 1
 src/native_calendar.cpp resolve_session_day_instants 2
 src/native_calendar.cpp rows_behind_close 1
 src/native_calendar.cpp second_bar_text 1
@@ -172,6 +178,7 @@ src/session_time.cpp calendar_group_ms 2
 src/session_time.cpp clock_intraday_bar 1
 src/session_time.cpp close_of_last_day 1
 src/session_time.cpp closes_told_day 1
+src/session_time.cpp cut_at_midnights 2
 src/session_time.cpp date_behind_evening 2
 src/session_time.cpp date_by_label 1
 src/session_time.cpp day_of_its_date 1
@@ -192,7 +199,7 @@ src/session_time.cpp internal::TradingCalendarScope::corrected_day 2
 src/session_time.cpp internal::TradingCalendarScope::corrects_days 2
 src/session_time.cpp internal::TradingCalendarScope::dating_instant 2
 src/session_time.cpp internal::TradingCalendarScope::day_off_by_bar 1
-src/session_time.cpp internal::TradingCalendarScope::drop_days_on_file 2
+src/session_time.cpp internal::TradingCalendarScope::drop_days_on_file 3
 src/session_time.cpp internal::TradingCalendarScope::drop_traded_evenings 1
 src/session_time.cpp internal::TradingCalendarScope::early_open 1
 src/session_time.cpp internal::TradingCalendarScope::ended_trading 1
@@ -216,6 +223,7 @@ src/session_time.cpp internal::TradingCalendarScope::rests 6
 src/session_time.cpp internal::TradingCalendarScope::rows_up_to_listed_close 2
 src/session_time.cpp internal::TradingCalendarScope::run_lists_days 2
 src/session_time.cpp internal::TradingCalendarScope::told_ahead 1
+src/session_time.cpp internal::TradingCalendarScope::trades_on_until 1
 src/session_time.cpp internal::TradingCalendarScope::unchanged_until 2
 src/session_time.cpp internal::TradingPeriod::close_of_date 1
 src/session_time.cpp internal::TradingPeriod::counting_instant 1
@@ -227,7 +235,10 @@ src/session_time.cpp internal::TradingPeriod::row_opening 2
 src/session_time.cpp internal::TradingPeriod::untold_date 1
 src/session_time.cpp internal::TradingPeriod::with_next_session 2
 src/session_time.cpp internal::dates_of_stamps 1
+src/session_time.cpp internal::dates_without_bar 3
 src/session_time.cpp internal::days_cut_by_file 1
+src/session_time.cpp internal::days_off_with_own_bar 1
+src/session_time.cpp internal::days_on_file 2
 src/session_time.cpp internal::days_with_bars 3
 src/session_time.cpp internal::end_on_file 1
 src/session_time.cpp internal::file_cut 3
@@ -241,6 +252,7 @@ src/session_time.cpp internal::opening_for_requests 5
 src/session_time.cpp internal::periods_in_joined_days 2
 src/session_time.cpp internal::periods_on_file 1
 src/session_time.cpp internal::periods_over_listed 4
+src/session_time.cpp internal::stamped_as_rows 1
 src/session_time.cpp internal::stamped_at_the_close_before 1
 src/session_time.cpp last_moment 7
 src/session_time.cpp left_out_date 3
@@ -349,6 +361,7 @@ src/source/pine_strategy_host.cpp lacks_date 2
 src/source/pine_strategy_host.cpp monday_on_friday 2
 src/source/pine_strategy_host.cpp note_usual_opening 2
 src/source/pine_strategy_host.cpp opened_from_closes 1
+src/source/pine_strategy_host.cpp same_day_until 1
 src/source/pine_strategy_host.cpp source::PineRuntimeSecurityCursor::feed_row 3
 src/source/pine_strategy_host.cpp source::PineStrategyHost::RegularHours::RegularHours 8
 src/source/pine_strategy_host.cpp source::PineStrategyHost::begin_data_with_their_date_on_file 1
@@ -359,6 +372,7 @@ src/source/pine_strategy_host.cpp source::PineStrategyHost::due_after 3
 src/source/pine_strategy_host.cpp source::PineStrategyHost::early_openings 2
 src/source/pine_strategy_host.cpp source::PineStrategyHost::left_out_dates 3
 src/source/pine_strategy_host.cpp source::PineStrategyHost::left_out_day 3
+src/source/pine_strategy_host.cpp source::PineStrategyHost::look_for_dates_without_bar 2
 src/source/pine_strategy_host.cpp source::PineStrategyHost::name_dates_behind_days_off 1
 src/source/pine_strategy_host.cpp source::PineStrategyHost::name_traded_day_off 2
 src/source/pine_strategy_host.cpp source::PineStrategyHost::name_unseen_bar 1
@@ -366,7 +380,8 @@ src/source/pine_strategy_host.cpp source::PineStrategyHost::note_unnamed_day 2
 src/source/pine_strategy_host.cpp source::PineStrategyHost::opening_of_date 1
 src/source/pine_strategy_host.cpp source::PineStrategyHost::pine_time_offset 2
 src/source/pine_strategy_host.cpp source::PineStrategyHost::prepare_chart_days 1
-src/source/pine_strategy_host.cpp source::PineStrategyHost::prepare_native_begin 10
+src/source/pine_strategy_host.cpp source::PineStrategyHost::prepare_native_begin 11
+src/source/pine_strategy_host.cpp source::PineStrategyHost::same_symbol_sites_routable 2
 src/source/pine_strategy_host.cpp source::PineStrategyHost::scheduler_prepare_security_sequence 2
 src/source/pine_strategy_host.cpp source::PineStrategyHost::symbol_calendar_day 1
 src/source/pine_strategy_host.cpp source::PineStrategyHost::time_by_openings 1
@@ -378,6 +393,7 @@ src/source/pine_strategy_host.cpp source::PineStrategyHost::warn_of_open_end 1
 src/source/pine_strategy_host.cpp traded_days_off 2
 src/source/pine_strategy_host.cpp untold_day 1
 src/source/pine_strategy_host.cpp visit_symbol_calendar_legs 1
+src/source/pine_strategy_host.cpp warn_of_days_off_with_bars 1
 src/source/pine_strategy_host.cpp warn_of_openings_without_rows 2
 src/source/pine_strategy_host.cpp warn_of_rows_on_days_off 1
 src/source/pine_strategy_host.cpp warn_of_whole_days_off 1
@@ -390,7 +406,7 @@ src/timeframe.cpp TimeframeAggregator::input_instant_ms 1
 src/timeframe.cpp TimeframeAggregator::late_open_period 1
 src/timeframe.cpp TimeframeAggregator::native_index 1
 src/timeframe.cpp TimeframeAggregator::next_fixed_completion 5
-src/timeframe.cpp TimeframeAggregator::night_begins_period 2
+src/timeframe.cpp TimeframeAggregator::night_begins_period 4
 src/timeframe.cpp break_start_ms 4
 src/timeframe.cpp bucket_by_hours 18
 src/timeframe.cpp build_native_day_partition 2
@@ -417,6 +433,7 @@ src/timeframe.cpp newest_day_end 1
 src/timeframe.cpp next_window_edge 3
 src/timeframe.cpp nominal_to_real_ms 1
 src/timeframe.cpp numbered_day 1
+src/timeframe.cpp period_stamp_real_ms 1
 src/timeframe.cpp session_close_date 2
 src/timeframe.cpp session_day_close_real_ms 2
 src/timeframe.cpp session_day_index_nominal 1
@@ -430,4 +447,4 @@ src/timeframe.cpp stamped_day 2
 src/timeframe.cpp traded_session_day 2
 src/trading_on_date.cpp by_text 1
 src/trading_on_date.cpp minute_on_clock 1
-src/trading_on_date.cpp trading_on_date 2
+src/trading_on_date.cpp work_out 2
