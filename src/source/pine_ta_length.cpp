@@ -231,7 +231,7 @@ SeriesWindowExtreme::Result SeriesWindowExtreme::update(double src, long long le
                                                         const char* function) {
     check_lookback(length, function, max_lookback_);
     const auto result = history_.sample(src, length, 1, advance, want_max);
-    return {result.value, is_na(result.value) ? na<double>() : -static_cast<double>(result.bars_back)};
+    return {result.value, is_na(result.value) ? na<double>() : static_cast<double>(-result.bars_back)};
 }
 
 namespace {

@@ -236,6 +236,15 @@ static void test_lowest_bars_offset_and_evict() {
     CHECK(near(lb.compute(na<double>()), -1.0));
 }
 
+// --- HighestBars, LowestBars: the bar itself lies 0 bars away, and this zero has no sign ---
+static void test_offset_of_the_bar_itself_has_no_sign() {
+    std::printf("test_offset_of_the_bar_itself_has_no_sign\n");
+    ta::HighestBars hb(1);
+    ta::LowestBars lb(1);
+    for (const double offset : {hb.compute(5.0), hb.recompute(6.0), lb.compute(5.0), lb.recompute(4.0)})
+        CHECK(offset == 0.0 && !std::signbit(offset));
+}
+
 static void test_cadence9_pin() {
     std::printf("test_cadence9_pin\n");
     ta::Highest hi(5);
@@ -1046,6 +1055,7 @@ int main() {
     test_lowest_warmup_evict_na();
     test_highest_bars_offset_and_evict();
     test_lowest_bars_offset_and_evict();
+    test_offset_of_the_bar_itself_has_no_sign();
     test_cadence9_pin();
     test_na_until_bar_length_minus_1();
     test_extreme_offsets_use_chart_bars();

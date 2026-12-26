@@ -1020,8 +1020,10 @@ void extreme_gap_rows() {
            {4, 3, 5, -2}, {4, 3, 5, -3}, {2, 3, 4, -1}});
     // measured on TradingView with owned scripts (2026-12-04)
     // Recorded on TradingView (TA reading).
-    series({{12, 1, 12, -0.0}, {4, 2, 12, -1}, {7, 1, 7, -0.0}, {x, 3, 12, -3},
-            {7, 2, 7, -0.0}, {5, 3, 7, -1}, {3, 4, 7, -2}});
+    // expectation corrected: -0.0 -> 0 (three times), because TradingView gives the offset of the bar
+    // itself without a sign (recorded on 2026-12-26).
+    series({{12, 1, 12, 0}, {4, 2, 12, -1}, {7, 1, 7, 0}, {x, 3, 12, -3},
+            {7, 2, 7, 0}, {5, 3, 7, -1}, {3, 4, 7, -2}});
     // measured on TradingView with owned scripts (2026-12-04)
     fixed({{7, 4, x, x}, {10, 4, x, x}, {5, 4, x, x}, {6, 4, 10, -2}, {4, 4, 10, -3},
            {x, 4, 10, -4}, {x, 4, 10, -5}, {3, 4, 6, -4}, {2, 4, 6, -5}});

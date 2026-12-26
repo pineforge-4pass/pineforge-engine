@@ -145,16 +145,17 @@ public:
     explicit FixedExtremeCore(int length, WindowCacheCapacity cache = WindowCacheScope::current())
         : length_(length),
           history_(length > 0 ? static_cast<std::size_t>(length) : 0, cache) {}
+    // The sign of an offset is turned while it is a whole number: the bar itself has 0, not -0.
     double compute(double src) {
         const auto result = history_.sample(src, length_, 1, true, Maximum);
         return Offset
-            ? (is_na(result.value) ? na<double>() : -static_cast<double>(result.bars_back))
+            ? (is_na(result.value) ? na<double>() : static_cast<double>(-result.bars_back))
             : result.value;
     }
     double recompute(double src) {
         const auto result = history_.sample(src, length_, 1, false, Maximum);
         return Offset
-            ? (is_na(result.value) ? na<double>() : -static_cast<double>(result.bars_back))
+            ? (is_na(result.value) ? na<double>() : static_cast<double>(-result.bars_back))
             : result.value;
     }
     void observe_owned_storage(OwnedStorage& out) const noexcept {
