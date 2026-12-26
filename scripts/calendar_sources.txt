@@ -122,7 +122,7 @@ src/native_calendar.cpp print_before_day_off 2
 src/native_calendar.cpp resolve_day_from_open 6
 src/native_calendar.cpp resolve_listed_day 3
 src/native_calendar.cpp resolve_session_day_instants 2
-src/native_calendar.cpp rows_behind_close 2
+src/native_calendar.cpp rows_behind_close 1
 src/native_calendar.cpp second_bar_text 1
 src/native_calendar.cpp short_bar_text 5
 src/native_calendar.cpp take_own_hours 6
