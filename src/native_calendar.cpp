@@ -5609,6 +5609,27 @@ bool in_moved_night(const SessionCalendar& calendar, int64_t ms, SessionDayMemo&
     return night_in_front(calendar, ms, memo).has_value();
 }
 
+int64_t due_as_shown(const SessionCalendar& calendar, const SymInfo& symbol, const Timeframe& tf, int64_t expected,
+                     int64_t previous, int64_t next, SessionDayMemo& memo, int64_t quiet,
+                     const SessionDates* trading_days) {
+    const auto due = [&](int64_t said) {
+        return next_open_with_bars(calendar, symbol, tf, expected, previous, next, memo, said, trading_days);
+    };
+    const auto opens = due(quiet);
+    // Whether that is on the evening of the hours, and the night opens on a later one.
+    const auto shows = [&](int64_t evening, int64_t later) {
+        return previous < evening && evening <= opens && opens < later;
+    };
+    if (const auto night = night_in_front(calendar, next, memo)) {
+        const auto evening = evening_of_hours(calendar, night->first, memo);
+        const auto bar = evening && shows(*evening, night->first)
+            ? due_on_any_day(calendar, tf, previous, next, memo, std::max(quiet, night->first), true) : std::nullopt;
+        return bar ? bar->eligible_open_ms : opens;
+    }
+    const auto own = own_night_in_front(calendar, next, memo);
+    return own && shows(own->first, own->second) ? due(std::max(quiet, own->second)) : opens;
+}
+
 // The slot that is due behind the bar at `previous`, if that lies in such a night, in it or behind it. None on a listed
 // day off, or beside the hours that the date has of its own: there bars are taken as they come.
 static std::optional<NativeInterval> slot_in_night(const SessionCalendar& calendar, const SymInfo& symbol,

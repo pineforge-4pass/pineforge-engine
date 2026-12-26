@@ -14846,6 +14846,27 @@ bool NativeExecutionConsumer::admit_stream_label(
             return false;
         }
     }
+    if (tolerant_realtime && last_accepted_input_ && !calendar_successor && input_tf_.is_fixed()) {
+        // Where both bars open in the calendar's own grid, it says which one is due: it begins anew where the hours
+        // do. Steps of one length from the last bar go on over a break, and can come out behind a missing one.
+        const auto place_of = [&](std::int64_t stamp) {
+            const auto slot = native_calendar::interval_containing(calendar_, input_tf_, stamp, calendar_memo_);
+            return slot && (stamp == slot->open_ms || stamp == slot->eligible_open_ms) ? slot : std::nullopt;
+        };
+        const auto before = last_accepted_input_->open_ms;
+        if (const auto last = place_of(before); last && place_of(bar.timestamp)) {
+            const auto due = native_calendar::due_as_shown(calendar_, engine.syminfo_, input_tf_,
+                last->next_input_open_ms, before, bar.timestamp, calendar_memo_, quiet, days);
+            // Two dates that were told the same hours can give one behind which this bar has come already.
+            if (due > before && due < bar.timestamp) {
+                processing_input_ = false;
+                present_refusal(engine, native_calendar::gap_text("native stream has an in-session gap", calendar_,
+                                                                  input_tf_, due, calendar_memo_).c_str(),
+                                RunFailureCode::stream_input_rejected);
+                return false;
+            }
+        }
+    }
     if (tolerant_realtime && last_accepted_input_ && !calendar_successor) {
         // Other FeedTolerant provider labels keep the caller's raw grid
         // (ab9714be pine_stream.cpp:167-205). Validate before any driver,
