@@ -224,7 +224,9 @@ the summary keeps declaration order and per-stage times, and all independent sta
 The proof legs start after `gke-pr` admission has classified the compare list. A documentation-only change skips them ([Documentation-only changes](#documentation-only-changes)).
 It does not compile the engine or replace any complete verification profile.
 
-Then use the same verification entrypoint as GitHub Actions before publishing:
+Then use the same verification entrypoint as GitHub Actions before publishing. It needs the
+private repository `corpus/`; without access to it use the build and tests of
+[CONTRIBUTING.md](../CONTRIBUTING.md#development-setup), and the maintainers run it on your pull request:
 
 ```sh
 python3 scripts/ci_verify.py release --build-dir build --jobs 4

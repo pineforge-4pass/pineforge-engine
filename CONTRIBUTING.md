@@ -130,6 +130,9 @@ out of the run you are trying to justify.
 ## The gates
 
 Run these before you push. Each one refuses a specific way of being wrong.
+Steps 2 and 3 need the private repository `corpus/` and stop with git's own error
+without access to it. From outside run step 1 and the build and tests of
+[Development setup](#development-setup); the maintainers run the rest on your pull request.
 
 ```bash
 # 1. Fast wiring, source and documentation checks. No build. Run this first.
@@ -184,6 +187,9 @@ The validation corpus is a **byte oracle**, not a smoke test.
 ./scripts/check_corpus_parity.sh            # the full 312-probe sweep, ~32 min
 ./scripts/check_corpus_parity.sh --subset   # the 54 probes a pull request waits for
 ```
+
+The script needs the private repository `corpus/`. Without access to it, leave this
+section to the maintainers: they run it on your pull request.
 
 It checks the corpus out at the gitlink this repository records, refuses to
 start if a pinned input under `validation/` is modified, runs the probes, and
