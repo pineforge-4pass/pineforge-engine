@@ -2990,6 +2990,7 @@ void source::PineStrategyHost::publish_native_intrabar_requests(const Bar& chart
 }
 
 void source::PineStrategyHost::install_official_periods(PineRuntimeSecurityCursor& cursor) const {
+    warn_of_chart_dated_by_last_days(cursor.timeframe);
     if (!cursor.lower_array) {
         warn_of_days_cut_elsewhere(cursor.timeframe);
         warn_of_bars_inside_days(cursor.timeframe, cursor.lookahead_on);

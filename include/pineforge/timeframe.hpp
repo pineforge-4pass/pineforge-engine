@@ -2698,6 +2698,12 @@ std::vector<int64_t> dates_of_stamps(const std::vector<Bar>& bars, int64_t apart
 // and not of the date.
 std::optional<std::size_t> months_from_last_days(const std::vector<Bar>& bars, const std::vector<Bar>& opened,
                                                  const std::string& tz, const std::string& session);
+// Whether the run takes two or more of these weeks or months, each a bar of the chart, for a later week or month than
+// that of the date which they bear without a time. Such a date ends its month, and nobody trades on it, as on a Sunday.
+// A week can bear the Sunday ahead of its first day. So it counts only if it closes with the exchange's day in front of
+// that date (`days`), and most such weeks have to.
+bool dated_ahead_of_their_period(const LongerBars& rows, const std::vector<Bar>& days, const std::string& tz,
+                                 const std::string& session);
 // The answer comes from the prices and the volumes, beside rows shorter than a day. A bar is made of some rows if it
 // opens at the first one's price and has the volume of all of them. Their other three prices show it as well, but three
 // bars have to agree then. Most of the bars beside such stamps decide. A stamp at the hours' own opening time is none

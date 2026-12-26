@@ -1139,8 +1139,13 @@ run used; and `timeframe` (string), that of the first such bars.
 stamped in the pause ahead of their session, such as 17:00 on a Sunday beside `1800-1700`, and a
 request for days with lookahead reads the exchange's own (#strategy_set_native_security_feed), which
 are stamped at their opening. It goes by the chart bar's stamp, so it can show the day before the
-week or the month (@ref mtf). Stamp both files the same way. `args` holds `hint` (string), the same
-in short; `session` (string), the hours that the run used; and `timeframe` (string), the chart's.
+week or the month (@ref mtf). Stamp both files the same way. It appears, too, beside any request that
+reads the exchange's own bars, with lookahead or without it, where the chart's weeks or months carry
+dates and no times and the run takes two or more of them for the week or the month behind their date,
+as where each month bears its last date and that is a Sunday. A request can show prices of that later
+month then. A week counts only if it closes with the exchange's day in front of its date, for it can
+bear the Sunday ahead of it as well. Date each bar by its first day. `args` holds `hint` (string), the
+same in short; `session` (string), the hours that the run used; and `timeframe` (string), the chart's.
 
 `bars_on_unnamed_day` appears once when a chart bar opens inside the hours of the run's
 `session` on a date that these don't name, such as a Saturday beside `0930-1600:23456`,

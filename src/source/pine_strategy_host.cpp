@@ -4559,6 +4559,28 @@ void source::PineStrategyHost::warn_of_chart_stamps_ahead(const std::string& tim
     }
 }
 
+void source::PineStrategyHost::warn_of_chart_dated_by_last_days(const std::string& timeframe) const noexcept {
+    try {
+        const auto unit = calendar_period_for(script_tf_);
+        if (native_security_feeds_.empty() || foreign_context_ || unit < CalendarPeriod::WEEK
+            || native_aggregates_input_bars() || calendar_period_for(timeframe) > unit) return;
+        const std::vector<Bar> none;
+        const int place = days_on_file_for(unit);
+        const auto& days = place < 0 ? none : native_security_feeds_[static_cast<std::size_t>(place)].rows();
+        const auto rows = scheduler_.retained_input();
+        const auto trading_days = scoped_trading_days();
+        if (internal::dated_ahead_of_their_period({rows.data(), rows.size(), unit, row_stamps()}, days,
+                                                  syminfo_.timezone, syminfo_.session))
+            warn_of_stamps(*this, "chart_bars_stamped_ahead",
+                           "These results can't be trusted. The chart's bars carry dates and no times, and two or more"
+                           " of these dates end a week or a month without any trading on them, as a Sunday does. The"
+                           " run takes such a bar for the week or the month behind it. So the script could see prices"
+                           " too early or too late. Date each bar by its first day.", syminfo_.session, script_tf_);
+    } catch (...) {
+        NativeExecutionConsumer::mark_run_warnings_unavailable(const_cast<PineStrategyHost&>(*this));
+    }
+}
+
 // Beside a request of another symbol a run over history sees in the chart's rows what nobody told it: a date on which
 // they stop long before the usual close or, on a chart of weeks or months, a weekday without any. If the market was
 // closed then, the chart bar was over by that time. But by the usual hours it goes on, and shows the other symbol up to
@@ -5358,6 +5380,7 @@ void source::PineStrategyHost::scheduler_prepare_security_sequence(
     }
     for (const auto& state : security_eval_states_) {
         const auto& pine = pine_security_state(state.sec_id);
+        warn_of_chart_dated_by_last_days(state.tf);
         if (pine.lower_tf_array_requested) continue;
         warn_of_days_cut_elsewhere(state.tf);
         warn_of_bars_inside_days(state.tf, pine.lookahead_on);

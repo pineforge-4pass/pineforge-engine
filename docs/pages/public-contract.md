@@ -474,7 +474,10 @@ arguments are `hint`, `session` and `timeframe`, that of the first such bars.
 from weekly or monthly bars that are stamped in the pause ahead of their session, and a request for
 days with lookahead reads the exchange's own (#strategy_set_native_security_feed), which are stamped
 at their opening. It can show the day before the chart bar then (@ref mtf). Stamp both files the same
-way. Its arguments are `hint`, `session` and `timeframe`, the chart's.
+way. It appears, too, where the chart's weeks or months carry dates and no times and the run takes two
+or more of them for the week or the month behind their date, as where each bears its last date: a
+request that reads the exchange's own bars can show prices of that one then. Date each bar by its
+first day. Its arguments are `hint`, `session` and `timeframe`, the chart's.
 
 `bars_on_unnamed_day` appears once per historical or live run, at site -1, when a chart
 bar opens inside the hours on a date that these don't name and the script requests a day

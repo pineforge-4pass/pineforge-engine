@@ -346,7 +346,9 @@ request with lookahead shows the last bar that isn't stamped behind the chart ba
 opening. So a week stamped at 09:30 shows Monday's day, and one that opens at 04:00 shows the
 last day before it. Weeks or months that come in with a stamp in the pause ahead of their session,
 such as 17:00 on a Sunday beside `1800-1700`, show the day before them, too, and the run warns of it
-(`chart_bars_stamped_ahead`).
+(`chart_bars_stamped_ahead`). If they carry dates and no times, each has to bear that of its first day.
+One that bears its last date, such as a Sunday, stands for the week or the month behind it, and a
+request shows prices of that one. Two such bars bring the same warning.
 
 With those bars handed in and no auxiliary feed, a request of a longer timeframe that
 whole chart bars fill is put together from them as well, such as `"240"` on a 60-minute

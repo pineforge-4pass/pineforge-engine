@@ -2361,6 +2361,10 @@ private:
     // that came in goes by its stamp, and these lie in the pause ahead of the session with which the exchange's own day
     // opens.
     void warn_of_chart_stamps_ahead(const std::string& timeframe) const noexcept;
+    // Says once a run that weeks or months which came in bear dates without times and that the run takes some of them
+    // for the week or the month behind their date (internal::dated_ahead_of_their_period). Beside the exchange's own
+    // bars every request, also one without lookahead, can show prices of that one then.
+    void warn_of_chart_dated_by_last_days(const std::string& timeframe) const noexcept;
     // The opening that such a request shows for a bar that opens at `open` by the chart's hours.
     // With lookahead the bar shows from the first chart bar on that opens then or later.
     std::int64_t shown_opening(CalendarPeriod period, std::int64_t open, const std::string* asks = nullptr) const;

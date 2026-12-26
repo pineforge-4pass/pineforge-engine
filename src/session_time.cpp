@@ -4845,6 +4845,27 @@ std::optional<std::size_t> internal::months_from_last_days(const std::vector<Bar
     return std::nullopt;
 }
 
+bool internal::dated_ahead_of_their_period(const LongerBars& rows, const std::vector<Bar>& days, const std::string& tz,
+                                           const std::string& session) {
+    constexpr auto day = CalendarPeriod::DAY;
+    const NativeDayPartitionScope by_hours(nullptr);
+    const bool months = rows.unit == CalendarPeriod::MONTH;
+    const auto first_of = [&](int64_t date) { return joined_period(date, rows.unit, 1).first; };
+    std::size_t asked = 0, ended = 0;
+    for (const Bar* row = rows.bars; row != rows.bars + rows.count; ++row) {
+        const auto date = date_by_label(row->timestamp, tz);
+        if (!date) continue;
+        const auto taken = TradingPeriod::row_instant(row->timestamp, rows.unit, tz, session, rows.stamps);
+        const auto opens = session_period_open_ms(taken, tz, session, day);
+        if (first_of(session_period_key(opens, tz, session, day)) <= first_of(*date)) continue;
+        const auto behind = std::lower_bound(days.begin(), days.end(), row->timestamp, stamped_before);
+        if (!months && behind == days.begin()) continue;
+        ++asked;
+        ended += months || behind[-1].close == row->close;
+    }
+    return ended > 1 && 2 * ended > asked;
+}
+
 bool internal::stamp_names_date(int64_t stamp, int64_t opens, bool ended, const std::string& tz,
                                 const std::string& session) {
     if (ended) return true;
