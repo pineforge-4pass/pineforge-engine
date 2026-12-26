@@ -4244,8 +4244,10 @@ bool TimeframeAggregator::night_begins_period(int64_t ms, int64_t opens, std::op
         const auto begins = [&](std::size_t stamp) { return native_group_open_[stamp] == native_stamps_[stamp]; };
         const bool of_days = !begins(place - 1) || (place + 1 < native_stamps_.size() && !begins(place + 1));
         const bool several = !of_days && hours && hours->dated();
-        // The row of a day can be stamped ahead of its opening, as at midnight.
-        if (several) night = session_covered_instant_ms(night, anchor_tz_, anchor_session_);
+        // The row of a day can be stamped ahead of its opening, as at midnight. A night that lies apart from its day
+        // keeps its stamp: behind a day off that was told, such as a Friday, the next period opens with it.
+        if (several && !in_opening_night(night, anchor_tz_, anchor_session_))
+            night = session_covered_instant_ms(night, anchor_tz_, anchor_session_);
         const bool apart = in_opening_night(night, anchor_tz_, anchor_session_);
         const bool ahead = apart || (by_hours != night
             && (several || floor_div_day(calendar_clock_ms(night, anchor_tz_))
@@ -4275,8 +4277,9 @@ bool TimeframeAggregator::night_begins_period(int64_t ms, int64_t opens, std::op
             return first_of(internal::session_period_key(instant, anchor_tz_, anchor_session_, cal_period_));
         };
         const auto before = first_date(native_stamps_[place - 1]);
-        return (several || session_period_open_ms(night, anchor_tz_, anchor_session_, CalendarPeriod::DAY) == night)
-            && first_date(night) == before && !(told && first_of(trades->date) == before);
+        const bool opens_day = session_period_open_ms(night, anchor_tz_, anchor_session_, CalendarPeriod::DAY) == night;
+        return (opens_day || (several && whole)) && first_date(night) == before
+            && !(told && first_of(trades->date) == before);
     };
     return moved(open, opens) || (!last && moved(*behind, next));
 }
