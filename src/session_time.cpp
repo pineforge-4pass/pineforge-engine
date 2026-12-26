@@ -5567,6 +5567,15 @@ std::shared_ptr<const SessionDates> internal::periods_on_file(
     periods.reserve(bars.size() + 1);
     const auto* const end = rows.bars + rows.count;
     const auto* row = rows.bars;
+    // A row is over with the market, also ahead of its full width: at 15:35 if that is the close and it opens at 15:20.
+    const auto end_of_row = [&](int64_t opens) {
+        const TradingCalendarScope dates(nullptr, &listed, &symbol);
+        const auto until = opens + rows.ms;
+        const auto its = trading_day_at(opens, tz, session);
+        for (auto part = its ? its->parts.size() : 0; part-- > 0;)
+            if (its->parts[part].from < until && opens < its->parts[part].to) return std::min(until, its->parts[part].to);
+        return until;
+    };
     // A file is cut between a stamp and the row ahead of it. The newest stamp of those that are nearest to that row is
     // the cut. Any other one can be that of a later first row, as where a day opens late.
     auto cut = bars.back().timestamp, nearest = std::numeric_limits<int64_t>::max();
@@ -5580,7 +5589,7 @@ std::shared_ptr<const SessionDates> internal::periods_on_file(
                 nearest = apart;
                 cut = until;
             }
-            until -= apart;
+            until = std::min(until, end_of_row(row[-1].timestamp));
         }
         periods.emplace_back(opens, until);
     };
