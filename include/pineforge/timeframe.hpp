@@ -2085,7 +2085,8 @@ public:
     // One that trades inside its hours is a trading day as well, if the exchange has a bar of its own for it among
     // `days`, its bars of days as they are on file. The bar in which it joins such a date with the next trading date
     // can be stamped on the day off, too, and then the next one is of a later date still. So the last bar on file
-    // shows nothing. This takes these days out of the list, by the same rows.
+    // shows nothing. This takes these days out of the list, by the same rows. A ready chart of days shows with a bar
+    // of its own that the date trades.
     static void drop_days_on_file(SymInfo& symbol, const std::vector<Bar>& days, const FinerBars& rows,
                                   const std::string& scratch_directory);
     // The same for one row at `ms` behind the row at `before`: whether it trades in such an evening.

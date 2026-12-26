@@ -11,6 +11,7 @@
 #include "session_grid_policy.hpp"
 #include "timezone.hpp"
 #include "trading_day.hpp"
+#include "trading_day_of_row.hpp"
 #include "trading_on_date.hpp"
 #include <algorithm>
 #include <array>
@@ -9831,6 +9832,36 @@ void internal::TradingCalendarScope::drop_traded_evenings(SymInfo& symbol, const
     }), off.end());
 }
 
+// Which of these days off have a bar of their own in a file of days, the exchange's or a ready chart. A bar with the
+// stamp of such a date shows that somebody has traded on it, and the list of trading days (trading_day.hpp) says
+// whether the next trading date has the same bar.
+static SessionHolidays days_off_with_bars(const SessionHolidays& off, const SymInfo& symbol, const Bar* bars,
+                                          std::size_t count, internal::RowStamps how, const std::string& directory) {
+    const auto &tz = symbol.timezone, &session = symbol.session;
+    const auto by_hours = [&](const Bar& bar) {
+        const internal::TradingCalendarScope usual(nullptr, nullptr, nullptr);
+        return internal::trading_day_of_row(bar.timestamp, how, tz, session);
+    };
+    internal::EarlyOpenings files;
+    if (auto file = internal::days_on_file(bars, count, bars, how, internal::FileCut::none, {}, tz, session, directory))
+        files.days_on_file.push_back(std::move(file));
+    const internal::TradingCalendarScope with_file(nullptr, nullptr, &symbol, &files);
+    SessionHolidays found;
+    for (const auto key : off) {
+        const auto date = native_calendar::native_civil_days(key / 10000, key / 100 % 100, key % 100);
+        const auto* const bar = std::partition_point(bars, bars + count, [&](const Bar& one) {
+            const auto day = by_hours(one);
+            return !day || day->date < date;
+        });
+        const auto its = bar != bars + count ? by_hours(*bar) : std::nullopt;
+        if (!its || its->date != date) continue;
+        // Round the clock its opening is the close of the day in front, so its last moment is asked for.
+        const auto day = internal::trading_day_at(its->closes - 1, tz, session);
+        if (day && day->by == internal::TradingDay::By::file && day->date == date) found.push_back(key);
+    }
+    return found;
+}
+
 void internal::TradingCalendarScope::drop_days_on_file(
         SymInfo& symbol, const std::vector<Bar>& days, const FinerBars& read,
         const std::string& scratch_directory) {
@@ -9839,6 +9870,17 @@ void internal::TradingCalendarScope::drop_days_on_file(
     if (!rows) return;
     const auto &tz = symbol.timezone, &session = symbol.session;
     const NativeDayPartitionScope no_days(nullptr);
+    if (!read.ms) {
+        auto& off = symbol.session_holidays;
+        const auto shown = days_off_with_bars(off, symbol, rows, count, read.stamps, scratch_directory);
+        if (shown.empty()) return;
+        const auto traded = days_off_with_bars(shown, symbol, days.data(), days.size(), internal::row_stamps(
+            days.data(), days.size(), CalendarPeriod::DAY, tz, session), scratch_directory);
+        off.erase(std::remove_if(off.begin(), off.end(), [&](std::int32_t key) {
+            return std::find(traded.begin(), traded.end(), key) != traded.end();
+        }), off.end());
+        return;
+    }
     // The next date that trades can be one that these rows alone show, such as a Saturday.
     EarlyOpenings shown;
     name_shown_dates(symbol, rows, count, shown);

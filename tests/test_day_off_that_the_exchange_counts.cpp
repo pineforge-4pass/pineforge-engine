@@ -28,6 +28,11 @@
 // The days off are a Wednesday, a Friday that ends its week and its month, the Monday that begins the next ones, and a
 // Thursday with its Friday. Rows can be missing at the seam: the last one of a day off and the first one behind it.
 //
+// A ready chart of days has a bar of its own for such a date, too, or one with the next trading date where the exchange
+// has that. Beside its own one the exchange's bar was one of the next trading date, and the day in front ended its week
+// early. Where a night stands apart from the day, only that of the first day off trades here. A chart of hours isn't
+// asked for that, since nothing tells it that the day part stays away.
+//
 // The k-th row trades at k, and the exchange's own days close a quarter above theirs. The hours are made up.
 
 namespace {
@@ -44,9 +49,11 @@ struct Market {
     int opens, closes;  // in minutes of the date
     // By an entry of its own the second trading date behind the days off opens a row later than usual.
     const char* late_hours = nullptr;
+    int night_ends = 0, day_opens = 0;  // where a night stands apart
 };
 constexpr Market markets[]{{"0900-1500:23456", 540, 900}, {"1700-1600:23456", -420, 960},
-                           {"1700-1700", -420, 1020, "1800-1700"}};
+                           {"1700-1700", -420, 1020, "1800-1700"},
+                           {"1700-0100,0900-1500:23456", -420, 900, nullptr, 60, 540}};
 
 // The exchange's own bars of days. In the first three kinds a day off has its own.
 enum class Filed { opening, midnight, one_more, with_it, joined, lacks, before, none };
@@ -119,7 +126,7 @@ struct Script final : source::PineStrategyHost {
     }
 };
 
-// With `cut` the run has no row behind the last day off.
+// With `cut` the run has no row behind the last day off. A `chart` of "1D" is a ready one, each bar at its opening.
 bool check(const Market& market, const std::vector<int>& off, Filed filed, bool holes, const std::string& chart,
            bool cut = false) {
     const auto is_off = [&](int date) { return std::find(off.begin(), off.end(), date) != off.end(); };
@@ -139,8 +146,11 @@ bool check(const Market& market, const std::vector<int>& off, Filed filed, bool 
         int counts = date;
         while (!own && (counts % 7 > 4 || is_off(counts))) ++counts;
         const bool behind = !is_off(date) && is_off(date % 7 ? date - 1 : date - 3);
-        for (int at = market.opens; at < market.closes; at += length) {
-            if (holes && ((is_off(date) && at + length == market.closes) || (behind && at == market.opens))) continue;
+        const int until = !market.night_ends || !is_off(date) ? market.closes
+            : date == off.front() ? market.night_ends : market.opens;
+        for (int at = market.opens; at < until; at += length) {
+            if (market.night_ends && market.night_ends <= at && at < market.day_opens) continue;
+            if (holes && ((is_off(date) && at + length == until) || (behind && at == market.opens))) continue;
             if (date == late && at == market.opens) continue;
             const auto price = static_cast<double>(input.size() + 1);
             input.push_back({price, price, price, price, 1, instant(date, at)});
@@ -151,6 +161,7 @@ bool check(const Market& market, const std::vector<int>& off, Filed filed, bool 
         if (date == off.back()) all_end = input.size();
     }
     std::map<int, double> closes;  // of these dates, as a request shows them
+    std::vector<Bar> ready_days;
     const auto file = [&](Stamp stamp, std::size_t last_row) {
         const auto last = static_cast<double>(last_row);
         days.push_back({last, last + quarter, last, last + quarter, 1, stamp});
@@ -158,7 +169,10 @@ bool check(const Market& market, const std::vector<int>& off, Filed filed, bool 
     for (const auto& [date, day] : held) {
         const bool on_file = filed != Filed::none && (filed != Filed::one_more || date <= next)
             && ((filed != Filed::with_it && filed != Filed::before) || date < off.front());
-        closes[date] = static_cast<double>(day.last) + (on_file ? quarter : 0);
+        const auto last = static_cast<double>(day.last);
+        closes[date] = last + (on_file ? quarter : 0);
+        ready_days.push_back({last, last, last, last, 1,
+                              instant(day.opens, market.opens + (date == late ? length : 0))});
         if (on_file)
             file(filed == Filed::midnight ? instant(date, 0)
                      : instant(filed == Filed::joined ? day.opens : date,
@@ -177,7 +191,8 @@ bool check(const Market& market, const std::vector<int>& off, Filed filed, bool 
         name += ' ' + std::to_string(date);
     }
     if (market.late_hours) ready = script.add_session_correction(written(late), market.late_hours) && ready;
-    script.run(input.data(), static_cast<int>(cut ? all_end : input.size()), std::to_string(length), chart);
+    if (chart == "1D") script.run(ready_days.data(), static_cast<int>(ready_days.size()), chart, chart);
+    else script.run(input.data(), static_cast<int>(cut ? all_end : input.size()), std::to_string(length), chart);
     name += std::string(", the exchange has ") + filed_names[static_cast<int>(filed)] + ", hours " + market.hours
         + (holes ? ", rows missing at the seam" : cut ? ", no row behind them" : "") + ", chart " + chart;
     if (!ready || script.last_run_status() || !script.last_error().empty() || script.reads.empty()) {
@@ -231,6 +246,8 @@ int main() {
                 if (market.late_hours && filed != Filed::opening && filed != Filed::joined) continue;
                 const bool goes_on = filed == Filed::opening || filed == Filed::midnight || filed == Filed::joined
                     || filed == Filed::lacks;
+                if (goes_on) ok &= check(market, off, filed, false, "1D");
+                if (market.night_ends) continue;
                 for (const char* chart : {"240", "D"}) {
                     for (const bool holes : {false, true}) ok &= check(market, off, filed, holes, chart);
                     if (goes_on) ok &= check(market, off, filed, false, chart, true);

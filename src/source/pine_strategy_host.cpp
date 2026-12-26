@@ -694,17 +694,20 @@ void source::PineStrategyHost::prepare_native_begin(const NativeBeginArgs& args)
     }
     // An exchange can trade in the evening of a day off, as India's do on Diwali. TradingView gives such a
     // date a daily bar of its own. A list of all trading days says itself which dates trade.
-    if (!effective_input.empty() && calendar_period_for(effective_input) == CalendarPeriod::NONE
-        && symbol_calendar_.empty()) {
+    if (!effective_input.empty() && symbol_calendar_.empty()) {
         const auto rows = consumer.rows_so_far();
-        internal::TradingCalendarScope::drop_traded_evenings(syminfo_, rows.first, rows.second);
-        // It can also have a bar of its own for a day off that trades in its hours. That is a trading date then.
-        const auto shorter = internal::finer_bars(rows.first, rows.second, effective_input, syminfo_.timezone,
-                                                  syminfo_.session);
-        for (const auto& feed : native_security_feeds_)
-            if (internal::native_feed_period(feed.tf) == internal::daily_feed_period)
-                internal::TradingCalendarScope::drop_days_on_file(syminfo_, feed.bars, shorter,
-                                                                  report_scratch_directory());
+        if (calendar_period_for(effective_input) == CalendarPeriod::NONE)
+            internal::TradingCalendarScope::drop_traded_evenings(syminfo_, rows.first, rows.second);
+        // It can also have a bar of its own for a day off that trades in its hours. That is a trading date then. The
+        // run's own rows show the trading, those of a day as well as shorter ones.
+        for (const auto& feed : native_security_feeds_) {
+            if (internal::native_feed_period(feed.tf) != internal::daily_feed_period
+                || syminfo_.session_holidays.empty()) continue;
+            const auto shorter = internal::finer_bars(rows.first, rows.second, effective_input, syminfo_.timezone,
+                                                      syminfo_.session);
+            internal::TradingCalendarScope::drop_days_on_file(syminfo_, feed.bars, shorter,
+                                                              report_scratch_directory());
+        }
         staged.syminfo.session_holidays = syminfo_.session_holidays;
     }
     ended_row_.reset();
