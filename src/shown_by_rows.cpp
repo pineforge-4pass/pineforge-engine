@@ -55,8 +55,17 @@ Clock clock_of(std::int64_t ms, const std::string& tz) {
 }
 
 const Bar* history_from(const RowsOfRun& rows, std::int64_t ms) {
-    return std::lower_bound(rows.history, rows.history + rows.count, ms,
-                            [](const Bar& row, std::int64_t at) { return row.timestamp < at; });
+    // A chart asks bar for bar, so most answers lie at the last one or right behind it.
+    const auto here = [&](std::size_t place) {
+        return place <= rows.count && (!place || rows.history[place - 1].timestamp < ms)
+            && (place == rows.count || ms <= rows.history[place].timestamp);
+    };
+    for (const auto place : {rows.looked_at, rows.looked_at + 1})
+        if (here(place)) return rows.history + (rows.looked_at = place);
+    const auto* const row = std::lower_bound(rows.history, rows.history + rows.count, ms,
+                                             [](const Bar& one, std::int64_t at) { return one.timestamp < at; });
+    rows.looked_at = static_cast<std::size_t>(row - rows.history);
+    return row;
 }
 // The first row from `ms` on, and the last one before it.
 std::optional<std::int64_t> first_from(const RowsOfRun& rows, std::int64_t ms) {
@@ -150,6 +159,23 @@ private:
     const SessionCalendar& hours_;
     const RowsOfRun& rows_;
 };
+
+// How long the rows of a date up to `newest` go on behind the close of its day. A row at the very close shows nothing.
+std::int64_t late_on(const RowsOfRun& rows, std::int64_t date, std::int64_t newest, const std::string& tz,
+                     const std::string& session) {
+    const auto day = trading_day_of(date, tz, session);
+    if (!day) return 0;
+    // When the last row ahead of this moment is over, if it lies behind the close.
+    const auto over_by = [&](std::int64_t until) {
+        const auto last = std::min(last_before(rows, until).value_or(no_row), newest);
+        const bool late = last > day->closes && last >= over(day->parts.back());
+        return late ? std::min(last + rows.width_ms, until) : day->closes;
+    };
+    const auto midnight = wall_minute_ms((date + 1) * day_minutes, tz);
+    if (over_by(midnight) == day->closes) return 0;
+    const auto behind = trading_day_behind(date, tz, session);
+    return over_by(behind ? std::min(midnight, behind->opens) : midnight) - day->closes;
+}
 }  // namespace
 
 void RowsOfRun::take_history(const Bar* rows, std::size_t n, int64_t width) {
@@ -157,6 +183,8 @@ void RowsOfRun::take_history(const Bar* rows, std::size_t n, int64_t width) {
     count = n;
     width_ms = width;
     nights.reset();
+    late = {};
+    looked_at = 0;
     mark = next_mark();
 }
 
@@ -232,6 +260,37 @@ ShownByRows shown_by_rows(const TradingDay& before, const TradingDay& day, const
 std::uint64_t shown_by_rows_mark(const std::string& tz, const std::string& session) {
     const auto* const rows = rows_of(tz, session);
     return rows ? rows->mark : 0;
+}
+
+std::optional<std::int64_t> next_row(std::int64_t ms, const std::string& tz, const std::string& session) {
+    const auto* const rows = rows_of(tz, session);
+    const auto* const row = rows ? history_from(*rows, ms) : nullptr;
+    return row && row != rows->history + rows->count ? std::optional(row->timestamp) : std::nullopt;
+}
+
+std::int64_t late_trading_shown(std::int64_t date, const std::string& tz, const std::string& session) {
+    const auto* const rows = rows_of(tz, session);
+    if (!rows) return 0;
+    auto& late = rows->late;
+    if (date < late.next_date) late = {};  // somebody asks for an earlier date once more
+    // A chart asks date for date, so there is one of them to count each time.
+    while (const auto row = first_from(*rows, late.from)) {
+        const auto of = clock_of(*row, tz).date;
+        if (of >= date) break;
+        const auto length = late_on(*rows, of, any_row, tz, session);
+        ++late.dates;
+        late.late += length > 0;
+        if (length > late.longest) late.second = std::exchange(late.longest, length);
+        else late.second = std::max(late.second, length);
+        late.next_date = of + 1;
+        late.from = wall_minute_ms(late.next_date * day_minutes, tz);
+    }
+    if (!late.dates) {
+        const auto newest = rows->count ? rows->history[rows->count - 1].timestamp : no_row;
+        return late_on(*rows, date, newest, tz, session);
+    }
+    if (late.dates == 1) return late.longest;
+    return late.late * 10 >= late.dates ? late.second : 0;
 }
 
 }  // namespace pineforge::internal

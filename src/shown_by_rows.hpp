@@ -60,4 +60,22 @@ ShownByRows shown_by_rows(const TradingDay& before, const TradingDay& day, const
 // Another number as soon as a row has come that changes one of these answers, for trading_days_mark().
 std::uint64_t shown_by_rows_mark(const std::string& tz, const std::string& session);
 
+// The first row from this moment on. On a chart of the regular hours alone it tells where a day ended whose end nobody
+// has told: with the last row in front of it. Only a history has it. In a live run nobody knows what comes next, and
+// behind the last row nothing tells whether the day went on.
+std::optional<std::int64_t> next_row(std::int64_t ms, const std::string& tz, const std::string& session);
+
+// How long trading goes on behind the close of a day, in ms, as far as the rows of the dates before this one have shown
+// it: the longest time that two of them have reached. 0 where fewer than one date in ten has a row behind its close. A
+// thin share has one on a third of its dates or more, and a file of the regular hours an odd one on a date or two a
+// year. So an odd row counts for nothing, neither for whether there is late trading nor for its end, and the print at
+// the very close is none at all.
+//
+// A live run knows no later dates, so a history goes by the earlier ones, too. Where only one date lies before this one
+// it says it alone, and the first date of a history has its own rows.
+//
+// It counts from the close that the list of days gives. So a short day that was named ends its late trading as much
+// sooner, and so does a weekday that closes sooner than the others.
+std::int64_t late_trading_shown(std::int64_t date, const std::string& tz, const std::string& session);
+
 }  // namespace pineforge::internal

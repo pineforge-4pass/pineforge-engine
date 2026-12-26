@@ -1627,6 +1627,13 @@ struct RowsOfRun {
     std::uint64_t mark = 0;
     // For each date whose night can lie on two evenings, whether the history has it on the later one. Once asked.
     mutable std::optional<std::vector<std::pair<int64_t, bool>>> nights;
+    // How long trading went on behind the close, on all dates before the rows from `from` on (late_trading_shown).
+    struct Late {
+        int64_t from = std::numeric_limits<int64_t>::min(), next_date = std::numeric_limits<int64_t>::min();
+        int64_t dates = 0, late = 0, longest = 0, second = 0;
+    };
+    mutable Late late;
+    mutable std::size_t looked_at = 0;  // the place in the history that somebody has asked for last
 
     void take_history(const Bar* rows, std::size_t n, int64_t width);
     // A row that came later, by its opening and for a symbol with these hours. The same one can come again.
