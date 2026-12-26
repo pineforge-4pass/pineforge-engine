@@ -71,7 +71,8 @@ std::string words(int because) {
     if (because & lacking) all += " If the market was open then, let your data begin some days earlier.";
     all += because & to_come ? " Name all days off in session_holidays, those of the past and those to come"
                              : " If the market was closed then, name all days off in session_holidays";
-    return all + ", and all early closes in session_corrections, such as 20251128=0930-1300";
+    return all + (because & evening ? ", also a holiday that traded by day" : "")
+        + ", and all early closes in session_corrections, such as 20251128=0930-1300";
 }
 
 // In minutes of a date. An evening lies on the date before, and a Monday's on that of Friday if `far_monday`.
@@ -300,6 +301,11 @@ std::vector<Case> cases() {
                 run.set_syminfo_metadata("days_off_until", yyyymmdd(until));
                 return true;
             };
+    // Its list tells nothing of the years ahead of the first one in it.
+    add("a market profile with its days off from the next year on", 2).tell = [](Script& run) {
+        run.set_syminfo_metadata("days_off_until", 20361231);
+        return run.add_session_holiday(20360101);
+    };
 
     // Which questions. A day and several days are wrong around each such date.
     add("no question", 0).asks = {};
