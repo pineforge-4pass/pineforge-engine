@@ -166,6 +166,49 @@ void reads_days_without_a_run() {
     hold("the hours alone", ask({25, true, none}, evenings), {25, true, none});
 }
 
+// A night in front of the day can open a Monday on Sunday's evening or on Friday's, and the text can leave it open. The
+// stamp of a Monday's own bar shows it, else that of the Monday before, else that of the next one.
+void shows_the_evening_of_a_monday() {
+    const std::string nights = "1900-0745,0830-1320:23456";
+    const auto plain = RowStamps::plain;
+    const std::optional<bool> sunday = true, friday = false;
+    struct Row {
+        const char* name;
+        std::string hours;
+        DaysOnFile file;
+        int day;  // of January, whose Mondays are the 15th, the 22nd and the 29th
+        std::optional<bool> right_before;
+    };
+    const std::vector<Row> rows{
+        {"on Sunday", nights, stamped(plain, {{18, 1900}, {21, 1900}, {22, 1900}}), 22, sunday},
+        {"on Friday", nights, stamped(plain, {{18, 1900}, {19, 1900}, {22, 1900}}), 22, friday},
+        {"by the Monday before", nights, stamped(plain, {{14, 1900}, {18, 1900}, {22, 1900}, {26, 1900}}), 22, sunday},
+        {"by the next Monday", nights, stamped(plain, {{22, 1900}, {25, 1900}, {26, 1900}}), 22, friday},
+        {"no Monday on file", nights, stamped(plain, {{22, 1900}, {23, 1900}}), 22, unknown},
+        {"a Tuesday", nights, stamped(plain, {{21, 1900}, {22, 1900}}), 23, unknown},
+        {"stamped with their dates", nights, dated({19, 22, 23}), 22, unknown},
+        {"stamped where they end", nights, stamped(RowStamps::own_close, {{19, 1320}, {22, 1320}}), 22, unknown},
+        {"no night", "0930-1600:23456", stamped(plain, {{19, 930}, {22, 930}}), 22, unknown},
+        {"each weekday by itself", "1900F-0745,0830-1320:3456|1900F3-0745F2,0830-1320:2",
+         stamped(plain, {{19, 1900}, {22, 1900}}), 22, unknown}};
+    const auto text = [](const std::optional<bool>& answer) {
+        return !answer ? "none" : *answer ? "right before it" : "on Friday";
+    };
+    for (const auto& row : rows) {
+        SymInfo symbol;
+        symbol.timezone = zone;
+        symbol.session = row.hours;
+        internal::EarlyOpenings shown;
+        shown.days_on_file.push_back(std::make_shared<const DaysOnFile>(row.file));
+        const internal::TradingCalendarScope run(nullptr, nullptr, &symbol, &shown);
+        const auto got = internal::night_right_before_on_file(before_january + row.day, zone, row.hours);
+        if (got == row.right_before) continue;
+        ok = false;
+        std::cerr << "FAIL the evening of a Monday, " << row.name << ": expected " << text(row.right_before) << ", got "
+                  << text(got) << '\n';
+    }
+}
+
 // What was kept for a file has another mark as soon as anything in the file is another one, also in the same place.
 // Within a call of the engine that is a bar more, as a live chart of days gets it.
 void marks_another_file() {
@@ -211,6 +254,7 @@ void marks_another_file() {
 int main() {
     for (const auto& scene : scenes) check(scene);
     reads_days_without_a_run();
+    shows_the_evening_of_a_monday();
     marks_another_file();
     return ok ? 0 : 1;
 }

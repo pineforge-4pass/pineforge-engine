@@ -71,6 +71,13 @@ struct BarOfDate {
 std::optional<BarOfDate> bar_of_date(const TradingDay& by_hours, std::int64_t front_closes, std::optional<bool> by_day,
                                      const std::string& tz, const std::string& session);
 
+// On which evening the night of a date opens that lies behind dates which the hours leave out, such as a Monday:
+// whether on the one right before it, and not on that of the last date that they name. The text can leave that open,
+// and a file that stamps openings shows it: by the bar of this date, else by that of the last such date before it with
+// one, else by that of the first one behind it. None by any other file, on other dates, on hours without a night in
+// front of the day, and in a text of several entries, which says it itself.
+std::optional<bool> night_right_before_on_file(std::int64_t date, const std::string& tz, const std::string& session);
+
 // Another number as soon as one of these answers can be another one, for trading_days_mark(). The bars of a file stay
 // the same through a run, but a live chart of days gets new ones.
 std::uint64_t bar_of_date_mark(const std::string& tz, const std::string& session);

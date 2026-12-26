@@ -1,7 +1,9 @@
 #include "bar_of_date.hpp"
 
 #include <pineforge/engine.hpp>
+#include <pineforge/native_calendar.hpp>
 
+#include "native_calendar_memo.hpp"
 #include "timezone.hpp"
 
 #include <algorithm>
@@ -72,6 +74,33 @@ std::optional<BarOfDate> bar_of_date(const TradingDay& by_hours, std::int64_t fr
         return found.has_value();
     });
     return found;
+}
+
+std::optional<bool> night_right_before_on_file(std::int64_t date, const std::string& tz, const std::string& session) {
+    const auto* const hours = native_calendar::kept_calendar(session, tz);
+    if (!hours || hours->dated() || !native_calendar::splits_overnight(*hours)) return std::nullopt;
+    const auto weekdays = hours->trading_days();
+    const int evening = hours->origin_minutes();
+    std::int64_t apart = 1;  // from the last date before it that they name
+    while (apart < 7 && !(weekdays & (1u << (((date - apart + 4) % 7 + 7) % 7 + 1)))) ++apart;
+    if (apart == 1) return std::nullopt;
+    std::optional<bool> right_before;
+    each_file(tz, session, [&](const DaysOnFile& file) {
+        const auto& stamps = *file.stamps;
+        if (file.dates || file.how != RowStamps::plain || stamps.empty()) return false;
+        const auto opens_on = [&](std::int64_t before) {
+            return std::binary_search(stamps.begin(), stamps.end(), wall_minute_ms(before * 1440 + evening, tz));
+        };
+        const auto look = [&](std::int64_t on) {
+            if (opens_on(on - 1)) right_before = true;
+            else if (opens_on(on - apart)) right_before = false;
+        };
+        const auto midnight = [&](std::int64_t on) { return wall_minute_ms(on * 1440, tz); };
+        for (auto on = date; !right_before && stamps.front() < midnight(on); on -= 7) look(on);
+        for (auto on = date + 7; !right_before && midnight(on - 7) <= stamps.back(); on += 7) look(on);
+        return right_before.has_value();
+    });
+    return right_before;
 }
 
 std::uint64_t bar_of_date_mark(const std::string& tz, const std::string& session) {

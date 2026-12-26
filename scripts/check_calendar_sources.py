@@ -31,7 +31,8 @@ FOLDERS = ("include", "src")
 SUFFIXES = (".cpp", ".hpp", ".h")
 LIST = "scripts/calendar_sources.txt"
 # The files with the one answer look everywhere and are left out by their names.
-THE_ANSWER: tuple[str, ...] = ("src/trading_day.cpp", "src/trading_day.hpp", "src/trading_day_of_row.cpp")
+THE_ANSWER: tuple[str, ...] = ("src/trading_day.cpp", "src/trading_day.hpp", "src/trading_day_of_row.cpp",
+                               "src/bar_of_date.cpp")
 
 CALLS = (
     # the windows of the hours, and the dates on which they open
