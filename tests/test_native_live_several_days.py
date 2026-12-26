@@ -17,6 +17,7 @@ from zoneinfo import ZoneInfo
 
 from native_live_report_e2e import write_csv
 from test_batch_missing_values import invoke
+from test_market_profiles import FOLDER, installed
 from test_native_live_declared_settings import DEFAULTS
 
 # The time zone, the hours, the symbol's type, and the parts of a trading day in minutes from its midnight. A part
@@ -398,6 +399,58 @@ def named_late(programs, work):
     together(checks)
 
 
+def profile_learns_days_off(programs, work):
+    """A market profile without days off gets them with an update of PineForge. The run has stopped at the first day off
+    that came, and goes on with its ledger from there as one that knew the days ahead from its start: it passes the next
+    day off and the next early close. What the profile says now of days that the run has played, in its history or live,
+    moves no order, and each start names these days."""
+    run, live, library = programs
+    program = installed(Path(live), work)
+    zone, hours, kind, ((opens, _),) = MARKETS["chicago"]
+
+    def profile(off=(), short=()):
+        days = dict(session_holidays=off, session_corrections=[[day, "1700-1200"] for day in short]) if off else {}
+        (program.parents[1] / FOLDER / "futures.json").write_text(json.dumps(dict(
+            profile=dict(name="Made-up futures", checked="2025-01-02", source="made up for this test",
+                         days_off_until="2025-12-31" if off else None),
+            syminfo=dict(type=kind, timezone=zone, session=hours, mintick=0.01, currency="USD", **days))))
+
+    # The first day off is 20 January. One more lies ahead, and a day that closes at noon. No start takes a history with
+    # a day off in it that nobody has named. So those of the past lie in front of it, or on two days that traded all the
+    # same, the 9th and the 10th, and the run has its orders of them.
+    short = {date(2025, 2, 20): ((opens, 720),)}
+    bars = bars_of("chicago", "30", dates("chicago", "20250102", without=("20250120", "20250217")), short)
+    plays = [Play((run, program, library), work, "chicago", "30", chart, bars, (date(2025, 1, 8), True),
+                  [("session_holidays", 20250120), ("session_holidays", 20250217),
+                   ("session_corrections", "20250220=1700-1200")]) for chart in ("240", "D", "2D", "W")]
+    for play in plays:
+        play.options = ["--market-profile", "futures"]
+
+    def each(*said, **options):
+        with ThreadPoolExecutor(4) as workers:
+            for play, screen in zip(plays, workers.map(lambda play: play.start(**options), plays)):
+                assert all(text in screen for text in said), (play.what, said, screen)
+
+    profile()
+    each("the first missing bar opens at 2025-01-19 17:00 (America/Chicago)", code=1)
+    learned = [20241225, 20250101, 20250110, 20250120, 20250217], [20241224, 20250109, 20250220]
+    of_the_past = ("the ledger goes on with its own: session_corrections new 20241224 1700-1200, 20250109 1700-1200; "
+                   "session_holidays new 20241225, 20250101, 20250110. ")
+    profile(*learned)
+    each("the market profile has other days ahead now: session_corrections new 20250220 1700-1200; session_holidays "
+         "new 20250120, 20250217", of_the_past)
+    profile([20250120, 20250217], [20250220])
+    each(ledger="known.sqlite")
+    for play in plays:
+        alike(play, False)
+        same_ledger(play, "known.sqlite")
+    # Every later start finds the ledger as it is.
+    profile(*learned)
+    each(of_the_past)
+    for play in plays:
+        same_ledger(play, "known.sqlite")
+
+
 def restart(programs, work):
     """A run that was stopped twice, each time inside a day and inside a chart bar, ends as one without a stop."""
     def stopped(play):
@@ -591,8 +644,9 @@ CASES = {f"bars_{market}": (several_days, market) for market in EVERY_CHART}
 CASES.update({f"other_charts_{market}": (other_charts, market) for market in EVERY_CHART})
 CASES.update({f"closes_late_{chart}": (closes_late, chart) for chart in ("60", "240", "D")})
 CASES.update({case.__name__: (case,) for case in (
-    days_off, trading_days, named_late, restart, quiet_times, closing_prints, requests, begins_inside, early_and_late,
-    no_multiple, break_inside_an_hour, time_before_a_print, prints_round_the_clock, before_a_weekend, weekend_date)})
+    days_off, trading_days, named_late, profile_learns_days_off, restart, quiet_times, closing_prints, requests,
+    begins_inside, early_and_late, no_multiple, break_inside_an_hour, time_before_a_print, prints_round_the_clock,
+    before_a_weekend, weekend_date)})
 
 
 if __name__ == "__main__":
