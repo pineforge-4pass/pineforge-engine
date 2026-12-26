@@ -341,11 +341,17 @@ ShownBesideHours shown_beside_hours(std::int64_t date, const TradingOnDate* on, 
     auto& known = rows->beside;
     const auto newest = rows->count ? rows->history[rows->count - 1].timestamp : no_row;
     // A chart asks date for date, so mostly there is one of them to count. A live run can go on with the last date of
-    // its history, so that one never counts ahead of its time.
+    // its history, so that one never counts ahead of its time. But early rows that it has already show the trading.
+    bool begun = false;
     while (const auto row = first_from(*rows, known.from)) {
         const auto of = clock_of(*row, tz).date, behind = wall_minute_ms((of + 1) * day_minutes, tz);
         const bool is_over = behind <= newest;
-        if (date <= of && (first_dates <= known.dates.size() || !is_over)) break;
+        if (date <= of && (first_dates <= known.dates.size() || !is_over)) {
+            const auto last = date < of && *row <= newest && known.dates.size() < first_dates
+                ? trading_on_date(wall_minute_ms(of * day_minutes, tz), tz, session, extended_hours) : std::nullopt;
+            begun = last && beside_hours(*rows, *last, false).shows;
+            break;
+        }
         const auto its = beside_hours(*rows, of, tz, session, extended_hours);
         auto all = known.dates.empty() ? UpTo{} : known.dates.back();
         all.date = of;
@@ -370,7 +376,7 @@ ShownBesideHours shown_beside_hours(std::int64_t date, const TradingOnDate* on, 
     const auto all = count ? known.dates[count - 1] : UpTo{};
 
     // The early rows of the date itself come long before its close. Without another date all it has so far count.
-    auto dates = static_cast<std::int64_t>(count), show = all.show;
+    auto dates = static_cast<std::int64_t>(count) + begun, show = all.show + begun;
     const auto here = on ? beside_hours(*rows, *on, !count) : Beside{};
     if (!count || all.date < date) {
         dates += !count || here.shows;

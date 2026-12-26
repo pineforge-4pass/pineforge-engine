@@ -116,6 +116,9 @@ const std::vector<Scene> scenes{
      {{12, "0930-1300"}}, "extended"},
     {"a thin share that nobody told of, with one early bar", "0930-1600", 15, thin_share,
      {{2, {share, {{0, 915, 1600}}, {{0, 915, "1000"}, {0, 930, "0010"}, {0, 1545, "0001"}}}}}},
+    // No live run can know on the dates before that such a bar is to come.
+    {"the same where the data end in the morning of the date with that bar", "0930-1600", 15, thin_share,
+     {{19, {share, {{0, 915, 1000}}, {{0, 915, "1000"}, {0, 930, "0010"}}}}}, {}, {}, "regular", "", false},
     {"a thin share with the kind told alone, and its first late bar on the tenth date", "0930-1600", 15, thin_share,
      {{12, {share, {{0, 930, 1600}, {0, 1715, 1730}}, thin_share.marks}}}, {}, {}, "extended"},
     {"the whole day as the session, with the kind told alone", "0700-1700", 15,

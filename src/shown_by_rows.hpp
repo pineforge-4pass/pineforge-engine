@@ -100,9 +100,10 @@ struct ShownBesideHours {
 };
 
 // By the dates before this one and at least the first thirty of a history, for a thin share can trade for months before
-// it trades late. The early rows of the date itself count as well, because they come long before its close. A live run
-// has the first dates in its warm-up. With fewer than thirty it knows less than its own finished run, and on these
-// dates the two can differ, unless the run was told of such trading.
+// it trades late. The early rows of the date itself count as well, because they come long before its close, and so do
+// those of a date among the thirty on which the history ends. A live run has the first dates in its warm-up. With fewer
+// than thirty it knows less than its own finished run, and on these dates the two can differ, unless the run was told
+// of such trading.
 //
 // `on` is what trades on the date with these extended hours, and null on hours over midnight. These have no early and
 // no late trading, but a last row.
