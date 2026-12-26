@@ -863,14 +863,14 @@ static int64_t session_day_stamp_real_ms(int64_t d, const std::string& tz,
 }
 
 /// Where a week or a month opens whose first session-day is `d`: with its first date that trades. By one entry a date
-/// that the hours leave out opens as well. By several it does if rows or a file show that it trades: the list of
-/// trading days (trading_day.hpp) knows it then. Else the period opens with the next date that they name.
+/// that the hours leave out opens as well. By several it does if rows or a file show that it trades (trading_day.hpp).
+/// Else the next date that they name opens the period, also if this Monday holds the trading of the Sunday `d`.
 static int64_t period_stamp_real_ms(int64_t d, const std::string& tz, const std::string& session) {
     const auto day = numbered_day(session, tz, d);
     const auto own = day.left_out ? internal::trading_day_behind(d - 1, tz, session) : std::nullopt;
     const auto named = day.left_out
         ? native_calendar::listed_from(*native_calendar::kept_calendar(session, tz), d) : std::nullopt;
-    if (named && own && own->date < named->date) return own->opens;
+    if (named && own && (own->date + 1) * 1440 <= named->opens) return own->opens;
     return session_wall_minute_ms(named ? named->opens : day.opens, tz);
 }
 
