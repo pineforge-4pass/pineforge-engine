@@ -76,7 +76,7 @@ class CorpusInputBinding(unittest.TestCase):
     def test_the_entrypoint_of_a_release_stays_known(self):
         """People run the tools of a newer tree with a released image, and give it an extra feed."""
         for version, digest in (("2.0.2", "a4464c433bf3690e44d024b915dcbacfab2d7ad084b05da4efe8b5886dcb0f58"),
-                                ("this tree", "93b8b34ee7df0ad99f0f3bcf02f469fe4872f3adc1dda6990279490812602987")):
+                                ("this tree", "b1d7fcf1a0af9381b68e8337b20ad64df985b8f90a4510b094e815d695add286")):
             with self.subTest(version):
                 self.assertIn(digest, release._BUILD_ONLY_ENTRYPOINTS)
 

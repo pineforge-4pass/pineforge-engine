@@ -352,7 +352,6 @@ class SelectedStages(HelperCase):
             (SOURCE.replace(b"\n", b"\r"), len(HEADER), 0),
             (SOURCE.replace(b"\n", b"\r\n"), len(HEADER) + 1, 0),
             (note_header + multiline + b"60000,31,33,29,32,103,x\n", len(multiline), 1),
-            (note_header + unclosed, len(unclosed), 1),
         ]
         for data, longest, row in cases:
             process, doc = self.selected([("source", data), ("primary", PRIMARY)],
@@ -368,6 +367,16 @@ class SelectedStages(HelperCase):
             self.assertEqual(doc["where"]["row_index"], str(row))
             preceding = 0 if row == 0 else len(note_header)
             self.assertEqual(int(doc["streams"][0]["bytes_read"]), preceding + longest - 1)
+            self.assertIs(doc["custody_complete"], False)
+        # All that stands behind a quotation mark that is never closed is one record. It counts toward the limit, and
+        # the file is refused, as pineforge-run refuses it.
+        # expectation corrected: exit 0 -> 30, because rows stand behind that mark, and none of them would be a bar.
+        for cap, code, reason in ((len(unclosed), 30, "csv_syntax"),
+                                  (len(unclosed) - 1, 31, "helper:record_too_long")):
+            process, doc = self.selected([("source", note_header + unclosed), ("primary", PRIMARY)],
+                                         {"source_rows": 4}, cap=cap)
+            self.assertEqual(process.returncode, code)
+            self.assertEqual(doc["reason"], reason)
             self.assertIs(doc["custody_complete"], False)
         for extra in (0, 1):
             total = 2 * CHUNK + extra
@@ -676,7 +685,6 @@ class SourceStages(HelperCase):
             (SOURCE.replace(b"\n", b"\r"), len(HEADER), 0, 0),
             (SOURCE.replace(b"\n", b"\r\n"), len(HEADER) + 1, 0, 0),
             (note_header + quoted + b"60000,31,33,29,32,103,x\n", len(quoted), 1, len(note_header)),
-            (note_header + unclosed, len(unclosed), 1, len(note_header)),
         ]
         for terminator in (b"\r\n", b"\r"):
             first = prefix + b"a" * (CHUNK - len(HEADER) - len(prefix) - 1) + terminator
@@ -696,6 +704,16 @@ class SourceStages(HelperCase):
                     self.assertEqual(doc["reason"], "helper:record_too_long")
                     self.assertEqual(doc["where"]["row_index"], str(row))
                     self.assertIs(doc["custody_complete"], False)
+        # The file with the open mark is refused here, too, and only its header is passed on.
+        # expectation corrected: exit 0 -> 30, because rows stand behind that mark, and none of them would be a bar.
+        for cap, code, reason in ((len(unclosed), 30, "csv_syntax"),
+                                  (len(unclosed) - 1, 31, "helper:record_too_long")):
+            result, doc, output = self.source(note_header + unclosed, {"source_rows": 4}, cap=cap)
+            self.assertEqual(result.returncode, code)
+            self.assertEqual(doc["reason"], reason)
+            self.assertEqual(output, note_header)
+            self.assertEqual(int(doc["streams"][0]["bytes_read"]), len(note_header) + cap)
+            self.assertIs(doc["custody_complete"], False)
         result, doc, output = self.source(note_header + unclosed, {"source_rows": 4}, cap=64)
         self.assertEqual(result.returncode, 31)
         self.assertEqual(int(doc["streams"][0]["bytes_read"]), len(note_header) + 64)

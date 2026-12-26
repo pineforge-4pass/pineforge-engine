@@ -191,7 +191,7 @@ def _condition(body, root, lists, targets, unit=None):
                       'PINEFORGE_LAB_ONLY_TESTS',
                       'CMAKE_BUILD_TYPE STREQUAL "Debug"'}:
             value = False
-        elif term == 'UNIX':
+        elif term in {'UNIX', 'PINEFORGE_BUILD_BATCH_RUNNER'}:  # built on UNIX unless told otherwise
             value = os.name == 'posix'
         elif term == 'CMAKE_SYSTEM_NAME STREQUAL "Linux"':
             value = sys.platform.startswith('linux')
