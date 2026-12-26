@@ -507,8 +507,8 @@ with tempfile.TemporaryDirectory(prefix='pineforge-native-startup-') as raw:
         if asked:
             assert ("closing_prints true in the native config doesn't say enough on these hours: trading ends at 12:00 "
                     "and at 16:00 (America/New_York), and 16:00 is the day's last close. Set it to \"last\" if the "
-                    "feed sends a print at 16:00 alone, or to \"all\" if it sends one at each of these times"
-                    ) in p.stderr, p.stderr
+                    "feed sends a print at 16:00 alone, or to \"all\" if it sends one at each of these times, and "
+                    "leave closing_prints out if it sends none") in p.stderr, p.stderr
 
     # The example of docs/pages/native-engine.md, "Runner JSON and command". The
     # order of the warmup bar fills at the open of the next bar, 102, and the
