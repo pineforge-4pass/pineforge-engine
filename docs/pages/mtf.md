@@ -140,7 +140,8 @@ behind the bar of the run in which it opens. A day opens late behind a holiday, 
 late, or a Saturday trades, and nobody told the run, or the file is cut at whole hours where the
 market opens at half past. Then it shows with the bar of the run in which it ends, so late by a
 part of its length, and a bar of the run in which none on file ends shows its own rows. Give such
-a date its hours (`session_corrections`), and each bar shows from its very end on.
+a date its hours (`session_corrections`), beside all days off and all days that close early or
+beside a market profile that has them, and each bar shows from its very end on.
 
 They can also go on behind the chart's end. With lookahead on, the week and the month in
 which the chart ends then hold those later days, too, as recorded on TradingView.
