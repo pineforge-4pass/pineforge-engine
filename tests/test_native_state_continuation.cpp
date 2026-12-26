@@ -162,6 +162,10 @@ struct NativeExecutionConsumerProbe {
                                                      : C::InputMode::ObservedTicks;
             }));
         out.push_back(field("time_said_", [](C& c) -> bool& { return c.time_said_; }, flip));
+        out.push_back(field("late_rows_.at_closes", [](C& c) -> bool& { return c.late_rows_.at_closes; }, flip));
+        out.push_back(field("late_rows_.at_breaks", [](C& c) -> bool& { return c.late_rows_.at_breaks; }, flip));
+        out.push_back(field("late_rows_.held", [](C& c) -> std::optional<Bar>& { return c.late_rows_.held; },
+            [](auto& v) { toggle(v); }));
         out.push_back(field("next_interval_index_", [](C& c) -> int& { return c.next_interval_index_; }, bump));
         out.push_back(field("staged_ingress_fx_", [](C& c) -> bool& { return c.staged_ingress_fx_; }, flip));
         out.push_back(field("staged_fx_curve_",
@@ -244,6 +248,14 @@ struct NativeExecutionConsumerProbe {
             [](C& c) { c.has_forming_ = !c.has_forming_; },
             field("forming_", [](C& c) -> double& { return c.forming_.high; }, bump),
             [](C& c) { c.has_forming_ = !c.has_forming_; }});
+        out.push_back({"late_rows_.held->close (of a row that waits)",
+            [](C& c) { c.late_rows_.held.emplace(); },
+            field("late_rows_.held->close", [](C& c) -> double& { return c.late_rows_.held->close; }, bump),
+            [](C& c) { c.late_rows_.held.reset(); }});
+        out.push_back({"late_rows_.told_ms (while a row waits)",
+            [](C& c) { c.late_rows_.held.emplace(); },
+            field("late_rows_.told_ms", [](C& c) -> int64_t& { return c.late_rows_.told_ms; }, bump),
+            [](C& c) { c.late_rows_.held.reset(); }});
         out.push_back({"queued notification history_index",
             [](C& c) { c.applied_notifications_.push_back(C::AppliedNotification{}); },
             field("history_index", [](C& c) -> std::size_t& {

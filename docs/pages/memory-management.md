@@ -1397,7 +1397,7 @@ of the newest input. Rows that a later input can no longer change are
 serialized once and appended to anonymous files beside the ledger
 (`SpooledReportArray` runner/report_spool.hpp:304), and a `--report-jsonl` line
 is written to stdout from those files (`write_cumulative_line`
-runner/main.cpp:1634) instead of being rebuilt from a retained document. The
+runner/main.cpp:1643) instead of being rebuilt from a retained document. The
 first report carries every trade the warm-up closed, every point of the equity
 curve and every state hash a module recorded: these rows go to those files one
 at a time (`begin` runner/report.hpp:347), and the ledger compares, hashes and

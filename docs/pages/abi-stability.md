@@ -733,6 +733,10 @@ the chart's bars tell whether it has early and late trading only where nobody di
 structures and setter signatures are unchanged. Rebuild native hosts and the live runner's modules
 against the headers of the version that runs them.
 
+Stream layout 40 follows it, and no release has 39 alone. `NativeExecutionConsumer` also keeps the live
+row that waits for what trades behind its close (@ref mtf), and behind which closes such rows have
+come. It is 72 bytes larger, and no measured offset moves.
+
 Stream layout 26 also introduced the unfilled order cap.
 `NativeRunSpec` gains `max_unfilled_orders`, a 64-bit word after
 `exact_waypoint_execution`, so the consumer's `state_` grows from 1320 to 1328

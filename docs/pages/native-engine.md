@@ -3095,6 +3095,11 @@ that opens a bar of its own on the chart. A script's run gets both with the fact
 symbol: `strategy_set_syminfo_metadata(s, "closing_prints", 1)`, or 2 with those in front
 of the breaks.
 
+Hours can go on for a while behind a close, as `0845-1345E0845-1346` do. A bar that opens
+there belongs to the last one in front of that close. A script's run joins the two
+(@ref mtf). A program's joins none, live or over history: join them ahead of the run, or
+leave the later one out.
+
 ## Higher-timeframe series for native hosts
 
 A bare `NativeStrategyHost` reads a coarser series of its own symbol — Pine's

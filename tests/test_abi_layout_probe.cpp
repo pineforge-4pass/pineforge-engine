@@ -87,8 +87,10 @@ void print_offset(const char* name, const Object& object, Pointer member) {
 // others lie outside the hours (tests/stream_engine_layout_pins.inc).
 // expectation corrected: 37 -> 39 (no release has 38), because the engine also keeps whether somebody has set the session's
 // kind (tests/stream_engine_layout_pins.inc).
-static_assert(PF_STREAM_ENGINE_LAYOUT_VERSION == 39u,
-              "the engine and consumer layouts require layout stamp 39");
+// expectation corrected: 39 -> 40, because the consumer keeps the live row that waits for what trades behind its
+// close (tests/stream_engine_layout_pins.inc).
+static_assert(PF_STREAM_ENGINE_LAYOUT_VERSION == 40u,
+              "the engine and consumer layouts require layout stamp 40");
 
 bool pin(const char* name, std::size_t actual, std::size_t expected) {
     if (actual == expected)

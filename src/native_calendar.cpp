@@ -5186,6 +5186,20 @@ bool in_extension(const SessionCalendar& calendar, int64_t ms, SessionDayMemo& m
     return minute && minute->eligible_open_ms < ms && ms < minute->last_traded_close_ms;
 }
 
+// A date that the hours leave out, such as a Saturday, goes by them all the same if the market trades on
+// it. One that an entry names, or that has hours of its own, goes by those alone. `open` are the same hours
+// on any day.
+static bool on_left_out_date(const SessionCalendar& hours, const SymInfo& symbol, const AnyDayHours& open,
+                             int64_t ms) {
+    const auto* const day = memo_session_day_containing(open.calendar, ms, open.memo.state(open.calendar));
+    if (!day) return false;
+    const auto date = day_number(day->trading_date);
+    if (ListedDates::lists(hours.on_day(date), date)) return false;
+    const internal::TradingCalendarScope dates(nullptr, nullptr, &symbol);
+    const auto listed = internal::TradingCalendarScope::corrected_day(ms - 1, hours.timezone(), hours.literal());
+    return !listed || listed->carried;
+}
+
 std::optional<RowsBehindClose> rows_behind_close(const Bar* rows, std::size_t count, const Timeframe& timeframe,
                                                  const SymInfo& symbol) {
     // Only an E lets hours go on behind their close, and few have one.
@@ -5199,17 +5213,6 @@ std::optional<RowsBehindClose> rows_behind_close(const Bar* rows, std::size_t co
     if (!hours) return std::nullopt;  // a run with them is refused
     SessionDayMemo memo;
     memo.own_hours(*hours, own);
-    // A date that the hours leave out, such as a Saturday, goes by them all the same if the market trades on
-    // it. One that an entry names, or that has hours of its own, goes by those alone.
-    const auto left_out = [&](const AnyDayHours& open, int64_t ms) {
-        const auto* const day = memo_session_day_containing(open.calendar, ms, open.memo.state(open.calendar));
-        if (!day) return false;
-        const auto date = day_number(day->trading_date);
-        if (ListedDates::lists(hours->on_day(date), date)) return false;
-        const internal::TradingCalendarScope dates(nullptr, nullptr, &symbol);
-        const auto listed = internal::TradingCalendarScope::corrected_day(ms - 1, hours->timezone(), hours->literal());
-        return !listed || listed->carried;
-    };
     RowsBehindClose out;
     out.count = count;
     int64_t until = std::numeric_limits<int64_t>::min();  // the end of the hours that held the row before
@@ -5224,7 +5227,7 @@ std::optional<RowsBehindClose> rows_behind_close(const Bar* rows, std::size_t co
         }
         const bool named = in_extension(*hours, ms, memo);
         const auto by = named ? AnyDayHours{*hours, memo} : hours_on_any_day(*hours, memo);
-        if (!named && !(in_extension(by.calendar, ms, by.memo) && left_out(by, ms))) continue;
+        if (!named && !(in_extension(by.calendar, ms, by.memo) && on_left_out_date(*hours, symbol, by, ms))) continue;
         const auto bar = interval_containing(by.calendar, timeframe, ms, by.memo);
         if (!bar || bar->open_ms >= ms) continue;
         out.places.emplace_back(i, bar->open_ms);
@@ -5245,13 +5248,33 @@ void RowsBehindClose::copy(const Bar* rows, std::size_t given, Bar* to) const {
             (to++)->timestamp = open;
             continue;
         }
-        Bar& bar = to[-1];
-        bar.high = std::max(bar.high, row.high);
-        bar.low = std::min(bar.low, row.low);
-        bar.close = row.close;
-        bar.volume += row.volume;
+        join(to[-1], row);
     }
     std::copy(rows + read, rows + given, to);
+}
+
+void RowsBehindClose::join(Bar& to, const Bar& row) noexcept {
+    to.high = std::max(to.high, row.high);
+    to.low = std::min(to.low, row.low);
+    to.close = row.close;
+    to.volume += row.volume;
+}
+
+std::optional<BarBeforeClose> bar_before_close(const SessionCalendar& calendar, const SymInfo& symbol,
+                                               const Timeframe& timeframe, int64_t ms, SessionDayMemo& memo) {
+    if (!timeframe.is_fixed() || (!calendar.has_grid_marks() && !memo.has_own_hours())) return std::nullopt;
+    const bool named = in_session(calendar, ms, memo) || in_extension(calendar, ms, memo);
+    const auto by = named ? AnyDayHours{calendar, memo} : hours_on_any_day(calendar, memo);
+    if (!named && !on_left_out_date(calendar, symbol, by, ms)) return std::nullopt;
+    const auto bar = interval_containing(by.calendar, timeframe, ms, by.memo);
+    // The last instant that belongs to the bar lies behind the close.
+    if (!bar || !in_extension(by.calendar, bar->last_traded_close_ms - 1, by.memo)) return std::nullopt;
+    const auto day = session_day_at(by.calendar, bar->last_traded_close_ms - 1, by.memo);
+    std::optional<int64_t> close;
+    for (std::size_t part = 0; day && part < day->spans.size(); ++part)
+        if (day->spans[part].second < bar->last_traded_close_ms) close = day->spans[part].second;
+    if (!close || bar->open_ms >= *close) return std::nullopt;  // or it opens in the break by itself, on hours with a U
+    return BarBeforeClose{bar->open_ms, *close, bar->last_traded_close_ms};
 }
 
 bool trading_ends_at(const SessionCalendar& calendar, const SymInfo& symbol, int64_t ms, SessionDayMemo& memo) {

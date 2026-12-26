@@ -823,6 +823,11 @@ inline constexpr char kWeekendInNoBarHint[] =
     "the hours name no days, so its chart bar was over with Friday's close, and it is in none; a run over history has"
     " it in that bar; name such a date with its hours in session_corrections before its week or month is over, for this"
     " one it is too late";
+// And of the first row behind a close where the hours go on, if nothing had shown that one would come.
+inline constexpr char kLateRowInNoBarHint[] =
+    "it came behind a close where the hours go on for a while, and the chart bar that it belongs to had been calculated"
+    " at that close, so it is in none; a run over history has it in that bar; from the next such close on the run waits"
+    " for it";
 // Whether `ms` lies behind a close that the hours extend, as in 0845-1345E0845-1346. The last minute
 // trades on there.
 bool in_extension(const SessionCalendar& calendar, int64_t ms, SessionDayMemo& memo);
@@ -836,10 +841,21 @@ struct RowsBehindClose {
     std::size_t count = 0;
     // Writes the `given` rows as they are then.
     void copy(const Bar* rows, std::size_t given, Bar* to) const;
+    // Adds the prices and the volume of such a row to the row of its bar.
+    static void join(Bar& to, const Bar& row) noexcept;
 };
 // The rows are bars of `timeframe`, in order. Empty where none opens there.
 std::optional<RowsBehindClose> rows_behind_close(const Bar* rows, std::size_t count, const Timeframe& timeframe,
                                                  const SymInfo& symbol);
+// The last bar in front of such a close, for a live run, which gets its rows one by one.
+struct BarBeforeClose {
+    int64_t open_ms = 0;   // when that bar opens
+    int64_t close_ms = 0;  // the close
+    int64_t until_ms = 0;  // when the hours behind it are over
+};
+// That bar of `timeframe` for a row at `ms`: the row is its own, or opens behind the close. Empty for every other row.
+std::optional<BarBeforeClose> bar_before_close(const SessionCalendar& calendar, const SymInfo& symbol,
+                                               const Timeframe& timeframe, int64_t ms, SessionDayMemo& memo);
 // Whether by the same word the trading of `bar`, a chart's, is over at `told`, the time that a live
 // run has been told. trading_ends_with knows the last input of the bar; here more can still come,
 // such as an evening beside a day off. What lies behind the end until the next bar opens is closed

@@ -226,6 +226,17 @@ BAR_VIEW_READS = {
         # stream_begin: a row that the run leaves out still tells the time at the end of its history.
         'if (left_out_ && args.n > 0 && args.bars[args.n - 1].timestamp > warmup_bars[n_warmup - 1].timestamp) {',
         'const auto told = args.bars[args.n - 1].timestamp;',
+        # The rows of a live run behind a close where the hours go on: they are held, joined or told by its time.
+        'given.bars, static_cast<std::size_t>(given.n), input_tf_, engine.syminfo_);',
+        'if (const auto before = bar_before_close(engine, given.bars[row.first].timestamp))',
+        'note_late_row(engine, before->close_ms);',
+        'const auto last = given.bars[given.n - 1].timestamp;',
+        'const auto told = last < before->close_ms ? before->close_ms',
+        'const bool late = before && bar.timestamp >= before->close_ms;',
+        'if (late && waiting && waiting->close_ms == before->close_ms) {',
+        'const bool waits = waits_for_late_rows(engine, before->close_ms) && read_input_interval(bar.timestamp, slot)',
+        'return waits ? hold_row(engine, bar, before->close_ms) : take_live_row(engine, bar, before->close_ms);',
+        'note_late_row(engine, before->close_ms);',
     ),
     'src/source/pine_security_eval.cpp': (
         # requested_open_ms: whether the session in front of the data traded. The file's bar

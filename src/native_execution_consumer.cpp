@@ -777,7 +777,7 @@ struct ReportDigest {
     static constexpr std::uint64_t place_of(std::uint64_t mark) noexcept { return mark >> 2U; }
     static constexpr Mark kind_of(std::uint64_t mark) noexcept { return static_cast<Mark>(mark & 3U); }
     enum Piece : unsigned {
-        Contexts, Frame, Queues, Series, Prints, Timing, Volumes, RunPast, Risk, Tables, pieces
+        Contexts, Frame, Queues, Late, Series, Prints, Timing, Volumes, RunPast, Risk, Tables, pieces
     };
     struct Point {
         bool waits = false;   // to be mixed
@@ -3645,7 +3645,7 @@ std::pair<const Bar*, int> NativeExecutionConsumer::date_rows(
     const auto rows = [this] { return std::pair<const Bar*, int>{begin_bars_, begin_n_}; };
     const auto input = native_calendar::parse_timeframe(input_tf);
     const auto script = native_calendar::parse_timeframe(script_tf);
-    if (input && input->is_fixed()) join_rows_behind_close(symbol, *input);
+    join_rows_behind_close(symbol, input ? &*input : nullptr);
     if (!input || !script) return rows();
     const bool joins = native_calendar::pairing_aggregates(native_calendar::compatibility(*input, *script));
     if (!joins && input->is_fixed()) return rows();
@@ -3922,11 +3922,11 @@ void NativeExecutionConsumer::read_own_rows(std::size_t count, Write write) {
     begin_n_ = static_cast<int>(load_bars_ ? std::min<std::size_t>(count, 1) : count);
 }
 
-void NativeExecutionConsumer::join_rows_behind_close(const SymInfo& symbol, const native_calendar::Timeframe& input) {
+void NativeExecutionConsumer::join_rows_behind_close(const SymInfo& symbol, const native_calendar::Timeframe* input) {
+    if (late_rows_ = LateRows{input && input->is_fixed()}; !late_rows_.joins) return;
     const auto rows = rows_so_far();
-    const auto behind = native_calendar::rows_behind_close(rows.first, rows.second, input, symbol);
-    if (!behind) return;
-    read_own_rows(behind->count, [&](Bar* to) { behind->copy(rows.first, rows.second, to); });
+    const auto behind = native_calendar::rows_behind_close(rows.first, rows.second, *input, symbol);
+    if (behind) read_own_rows(behind->count, [&](Bar* to) { behind->copy(rows.first, rows.second, to); });
 }
 
 // The run's chart joins shorter rows into days, weeks or months. It holds the trading in the hours
@@ -4509,13 +4509,13 @@ std::uint32_t NativeExecutionConsumer::declared_pieces() const noexcept {
                || tick_callback_context_ || tick_callback_bar_)) has(Digest::Contexts);
     if (rarely(current_frame_.has_value())) has(Digest::Frame);
     if (rarely(notification_count() != notification_head_)) has(Digest::Queues);
+    if (rarely(late_rows_.any())) has(Digest::Late);
     if (rarely(downcast_host_ && !(downcast_host_->price_tick_table().empty()
                                    && downcast_host_->security_eval_states_.empty()))) has(Digest::Tables);
     if (rarely(input_mode_ == InputMode::ObservedTicks)) {
         const auto extended = [](const TickVolume& volume, double published_volume) {
             return volume.units != 0 || (volume.sum != 0.0 && volume.sum != published_volume)
-                || volume.compensation != 0.0 || volume.divisor != 1.0
-                || volume.decimal_places != 0 || volume.exact;
+                || volume.compensation != 0.0 || volume.divisor != 1.0 || volume.decimal_places != 0 || volume.exact;
         };
         if (spec_ptr()) has(Digest::Prints);
         if (extended(forming_tick_volume_, has_forming_ ? forming_.volume : 0.0)
@@ -4725,12 +4725,12 @@ std::uint64_t NativeExecutionConsumer::continuation_prefix(std::size_t deferred)
     if (at.told_ms_) d.i(*at.told_ms_);
     d.i(at.next_interval_index_);
     d.i(at.next_script_index_);
+    if (f.piece(Digest::Late)) late_rows_.fold(f);
     const bool series = f.piece(Digest::Series);
-    // Declared higher-timeframe series carry their own delivery cursors, and
-    // a stream's warmup boundary is where its live phase starts -- neither is
-    // recoverable from the input count alone. Folded only for a run that
-    // declares a series, so every spec without one keeps the pre-subscription
-    // continuation identity (the same rule hash_spec's digest follows).
+    // Declared higher-timeframe series carry their own delivery cursors, and a stream's warmup
+    // boundary is where its live phase starts -- neither is recoverable from the input count alone.
+    // Folded only for a run that declares a series, so every spec without one keeps the
+    // pre-subscription continuation identity (the same rule hash_spec's digest follows).
     if (series && !subscriptions_.empty()) {
         f.i(subscription_warmup_inputs_);
         for (std::size_t i = 0; i < windows->series_count(); ++i) {
@@ -13536,7 +13536,8 @@ bool NativeExecutionConsumer::pass_input(
     return !failed();
 }
 
-void NativeExecutionConsumer::name_live_input(const char* code, const char* hint, std::int64_t at) noexcept {
+void NativeExecutionConsumer::name_live_input(const char* code, const char* hint, std::int64_t at,
+                                              const double* price) noexcept {
     try {
         record_live_run_warning(-1, code, [&](const auto& write) {
             std::tm local{};
@@ -13544,10 +13545,9 @@ void NativeExecutionConsumer::name_live_input(const char* code, const char* hint
             char first[96];
             std::snprintf(first, sizeof first, "{\"first_day\":\"%04d-%02d-%02d\",\"first_time\":\"%02d:%02d\"",
                           local.tm_year + 1900, local.tm_mon + 1, local.tm_mday, local.tm_hour, local.tm_min);
-            write(first);
-            write(",\"hint\":\"");
-            write(hint);
-            write("\"}");
+            std::string args = first, close;
+            if (price && !internal::canonical_json::append_json_number(close, *price)) close = "null";
+            write(args + (price ? ",\"first_close\":" + close : "") + ",\"hint\":\"" + hint + "\"}");
         });
     } catch (...) {
         run_warnings_unavailable_ = true;
@@ -17182,6 +17182,7 @@ bool NativeExecutionConsumer::stream_begin(NativeStrategyHost& engine,
         }
         // The host keeps the history of a live run in a list of its own. A load goes on with this one.
         if (!load_bars_) kept_rows_.clear();
+        begin_late_rows(engine, args);
         if (auto* running = std::get_if<NativeRunning>(&state_)) {
             running->phase = NativeRunPhase::Realtime;
         }
@@ -17190,8 +17191,7 @@ bool NativeExecutionConsumer::stream_begin(NativeStrategyHost& engine,
         engine.stream_observe_actions_ = true;
         engine.stream_order_actions_.clear();
         engine.stream_action_sequence_ = 0;
-        // The last confirmed input already supplied the price, even when
-        // its script interval is still open.
+        // The last confirmed input already supplied the price, even when its script interval is still open.
         return true;
     } catch (const std::exception& e) {
         fail_from_exception(engine, NativeFailureOperation::Stream, e);
@@ -17207,9 +17207,24 @@ bool NativeExecutionConsumer::admit_stream_bar(NativeStrategyHost& engine) {
     // Each completed stream bar consumes one input index and can finish at
     // most one script bar of its own. Reserve room before dispatching it.
     if (next_interval_index_ < std::numeric_limits<int>::max()) return true;
-    present_refusal(engine, "native stream bar count exhausted",
-                    RunFailureCode::stream_input_rejected);
+    present_refusal(engine, "native stream bar count exhausted", RunFailureCode::stream_input_rejected);
     return false;
+}
+
+bool NativeExecutionConsumer::take_live_row(NativeStrategyHost& engine, const Bar& row, std::optional<int64_t> told) {
+    PumpScope pump(*this);  // one public input is one pump (V19-C), compared at its two ends
+    if (!consume_confirmed_input(engine, row, next_interval_index_, false)) return false;
+    select_input_mode(InputMode::ConfirmedBars);
+    // A finished bar also tells the time of its own end. A batch completes the chart's
+    // bar with its next input, so this one says the same: LazyComplete.
+    if (!end_traded_bar(engine, last_accepted_input_->next_period_open_ms,
+                        NativeCompletionKind::LazyComplete)) return false;
+    // The close can cut the bar short of its nominal end. Then it tells the time of the close.
+    const auto& input = *last_accepted_input_;
+    const int64_t end = told ? *told : input.last_traded_close_ms > input.eligible_open_ms
+        ? std::min(input.last_traded_close_ms, input.next_period_open_ms) : input.next_period_open_ms;
+    if (end < decision_floor_ms_) told_ms_ = end;
+    return true;
 }
 
 bool NativeExecutionConsumer::stream_push_bar(NativeStrategyHost& engine, const Bar& bar) {
@@ -17221,12 +17236,10 @@ bool NativeExecutionConsumer::stream_push_bar(NativeStrategyHost& engine, const 
     try {
         const auto* running = std::get_if<NativeRunning>(&state_);
         if (!running || running->phase != NativeRunPhase::Realtime) {
-            present_refusal(engine, "native stream_push_bar requires realtime",
-                            RunFailureCode::stream_input_rejected);
+            present_refusal(engine, "native stream_push_bar requires realtime", RunFailureCode::stream_input_rejected);
             return false;
         }
-        if (refuse_mixed_input_mode(engine, InputMode::ConfirmedBars)) return false;
-        if (!admit_stream_bar(engine)) return false;
+        if (refuse_mixed_input_mode(engine, InputMode::ConfirmedBars) || !admit_stream_bar(engine)) return false;
         if (!native_live_bar_structurally_valid(*spec_ptr(), bar)) {
             const auto text = bar_refusal_text("native confirmed bar", next_interval_index_, bar,
                                                "native confirmed bar has invalid OHLCV");
@@ -17261,23 +17274,10 @@ bool NativeExecutionConsumer::stream_push_bar(NativeStrategyHost& engine, const 
             return false;
         }
         if (!check_abort_or_projection(engine, NativeFailureOperation::Input)) return false;
-        {
-            // One public input is one pump (V19-C): compared at its two ends.
-            PumpScope pump(*this);
-            if (!consume_confirmed_input(engine, row, next_interval_index_, false)) return false;
-            select_input_mode(InputMode::ConfirmedBars);
-            // A finished bar also tells the time of its own end. A batch completes the chart's
-            // bar with its next input, so this one says the same: LazyComplete.
-            if (!end_traded_bar(engine, last_accepted_input_->next_period_open_ms,
-                                NativeCompletionKind::LazyComplete)) return false;
-            // The close can cut the bar short of its nominal end. Then it tells the time of the close.
-            const auto& input = *last_accepted_input_;
-            const int64_t end = input.last_traded_close_ms > input.eligible_open_ms
-                ? std::min(input.last_traded_close_ms, input.next_period_open_ms) : input.next_period_open_ms;
-            if (end < decision_floor_ms_) told_ms_ = end;
-        }
-        if (!check_abort_or_projection(engine, NativeFailureOperation::Input)) return false;
-        return !failed();
+        // Hours can go on for a while behind a close. What trades there belongs to the row in front of it (LateRows).
+        const auto taken = take_beside_close(engine, row);
+        if (taken ? !*taken : !take_live_row(engine, row)) return false;
+        return check_abort_or_projection(engine, NativeFailureOperation::Input) && !failed();
     } catch (const std::exception& e) {
         fail_from_exception(engine, NativeFailureOperation::Input, e);
         return false;
@@ -18102,9 +18102,9 @@ bool NativeExecutionConsumer::stream_advance_time(NativeStrategyHost& engine, in
             return false;
         }
         if (!check_abort_or_projection(engine, NativeFailureOperation::Stream)) return false;
+        if (waits_on(engine, timestamp_ms) || !give_held_row(engine)) return late_rows_.held.has_value();  // LateRows
         name_missing_print(engine, timestamp_ms);
-        // Behind a pushed bar the time says that nothing traded up to it, and makes no input.
-        const bool by_bars = input_mode_ == InputMode::ConfirmedBars;
+        const bool by_bars = input_mode_ == InputMode::ConfirmedBars;  // then nothing traded up to it: no input
         {
             PumpScope pump(*this);
             processing_input_ = true;
@@ -18139,7 +18139,7 @@ bool NativeExecutionConsumer::stream_end(NativeStrategyHost& engine, bool finali
             present_refusal(engine, "native stream_end requires a running host");
             return false;
         }
-        if (!check_abort_or_projection(engine, NativeFailureOperation::Stream)) return false;
+        if (!check_abort_or_projection(engine, NativeFailureOperation::Stream) || !give_held_row(engine)) return false;
         const bool heard = input_mode_ != InputMode::Unselected || time_said_;
         if (heard && !end_traded_bar(engine, told_until(), NativeCompletionKind::Confirmed, true)) return false;
         // Without finished bars the time last said has the word on a listed day, not the last input.
@@ -21218,6 +21218,117 @@ Of NativeExecutionConsumer::numbered(Of of) const noexcept {
         of.decision = numbered(of.decision);
     }
     return of;
+}
+
+// ---- live rows behind a close where the hours go on (LateRows) ---------------
+
+std::optional<native_calendar::BarBeforeClose> NativeExecutionConsumer::bar_before_close(
+        const NativeStrategyHost& engine, std::int64_t ms) const {
+    return native_calendar::bar_before_close(calendar_, engine.syminfo_, input_tf_, ms, calendar_memo_);
+}
+
+bool NativeExecutionConsumer::waits_for_late_rows(const NativeStrategyHost& engine, std::int64_t close) const {
+    return native_calendar::closes_trading_day(engine.syminfo_, engine.daily_stamp_calendar_, close)
+        ? late_rows_.at_closes : late_rows_.at_breaks;
+}
+
+void NativeExecutionConsumer::note_late_row(const NativeStrategyHost& engine, std::int64_t close) {
+    (native_calendar::closes_trading_day(engine.syminfo_, engine.daily_stamp_calendar_, close)
+        ? late_rows_.at_closes : late_rows_.at_breaks) = true;
+}
+
+void NativeExecutionConsumer::begin_late_rows(const NativeStrategyHost& engine, const NativeBeginArgs& given) {
+    if (given.n < 1 || !input_tf_.is_fixed()) return;
+    const auto shown = !late_rows_.joins ? std::nullopt : native_calendar::rows_behind_close(
+        given.bars, static_cast<std::size_t>(given.n), input_tf_, engine.syminfo_);
+    if (shown)
+        for (const auto& row : shown->places)
+            if (const auto before = bar_before_close(engine, given.bars[row.first].timestamp))
+                note_late_row(engine, before->close_ms);
+    // The history's last row tells the time of its own end, as a live one does. The hours behind it can go on.
+    const auto last = given.bars[given.n - 1].timestamp;
+    const auto before = bar_before_close(engine, last);
+    if (!before) return;
+    const auto told = last < before->close_ms ? before->close_ms
+        : std::min(last + native_calendar::fixed_bucket_ms(input_tf_), before->until_ms);
+    if (told < decision_floor_ms_) told_ms_ = told;
+}
+
+std::optional<bool> NativeExecutionConsumer::take_beside_close(NativeStrategyHost& engine, const Bar& bar) {
+    const auto before = bar_before_close(engine, bar.timestamp);
+    const bool late = before && bar.timestamp >= before->close_ms;
+    const std::int64_t ends =
+        late ? std::min(bar.timestamp + native_calendar::fixed_bucket_ms(input_tf_), before->until_ms) : 0;
+    const auto refuse = [&](bool second) {
+        constexpr auto words = "native confirmed bar timestamp is out of order or off the input grid";
+        const auto text = second ? native_calendar::second_bar_text(words, calendar_, engine.syminfo_, bar.timestamp,
+                                                                    calendar_memo_)
+            : std::string(words) + ": the run is at a later time already, by a bar or by a time that it was told";
+        present_refusal(engine, text.c_str(), RunFailureCode::stream_input_rejected);
+        return false;
+    };
+    if (late_rows_.held) {
+        if (bar.timestamp < late_rows_.told_ms) return refuse(bar.timestamp == late_rows_.held->timestamp);
+        const auto waiting = bar_before_close(engine, late_rows_.held->timestamp);
+        if (late && waiting && waiting->close_ms == before->close_ms) {
+            native_calendar::RowsBehindClose::join(*late_rows_.held, bar);
+            ++engine.diag_input_bars_processed_;
+            count_selected_input(bar);
+            late_rows_.told_ms = ends;
+            return ends < before->until_ms || give_held_row(engine);
+        }
+        if (!give_held_row(engine)) return false;
+    }
+    if (!before || (late && !late_rows_.joins)) return std::nullopt;
+    if (!late) {
+        // The last row in front of the close. By itself it tells the time of that close.
+        native_calendar::NativeInterval slot;
+        const bool waits = waits_for_late_rows(engine, before->close_ms) && read_input_interval(bar.timestamp, slot)
+            && native_confirmed_bar_label_admitted(slot, bar.timestamp);
+        return waits ? hold_row(engine, bar, before->close_ms) : take_live_row(engine, bar, before->close_ms);
+    }
+    if (bar.timestamp < told_until()) return refuse(false);
+    note_late_row(engine, before->close_ms);
+    if (last_accepted_input_ && last_accepted_input_->open_ms >= before->open_ms) {
+        // Nobody could know that it would come, so its chart bar has been calculated.
+        name_live_input("bars_in_no_chart_bar", native_calendar::kLateRowInNoBarHint, bar.timestamp, &bar.close);
+        ++engine.diag_input_bars_processed_;
+        count_selected_input(bar);
+        select_input_mode(InputMode::ConfirmedBars);
+        if (ends < decision_floor_ms_) told_ms_ = ends;
+        raise_floor(ends);
+        time_said_ = true;
+        return true;
+    }
+    // Nothing came in front of it in its bar. Then it is that bar, as over history.
+    Bar row = bar;
+    row.timestamp = before->open_ms;
+    return ends < before->until_ms ? hold_row(engine, row, ends) : take_live_row(engine, row, ends);
+}
+
+bool NativeExecutionConsumer::hold_row(NativeStrategyHost& engine, const Bar& row, std::int64_t told) {
+    // What it is refused for, it is refused for at once.
+    std::optional<std::int64_t> successor;
+    if (!admit_stream_label(engine, row, successor)
+        || (last_accepted_input_ && !admit_stream_interval(engine, row, successor))) return false;
+    late_rows_.held = row;
+    late_rows_.told_ms = told;
+    if (input_mode_ == InputMode::Unselected) input_mode_ = InputMode::ConfirmedBars;
+    return true;
+}
+
+bool NativeExecutionConsumer::waits_on(const NativeStrategyHost& engine, std::int64_t told) {
+    if (!late_rows_.held) return false;
+    late_rows_.told_ms = told;
+    const auto before = bar_before_close(engine, late_rows_.held->timestamp);
+    return before && told < before->until_ms;
+}
+
+bool NativeExecutionConsumer::give_held_row(NativeStrategyHost& engine) {
+    if (!late_rows_.held) return true;
+    const Bar row = *std::exchange(late_rows_.held, std::nullopt);
+    return take_live_row(engine, row, late_rows_.told_ms)
+        && check_abort_or_projection(engine, NativeFailureOperation::Input);
 }
 
 }  // namespace pineforge::engine_script_run_v23

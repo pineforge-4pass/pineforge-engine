@@ -1222,6 +1222,13 @@ std::int64_t input_close(const Config& config, std::int64_t timestamp) {
         config.input_calendar->without_day_mask(), *config.input_clock, timestamp);
     return any_day ? any_day->last_traded_close_ms : slot.last_traded_close_ms;
 }
+// The opening of the input bar that holds a row. A script's row behind a close where the hours go on for a while
+// belongs to the last bar in front of that close, and the engine joins the two.
+std::int64_t bar_opening(const Config& config, std::int64_t timestamp) {
+    const auto before = config.native.present ? std::nullopt : pineforge::native_calendar::bar_before_close(
+        *config.input_calendar, config.input_symbol, *config.input_clock, timestamp, config.input_calendar_memo);
+    return before && timestamp >= before->close_ms ? before->open_ms : timestamp;
+}
 // Whether a listed day off, or the early close of a listed day, lies right behind the inputs so far: by the usual hours
 // alone the next bar, or trade, would be due sooner.
 bool listed_day_behind(const Config& config, const Cursor& cursor) {
@@ -1528,9 +1535,11 @@ void apply(Strategy &s, const Config &c, Cursor &cursor, const Json &frame) {
         b.volume = volume_of(j, "v");
         // The engine's calendar answers here as it did for the warmup.
         const auto* const days = c.trading_days.empty() ? nullptr : &c.trading_days;
-        const bool follows =
+        const auto opens = bar_opening(c, b.timestamp);
+        const bool follows = (opens < b.timestamp && opens == cursor.bar_timestamp) ||
             pineforge::native_calendar::follows_without_gap(*c.input_calendar, c.input_symbol, *c.input_clock,
-                cursor.bar_timestamp, b.timestamp, c.input_calendar_memo, cursor.quiet_until, days);
+                cursor.bar_timestamp, opens, c.input_calendar_memo,
+                opens < b.timestamp ? std::min(cursor.quiet_until, opens) : cursor.quiet_until, days);
         const bool print = !follows && b.timestamp >= cursor.quiet_until &&
             pineforge::native_calendar::closing_print_follows(*c.input_calendar, c.input_symbol, *c.input_clock,
                 cursor.bar_timestamp, b.timestamp, c.input_calendar_memo, cursor.quiet_until, days);
@@ -1560,7 +1569,7 @@ void apply(Strategy &s, const Config &c, Cursor &cursor, const Json &frame) {
             throw InputGap(pineforge::native_calendar::gap_text(words.c_str(), *c.input_calendar, *c.input_clock, missing, c.input_calendar_memo));
         }
         s.check(s.bar(s.state, &b));
-        cursor.bar_timestamp = b.timestamp;
+        cursor.bar_timestamp = opens;
     } else if (type == "time") {
         only_fields(frame, {"type", "ts"});
         auto ts = frame.at("ts").integer<std::int64_t>();
@@ -2135,7 +2144,7 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
         deployment = sha256_hex(deployment + ":finer-bars-v1");
     const auto warmup_end = warmup.back().timestamp;
     Cursor cursor;
-    cursor.bar_timestamp = warmup_end;
+    cursor.bar_timestamp = bar_opening(c, warmup_end);
     OrderEventTracker order_event_tracker;
     // The state's hash, once the ledger has taken it and until the next input. A save takes this one.
     std::optional<std::uint64_t> taken_hash;

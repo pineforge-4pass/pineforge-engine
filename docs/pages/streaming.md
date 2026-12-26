@@ -192,7 +192,8 @@ evening and leave less than a bar before the close, such as `1500-0500,0845-1346
 chart of 15 minutes, batch shows all that ends with the day on the bar of 13:30 when no
 bar opens at 13:45. A stream waits for that bar. If your feed has none, name the time
 with #strategy_stream_advance_time, and it all comes with the first bar of the next
-session. With the minute written as extended hours, `0845-1345E0845-1346`, nothing waits.
+session. With the minute written as extended hours, `0845-1345E0845-1346`, nothing waits
+until your feed has sent a bar of that minute (below).
 When the market is closed for a day or for part of it and the list doesn't say so,
 batch knows from the next bar that the period is over. A stream has no such bar
 yet, and refuses it when it comes, because bars could have been lost before it. So
@@ -440,6 +441,19 @@ follows the same rule as every other chart: bars of the closed market are refuse
   sends closing prints, set `closing_prints` or leave them out. If it stamps each bar at its
   end, stamp the bars at their openings. If it goes on behind the close, leave out what comes
   then or give the run the longer hours.
+- Hours can go on for a while behind a close: for a minute, as in `0845-1345E0845-1346`, or for
+  an auction, as in `1300-1600E1300-1611` (@ref mtf). A bar that opens there is part of the last
+  bar in front of that close, as in a run over history. The run learns from the feed itself
+  whether such bars come, and `closing_prints` changes nothing there. Once one has come, in the
+  history or live, the last bar in front of each such close waits until these hours are over: for
+  a bar that ends with them, a time told at their end or later, the next bar or the end of the
+  stream. If your feed has none on some day and tells no time, that day's last bar comes with the
+  first bar of the next session, so tell the time if you need it earlier. Where none has come,
+  nothing waits, and a time told while the hours go on goes by. If the first one comes live, the
+  bar that it belongs to has been calculated at the close by then: the run names the late one with
+  its price in the warning `bars_in_no_chart_bar` (@ref report_schema), and from the next day on it
+  waits. A history that has such bars spares you that. Breaks inside the day and its last close
+  count apart. A trade needs none of this: it goes into the bar of the last minute as it comes.
 - Engine 2.0.0 needs a feed without any closing print, and 2.0.2 one without those in front
   of a break: [Backtest vs live](@ref backtest_vs_live) says where it needs one without any.
 

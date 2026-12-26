@@ -925,12 +925,16 @@ them; and `hint` (string), what to do.
 `bars_in_no_chart_bar` appears once in a live run when a bar comes for a bar of the chart that has
 been calculated already. That is so behind the hours that `session_corrections` gives a date, for
 a trade, too. And it is so for a Saturday or a Sunday that trades although the hours name no days:
-a week or a month that the run joins from shorter bars is over with its last weekday then. What
+a week or a month that the run joins from shorter bars is over with its last weekday then. The third
+case is a bar behind a close where the hours go on for a while, such as `0845-1345E0845-1346`, if the
+feed has sent none there before, in the history or live: the chart's last bar was calculated at that
+close. From the next such close on the run waits for it. What
 comes so late is in no bar of the chart (@ref streaming). A run over history has it in that bar and
 doesn't give this warning. Name a date of a weekend with its hours in `session_corrections` before
 its week or month is over. `args` holds `first_day` (string, `yyyy-mm-dd`) and `first_time`
 (string, `hh:mm`), the opening of the first such bar or the time of the first such trade by the
-clock of the exchange, and `hint` (string), what became of it and what to do.
+clock of the exchange, and `hint` (string), what became of it and what to do. In the third case it
+has `first_close` (number or null) as well, the closing price of that bar.
 
 `live_input_at_a_close` appears once in a live run when a trade, or a bar of the chart's own
 timeframe, is stamped where trading ends, by the hours and by the dates that the run lists, and

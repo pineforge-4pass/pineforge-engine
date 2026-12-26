@@ -1337,6 +1337,13 @@ finer bars is refused: begin a new one.
   for nothing and ends with its last finer bar. A print in front of the break that would lie
   in it is taken then and is in no chart bar. The warning `live_input_at_a_close` names the
   first one. A history with such a print is refused.
+- Where the hours go on for a while behind a close, such as `0845-1345E0845-1346`, a bar that
+  opens there goes into the last one in front of that close, in the history and in the feed.
+  Once one has come, that last one waits until these hours are over. On a day on which your
+  feed has no such bar send a `time` at their end, else that day's last bar comes with the
+  first one of the next session. If the feed's first one comes live, it is in no chart bar, and
+  the warning `bars_in_no_chart_bar` names it with its price. It is so on a chart of the feed's
+  own bars, too.
 - On a short day in `session_corrections` finer bars can still come while the usual hours
   run. The chart bar that the early close cut short has ended by then. A finer bar that would
   lie in it is taken and is in no chart bar, and the warning `bars_in_no_chart_bar` names the
@@ -1886,7 +1893,7 @@ from before, the start ends at once and says what to do. The ledger from before 
 as it is:
 
 ```text
-pineforge-live: strategy engine layout mismatch: module=37 runtime=39: the strategy's library was built with another version of PineForge than this program. Compile the script again with this version and give the run a new --ledger
+pineforge-live: strategy engine layout mismatch: module=37 runtime=40: the strategy's library was built with another version of PineForge than this program. Compile the script again with this version and give the run a new --ledger
 ```
 
 A new ledger also notes what it belongs to, part by part, each with a sum of its own.

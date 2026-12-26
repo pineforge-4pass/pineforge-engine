@@ -486,8 +486,8 @@ Then the last bar of the day closes at that price on every timeframe, as recorde
 TradingView, and an array ends with it. If your data have a row of their own for the
 minute, the run joins it to that bar when it begins, in the chart's data and in a feed
 beside them. Another symbol's bars stay as you hand them in, so join such a row there
-yourself. A live run has the trades of the minute in that bar. It takes no bar of its
-own for it, so push the day's last bar with the closing price in it.
+yourself. A live run has the trades of the minute in that bar, and a row of its own for
+it as well (below).
 
 In some markets an auction gives the last price some minutes behind the close. With plain
 hours, such as `0930-1200,1300-1600`, a bar of 16:08 is in no day. Each day then closes at the
@@ -500,11 +500,12 @@ inside.
 A date with other hours, such as a half day, can have its auction at another time. Give such a
 date hours of its own in `session_corrections`, with an ending that holds it.
 
-A live run takes no bar of its own in an ending, however long it is. Leave that bar out of the
-feed, and with `pineforge-live` out of the history file, too. If the day is to close at its price,
-join it to the last bar in front of the close and send the two as one. If your own program hands
-the library the chart's own bars, the library still takes such a bar as one more chart bar, as
-before: leave it out.
+A script's live run joins such a bar in the same way, however long the ending is, once your feed
+has sent one, in the history or live. The last bar in front of the close then waits until the
+ending is over, by a bar or a time that says so (@ref streaming). If the history has none, the
+first one that comes live is too late for its bar, and the run names it. A program of your own on
+the native interface joins none: leave such a bar out there, or join it to the last bar in front of
+the close and send the two as one.
 
 Windows joined by `U` share one grid, and the break between them counts. So a
 requested bar can open in the break and trade only behind it. With an extended

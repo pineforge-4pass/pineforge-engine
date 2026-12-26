@@ -2269,8 +2269,8 @@ private:
     bool apply_staged_ingress(NativeStrategyHost& engine);
     bool refuse_mixed_input_mode(NativeStrategyHost& engine, InputMode requested);
     void select_input_mode(InputMode requested);
-    // How late it is by the caller's last word.
-    int64_t told_until() const noexcept { return told_ms_ ? *told_ms_ : decision_floor_ms_; }
+    // How late it is by the caller's last word. One that came while a row waits stands with that row alone (LateRows).
+    int64_t told_until() const { return late_rows_.held ? late_rows_.told_ms : told_ms_.value_or(decision_floor_ms_); }
     // Until when nothing traded, if the caller has said so since the last input.
     int64_t quiet_until() const noexcept {
         return time_said_ ? told_until() : std::numeric_limits<int64_t>::min();
@@ -2459,7 +2459,7 @@ private:
     // Ahead of the next live bar, trade or time, at `now`: whether a closing print that the feed has announced didn't
     // come behind the newest one. It names the first of these.
     void name_missing_print(const NativeStrategyHost& engine, std::int64_t now);
-    void name_live_input(const char* code, const char* hint, std::int64_t at) noexcept;
+    void name_live_input(const char* code, const char* hint, std::int64_t at, const double* price = nullptr) noexcept;
     // Whether trades are making such an input.
     bool forms_late() const noexcept {
         if (!has_forming_ || !calendar_memo_.has_own_hours()) return false;
@@ -3562,7 +3562,7 @@ private:
     detail::ScratchArray<Bar> kept_rows_;
     // Reads `count` rows from now on, which `write` puts into a list of the run's own.
     template<class Write> void read_own_rows(std::size_t count, Write write);
-    void join_rows_behind_close(const SymInfo&, const native_calendar::Timeframe& input);
+    void join_rows_behind_close(const SymInfo&, const native_calendar::Timeframe* input);
     void keep_rows_in_hours(const SymInfo&, const SessionDates& trading_days,
                             const native_calendar::SessionCalendar& hours, std::int64_t seconds,
                             bool closing_prints);
@@ -4405,6 +4405,47 @@ private:
     const NativeCurrentPointView* called_ = nullptr;
     // As long as `fill_passed_` says so. It is large, so it lies behind all that every bar reads.
     std::optional<AppliedNotification> passed_fill_;
+    // Hours can go on for a while behind a close, as 0845-1345E0845-1346 do. What trades there belongs to the last row
+    // in front of that close, and over history the two are one row when the run begins (join_rows_behind_close). Live
+    // they come one after the other. So the first one waits at the stream's entry until the hours are over by the
+    // feed's own word, and the run gets one row, too. Nothing behind that entry hears of it.
+    struct LateRows {
+        bool joins = false;        // whether the run reads its history so
+        bool at_closes = false;    // whether such a row has come behind the last close of a day, over history or live,
+        bool at_breaks = false;    // and whether one has come in front of a break
+        std::optional<Bar> held{}; // the row that waits, with those that have joined it
+        std::int64_t told_ms = 0;  // how late it is by then
+
+        bool any() const noexcept { return held || at_closes || at_breaks; }
+        template <class Fold> void fold(Fold& f) const {
+            f.s("late-rows/v1");
+            f.b(at_closes);
+            f.b(at_breaks);
+            f.b(held.has_value());
+            if (!held) return;
+            for (const double value : {held->open, held->high, held->low, held->close, held->volume}) f.d(value);
+            f.i(held->timestamp);
+            f.i(told_ms);
+        }
+    };
+    LateRows late_rows_;
+    std::optional<native_calendar::BarBeforeClose> bar_before_close(const NativeStrategyHost&, std::int64_t ms) const;
+    // Whether the last row in front of this close waits: once a row has come behind a close of this kind. A feed can
+    // send none there, and then no order may wait. Announced closing prints don't say it, for the hours hold them.
+    bool waits_for_late_rows(const NativeStrategyHost&, std::int64_t close) const;
+    void note_late_row(const NativeStrategyHost&, std::int64_t close);
+    // Behind the warmup: what the rows that the caller handed in, `given`, have shown, and how late it is.
+    void begin_late_rows(const NativeStrategyHost&, const NativeBeginArgs& given);
+    // Takes a finished live row that lies in front of such a close or behind it: whether that went well. Nothing where
+    // the row has nothing to do with one.
+    std::optional<bool> take_beside_close(NativeStrategyHost&, const Bar& bar);
+    bool hold_row(NativeStrategyHost&, const Bar& row, std::int64_t told);
+    // Whether a row waits on when the feed has told this time.
+    bool waits_on(const NativeStrategyHost&, std::int64_t told);
+    // Gives the row that waits to the run, if there is one.
+    bool give_held_row(NativeStrategyHost&);
+    // Gives a finished live row to the run. `told`: how late it is with it, where the row doesn't say it by itself.
+    bool take_live_row(NativeStrategyHost&, const Bar& row, std::optional<std::int64_t> told = std::nullopt);
 };
 
 // Selected-sink presentation borrows only this many final points. The logical

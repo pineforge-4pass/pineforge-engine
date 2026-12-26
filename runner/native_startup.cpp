@@ -636,8 +636,24 @@ void require_native_warmup(const NativeConfigValues& spec, const std::vector<pf_
     // engine takes the array the same way.
     static_assert(sizeof(pf_bar_t) == sizeof(pineforge::Bar) &&
                   offsetof(pf_bar_t, timestamp) == offsetof(pineforge::Bar, timestamp));
-    const auto* const rows = reinterpret_cast<const pineforge::Bar*>(bars.data());
-    const auto count = static_cast<int>(bars.size());
+    const auto* rows = reinterpret_cast<const pineforge::Bar*>(bars.data());
+    auto count = static_cast<int>(bars.size());
+    // A script's row behind a close where the hours go on for a while is in the last bar in front of it. The engine
+    // joins the two in the same way, and it gets the rows as they are.
+    std::vector<pineforge::Bar> joined;
+    if (!spec.present && input->is_fixed()) {
+        pineforge::SymInfo symbol;
+        symbol.timezone = spec.timezone;
+        symbol.session = spec.session;
+        symbol.session_corrections = spec.session_corrections;
+        symbol.session_holidays = spec.session_holidays;
+        if (const auto behind = pineforge::native_calendar::rows_behind_close(rows, bars.size(), *input, symbol)) {
+            joined.resize(behind->count);
+            behind->copy(rows, bars.size(), joined.data());
+            rows = joined.data();
+            count = static_cast<int>(joined.size());
+        }
+    }
     // The times are judged here. Which prices and volumes a run takes, the
     // engine says when it begins. Without a native configuration a strategy takes
     // its feed's labels: a week or a month opens with its first day that trades.
@@ -657,7 +673,7 @@ void require_native_warmup(const NativeConfigValues& spec, const std::vector<pf_
     case pineforge::NativeInputPreflightError::OffGridLabel:
     case pineforge::NativeInputPreflightError::Unaligned:
     case pineforge::NativeInputPreflightError::InSessionGap: {
-        const auto timestamp = bars[static_cast<std::size_t>(result.index)].timestamp;
+        const auto timestamp = rows[result.index].timestamp;
         const auto calendar = pineforge::native_calendar::parse_session(spec.session, spec.timezone);
         pineforge::native_calendar::SessionDayMemo memo;
         if (calendar) memo.own_hours(*calendar, spec.session_corrections);
@@ -679,7 +695,7 @@ void require_native_warmup(const NativeConfigValues& spec, const std::vector<pf_
                 || pineforge::native_calendar::in_moved_night(*calendar, timestamp, memo)))
             throw std::runtime_error(pineforge::warmup_gap_text(
                 "native warmup has an in-session gap", "native warmup has a bar outside the trading hours", times,
-                bars[static_cast<std::size_t>(result.index) - 1].timestamp, timestamp)
+                rows[result.index - 1].timestamp, timestamp)
                 + (!spec.present && pineforge::native_calendar::counts_days(*input)
                     ? " A chart of several days needs finer bars where the market closes: --mode bars --input-tf 1D."
                     : ""));
