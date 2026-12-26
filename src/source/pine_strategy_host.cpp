@@ -9675,7 +9675,8 @@ void source::PineStrategyHost::name_traded_day_off(std::int64_t ms) const noexce
     try {
         const auto &tz = syminfo_.timezone, &session = syminfo_.session;
         const auto filed = Days::corrected_day(ms, tz, session);
-        if (!filed || !filed->carried) return;
+        // Where the next date's own hours hold it, they have said so ahead.
+        if (!filed || !filed->carried || filed->held.value_or(false)) return;
         const Days usual(nullptr, nullptr, nullptr);  // the date that the hours alone give it
         const auto* const hours = native_calendar::kept_calendar(session, tz);
         const auto day = hours ? native_calendar::session_day_at(*hours, ms) : std::nullopt;

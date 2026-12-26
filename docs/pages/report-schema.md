@@ -1145,8 +1145,10 @@ history alike. But a run over history knows ahead that the date trades, and a li
 closed until then. So `time_close()` of several days, a week or a month that ends in front of the
 date has told a later end live than in a backtest. What it has told can't be taken back. If the date
 trades for itself, take it off `session_holidays`. If its hours belong to the next trading day, as an
-exchange can hold them, give the list of all trading days (`symbol_calendar_days`) with the opening
-of that day: then a live run knows it ahead, too, and the warning doesn't come. `args` holds
+exchange can hold them, say so in that day's own hours in `session_corrections`, such as
+`1700F2-1200F1,1700-1600` for a Tuesday behind a Monday off, or give the list of all trading days
+(`symbol_calendar_days`) with the opening of that day: then a live run knows it ahead, too, and the
+warning doesn't come. `args` holds
 `day_off` (string, `yyyy-mm-dd`), the date; `first_day` (string, `yyyy-mm-dd`) and `first_time`
 (string, `hh:mm`), its first bar or trade by the clock of the exchange; and `hint` (string), what to
 do.
