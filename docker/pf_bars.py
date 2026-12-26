@@ -485,6 +485,14 @@ def record_times(records):
     return memoryview(records).cast("q")[5::6]
 
 
+def _to_milliseconds(records):
+    """Turn the times of these BAR_RECORDs, whole seconds behind 1970, into milliseconds. A long number holds all of
+    them side by side, and one multiplication does it. Row by row it takes ten times as long."""
+    with record_times(records) as times:
+        both = int.from_bytes(times.tobytes(), "little") * 1000
+        times[:] = memoryview(both.to_bytes(8 * len(times), "little")).cast("q")
+
+
 def check_stamps(records, tf, where, *, feed=False):
     """The same question of a binary file, whose bars are counted from 1. No view of its map is left behind."""
     units = StampUnits(tf)
@@ -757,7 +765,8 @@ def read_csv_bars(library, file, timestamp, *, whole=None, room=0, first_ms=None
     again: the library has no such function, the file is a pipe, a column is missing or there twice,
     the library doesn't know the very first row, a row is refused or has another length than the
     header (RowCells), the times are in another unit than milliseconds (StampUnits), or there is no
-    row at all.
+    row at all. TradingView's file, with `time` in seconds, is read as long as the library knows
+    every row.
 
     whole: a hasher that gets the file's bytes. room: the number of rows where it is known, so that
     the array has that size from the start. first_ms, last_ms: only bars from the one to the other
@@ -803,14 +812,14 @@ def _read_csv_pieces(read, file, timestamp, whole, room, first_ms, last_ms, unit
             kept.extend(data)
         used += len(data)
 
-    names, size, more = None, 0, True
+    names, seconds, size, more = None, False, 0, True
     while more:
         got = file.readinto(text_view[size:])
         if whole is not None:
             whole.update(text_view[size:size + got])
         size, at, more = size + got, 0, got > 0
         if names is None:
-            names, at = _csv_header(text, size)
+            names, at, seconds = _csv_header(text, size)
             if names is None:
                 return None
             piece.column[:] = [*map(names.index, _CSV_COLUMNS), -1]
@@ -827,9 +836,16 @@ def _read_csv_pieces(read, file, timestamp, whole, room, first_ms, last_ms, unit
                 if not (to_the_end and taken.count(b",") == piece.rows * commas
                         or cells.fit(taken.decode("ascii").splitlines())):
                     return None
-                add(rows_view[:piece.rows * BAR_RECORD.size], piece.first_time, piece.last_time)
+                data, first, last = rows_view[:piece.rows * BAR_RECORD.size], piece.first_time, piece.last_time
+                if seconds:
+                    # Outside of March 1973 to the year 5138 the program's own reader judges them.
+                    if first < 100_000_000 or last >= 100_000_000_000:
+                        return None
+                    first, last = first * 1000, last * 1000
+                    _to_milliseconds(data)
+                add(data, first, last)
                 known = True
-            if result == _CSV_UNKNOWN_ROW and known:
+            if result == _CSV_UNKNOWN_ROW and known and not seconds:
                 end = _csv_lines_end(text, at, size, more)
                 records, times = zip(*_csv_unknown_rows(text[at:end], names, timestamp))
                 add(b"".join(records), min(times), max(times))
@@ -847,15 +863,21 @@ def _read_csv_pieces(read, file, timestamp, whole, room, first_ms, last_ms, unit
 
 
 def _csv_header(text, size):
-    """The names in the first line, and where the next one starts. None for a line without the columns, or with one of
-    our names twice: price_rows compares those. Some programs write a byte order mark in front of the names."""
+    """The names in the first line, where the next one starts, and whether the times are seconds, as in TradingView's
+    file. The columns that are read have our names then. None for a line without them, or with one of them twice:
+    price_rows compares those. Some programs write a byte order mark in front of the names."""
     start = 3 if text.startswith(b"\xef\xbb\xbf") else 0
     ends = [at for at in (text.find(b"\n", start, size), text.find(b"\r", start, size)) if at >= 0]
     if ends:
         names = next(csv.reader([text[start:min(ends)].decode("ascii")], strict=True), [])
-        if all(names.count(name) == 1 for name in _CSV_COLUMNS) and names.count("time_close") < 2:
-            return names, min(ends) + 1
-    return None, 0
+        places = _places(names)
+        seconds = "time" in places
+        places["timestamp"] = places.get("time" if seconds else "timestamp", ())
+        if all(len(places.get(name, ())) == 1 for name in _CSV_COLUMNS) and len(places.get("time_close", ())) < 2:
+            for name in _CSV_COLUMNS:
+                names[places[name][0]] = name
+            return names, min(ends) + 1, seconds
+    return None, 0, False
 
 
 def _csv_lines_end(text, at, size, more):

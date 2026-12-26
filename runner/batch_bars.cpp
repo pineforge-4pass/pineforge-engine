@@ -263,14 +263,17 @@ public:
         }
     }
     // Every row of the text at hand, up to one that is left to next(). A row of another length than the header leaves
-    // all rows from here on to next(): the library doesn't look at what stands behind the cells that it reads.
-    int bars(pf_bar_csv_v1& piece, const RowCells& header) {
+    // all rows from here on to next(): the library doesn't look at what stands behind the cells that it reads. Where
+    // the times are `seconds`, so does one outside of March 1973 to the year 5138. It can be a day, as 20251201 is, or
+    // milliseconds. That shows in the text of the cell, and the library only gives the number.
+    int bars(pf_bar_csv_v1& piece, const RowCells& header, bool seconds) {
         piece.text = input_.data();
         piece.text_size = input_.size();
         piece.text_ends = end_;
         const int result = read_bar_csv(piece);
         const auto read = 1 + *std::max_element(std::begin(piece.column), std::end(piece.column));
-        if (piece.rows && !whole_rows({piece.text, piece.text_used}, piece.rows, read, header)) {
+        const bool plain = !seconds || (piece.first_time >= 100'000'000 && piece.last_time < 100'000'000'000);
+        if (piece.rows && !(plain && whole_rows({piece.text, piece.text_used}, piece.rows, read, header))) {
             piece.rows = 0;
             piece.column[0] = -1;
             return PF_BAR_CSV_UNKNOWN_ROW;
@@ -613,10 +616,9 @@ Bars csv_bars(const string& path, std::size_t expected, const string& frame, Csv
     piece.version = 1;
     for (std::size_t k = 0; k < index.size(); ++k)
         piece.column[k] = index[k] > INT_MAX || (k == 6 && !aux) ? -1 : static_cast<int32_t>(index[k]);
-    // Without a first column no row is read here, each goes the way below: a `time` column has rules
-    // of its own, and only a feed can do without a volume. Columns with one name are compared there.
-    // Read extra cells together with their bar, including rows the bulk reader would take.
-    if (extras || by_time || !twins.empty() || (!aux && index[4] == string::npos)) piece.column[0] = -1;
+    // Without a first column no row is read here, each goes the way below. Columns with one name are
+    // compared there, and extra cells are read together with their bar.
+    if (extras || !twins.empty()) piece.column[0] = -1;
     std::optional<bool> dated;  // whether a `time` column holds dates
     int64_t first_line = 0;     // that of the first row
     Bars bars;
@@ -624,14 +626,16 @@ Bars csv_bars(const string& path, std::size_t expected, const string& frame, Csv
         piece.bars = rows.end();
         piece.time_close = piece.column[6] < 0 ? nullptr : closes.end();
         piece.room = rows.room();
-        const int result = csv.bars(piece, cells);
+        const int result = csv.bars(piece, cells, by_time);
         if (piece.rows) {
             if (const auto row = cells.wrong_behind_whole()) refuse(cells.text(*row, false));
             if (!first_line) first_line = csv.line_of(piece, 0);
+            if (by_time) dated = false;
         }
         for (std::size_t i = 0; i < piece.rows; ++i) {
-            const auto stamp = piece.bars[i].timestamp;
-            if (StampUnits::no_time(stamp)) refuse_unit(label + path, "line", csv.line_of(piece, i), stamp, aux);
+            auto& stamp = piece.bars[i].timestamp;
+            if (by_time) stamp *= 1000;
+            else if (StampUnits::no_time(stamp)) refuse_unit(label + path, "line", csv.line_of(piece, i), stamp, aux);
             bars.odd.look(piece.bars[i], [&] { return csv.line_of(piece, i); });
             if (!aux) continue;
             *closes.end() = close_of(piece.bars[i], [&] {
@@ -700,6 +704,7 @@ Bars csv_bars(const string& path, std::size_t expected, const string& frame, Csv
         } catch (const BadTime& bad) {
             bad_row(bad.why);
         }
+        if (dated.value_or(false)) piece.column[0] = -1;  // the library reads no dates
         rows.push(b);
         bars.odd.look(b, [&] { return csv.line; });
         if (extras) extras->add(row, csv.line);
