@@ -40,11 +40,12 @@ struct CsvRead {
 // line and column if a further row or a cell of a named column stands behind
 // it, as there. So is one whose cell goes over a line end and has more text
 // right behind its end.
-// A chart BOM is not stripped from a name.
+// A byte order mark in front of the names belongs to none of them.
 // Timestamp: ASCII int() spelling (outer whitespace, sign, decimal digits and
 // single underscores between digits), representable as int64 milliseconds.
-// One in micro- or nanoseconds is a Value refusal, and so is a whole file in
-// seconds at its end (stamp_units.hpp). Nobody tells this reader a timeframe.
+// One in micro- or nanoseconds is a Value refusal, a date of eight digits, too,
+// and so is a whole file in seconds at its end (stamp_units.hpp). Nobody tells
+// this reader a timeframe.
 // OHLC and finite volume: [+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?
 // with outer ASCII numeric whitespace and underscores between digits.
 // OHLC must be representable finite doubles. Volume must be nonnegative and
@@ -53,7 +54,7 @@ struct CsvRead {
 // Prices and timestamps may be negative. LF, CRLF, CR and EOF are accepted.
 // Missing/empty chart volume is refused. time_close is an ignored chart extra;
 // this interface cannot validate feed closes or derive them without a timeframe.
-// Feed BOM stripping and optional volume are not inferred from column shape.
+// An optional volume is not inferred from column shape.
 // Non-ASCII numeric spelling and blank records have named Encoding/Syntax
 // refusals; this is not the full Python int()/float()/DictReader input domain.
 //

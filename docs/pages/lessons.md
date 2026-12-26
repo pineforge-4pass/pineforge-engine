@@ -54,6 +54,11 @@ other unit and says by what you divide or multiply its times. A time behind the 
 one in another unit. So does a whole file whose times lie within seven weeks of 1 January 1970, if
 its bars stand a thousandth of their length apart.
 
+Many files of days hold the day alone, as `2025-12-01` or `20251201`. That doesn't say when the bar
+opened: the day of a market with trading hours doesn't begin at midnight. So the run refuses such a
+file, too, and names its first line. Write the time at which each bar opens, in milliseconds. In
+TradingView's own file export the times as UNIX timestamps.
+
 If you have no prices at hand, the first block on
 [the image's page](https://github.com/pineforge-4pass/pineforge-release#see-a-backtest)
 fetches an example.

@@ -98,6 +98,8 @@ def rows(runner, work):
             "note,volume,close,low,high,open,timestamp\n"
             '"a ""b"",\r\nc",3,1.5,0.5,2,1,1000\n,4,2,1,2.5,1.5,61000\n',
         "a column named twice": "open," + HEADER + "1," + GOOD + "1.5," + NEXT,
+        # expectation corrected: refused as a chart -> read, because the mark belongs to no name.
+        "a mark at the start": "\ufeff" + HEADER + GOOD + NEXT,
     }
     for name, text in both.items():
         path.write_bytes(text.encode())
@@ -110,13 +112,9 @@ def rows(runner, work):
         got = read(runner, work, path, path)
         assert got["chart"] == packed(UNKNOWN), (name, got)
         assert got["feed"] == with_close(UNKNOWN), (name, got)
-    for name, text, expected in (
-            ("a mark at the start", "\ufeff" + HEADER + GOOD + NEXT, with_close([FIRST, SECOND])),
-            ("close times", "time_close," + HEADER + "31000," + GOOD + "," + NEXT,
-             [packed([FIRST])[0] + struct.pack("<q", 31000), with_close([SECOND])[0]])):
-        path.write_bytes(text.encode())
-        got = read(runner, work, plain, path)["feed"]
-        assert got == expected, (name, got)
+    path.write_bytes(("time_close," + HEADER + "31000," + GOOD + "," + NEXT).encode())
+    got = read(runner, work, plain, path)["feed"]
+    assert got == [packed([FIRST])[0] + struct.pack("<q", 31000), with_close([SECOND])[0]], ("close times", got)
     # TradingView's price file: `time` in seconds or as dates, `Volume` with a capital and two
     # further columns. Each gives the bars and the sum of the same file written our way.
     theirs = "time,open,high,low,close,Volume,Volume MA,note\n"
@@ -133,6 +131,7 @@ def rows(runner, work):
             ("dates with an offset", dates),
             ("dates in UTC and ahead of it", dates.replace("01:59:00-05:00", "06:59:00Z")
                                                   .replace("03:00:00-04:00", "12:30:00+05:30")),
+            ("dates with a blank in place of the T", dates.replace("T", " ")),
             ("a mark at the start", "\ufeff" + seconds),
             ("our names go first, two other spellings say the same",
              "time,open,Open,HIGH,low,close,Volume,VOLUME\n"
@@ -178,7 +177,6 @@ def refusals(runner, work):
             "timestamp,open,high,low,volume\n1000,1,2,0.5,3\n", ": no column close", "columns"),
         "a bad cell before the missing column": (
             "timestamp,open,high,low,volume\n1000,x,2,0.5,3\n", " line 2: not a number", "value"),
-        "a mark at the start": ("\ufeff" + HEADER + GOOD, ": no column timestamp", "columns"),
         "a time with a fraction": (HEADER + GOOD + "61000.5,1,2,0.5,1.5,3\n",
                                    " line 3: not a number", "value"),
         "a time beyond 64 bits": (HEADER + "9223372036854775808,1,2,0.5,1.5,3\n",

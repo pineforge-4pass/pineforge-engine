@@ -76,7 +76,8 @@ def odd_files(work):
         assert chart(path) == request_bars(path) == expected(UNKNOWN), name
         assert runner._feed_timestamps(path) == [1000, 61000], name
     path.write_bytes(("\ufeff" + BOTH).encode())
-    assert request_bars(path) == expected([FIRST, SECOND]), "a mark at the start"
+    assert chart(path) == request_bars(path) == expected([FIRST, SECOND]), "a mark at the start"
+    assert runner._feed_timestamps(path) == [1000, 61000], "a mark at the start"
     for name, content, line in (("a bad price", HEADER + GOOD + "61000,x,2,0.5,1.5,3\n", None),
                                 ("a bad time", HEADER + "\n" + GOOD + "x,1,2,0.5,1.5,3\n", 4)):
         path.write_bytes(content.encode())

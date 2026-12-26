@@ -239,10 +239,11 @@ public:
         if (pipe_ && !end_) in_.ignore(std::numeric_limits<std::streamsize>::max());
     }
     int64_t line = 0;
-    void begin(Sha256* raw, bool skip_mark) {
+    void begin(Sha256* raw) {
         raw_ = raw;
         fill();
-        if (skip_mark && input_.substr(0, 3) == "\xef\xbb\xbf") input_.remove_prefix(3);
+        // The byte order mark that some programs write in front of the names.
+        if (input_.substr(0, 3) == "\xef\xbb\xbf") input_.remove_prefix(3);
     }
     const vector<string_view>& next() {
         for (;;) {
@@ -421,11 +422,8 @@ bool time_columns(const vector<string_view>& header, const char* const (&names)[
         const string_view name = k == 5 ? "time" : names[k];
         vector<std::size_t> other;
         for (std::size_t i = 0; i < header.size(); ++i) {
-            auto title = header[i];
-            // TradingView's file may begin with a byte-order mark.
-            if (!i && title.substr(0, 3) == "\xef\xbb\xbf") title.remove_prefix(3);
-            if (title == name) found[k].push_back(i);
-            else if (k != 5 && lowercase(string(title)) == name) other.push_back(i);
+            if (header[i] == name) found[k].push_back(i);
+            else if (k != 5 && lowercase(string(header[i])) == name) other.push_back(i);
         }
         if (found[k].empty()) found[k] = std::move(other);
     }
@@ -446,12 +444,13 @@ bool same_cells(string one, string two) {
     }
 }
 
-// Whether `text` begins as `shape` does: a `d` there stands for a digit, any other
-// character for itself.
+// Whether `text` begins as `shape` does: a `d` there stands for a digit, a `T` for itself or a
+// blank, any other character for itself.
 bool shaped(string_view text, string_view shape) {
     if (text.size() < shape.size()) return false;
     for (std::size_t i = 0; i < shape.size(); ++i)
-        if (shape[i] == 'd' ? text[i] < '0' || text[i] > '9' : text[i] != shape[i]) return false;
+        if (shape[i] == 'd' ? text[i] < '0' || text[i] > '9'
+                            : text[i] != shape[i] && (shape[i] != 'T' || text[i] != ' ')) return false;
     return true;
 }
 
@@ -459,17 +458,21 @@ bool shaped(string_view text, string_view shape) {
 struct BadTime { const char* why; };
 
 // One cell of a `time` column in milliseconds: whole seconds, or a date with a time and an
-// offset such as 2024-01-02T09:30:00-05:00. The first row says which of the two the column
-// holds; `dated` keeps that.
+// offset such as 2024-01-02T09:30:00-05:00. A blank can stand in place of the T, as pandas
+// writes it. The first row says which of the two the column holds; `dated` keeps that.
 int64_t time_cell(string_view cell, std::optional<bool>& dated) {
     constexpr auto space = " \t\r\n\v\f";
     const auto first = cell.find_first_not_of(space);
     const auto text = first == cell.npos
         ? string_view{} : cell.substr(first, cell.find_last_not_of(space) + 1 - first);
     const bool date = shaped(text, "dddd-dd-dd");
-    if (date && text.size() == 10)
+    const auto eight = text.size() == 8 && shaped(text, "dddddddd")
+        ? eight_digits(number<int64_t>(text)) : EightDigits::Time;
+    if ((date && text.size() == 10) || eight == EightDigits::Date)
         throw BadTime{"time is a date without a time, which does not say when the bar opened; "
                       "export the file with UNIX timestamp"};
+    if (eight == EightDigits::NoDate)
+        throw BadTime{"time is no date, and no whole minute either; export the file with UNIX timestamp"};
     if (dated && *dated != date)
         throw BadTime{*dated ? "time is not a date with a time and an offset, as in the first row"
                              : "time is not whole seconds, as in the first row"};
@@ -525,7 +528,7 @@ Bars csv_bars(const string& path, std::size_t expected, const string& frame, Csv
                       object({{"reason", aux ? "feed_not_utf8_csv" : "value"}}));
     };
     Csv csv(path, refuse);
-    csv.begin(whole ? &raw : nullptr, aux || security);
+    csv.begin(whole ? &raw : nullptr);
     const auto& header = csv.next();
     const char* names[] = {"open","high","low","close","volume","timestamp","time_close"};
     std::array<vector<std::size_t>, 7> places;
@@ -589,7 +592,7 @@ Bars csv_bars(const string& path, std::size_t expected, const string& frame, Csv
         }
         for (std::size_t i = 0; i < piece.rows; ++i) {
             const auto stamp = piece.bars[i].timestamp;
-            if (StampUnits::too_late(stamp)) refuse_unit(label + path, "line", csv.line_of(piece, i), stamp, aux);
+            if (StampUnits::no_time(stamp)) refuse_unit(label + path, "line", csv.line_of(piece, i), stamp, aux);
             if (!aux) continue;
             *closes.end() = close_of(piece.bars[i], [&] {
                 return piece.time_close ? piece.time_close[i] : end_time(stamp, frame);
@@ -619,7 +622,7 @@ Bars csv_bars(const string& path, std::size_t expected, const string& frame, Csv
         // The programs in Python ask this ahead of the prices, too.
         if (!by_time && index[5] < row.size()) try {
             const auto stamp = number<int64_t>(row[index[5]]);
-            if (StampUnits::too_late(stamp)) refuse_unit(label + path, "line", csv.line, stamp, aux);
+            if (StampUnits::no_time(stamp)) refuse_unit(label + path, "line", csv.line, stamp, aux);
         } catch (const std::invalid_argument&) {
             // It is told with the other cells.
         }
@@ -760,10 +763,10 @@ Bars binary_bars(const string& path, bool verify, bool aux) {
         (aux && meta.at("close_sha256").value != closes.hex_digest()))) bad_metadata();
     // Its rows are in order, so the last one tells of all.
     const auto size = static_cast<std::size_t>(b.count);
-    const bool late = StampUnits::too_late(p[size - 1].timestamp);
-    if (late || in_seconds(p, size, width_of(meta.get("tf").value))) {
+    const bool none = StampUnits::no_time(p[size - 1].timestamp);
+    if (none || in_seconds(p, size, width_of(meta.get("tf").value))) {
         std::size_t i = 0;
-        while (late && !StampUnits::too_late(p[i].timestamp)) ++i;
+        while (none && !StampUnits::no_time(p[i].timestamp)) ++i;
         refuse_unit("binary bars: " + path, "bar", static_cast<int64_t>(i) + 1, p[i].timestamp, aux);
     }
     b.digest = hash.hex_digest();
@@ -882,7 +885,7 @@ Recorded load_recorded(const string& key, const string& path, std::size_t expect
     try {
         Sha256 raw;
         Csv csv(path, [&](const string& why) { throw FeedInputError(path + why, "feed_not_utf8_csv"); });
-        csv.begin(&raw, true);
+        csv.begin(&raw);
         rows.find(csv.next(), expected);
         while (csv.has_row()) {
             const auto& row = csv.next();

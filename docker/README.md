@@ -254,7 +254,7 @@ Mount points (provide exactly one of `strategy.pine` / `strategy.cpp`):
 | ---------------- | --------------------- | :------: | --------------------------------- |
 | `strategy.pine`  | `/in/strategy.pine`   | preferred | PineScript v6 source; transpiled in-container |
 | `strategy.cpp`   | `/in/strategy.cpp`    | back-compat | Pre-transpiled PineForge translation unit (used only if no `.pine`). Must pass the bundled codegen allowlist. The host must set `PINEFORGE_STRATEGY_CPP_SHA256` to the SHA-256 of those exact bytes unless `PINEFORGE_ALLOW_UNATTESTED_CPP=1` (local trust only; a hosted caller must never set it). |
-| `ohlcv.csv`      | `/in/ohlcv.csv`       | yes      | `timestamp,open,high,low,close,volume`, or TradingView's "Download chart data" file as it is: `time` (UNIX seconds, or dates with a time and an offset) in place of `timestamp`. `timestamp` is the time at which the bar opens. A file of minutes or hours that stamps its bars at their end shows another symbol's prices one bar early. Without a volume (an empty cell, or no such column) a bar's `volume` is na; TradingView writes the column only when the volume is shown on the chart |
+| `ohlcv.csv`      | `/in/ohlcv.csv`       | yes      | `timestamp,open,high,low,close,volume`, or TradingView's "Download chart data" file as it is: `time` (UNIX seconds, or dates with a time and an offset, also with a blank in place of the `T`) in place of `timestamp`. `timestamp` is the time at which the bar opens. A file of minutes or hours that stamps its bars at their end shows another symbol's prices one bar early. Without a volume (an empty cell, or no such column) a bar's `volume` is na; TradingView writes the column only when the volume is shown on the chart |
 
 The entrypoint copies mounted C++ into its work directory. It verifies that
 copy against the host's digest, checks it with the same allowlist used for
@@ -1238,7 +1238,7 @@ retained; no old failure was rewritten to add new keys.
 | Failure | `code` | `args` |
 | --- | --- | --- |
 | `--inputs` / `--overrides` not a JSON object or holding a boolean, `null`, array or object value, `--magnifier-dist` unknown, `--input-tf` / `--script-tf` / `--chart-tz` not UTF-8, a command line argparse refuses (exit 2) | `run_request_invalid` | `option`: the flag (`inputs`, `magnifier_samples`, ...) or `arguments` |
-| `--ohlcv` unreadable, a missing column, a value that is not a number, a row with fewer cells than the header has names or with more, a quotation mark that its own cell doesn't close, times in another unit than milliseconds (seconds, or one behind the year 2099), a first or last timestamp ahead of the year 1, no bars | `chart_bars_unreadable` | `reason`: `io`, `columns`, `value`, `empty` |
+| `--ohlcv` unreadable, a missing column, a value that is not a number, a row with fewer cells than the header has names or with more, a quotation mark that its own cell doesn't close, times in another unit than milliseconds (seconds, or one behind the year 2099), a date without a time (`2025-12-01` or `20251201`), a first or last timestamp ahead of the year 1, no bars | `chart_bars_unreadable` | `reason`: `io`, `columns`, `value`, `empty` |
 | `--syminfo` unreadable or unusable (above) | `syminfo_unreadable` | `reason`: `io`, `not_json`, `not_object`, `value_type` |
 | `syminfo.mincontract` not a positive finite number | `lot_grid_rejected` | |
 | `--symbol-feeds` index or feed refused (one reason per refusal) | `symbol_feeds_refused` | `reason`: `timeframe_invalid`, `feed_not_increasing`, ... |

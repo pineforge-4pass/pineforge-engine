@@ -310,9 +310,9 @@ def test_chart_not_utf8_is_value(pf, tmp_path):
     refused(pf, tmp_path, "value", raw=b"\xff" + HEADER.encode() + b"\n")
 
 
-def test_chart_bom_is_not_stripped(pf, tmp_path):
-    refused(pf, tmp_path, "columns", raw=("\ufeff" + HEADER +
-            f"\n{T0},1,2,.5,1.5,3\n").encode("utf-8"))
+def test_chart_byte_order_mark_is_taken_off(pf, tmp_path):  # expectation corrected: refused -> read, as in a feed
+    output, _ = convert(pf, tmp_path, header="\ufeff" + HEADER)
+    assert output.read_bytes() == BAR.pack(1, 2, .5, 1.5, 3, T0)
 
 
 @pytest.mark.parametrize("feed", [False, True], ids=["chart", "feed"])

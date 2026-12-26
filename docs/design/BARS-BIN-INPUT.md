@@ -253,7 +253,7 @@ docker/pf_bars.py:69).
 
 | CSV property | Chart (`--chart`) | Feed (`--feed`) | Source |
 |---|---|---|---|
-| Encoding/parser | UTF-8, no BOM stripping. | UTF-8-sig, initial BOM stripped. | `_csv_rows` docker/pf_bars.py:174; `encoding` docker/pf_bars.py:178; `price_rows` docker/pf_bars.py:179 |
+| Encoding/parser | UTF-8; a byte order mark in front of the names is taken off. | Same. | `_csv_rows` docker/pf_bars.py:174; `encoding` docker/pf_bars.py:178; `price_rows` docker/pf_bars.py:179 |
 | Column names | Required `timestamp,open,high,low,close`; optional `volume`; case-sensitive. | Required `timestamp,open,high,low,close`; optional `volume,time_close`. | `values` docker/pf_bars.py:201; `row.get` docker/pf_bars.py:202; `missing` docker/pf_bars.py:182; `row.get` docker/pf_bars.py:195; `row.get` docker/pf_bars.py:197 |
 | Column order / extras | Named lookup permits reordered columns and ignores extras. | Same. | `row` docker/pf_bars.py:201; `row` docker/pf_bars.py:194 |
 | Open timestamp | Parsed by Python `int()`, Unix milliseconds, inclusive `[-2**63, 4102444799999]`: the end of 2099. | Parsed by `int()`, Unix milliseconds, inclusive `[-(2**53-1), 4102444799999]`; its close must lie in `[-(2**53-1), 2**53-1]`. | `int` docker/pf_bars.py:202; `values` docker/pf_bars.py:210; `timestamp` docker/pf_bars.py:193; `STAMP_MAX` docker/pf_bars.py:219; `StampUnits` docker/pf_bars.py:391 |
@@ -263,11 +263,13 @@ docker/pf_bars.py:69).
 | Empty input | Refused as `empty`, including a zero-byte chart. | Header-only feed refused as `empty`; a zero-byte feed lacks required columns. | `first` docker/pf_bars.py:314; `BarsError` docker/pf_bars.py:316; `missing` docker/pf_bars.py:184 |
 
 A file with a row that has fewer cells than the header has names, or a text
-behind the header's last cell, is refused (`RowCells` docker/pf_bars.py:501).
+behind the header's last cell, is refused (`RowCells` docker/pf_bars.py:532).
 The volume may be missing in every row, if its name is the last one.
 
 A file whose times are in another unit than milliseconds is refused, not
 converted (`StampUnits` docker/pf_bars.py:391).
+So is one that writes a day alone, as 20251201 (`eight_digits`
+docker/pf_bars.py:467).
 There is no ISO-date parsing or sorting in
 `_csv_rows` docker/pf_bars.py:174. Integer fields use `int()`, so fractional
 or scientific notation is not converted to integer milliseconds

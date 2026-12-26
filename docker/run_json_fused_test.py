@@ -2359,6 +2359,13 @@ def test_bulk_load_bars_bytes_and_hash(tmp_path, frozen, name):
         assert expected[2] == f"--ohlcv: {path} line 2: not a number"
         assert actual[2].startswith(f"--ohlcv: {path} line 2, column 15: a quotation mark ")
         actual, expected = (outcome[:2] + outcome[4:] for outcome in (actual, expected))
+    if name == "F4-bom":
+        # Expectation corrected: "no column timestamp" -> the file without the mark, because the mark belongs to no name
+        # and pineforge-run reads such a file.
+        assert expected[2] == f"--ohlcv: {path}: no column timestamp"
+        path.write_bytes(path.read_bytes().removeprefix(b"\xef\xbb\xbf"))
+        expected = _load_outcome(frozen, path)
+        assert expected[0] == "ok", expected
     assert actual == expected
     if actual[0] == "ok":
         assert len(actual[1]) == actual[2] * ctypes.sizeof(run_json.BarC)

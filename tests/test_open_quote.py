@@ -91,6 +91,9 @@ WHOLE = {
     "a mark in the last cell": file({9: opened(row(7, "thin"), 6)}),
     "a mark in the last cell, and no line end": file({9: opened(row(7, "thin"), 6)})[:-1],
     "a mark in the last cell, and a comma behind it": file({9: opened(row(7, "thin"), 6) + ", late"}),
+    "a byte order mark in front of the names": "\ufeff" + file({}),
+    "a byte order mark in front of names in marks": "\ufeff" + file({
+        1: ",".join(f'"{name}"' for name in NAMES.split(","))}),
 }
 CLEAN = {key: value for key, value in os.environ.items() if not key.startswith(("PINEFORGE_", "PF_"))}
 
@@ -213,10 +216,8 @@ def batch(runner, module, work):
         path.write_bytes(text.encode())
         words = LATER.format(*end) if end else NEVER
         for reader, (front, code, reason, read) in {**files.readers, **files.refusing}.items():
-            # run_strategy.py looks for its names first, and takes no byte order mark.
-            if not (reader.startswith("run_strategy.py") and text[0] == "\ufeff"):
-                wrong += differs(f"open {name}", reader, read,
-                                 (f"{front} line {line}, column {column}: {words}", code, reason))
+            wrong += differs(f"open {name}", reader, read,
+                             (f"{front} line {line}, column {column}: {words}", code, reason))
     for name, text in WHOLE.items():
         path.write_bytes(text.encode())
         for reader, (_, _, _, read) in files.readers.items():

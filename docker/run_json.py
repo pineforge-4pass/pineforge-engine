@@ -1525,7 +1525,7 @@ def _aux_timestamp(cell: str) -> int:
 
 _BAR_NAMES = ("open", "high", "low", "close", "volume", "timestamp", "time_close")
 _TIME_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
-_TIME_OF_DATE = re.compile(r"T([0-9]{2}):([0-9]{2}):([0-9]{2})(?:Z|([+-])([0-9]{2}):([0-9]{2}))")
+_TIME_OF_DATE = re.compile(r"[T ]([0-9]{2}):([0-9]{2}):([0-9]{2})(?:Z|([+-])([0-9]{2}):([0-9]{2}))")
 
 
 class _BadTime(ValueError):
@@ -1542,9 +1542,9 @@ def _time_reader(whole):
         nonlocal dated
         text = (cell or "").strip(" \t\r\n\v\f")
         date = _TIME_DATE.match(text) is not None
-        if date and len(text) == 10:
-            raise _BadTime("time is a date without a time, which does not say when the bar "
-                           "opened; export the file with UNIX timestamp")
+        why = _no_open_time(text)
+        if why:
+            raise _BadTime(f"time is {why}; export the file with UNIX timestamp")
         if dated is not None and dated != date:
             raise _BadTime("time is not a date with a time and an offset, as in the first row"
                            if dated else "time is not whole seconds, as in the first row")
@@ -1595,7 +1595,7 @@ def _price_columns(header, whole):
 def _load_bars_legacy(csv_path: Path, source: _CsvFile, *, auxiliary=False):
     """The original DictReader path; each row goes straight into the one array."""
     option = "--aux-security-feed" if auxiliary else "--ohlcv"
-    encoding = "utf-8-sig" if auxiliary else "utf-8"
+    encoding = "utf-8-sig"  # some programs write a byte order mark in front of the names
     timestamp = _aux_timestamp if auxiliary else int
     rows = _Records(BarC, source.rows)
     feed_hasher = _new_source_feed_hasher()
@@ -10113,6 +10113,21 @@ def _reading_library(so_path):
         return None
 
 
+def _no_open_time(text):
+    """Why a cell of a `time` column gives no open time, if it holds a day alone, with its hyphens or without them, or a
+    number of eight digits that is no time either (pf_bars.eight_digits). Else nothing."""
+    if len(text) == 10 and _TIME_DATE.match(text):
+        eight = "date"
+    elif len(text) == 8 and text.isascii() and text.isdigit():
+        import pf_bars
+
+        eight = pf_bars.eight_digits(int(text))
+    else:
+        return None
+    return ("a date without a time, which does not say when the bar opened" if eight == "date"
+            else eight and "no date, and no whole minute either")
+
+
 def _price_rows(stream, refusal, time_refusal=None, tf=""):
     """The rows of a price file, which hides none of them behind an open quotation mark and has its times in
     milliseconds (pf_bars.price_rows)."""
@@ -10149,7 +10164,7 @@ def _read_csv_file(csv_path, file, library, *, auxiliary=False, tf=""):
     memory = _PROCESS_MEMORY
     source = _CsvFile(file, hashlib.sha256() if auxiliary else None)
     found = pf_bars.read_csv_bars(
-        library, file, _aux_timestamp if auxiliary else int, marked=auxiliary, whole=source.sha256,
+        library, file, _aux_timestamp if auxiliary else int, whole=source.sha256,
         room=memory.csv_rows.get(os.fspath(csv_path), 0) if memory is not None else 0, tf=tf)
     if found is not None:
         records, digest = found

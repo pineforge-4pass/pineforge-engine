@@ -377,6 +377,16 @@ CsvRead CsvReader::read_header() {
         return result;
     }
     int value = read_byte(result);
+    // Some programs write a byte order mark in front of the names. It belongs to none of them, and no editor shows it
+    // as a character. A name that only begins as the mark does is none of ours, with these bytes or without them.
+    if (value == 0xef && read_byte(result, true) == 0xbb) {
+        read_byte(result);
+        value = read_byte(result);
+        if (value == 0xbf) {
+            ++ahead_;
+            value = read_byte(result);
+        }
+    }
     std::uint64_t named = 0;  // the columns up to the last one with a name
     for (std::uint64_t column = 0;; ++column) {
         if (!read_field(value, column, result)) return result;
@@ -387,9 +397,6 @@ CsvRead CsvReader::read_header() {
             if (columns_[i] != kNoColumn) twins_.push_back({columns_[i], i, {}});
             columns_[i] = column;
         }
-        // No editor shows a BOM as a character of the line.
-        if (column == 0 && field_.size() > 2 && field_[0] == '\xef' && field_[1] == '\xbb' && field_[2] == '\xbf')
-            ++ahead_;
         if (value != ',') {
             names_ = column + 1;
             break;
@@ -401,7 +408,7 @@ CsvRead CsvReader::read_header() {
         if (columns_[i] == kNoColumn) {
             format_error(result, CsvReason::Columns, i == 5
                 ? "CSV chart requires volume; optional-volume feeds require a feed reader"
-                : "CSV chart requires timestamp,open,high,low,close,volume without BOM stripping");
+                : "CSV chart requires timestamp,open,high,low,close,volume");
             return result;
         }
     }
@@ -505,7 +512,7 @@ CsvRead CsvReader::next() {
         return result;
     }
     if (!twins_.empty() && !twins_agree(seen, result)) return result;
-    if ((seen & 1u) != 0 && StampUnits::too_late(result.bar.timestamp)) {
+    if ((seen & 1u) != 0 && StampUnits::no_time(result.bar.timestamp)) {
         refuse_unit(line_, result.bar.timestamp, result);
         return result;
     }

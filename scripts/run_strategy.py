@@ -3891,7 +3891,7 @@ def _own_names(stream, path: Path):
     if HARNESS_DIR is None or not stream.seekable():
         return stream
     try:
-        header = [title.removeprefix("\ufeff") for title in next(csv.reader(stream), ())]
+        header = next(csv.reader(stream), ())
     except csv.Error:  # an open quotation mark in the header; _price_rows has the words for it
         header = ()
     stream.seek(0)
@@ -4061,7 +4061,7 @@ def _load_bars(csv_path: Path, *, ohlcv_start_ms: int | None = None,
     Returns ``(effective_bars, effective_count, source_feed_sha256)``. The hash
     covers every parsed source row before either bound is applied.
     """
-    with csv_path.open(newline="", encoding="utf-8") as f:
+    with csv_path.open(newline="", encoding="utf-8-sig") as f:
         read = _read_by_library(library, f, ohlcv_start_ms, ohlcv_end_ms) or _read_ohlcv(
             f, csv_path, _count_csv_rows(f.buffer), ohlcv_start_ms, ohlcv_end_ms,
             warn_empty=True)
@@ -4194,7 +4194,7 @@ def _load_window_ms(csv_path: Path) -> tuple[int, int]:
     """Return first/last bar timestamps from an OHLCV CSV."""
     first: int | None = None
     last: int | None = None
-    with csv_path.open(newline="", encoding="utf-8") as f:
+    with csv_path.open(newline="", encoding="utf-8-sig") as f:
         for _, ts in _ohlcv_dict_rows(f, csv_path):
             if first is None:
                 first = ts
@@ -4561,7 +4561,7 @@ def _trim_ohlcv_csv(ohlcv_path: Path, start_ms: int | None, end_ms: int | None) 
         return None
     out = None
     try:
-        with ohlcv_path.open(newline="", encoding="utf-8") as fin, \
+        with ohlcv_path.open(newline="", encoding="utf-8-sig") as fin, \
                 tempfile.NamedTemporaryFile(mode="w", newline="", suffix=".csv",
                                             prefix="pf_ohlcv_", delete=False) as fout:
             out = Path(fout.name)
@@ -4985,7 +4985,7 @@ def _feed_timestamps(csv_path: Path, *, ohlcv_start_ms: int | None = None,
     start_ms = int(ohlcv_start_ms) if ohlcv_start_ms is not None else None
     end_ms = int(ohlcv_end_ms) if ohlcv_end_ms is not None else None
     out: list[int] = []
-    with csv_path.open(newline="", encoding="utf-8") as file:
+    with csv_path.open(newline="", encoding="utf-8-sig") as file:
         f = _own_names(file, csv_path)
         if _np is not None:
             # _load_bars already warns about an empty feed for the run.
@@ -5170,7 +5170,7 @@ def _tv_start_unknown(csv_path: Path, start_ms: int | None, tv_first_bar: tuple[
     the price file. A declared ``ohlcv_start_ms`` that leaves out no bar says nothing."""
     if tv_first_bar is not None or display_start is not None:
         return False
-    with csv_path.open(newline="", encoding="utf-8") as f:
+    with csv_path.open(newline="", encoding="utf-8-sig") as f:
         return start_ms == next((ts for _, ts in _ohlcv_dict_rows(f, csv_path)), None)
 
 
@@ -5195,7 +5195,7 @@ def _tv_early_entry(trades: list[dict] | _SinkRows, tv_first_entry_ms: int) -> s
 
 def _infer_bar_interval_ms(csv_path: Path) -> int:
     prev: int | None = None
-    with csv_path.open(newline="", encoding="utf-8") as f:
+    with csv_path.open(newline="", encoding="utf-8-sig") as f:
         for _, ts in _ohlcv_dict_rows(f, csv_path):
             if prev is not None:
                 return max(1, ts - prev)
@@ -5289,7 +5289,7 @@ def _magnifier_coverage(feed: Path, chart_ts: list[int], end_ms: int) -> int | N
     covered = 0
     index = 0
     last_covered = -1
-    with feed.open(newline="", encoding="utf-8") as f:
+    with feed.open(newline="", encoding="utf-8-sig") as f:
         reader = csv.reader(_own_names(f, feed))
         header = next(reader, None)
         if header is None:
@@ -6449,7 +6449,7 @@ def _read_by_library(library, stream, start_ms, end_ms, *, whole=None):
         from pf_bars import read_csv_bars
     except ImportError:
         return None
-    read = read_csv_bars(library, stream.buffer, _parse_ohlcv_timestamp, marked=whole is not None,
+    read = read_csv_bars(library, stream.buffer, _parse_ohlcv_timestamp,
                          whole=whole, first_ms=start_ms, last_ms=end_ms)
     if read is None:
         return None
@@ -6512,7 +6512,8 @@ def _each_line_a_row(pieces, stream, lines):
             yield rows
             lines -= len(rows)  # nobody asks for more behind None
             if units and len(rows):
-                units.add(rows["timestamp"] if rows.dtype.names else rows)
+                stamps = rows["timestamp"] if rows.dtype.names else rows
+                units.add(stamps, (int(stamps.min()), int(stamps.max())))
     except csv.Error:  # a name in the header is too long for csv, and that can be such a cell as well
         lines = 1
     if lines > 0 or (units and units.wrong()):

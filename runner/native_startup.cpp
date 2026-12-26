@@ -4,6 +4,7 @@
 #include "transport.hpp"
 #include "../src/open_quote.hpp"
 #include "../src/row_cells.hpp"
+#include "../src/stamp_units.hpp"
 #include "../src/timezone.hpp"
 #include "../src/trading_day_of_row.hpp"
 
@@ -438,6 +439,8 @@ std::string file_sha256(const std::string& path, std::size_t limit) {
 std::size_t warmup_columns(std::string_view header) {
     if (!header.empty() && header.back() == '\r')
         header.remove_suffix(1);
+    if (header.substr(0, 3) == "\xef\xbb\xbf")  // some programs write a byte order mark in front of the names
+        header.remove_prefix(3);
     if (header != "timestamp,open,high,low,close,volume" && header != "timestamp,open,high,low,close")
         throw std::runtime_error("warmup CSV header must be timestamp,open,high,low,close,volume");
     return 1 + static_cast<std::size_t>(std::count(header.begin(), header.end(), ','));
@@ -458,7 +461,11 @@ class WarmupRows {
     bool ends_ = false;  // whether the file ends in the line at hand
     std::string begun_;
     std::vector<pf_bar_t> bars_;
+    pineforge::StampUnits units_{0};  // the times of all of them
 
+    [[noreturn]] static void refuse_time(std::uint64_t line, std::int64_t stamp) {
+        throw std::runtime_error("warmup line " + std::to_string(line) + pineforge::StampUnits::text(stamp));
+    }
     void row(std::string_view text) {
         if (!columns_) {
             columns_ = warmup_columns(text);
@@ -483,6 +490,8 @@ class WarmupRows {
             throw std::runtime_error("warmup"
                 + pineforge::RowCells(columns_, columns_, false).text({line_, count}, ends_));
         auto stamp = parse_json(cells[0]).integer<std::int64_t>();
+        if (pineforge::StampUnits::no_time(stamp))
+            refuse_time(line_, stamp);
         pf_bar_t b{};
         b.timestamp = stamp;
         b.open = parse_json(cells[1]).real();
@@ -499,6 +508,7 @@ class WarmupRows {
         if (!bars_.empty() && stamp <= bars_.back().timestamp)
             throw std::runtime_error("native warmup timestamps must be strictly increasing");
         bars_.push_back(b);
+        units_.add(stamp);
         if (bars_.size() >= static_cast<std::size_t>(INT_MAX))
             throw std::runtime_error("too many warmup rows");
     }
@@ -547,6 +557,8 @@ public:
             throw std::runtime_error("empty warmup");
         if (bars_.empty())
             throw std::runtime_error("warmup requires at least one bar");
+        if (units_.seconds())
+            refuse_time(2, bars_.front().timestamp);  // the first line behind the names
         return std::move(bars_);
     }
 };
