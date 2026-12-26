@@ -10222,7 +10222,9 @@ void internal::TradingCalendarScope::drop_traded_evenings(SymInfo& symbol, const
 
 // Which of these days off have a bar of their own in a file of days, the exchange's or a ready chart. A bar with the
 // stamp of such a date shows that somebody has traded on it, and the list of trading days (trading_day.hpp) says
-// whether the next trading date has the same bar.
+// whether the next trading date has the same bar. It also knows the bar of a Saturday, which by the hours alone stands
+// for the Monday behind it. But the night of a Monday can lie on Friday's evening, and a bar that opens there is the
+// Monday's own.
 static SessionHolidays days_off_with_bars(const SessionHolidays& off, const SymInfo& symbol, const Bar* bars,
                                           std::size_t count, internal::RowStamps how, const std::string& directory) {
     const auto &tz = symbol.timezone, &session = symbol.session;
@@ -10243,6 +10245,9 @@ static SessionHolidays days_off_with_bars(const SessionHolidays& off, const SymI
         });
         const auto its = bar != bars + count ? by_hours(*bar) : std::nullopt;
         if (!its || its->date != date) continue;
+        const auto own = internal::trading_day_of_row(bar->timestamp, how, tz, session);
+        const auto front = bar != bars ? by_hours(bar[-1]) : std::nullopt;
+        if (own && own->date < date && own->closes <= its->opens && (!front || front->date < own->date)) continue;
         // Round the clock its opening is the close of the day in front, so its last moment is asked for.
         const auto day = internal::trading_day_at(its->closes - 1, tz, session);
         if (day && day->by == internal::TradingDay::By::file && day->date == date) found.push_back(key);

@@ -33,6 +33,11 @@
 // early. Where a night stands apart from the day, only that of the first day off trades here. A chart of hours isn't
 // asked for that, since nothing tells it that the day part stays away.
 //
+// A Saturday that nobody has named can trade in front of such a Monday off, and have its bar in both files. That one
+// isn't Monday's, too: "2D" counts the Saturday and not the Monday. A pair that ends with such a Saturday comes a bar
+// late, with nothing on file as well, and isn't asked for on that bar. But where the night of a Monday lies on Friday's
+// evening, a bar that opens there is the Monday's own, and "2D" counts it.
+//
 // The k-th row trades at k, and the exchange's own days close a quarter above theirs. The hours are made up.
 
 namespace {
@@ -233,10 +238,70 @@ bool check(const Market& market, const std::vector<int>& off, Filed filed, bool 
     }
     return ok;
 }
+
+struct Pairs final : source::PineStrategyHost {
+    double known = 0;
+    std::vector<double> shown;  // on each chart bar
+
+    explicit Pairs(const char* hours) {
+        set_syminfo_type("futures");
+        set_syminfo_timezone("UTC");
+        set_syminfo_session(hours);
+    }
+    void configure_security_evaluators() override {
+        security_eval_states_.clear();
+        register_security_eval(0, "2D", input_tf_, false, false);
+    }
+    void evaluate_security(int, const Bar& bar, bool complete) override {
+        if (complete) known = bar.close;
+    }
+    void on_source_bar(const Bar&) override { shown.push_back(known); }
+};
+struct InFront {
+    const char *name, *hours;
+    bool night;  // of the Monday off itself, else a Saturday
+};
+constexpr InFront in_front[]{
+    {"a Saturday in front of a Monday off", "0900-1500:23456", false},
+    {"the night of a Monday off on Friday's evening", "1800-1600:3456|1800F3-0700F2,0900-1600:2", true}};
+bool check_in_front_of_a_monday_off(const InFront& scene) {
+    constexpr int saturday = march, monday = march + 2;
+    const auto opens = [&](int date) {
+        return scene.night ? instant(date % 7 ? date - 1 : date - 3, 1080) : instant(date, 540);
+    };
+    std::vector<Bar> rows;
+    std::vector<double> expected;
+    int number = 24;  // of a day in its year. So many weekdays lie ahead of the first Tuesday, which opens a pair
+    double over = 0;
+    for (int date = 1; date <= last_date; ++date) {
+        if (date != (scene.night ? monday : saturday) && (date % 7 > 4 || date == monday)) continue;
+        const auto price = static_cast<double>(rows.size() + 1);
+        rows.push_back({price, price, price, price, 1, opens(date)});
+        if (++number % 2 == 0) over = price;
+        expected.push_back(over);
+    }
+    Pairs script(scene.hours);
+    const bool taken = script.set_native_security_feed("D", rows.data(), static_cast<int>(rows.size()))
+        && script.add_session_holiday(20310303);
+    if (taken) script.run(rows.data(), static_cast<int>(rows.size()), "1D", "1D");
+    if (!taken || !script.last_error().empty() || script.shown.size() != rows.size()) {
+        std::cerr << "FAIL [" << scene.name << "]: " << script.shown.size() << " chart bars of " << rows.size()
+                  << ", '" << script.last_error() << "'\n";
+        return false;
+    }
+    for (std::size_t bar = 0; bar < rows.size(); ++bar) {
+        if (script.shown[bar] == expected[bar] || (!scene.night && rows[bar].timestamp == opens(saturday))) continue;
+        std::cerr << "FAIL [" << scene.name << "] 2D on chart bar " << bar + 1 << ": expected the close "
+                  << expected[bar] << ", got " << script.shown[bar] << '\n';
+        return false;
+    }
+    return true;
+}
 }  // namespace
 
 int main() {
     bool ok = true;
+    for (const InFront& scene : in_front) ok &= check_in_front_of_a_monday_off(scene);
     const std::vector<std::vector<int>> days_off{{23}, {25}, {28}, {24, 25}};
     for (const Market& market : markets)
         for (const auto& off : days_off)
