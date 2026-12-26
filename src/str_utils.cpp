@@ -372,9 +372,10 @@ void write_number(double value, const Text& pattern, bool message, Output& out) 
     const NumberPattern<Text> form(pattern);
     if (!message) {
         // str.tostring rounds a number to the places of its pattern before it writes it: a 5
-        // goes up by the written digits. With a percent sign or without a place it leaves
-        // that out. A zero has no sign.
-        if (form.whole + form.places > 0 && pattern.find('%') == Text::npos)
+        // goes up by the written digits. With a percent sign, without a place and with an
+        // exponent but no point it leaves that out. A zero has no sign.
+        if (form.whole + form.places > 0 && (form.point || form.power == 0)
+                && pattern.find('%') == Text::npos)
             value = round_digits(value, form.places);
         value += 0.0;
     }

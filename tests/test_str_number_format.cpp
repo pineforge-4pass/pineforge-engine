@@ -394,6 +394,8 @@ void pattern_rows() {
     row("exponent_pattern_of_three", str_tostring(big, "##0.##E0"), "1.2346E6");
     row("exponent_pattern_two_digits", str_tostring(12345, "00.#E00"), "12.3E03");
     row("exponent_pattern_negative", fmt1("{0,number,##0.###E0}", 0.00012345), "123.45E-6");
+    // Without a point nothing is rounded first (recorded): 0.7 keeps its digit and doesn't become 1.
+    row("exponent_pattern_without_a_point", str_tostring(0.7, "#E0"), ".7E0");
 
     // With a percent sign the number times 100 is rounded, by its exact value; a half goes up.
     // A number below zero then keeps its sign when it is written as zero.

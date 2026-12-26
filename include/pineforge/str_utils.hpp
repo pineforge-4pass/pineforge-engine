@@ -143,8 +143,9 @@ void visit_str_split(std::string_view source, std::string_view separator,
 //              USD"), and behind a ';' the two texts of a number below zero
 //              (-0.5 at "#.##;(#.##)" -> "(0.5)"). A '0' is always written, a
 //              '#' only for a digit (0.5 at "#.00" -> ".50"); the places behind
-//              the last ',' are a group, "E0" writes an exponent, and quotes
-//              hide a sign. '%' multiplies by 100 (0.1234 at "#.##%" ->
+//              the last ',' are a group, "E0" writes an exponent (0.7 at "#E0"
+//              -> ".7E0": the exact value is rounded where there is no point),
+//              and quotes hide a sign. '%' multiplies by 100 (0.1234 at "#.##%" ->
 //              "12.34%"): then the exact value is rounded, a half up, and a
 //              negative number that rounds to zero keeps its sign ("-0.00%").
 //              A per mille sign multiplies the rounded number by 1000 (0.1234
