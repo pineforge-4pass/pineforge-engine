@@ -2,7 +2,7 @@
 #include "batch.hpp"
 #include "currency_rates.hpp"
 #include "symbol_file.hpp"
-#include <pineforge/native_calendar.hpp>
+#include "../src/trading_day.hpp"
 #include <pineforge/session_time.hpp>
 #include <pineforge/source/pine_ticker_id.hpp>
 #include <filesystem>
@@ -225,14 +225,12 @@ static bool lasts_all_day(const string& hours) {
 // How many of these days aren't stamped when the hours of their symbol open. The hours end the others in the engine
 // (closes_by_hours).
 static int days_beside_hours(const Bars& days, const string& hours, const string& zone) {
-    const auto calendar = zone.empty() ? std::nullopt : native_calendar::parse_session(hours, zone);
-    if (!calendar) return days.count;
-    const auto one_day = *native_calendar::parse_timeframe("1D");
+    if (zone.empty()) return days.count;
     int beside = 0;
     for (int i = 0; i < days.count; ++i) {
         const auto stamp = days.data()[i].timestamp;
-        const auto day = native_calendar::interval_containing(*calendar, one_day, stamp);
-        beside += !day || day->eligible_open_ms != stamp;
+        const auto day = internal::trading_day_at(stamp, zone, hours);
+        beside += !day || day->opens != stamp;
     }
     return beside;
 }

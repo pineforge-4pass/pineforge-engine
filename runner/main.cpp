@@ -18,12 +18,12 @@
 #include "order_events.hpp"
 #include "saved_run.hpp"
 #include <pineforge/pineforge.h>
-#include <pineforge/native_calendar.hpp>
 #include "../src/native_calendar_memo.hpp"
 #include "../src/session_grid_policy.hpp"
 #include "../src/live_report.hpp"
 #include "../src/source/multi_day_periods.hpp"
 #include "../src/trade_text_writer.hpp"
+#include "../src/trading_day.hpp"
 #include <pineforge/trade_text_source.hpp>
 #include <pineforge/detail/scratch_directory.hpp>
 #include <pineforge/detail/waiting_pages.hpp>
@@ -1263,11 +1263,14 @@ double volume_of(const Json &event, const char *field) {
     return volume && volume->kind != Json::Kind::Null ? volume->real()
                                                       : std::numeric_limits<double>::quiet_NaN();
 }
-// Whether trading ends at `timestamp` in front of a break inside the trading day.
-bool ends_at_a_break(const Config& config, std::int64_t timestamp) {
-    return pineforge::native_calendar::trading_ends_at(*config.input_calendar, config.input_symbol, timestamp,
-                                                       config.input_calendar_memo)
-        && !pineforge::native_calendar::closes_trading_day(config.input_symbol, config.trading_days, timestamp);
+// Where trading ends inside this day, in front of a break. Where the hours go on for a while behind such an end, what
+// trades there belongs to the bar before it, whatever the feed has said, and no print is asked for.
+std::vector<std::int64_t> breaks_in(const pineforge::internal::TradingDay& day) {
+    std::vector<std::int64_t> ends;
+    for (std::size_t next = 1; next < day.parts.size(); ++next)
+        if (const auto& part = day.parts[next - 1]; part.late_until <= part.to && part.to < day.parts[next].from)
+            ends.push_back(part.to);
+    return ends;
 }
 // The refusal of a history with a print there. It shows that the feed sends them, and a live run that hasn't been told
 // waits for none: a chart bar or a request that ends there would go without it, and a backtest has it.
@@ -1285,38 +1288,27 @@ std::string print_at_a_break_text(const Config& config, std::int64_t opens) {
 // Hours with a break leave open what closing_prints=1 says of it. So the start asks for one of the two words and names
 // the times at which such a day ends its trading. Empty for hours without a break. `at` is the time of a bar.
 std::string prints_question(const Config& config, std::int64_t at) {
-    namespace calendar = pineforge::native_calendar;
-    pineforge::SymInfo usual; // without the dates that the run lists
-    usual.timezone = config.input_symbol.timezone;
-    usual.session = config.input_symbol.session;
-    calendar::SessionDayMemo memo;
-    const auto clock = [&usual](std::int64_t ms) {
+    const auto &zone = config.input_symbol.timezone, &session = config.input_symbol.session;
+    const auto clock = [&zone](std::int64_t ms) {
         std::tm local{};
-        pineforge::decompose_ms_local(ms, usual.timezone, local);
+        pineforge::decompose_ms_local(ms, zone, local);
         std::ostringstream text;
         text << std::put_time(&local, "%H:%M");
         return text.str();
     };
-    // Not each day of the week has to have the break.
+    // Not each day of the week has to have the break. The dates that the run lists don't count here.
     for (std::int64_t ahead = 0; ahead < 7; ++ahead) {
-        const auto day = calendar::session_day_at(*config.input_calendar, at + ahead * 86'400'000, memo);
-        std::vector<std::int64_t> ends;
-        for (std::size_t part = 0; day && part < day->spans.size(); ++part)
-            if (const auto end = day->spans[part].second; part + 1 == day->spans.size()
-                || calendar::trading_ends_at(*config.input_calendar, usual, end, memo)) ends.push_back(end);
-        if (ends.empty()) continue;
-        auto last = ends.back();
-        for (const auto end : ends) if (calendar::closes_trading_day(usual, {}, end)) last = end;
-        // Hours can go on for a while behind a break. What trades there belongs to the bar before it, whatever is said.
-        if (std::all_of(ends.begin(), ends.end(), [&](std::int64_t end) {
-                return end == last || calendar::in_extension(*config.input_calendar, end, memo); })) continue;
+        const auto day = pineforge::internal::trading_day_at(at + ahead * 86'400'000, zone, session);
         std::string times;
-        for (const auto ms : ends) times += (times.empty() ? "" : ms == ends.back() ? " and at " : ", at ") + clock(ms);
-        const auto close = clock(last);
+        if (day)
+            for (const auto ms : breaks_in(*day)) times += (times.empty() ? "" : ", at ") + clock(ms);
+        if (times.empty()) continue;
+        const auto close = clock(day->closes);
         const bool native = config.native.present;
         return std::string(native ? "closing_prints true in the native config" : "closing_prints=1")
-            + " doesn't say enough on these hours: trading ends at " + times + " (" + usual.timezone + "), and " + close
-            + " is the day's last close. " + (native ? "Set it to \"last\"" : "Set --syminfo closing_prints=last")
+            + " doesn't say enough on these hours: trading ends at " + times + " and at " + close + " (" + zone
+            + "), and " + close + " is the day's last close. "
+            + (native ? "Set it to \"last\"" : "Set --syminfo closing_prints=last")
             + " if the feed sends a print at " + close + " alone, or " + (native ? "to \"all\"" : "closing_prints=all")
             + " if it sends one at each of these times, and leave closing_prints out if it sends none";
     }
@@ -1325,15 +1317,23 @@ std::string prints_question(const Config& config, std::int64_t at) {
 // What a run has to know of its feed's closing prints before it starts, unless they come at each end of trading. With a
 // wrong answer it makes other trades than its backtest. No bar of days, weeks or months ends at a break.
 void require_told_prints(const Config& config, const std::vector<pf_bar_t>& history) {
-    namespace calendar = pineforge::native_calendar;
-    const auto chart = calendar::parse_timeframe(config.script_tf);
+    namespace days = pineforge::internal;
+    const auto chart = pineforge::native_calendar::parse_timeframe(config.script_tf);
     if (!config.closing_prints || config.prints_at_breaks || !chart || !chart->is_fixed()) return;
-    const auto& hours = *config.input_calendar;
-    auto& memo = config.input_calendar_memo;
-    for (const auto& bar : history)
-        if (!calendar::in_session(hours, bar.timestamp, memo) && !calendar::in_extension(hours, bar.timestamp, memo)
-            && ends_at_a_break(config, bar.timestamp))
-            throw std::runtime_error(print_at_a_break_text(config, bar.timestamp));
+    const auto& symbol = config.input_symbol;
+    const auto print = [&]() -> std::optional<std::int64_t> {
+        const days::TradingCalendarScope listed(nullptr, &config.trading_days, &symbol);
+        std::optional<days::TradingDay> day;
+        for (const auto& bar : history) {
+            if (day && day->trades_at(bar.timestamp)) continue;  // as nearly every row, and so it is no print
+            day = days::trading_day_at(bar.timestamp, symbol.timezone, symbol.session);
+            if (!day) continue;
+            const auto breaks = breaks_in(*day);
+            if (std::find(breaks.begin(), breaks.end(), bar.timestamp) != breaks.end()) return bar.timestamp;
+        }
+        return std::nullopt;
+    }();
+    if (print) throw std::runtime_error(print_at_a_break_text(config, *print));
     const auto question = config.last_print ? std::string() : prints_question(config, history.back().timestamp);
     if (!question.empty()) throw std::runtime_error(question);
 }
