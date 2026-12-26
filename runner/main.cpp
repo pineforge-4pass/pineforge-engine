@@ -1961,9 +1961,9 @@ std::string symbol_currency(const Config& config) {
 // compares it.
 Json run_identity(const Config& c, const ArtifactDigests& artifacts, std::int64_t warmup_end) {
     namespace calendar = pineforge::native_calendar;
-    const auto last = calendar::session_day_ordinal(*c.input_calendar, warmup_end);
+    const auto last = pineforge::internal::trading_day_at(warmup_end, c.input_symbol.timezone, c.input_symbol.session);
     const auto coming = [&](std::int32_t date) {
-        return last && calendar::native_civil_days(date / 10000, date / 100 % 100, date % 100) >= *last;
+        return last && calendar::native_civil_days(date / 10000, date / 100 % 100, date % 100) >= last->date;
     };
     const auto drop = [](auto& rows, const auto& which) {
         rows.erase(std::remove_if(rows.begin(), rows.end(), which), rows.end());

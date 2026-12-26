@@ -12,6 +12,7 @@
 #include "report_sink_writer.hpp"
 #include "run_abort.hpp"
 #include "timezone.hpp"
+#include "trading_day.hpp"
 #include "virtual_functions.hpp"
 #include <pineforge/execution_close_scope.hpp>
 #include <pineforge/market_driver.hpp>
@@ -5069,28 +5070,25 @@ uint64_t NativeExecutionConsumer::spec_digest(const NativeRunSpec& spec,
 // its last bar. A live run can hear of a day off or of a short day only when bars
 // stay away. With that day on its list it goes on as the run that it was, so the
 // day counts from the first bar of a later trading day on. The usual hours date the
-// bar, because a list may not move the day that it is measured with. A bar of days
-// has its own date, whenever that one opens.
+// bar, because a list may not move the day that it is measured with.
 std::optional<std::uint64_t> NativeExecutionConsumer::past_listed_days(const NativeRunSpec& spec) const {
     auto* windows = requests_.instance_ ? requests_.instance_->windows.get() : nullptr;
     if (!windows || !last_accepted_input_
         || (spec.session_corrections.empty() && spec.session_holidays.empty())) return std::nullopt;
     const internal::TradingCalendarScope usual_hours(nullptr, nullptr, nullptr);
     const auto at = last_accepted_input_->eligible_open_ms;
-    const auto today = input_tf_.is_fixed() && calendar_memo_.has_own_hours()
-        ? native_calendar::session_day_ordinal(calendar_, at)
-        : native_calendar::session_day_ordinal(calendar_, input_tf_.is_fixed() ? at : day_label_origin(at),
-                                               calendar_memo_);
+    const auto today = internal::trading_day_at(input_tf_.is_fixed() ? at : day_label_origin(at),
+                                                calendar_.timezone(), calendar_.literal());
     if (!today) return std::nullopt;
     auto& kept = windows->past_days;
-    if (!kept || kept->trading_day != *today) {
+    if (!kept || kept->trading_day != today->date) {
         kept.emplace();
-        kept->trading_day = *today;
+        kept->trading_day = today->date;
         StateFold f;
         bool any = false;
         hash_listed_days(f, spec, [&](std::int32_t date) {
             const bool past = native_calendar::native_civil_days(
-                date / 10000, date / 100 % 100, date % 100) < *today;
+                date / 10000, date / 100 % 100, date % 100) < today->date;
             any |= past;
             return past;
         });

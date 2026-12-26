@@ -5,6 +5,7 @@
 #include "currency_rates.hpp"
 #include "json.hpp"
 #include "market_facts.hpp"
+#include "../src/trading_day.hpp"
 #include <pineforge/native_calendar.hpp>
 #include <pineforge/session_time.hpp>
 #include <cerrno>
@@ -426,11 +427,9 @@ string differences(const Value& old, const Value& now, const string& end = behin
 
 // The trading day of a time, as the lists of days write one. Behind all days where nothing tells it.
 string trading_day(const string& session, const string& timezone, const std::optional<int64_t>& ms) {
-    const auto hours = native_calendar::parse_session(session.empty() ? "24x7" : session,
-                                                      timezone.empty() ? "UTC" : timezone, native_calendar::as_written);
-    const auto day = hours && ms ? native_calendar::session_day_ordinal(*hours,*ms) : std::nullopt;
+    const auto day = ms ? internal::trading_day_at(*ms,timezone.empty() ? "UTC" : timezone,session) : std::nullopt;
     if (!day) return behind_all_days;
-    const auto date = native_calendar::native_civil_date(*day);
+    const auto date = native_calendar::native_civil_date(day->date);
     return std::to_string(date.year * 10000 + date.month * 100 + date.day);
 }
 
