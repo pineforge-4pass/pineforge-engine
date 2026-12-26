@@ -29,6 +29,9 @@
 
 #if defined(__linux__)
 #include <dlfcn.h>
+#include <fcntl.h>
+#include <sys/resource.h>
+#include <unistd.h>
 #endif
 
 // The rows in which malloc refuses libc its memory. A sanitizer has a malloc of its own.
@@ -149,7 +152,6 @@ void setenv_failure_rows() {
 }
 #endif
 
-#if ZONE_MEMORY_ROWS
 // Puts TZ back to what the caller of this program has set.
 struct CallersZone {
     const bool had = std::getenv("TZ") != nullptr;
@@ -163,17 +165,6 @@ struct CallersZone {
     }
 };
 
-// While it lives, malloc has nothing but smaller blocks.
-struct Shortage {
-    explicit Shortage(std::size_t from = small_request) noexcept {
-        refused = 0;
-        refused_from = from;
-    }
-    Shortage(const Shortage&) = delete;
-    Shortage& operator=(const Shortage&) = delete;
-    ~Shortage() { refused_from = std::numeric_limits<std::size_t>::max(); }
-};
-
 int callers_hour_at_epoch() {
     const std::time_t epoch = 0;
     std::tm local{};
@@ -185,6 +176,18 @@ int hour_at_epoch(const char* zone) {
     const pineforge::tz_util::ScopedTimezone guard(zone);
     return callers_hour_at_epoch();
 }
+
+#if ZONE_MEMORY_ROWS
+// While it lives, malloc has nothing but smaller blocks.
+struct Shortage {
+    explicit Shortage(std::size_t from = small_request) noexcept {
+        refused = 0;
+        refused_from = from;
+    }
+    Shortage(const Shortage&) = delete;
+    Shortage& operator=(const Shortage&) = delete;
+    ~Shortage() { refused_from = std::numeric_limits<std::size_t>::max(); }
+};
 
 bool ends_without_memory(const char* zone) {
     try {
@@ -231,14 +234,21 @@ void zone_without_memory_row() {
     ::tzset();
     CHECK(callers_hour_at_epoch() == 9);
 
-    // A guard goes on as long as libc finds what it needs, however little there is. The last two zones have the
-    // standard time of Greenwich; London was an hour ahead of it in 1970.
+    // A guard goes on as long as libc finds what it needs, however little there is, and nobody asks for more. The
+    // standard time of all zones but the first is Greenwich's, the caller's own, too; London was an hour ahead of
+    // it in 1970.
+    CHECK(::setenv("TZ", "Etc/UTC", 1) == 0);
+    ::tzset();
     {
         const Shortage large(32 * 1024);
         CHECK(hour_at_epoch(west) == 19);
         CHECK(hour_at_epoch("Europe/London") == 1);
         CHECK(hour_at_epoch("Africa/Abidjan") == 0);
+        CHECK(hour_at_epoch("UTC") == 0);
+        CHECK(refused == 0);
     }
+    CHECK(::setenv("TZ", east, 1) == 0);
+    ::tzset();
     // An offset has no file, so it needs no memory.
     {
         const Shortage all;
@@ -248,6 +258,33 @@ void zone_without_memory_row() {
     CHECK(hour_at_epoch(east) == 9);
     // A name that no file has is UTC, as ever.
     CHECK(hour_at_epoch(unknown_zone) == 0);
+}
+#endif
+
+#if defined(__GLIBC__)
+// libc needs a file descriptor, too, and says no more about it. The guard's error names it.
+void zone_without_descriptor_row() {
+    const CallersZone callers;
+    CHECK(::setenv("TZ", "Asia/Tokyo", 1) == 0);
+    ::tzset();
+    const int lowest = ::open("/", O_RDONLY | O_CLOEXEC); // the next one that the system would give
+    struct rlimit before{};
+    CHECK(lowest >= 0 && ::close(lowest) == 0 && ::getrlimit(RLIMIT_NOFILE, &before) == 0);
+    auto none = before;
+    none.rlim_cur = static_cast<rlim_t>(lowest);
+    CHECK(::setrlimit(RLIMIT_NOFILE, &none) == 0);
+    int error = 0;
+    try {
+        const int hour = hour_at_epoch("America/New_York");
+        std::fprintf(stderr, "America/New_York without a file descriptor: the guard goes on, and its hour at the "
+                             "epoch is %d\n", hour);
+    } catch (const std::system_error& failure) {
+        error = failure.code().value();
+    }
+    CHECK(::setrlimit(RLIMIT_NOFILE, &before) == 0);
+    CHECK(error == EMFILE);
+    CHECK(hour_at_epoch("America/New_York") == 19);
+    CHECK(hour_at_epoch("Asia/Tokyo") == 9);
 }
 #endif
 
@@ -768,6 +805,26 @@ Outcome zoned_run(std::size_t nth) {
     return result;
 }
 
+// The caller sets TZ to the zone of its run and doesn't call tzset(), as os.environ does in Python. Until then libc
+// has the zone from before.
+void zone_set_without_tzset_row() {
+    const CallersZone callers;
+    const auto was_in_tokyo = [] {
+        CHECK(::setenv("TZ", "Asia/Tokyo", 1) == 0);
+        ::tzset();
+    };
+    was_in_tokyo();
+    const Outcome clean = zoned_run(0);
+    CHECK(clean.report && clean.readings[0] == 1 && clean.readings[1] == 20);
+    CHECK(::setenv("TZ", "America/New_York", 1) == 0);
+    const Outcome run = zoned_run(0);
+    CHECK(run.report && run.readings == clean.readings && run.trade_bytes == clean.trade_bytes);
+
+    was_in_tokyo();
+    CHECK(::setenv("TZ", "America/New_York", 1) == 0);
+    CHECK(hour_at_epoch("America/New_York") == 19);
+}
+
 #if ZONE_MEMORY_ROWS
 // malloc refuses libc one block while it reads the zone of a run, and has memory again right behind it.
 void run_with_one_refusal_row() {
@@ -979,6 +1036,10 @@ int main() {
     alternating_timezone_memo_row();
 #if defined(__linux__)
     timezone_system_error_host_rows();
+#endif
+    zone_set_without_tzset_row();
+#if defined(__GLIBC__)
+    zone_without_descriptor_row();
 #endif
 #if ZONE_MEMORY_ROWS
     run_with_one_refusal_row();

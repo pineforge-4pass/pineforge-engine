@@ -16,6 +16,9 @@
 #include <stdexcept>
 #include <system_error>
 
+#include <fcntl.h>
+#include <unistd.h>
+
 namespace pineforge {
 namespace tz_util {
 namespace {
@@ -83,27 +86,42 @@ int live_guards = 0;
 // than any zone takes before TZ changes.
 constexpr std::size_t kZoneRoom = 64 * 1024;
 
-// Whether libc may lack the zone that TZ names: at the start of the process, and since a time when
-// it could not read it. A guard that finds its own zone in TZ has it read then. Read and written
-// with the environment lock held, like all that follows.
-bool zone_unread = true;
+// Whether libc could not read the zone that TZ names, so that the next guard has it read again.
+// Read and written with the environment lock held, like all that follows.
+bool zone_unread = false;
 
-// Behind tzset(): whether libc has the zone that TZ names. A zone that glibc could not read is
-// UTC, under the letters that its name begins with, such as America, or under no name at all. A
-// path says nothing about its zone, so there the answer is whether there is room to read it.
+// Whether a guard of this thread has had libc look at TZ since the thread's scope opened. Ahead of
+// that the caller can have set TZ without tzset(), as os.environ does in Python, and then libc
+// still has the zone from before.
+thread_local bool tl_zone_read = false;
+
+// A call that the zone needs has failed with this error.
+[[noreturn]] void zone_failure(int error, const char* call) {
+    if (error == ENOMEM)
+        throw coded<std::bad_alloc>(RunFailureCode::out_of_memory, {}, std::bad_alloc{});
+    throw coded<std::system_error>(
+        RunFailureCode::engine_unclassified_error, {},
+        std::system_error(error, std::generic_category(), call));
+}
+
+#if defined(__GLIBC__)
+// Behind tzset(): whether libc has the zone that TZ names. A zone that it could not read is UTC
+// all year, under the letters that its name begins with, such as America, or under no name at
+// all. Only /etc/localtime is under the name UTC then, so there the room to read it decides.
 bool has_zone(const char* zone) noexcept {
-    if (::timezone != 0) return true;
-    if (*zone == ':') ++zone;
-    if (*zone == '/') return detail::HeapFiles::make_sure(kZoneRoom);
+    if (::timezone != 0 || ::daylight != 0) return true;
     const char* const name = ::tzname[0];
-    if (name == nullptr || *name == '\0') return false;
-    return std::strcmp(name, "UTC") == 0 || std::strcmp(name, "GMT") == 0
-        || std::strncmp(zone, name, std::strlen(name)) != 0;
+    if (name == nullptr) return true;
+    if (*name == '\0') return false;
+    if (*zone == ':') ++zone;
+    if (std::strncmp(zone, "UTC", 3) == 0 || std::strncmp(zone, "GMT", 3) == 0) return true;
+    if (*zone == '/') return std::strcmp(name, "UTC") != 0 || detail::HeapFiles::make_sure(kZoneRoom);
+    return std::strncmp(zone, name, std::strlen(name)) != 0;
 }
 
 // libc reads a zone again only when TZ has another value than the last time, even if it could
 // not read it then. So TZ has another one for a moment. This takes no memory: the environment
-// gets back the very text that was in it.
+// gets back the very text that was in it, which glibc never frees.
 void forget_zone() noexcept {
     static char other[] = "TZ=UTC0";
     char* const zone = std::getenv("TZ");
@@ -112,17 +130,32 @@ void forget_zone() noexcept {
     ::putenv(zone - std::strlen("TZ="));
 }
 
-// Has libc read the zone that TZ names. Where it could not, it reads it once more if there is
-// room by now. Without room the answer is no: libc has UTC, and the next one to call tzset()
-// gets the zone. A name that no file has stays UTC, and the answer is yes.
-bool read_zone(const char* zone) noexcept {
+// What this process lacks for libc to read a zone, as the system's number for it: memory or a
+// free file descriptor. 0 where it lacks neither.
+int zone_shortage() noexcept {
+    if (!detail::HeapFiles::make_sure(kZoneRoom)) return ENOMEM;
+    const int file = ::open("/", O_PATH | O_CLOEXEC);
+    if (file < 0) return errno == EMFILE || errno == ENFILE ? errno : 0;
+    ::close(file);
+    return 0;
+}
+#endif
+
+// Has libc read the zone that TZ names. When glibc can't read it, it tells nobody. So the engine
+// looks for what is missing and throws it, and the next one to call tzset() gets the zone. Where
+// nothing is missing by now, libc reads it once more, and a name that no file has stays UTC.
+void read_zone([[maybe_unused]] const char* zone) {
+    ::tzset();
+    tl_zone_read = true;
+    zone_unread = false;
+#if defined(__GLIBC__)
+    if (has_zone(zone)) return;
+    zone_unread = true;
+    forget_zone();
+    if (const int error = zone_shortage()) zone_failure(error, "open(timezone) failed");
     ::tzset();
     zone_unread = false;
-    if (has_zone(zone)) return true;
-    zone_unread = !detail::HeapFiles::make_sure(kZoneRoom);
-    forget_zone();
-    if (!zone_unread) ::tzset();
-    return !zone_unread;
+#endif
 }
 
 // Puts TZ back to `zone` (null: unset) and has libc read it, with the
@@ -132,8 +165,13 @@ void restore_zone(const char* zone) noexcept {
     detail::HeapFiles::prepare(kZoneRoom);
     const int restored = zone != nullptr ? ::setenv("TZ", zone, 1) : ::unsetenv("TZ");
     if (restored == 0) {
-        if (zone == nullptr) ::tzset();
-        if (zone == nullptr || read_zone(zone)) return;
+        try {
+            if (zone != nullptr) read_zone(zone);
+            else ::tzset();
+            return;
+        } catch (...) {
+            // The line below says it.
+        }
     }
     if (zone == nullptr) zone = "<unset>";
     ::flockfile(stderr);
@@ -339,8 +377,9 @@ std::string normalize_timezone_for_posix(const std::string& tz) {
 // Skip setenv/tzset only when TZ already equals the normalized target: that
 // is also what a guard finds under an outer guard of the same zone, and after
 // an earlier guard of its thread's ZoneRestoreScope left that zone in force,
-// so it writes nothing and its destructor restores nothing. Where libc may
-// not have read that zone, this guard still has it read.
+// so it writes nothing and its destructor restores nothing. The first guard of
+// a scope, and each one that stands alone, still has libc look at TZ. That
+// costs the comparison of two short texts where libc has the zone already.
 ScopedTimezone::ScopedTimezone(const std::string& tz)
     : lock_(timezone_mutex()) {
 
@@ -349,7 +388,8 @@ ScopedTimezone::ScopedTimezone(const std::string& tz)
 
     const char* active_tz = std::getenv("TZ");
     const bool in_force = active_tz != nullptr && target == active_tz;
-    if (in_force && !zone_unread) {
+    const bool looked = live_guards != 0 || (tl_zone_scope != nullptr && tl_zone_read);
+    if (in_force && looked && !zone_unread) {
         ++live_guards;
         return;  // lock stays held until destruction
     }
@@ -361,19 +401,14 @@ ScopedTimezone::ScopedTimezone(const std::string& tz)
     settle_libc_zone_state();
     // POSIX setenv leaves the environment unchanged on failure. In particular,
     // ENOMEM would otherwise make the caller read the previous zone.
-    if (!in_force && ::setenv("TZ", target.c_str(), 1) != 0) {
-        const int error = errno;
-        if (error == ENOMEM) {
-            throw coded<std::bad_alloc>(RunFailureCode::out_of_memory, {}, std::bad_alloc{});
-        }
-        throw coded<std::system_error>(
-            RunFailureCode::engine_unclassified_error, {},
-            std::system_error(error, std::generic_category(), "setenv(TZ) failed"));
-    }
+    if (!in_force && ::setenv("TZ", target.c_str(), 1) != 0)
+        zone_failure(errno, "setenv(TZ) failed");
     // Without the zone the run would go on in UTC and say nothing.
-    if (!read_zone(target.c_str())) {
+    try {
+        read_zone(target.c_str());
+    } catch (...) {
         if (!in_force) restore_zone(previous_tz_ ? previous_tz_->c_str() : nullptr);
-        throw coded<std::bad_alloc>(RunFailureCode::out_of_memory, {}, std::bad_alloc{});
+        throw;
     }
     // This guard restores as it ends. Only a guard nested under no other may
     // leave that to a ZoneRestoreScope of its thread: the guard above a nested
@@ -398,6 +433,7 @@ ScopedTimezone::~ScopedTimezone() noexcept {
 
 ZoneRestoreScope::ZoneRestoreScope() noexcept : previous_(tl_zone_scope) {
     tl_zone_scope = this;
+    tl_zone_read = false;
 }
 
 #ifndef NDEBUG
