@@ -691,9 +691,16 @@ def prove_listed_days(root, runner, oracle, library):
     # 12:15 are in no chart bar, and that of 13:00 makes one of its own.
     # expectation corrected: a notice of the runner names the first one -> the run's warning
     # bars_in_no_chart_bar does (docs/pages/report-schema.md).
-    missing = (": the first missing bar opens at 2025-01-14 12:00 (America/New_York). If the market was closed, call "
-               "stream_advance_time with the opening time of your next bar, or add a day off to the run's "
-               "session_holidays, or a short day with its hours to its session_corrections.")
+    # expectation corrected: "add a day off to the run's session_holidays" -> the date in session_corrections, because
+    # a session_holidays of one's own takes the place of a market profile's whole list, and the entries of
+    # session_corrections are joined (docs/pages/configuration.md).
+    def missing(date, opens):
+        return (f": the first missing bar opens at {date} {opens} (America/New_York). If the market was closed, call "
+                "stream_advance_time with the opening time of your next bar, or name the date in the run's "
+                "session_corrections, beside all other days off and short days, also those of the same year ahead of "
+                f"your first bar, such as 1 January: a day off as {date.replace('-', '')}=DAYOFF, a short day with its "
+                "hours.")
+
     rows = []
     for first, count in (("2025-01-13T09:30", 26), ("2025-01-14T09:30", 10), ("2025-01-16T09:30", 26)):
         opening = datetime.fromisoformat(first).replace(tzinfo=ZoneInfo("America/New_York"))
@@ -732,10 +739,10 @@ def prove_listed_days(root, runner, oracle, library):
         direct = oracle_command(oracle, library, warmup, config_path, target / "actions.jsonl", "15")
         result = subprocess.run(list(map(str, direct + ["--stream-feed", feed])), text=True, capture_output=True)
         assert result.returncode == 1, result.stderr
-        assert "native stream has an in-session gap" + missing in result.stderr, result.stderr
+        assert "native stream has an in-session gap" + missing("2025-01-14", "12:00") in result.stderr, result.stderr
         result = subprocess.run(list(map(str, command)), text=True, capture_output=True)
         require_refusal(result, "pineforge-live: input bar cadence must follow the configured input timeframe "
-                                "and session calendar" + missing)
+                                "and session calendar" + missing("2025-01-14", "12:00"))
 
     # Nobody has to know a short day or a day off when the run begins, here on the short day
     # itself. The run stops at the next bar, and its ledger goes on with the longer list, as if
@@ -757,9 +764,9 @@ def prove_listed_days(root, runner, oracle, library):
         with sqlite3.connect(target / "later.sqlite") as database:
             assert database.execute("SELECT COUNT(*) FROM inputs").fetchone()[0] == inputs, lists
 
-    gap = "input bar cadence must follow the configured input timeframe and session calendar" + missing
-    refused([], 6, gap)
-    refused([short], 6, gap.replace("2025-01-14 12:00", "2025-01-15 09:30"))
+    gap = "input bar cadence must follow the configured input timeframe and session calendar"
+    refused([], 6, gap + missing("2025-01-14", "12:00"))
+    refused([short], 6, gap + missing("2025-01-15", "09:30"))
     refused([short, ["session_holidays", "20250113"]], 6, "native ledger deployment identity or schema mismatch")
     summary = checked(start("later.sqlite", short, off))
     assert summary["prefix_skipped"] == 6 and summary["inputs_processed"] == 26, summary

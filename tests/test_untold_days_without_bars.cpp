@@ -72,7 +72,10 @@ std::string words(int because) {
     if (because & lacking) all += " If the market was open then, let your data begin some days earlier.";
     all += because & to_come ? " Name all days off in session_holidays, those of the past and those to come"
                              : " If the market was closed then, name all days off in session_holidays";
-    if (because & evening) all += ", also a holiday that traded by day";
+    // expectation corrected: "all days off" alone -> also those ahead of the data, because the first week, month and
+    // count of days begin with them, and whoever reads "all" thinks of the dates of the file.
+    all += ", also those of the same year ahead of your first bar, such as 1 January";
+    if (because & evening) all += ", and each holiday that traded by day";
     all += ", and all early closes in session_corrections, such as 20251128=0930-1300";
     return all + (because & by_profile ? "" : ", or take a market profile that has them (--market-profile)");
 }

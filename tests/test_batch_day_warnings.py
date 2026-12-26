@@ -139,7 +139,8 @@ def daily_bars(runner, module, work):
     day is named, here a made-up short Wednesday. On it the script then sees the other symbol's price of 13:00."""
     days, ends = weekdays(5, 930), weekdays(5, 1300, 1600)
     said(beside(runner, module, work, days, ("D", "D"), SHARE, ends),
-         "other_symbol_beside_daily_bars", "Name days off in session_holidays", "session: 0930-1600, symbol: TEST:S0")
+         "other_symbol_beside_daily_bars", "Name all days off in session_holidays, also those of the same year ahead",
+         "session: 0930-1600, symbol: TEST:S0")
     short = {**SHARE, "session_corrections": [[20240110, "0930-1300"]]}
     silent(beside(runner, module, work, days, ("D", "D"), short, ends), [1600, 1600, 1300])
 

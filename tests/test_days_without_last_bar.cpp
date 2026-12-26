@@ -52,6 +52,7 @@ struct Row {
     std::string chart = "15";
     std::size_t history = 0;  // a live run begins behind so many dates; 0 is a run over history
     bool loaded = false;      // the live run is saved there and goes on in another program
+    bool by_profile = false;  // the run has the days off of a market profile
 };
 
 struct Script final : source::PineStrategyHost {
@@ -73,6 +74,7 @@ struct Script final : source::PineStrategyHost {
         if (row.named == Named::regular_hours) taken &= add_session_correction(20350110, "0930-1300");
         if (row.named == Named::day_off) taken &= add_session_holiday(20350110);
         if (row.named == Named::another_day) taken &= add_session_holiday(20350219);
+        if (row.by_profile) set_syminfo_metadata("days_off_until", 20351231);
         SessionDates listed;
         for (std::size_t i = 0; i < row.dates.size(); ++i)
             listed.emplace_back(at(day_of(i), whole.opens), at(day_of(i), whole.closes));
@@ -179,11 +181,22 @@ int main() {
     // expectation corrected: "..., or take a market profile, which has them all" -> "a market profile that has them",
     // because most markets have none, and that of US shares has its short days from 2019 on alone
     // (share/pineforge/market-profiles).
-    const std::string words =
-        "a day whose bars stop ahead of its end has none with session.islastbar, so what a script closes there stays"
-        " open. TradingView gives such a day no last bar either, unless the exchange closed early. If it did, name the"
-        " day with its hours in session_corrections, such as 20251128=0930-1300, and your days off in session_holidays,"
-        " or take a market profile that has them (--market-profile)";
+    // expectation corrected: "no last bar either, unless the exchange closed early" -> "unless it knows the early
+    // close", because TradingView counts a short day of a US share before July 2019 as a whole one, and whoever named
+    // it had a last bar that TradingView doesn't have.
+    // expectation corrected: "your days off" -> all of them, also those ahead of the data, because beside a named one
+    // every other weekday counts as a trading day, and the first week and month begin with them. Beside a market
+    // profile nothing of them, because a list of one's own takes the place of the profile's.
+    const auto words = [](bool by_profile) {
+        return std::string("a day whose bars stop ahead of its end has none with session.islastbar, so what a script"
+                           " closes there stays open. TradingView gives such a day no last bar either, unless it knows"
+                           " the early close, as that of a US share from July 2019 on. Name all short days of that kind"
+                           " with their hours in session_corrections, such as 20251128=0930-1300")
+            + (by_profile ? "" : ", and all days off in session_holidays, also those of the same year ahead of your"
+                                 " first bar, such as 1 January, or take a market profile that has them"
+                                 " (--market-profile)")
+            + "; any other one only if you want the exchange's own hours";
+    };
     // Trading day 2 is Wednesday, 10 January. The last day of the data can still go on, so it doesn't count.
     const std::string one_of_four = R"({"days":1,"first_day":"2035-01-10","first_time":"16:45","of_days":4})";
     const std::string live_day = R"({"first_day":"2035-01-10","first_time":"16:45"})";
@@ -217,6 +230,11 @@ int main() {
         {"the regular hours alone, and a day off is named", [&](Row& row) {
             regular_hours_alone(row);
             row.named = Named::another_day;
+        }, R"({"days":1,"first_day":"2035-01-10","first_time":"12:45","of_days":4})", 1, 0},
+        {"the same, and the day off is one of a market profile", [&](Row& row) {
+            regular_hours_alone(row);
+            row.named = Named::another_day;
+            row.by_profile = true;
         }, R"({"days":1,"first_day":"2035-01-10","first_time":"12:45","of_days":4})", 1, 0},
         {"the regular hours alone, and no day is named", regular_hours_alone, {}, 0, 0},
 
@@ -280,7 +298,7 @@ int main() {
             ok = false;
         };
         compare("what it says", one.says, got.said);
-        compare("the words", one.says.empty() ? std::string() : words, got.hint);
+        compare("the words", one.says.empty() ? std::string() : words(row.by_profile), got.hint);
         const auto opens = row.dates[static_cast<std::size_t>(one.with_day)].opens;
         compare("the bar with which it says so",
                 one.with_day ? at(day_of(static_cast<std::size_t>(one.with_day)), opens) : Stamp{0}, got.with);

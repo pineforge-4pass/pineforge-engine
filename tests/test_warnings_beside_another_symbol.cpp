@@ -205,10 +205,13 @@ std::string outside(const Hours& hours) {
     return std::string(R"({"args":{"session":")") + hours.text + R"("},"code":"bars_outside_named_hours"})";
 }
 
+// expectation corrected: "days off" -> all of them, also those ahead of the data, because beside a named one every
+// other weekday counts as a trading day, and the first week and month begin with them (docs/pages/report-schema.md).
 std::string beside_long_bars(const Hours& hours, bool fills_there = false) {
     return std::string(R"({"args":{"hint":"The chart's bars don't show days on which its market closed early. On such )"
-                       R"(a day the script saw prices of the other symbol up to the usual close. Name days off in )"
-                       R"(session_holidays and short days with their hours in session_corrections.)")
+                       R"(a day the script saw prices of the other symbol up to the usual close. Name all days off in )"
+                       R"(session_holidays, also those of the same year ahead of your first bar, such as 1 January, )"
+                       R"(and all short days with their hours in session_corrections.)")
         + (fills_there ? " An order of this script can fill in that same bar, so a trade of such a day may have used a "
                          "later price." : "")
         + R"(","session":")" + hours.text + R"(","symbol":"TEST:OTHER"},"code":"other_symbol_beside_daily_bars"})";

@@ -383,9 +383,12 @@ void warmup_refusal_reasons() {
     // expectation corrected: no advice -> the hours of that date, for the same reason.
     CHECK(reason(at(15, 0), at(18, 0)) == closed(at(18, 0)) + longer);
     const auto gap = [](const char* missing, const std::string& advice) {
+        // expectation corrected: "add a day off to the run's session_holidays" -> the date in session_corrections,
+        // because its entries join a market profile's, and a list of one's own replaces the whole of its days off.
         return std::string("native warmup has an in-session gap: the first missing bar opens at ") + missing +
-               " (America/New_York). If the market was closed, add a day off to the run's session_holidays, or a "
-               "short day with its hours to its session_corrections." + advice;
+               " (America/New_York). If the market was closed, name the date in the run's session_corrections, beside "
+               "all other days off and short days, also those of the same year ahead of your first bar, such as "
+               "1 January: a day off as 20250307=DAYOFF, a short day with its hours." + advice;
     };
     // expectation corrected: the first clause alone -> the whole text, because the refusal
     // of a warmup names the first missing bar as the one of a live bar does.

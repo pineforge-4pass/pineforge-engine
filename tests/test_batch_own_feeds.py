@@ -190,9 +190,12 @@ def run(case, runner, module, work):
         for day, at in enumerate(opens):
             days.update({f"symbol_calendar_open:{day}": at, f"symbol_calendar_close:{day}": at + 23_400_000})
         right = {"session_calendar": "\n".join(f"{at},{at + 23_400_000}" for at in opens)}
+        # expectation corrected: "the days off" -> all of them, also those ahead of its data, because beside a named one
+        # every other weekday counts as a trading day, and its first week and month begin with them.
         line = ("warning: the record of SYN:OTHER lists its trading days one by one (symbol_calendar_days). That form "
-                "counts for the chart's symbol alone, so the run goes on without this list. Name the days off in "
-                "session_holidays, or all trading days in session_calendar, one open_ms,close_ms pair per line.")
+                "counts for the chart's symbol alone, so the run goes on without this list. Name all days off in "
+                "session_holidays, also those of the same year ahead of its first bar, such as 1 January, or all "
+                "trading days in session_calendar, one open_ms,close_ms pair per line.")
         for other, facts, told in ((days, {}, True), ({"syminfo_metadata": days}, {}, True),
                                    ({**days, **right}, right, False)):
             index.write_text(json.dumps({"symbols": {"SYN:OTHER": {"syminfo": {"type": "stock", **other}}}}))

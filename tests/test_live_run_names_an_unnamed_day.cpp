@@ -54,6 +54,7 @@ struct Row {
     std::function<bool(Script&)> tell{};
     bool line_alone = false;  // what else the words say of hours in several entries isn't asked here
     bool typed = false;       // and whether the line is right for whoever types it
+    bool by_profile = false;  // the run has the days off of a market profile
 };
 
 std::vector<Row> rows() {
@@ -82,6 +83,12 @@ std::vector<Row> rows() {
     add("single trades").trades = true;
     auto& daily_trades = add("single trades that make daily bars");
     daily_trades.trades = daily_trades.daily = true;
+    auto& by_profile = add("the days off of a market profile");
+    by_profile.by_profile = true;
+    by_profile.tell = [](Script& run) {
+        run.set_syminfo_metadata("days_off_until", 20351231);
+        return true;
+    };
 
     // Who has spoken of it, and where there is nothing to say.
     const auto by_own_hours = [](Script& run) { return run.add_session_correction(20350120, "0915-1530"); };
@@ -115,11 +122,14 @@ std::vector<Row> rows() {
 const std::string code = "\"code\":\"bars_on_unnamed_day\"";
 const std::string of_the_date =
     "{\"args\":{\"first_day\":\"2035-01-20\",\"hint\":\"the hours don't name this date, but it has bars, so it was"
-    " taken as a trading day; list it with its hours in session_corrections to say so for good";
+    " taken as a trading day; list it with its hours in session_corrections";
 const std::string of_the_line =
     ". A live run learns of such a date with its first bar alone, so a week, a month or a bar of several days can have"
     " ended without it: name the next one with its hours before it comes, such as"
-    " session_corrections=20350120=0915-1530 for this one\",\"session\":\"";
+    " session_corrections=20350120=0915-1530 for this one";
+// With one date named alone every other weekday counts as a trading day. A market profile has named the others.
+const std::string of_all_others = ", beside all days off, also those of the same year ahead of your first bar, such as"
+                                  " 1 January, and all days that close early,";
 
 std::vector<Bar> bars_of(const Row& row) {
     std::vector<Bar> bars;
@@ -208,7 +218,10 @@ bool check(const Row& row) {
     const auto said = warnings_of(script);
     const auto place = said.find(code);
     if (!row.says) return place == std::string::npos || fail("expected silence, got " + said);
-    const auto wanted = (row.line_alone ? "" : of_the_date) + of_the_line + row.hours + "\"}," + code + '}';
+    const auto of_this_date = of_the_date + (row.by_profile ? "" : of_all_others) + " to say so for good";
+    const auto wanted = (row.line_alone ? "" : of_this_date) + of_the_line
+        + (row.by_profile ? "" : ", beside all these days, too")
+        + "\",\"session\":\"" + row.hours + "\"}," + code + '}';
     if (said.find(wanted) == std::string::npos) return fail("expected " + wanted + ", got " + said);
     if (said.find(code, place + 1) != std::string::npos) return fail("the run says it twice: " + said);
     const auto wrong = row.typed ? wrong_with_line(row, bars, said) : std::string{};

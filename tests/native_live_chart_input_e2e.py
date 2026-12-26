@@ -436,10 +436,13 @@ def minute_refusals(root, runner, library):
              f"{closing}. A ledger begun with such a bar cannot go on: begin a new one{setting}"),
             ("gap-warmup", False, around[::2], [], "native warmup has an in-session gap"),
             ("closed-feed", True, minutes, [closed], f"{cadence}the market is closed at timestamp {closing}{setting}"),
+            # expectation corrected: "add a day off to the run's session_holidays" -> the date in session_corrections,
+            # because its entries join a market profile's, and a list of one's own replaces the whole of its days off.
             ("gap-feed", False, around[:22], [around[23]],
              f"{cadence}the first missing bar opens at 2025-01-01 00:22 (UTC). If the market was closed, call "
-             "stream_advance_time with the opening time of your next bar, or add a day off to the run's "
-             "session_holidays, or a short day with its hours to its session_corrections."),
+             "stream_advance_time with the opening time of your next bar, or name the date in the run's "
+             "session_corrections, beside all other days off and short days, also those of the same year ahead of your "
+             "first bar, such as 1 January: a day off as 20250101=DAYOFF, a short day with its hours."),
             # expectation corrected: "timestamp ... does not follow ..." with two numbers -> the time of the bar and those
             # of the bars around it, because the library's own refusal of a live bar names these.
             ("early-feed", False, around[:22], [early],

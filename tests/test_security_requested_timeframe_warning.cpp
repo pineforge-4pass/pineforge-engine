@@ -1404,6 +1404,41 @@ void bars_of_several_dates() {
     require(wrong.empty(), "a weekday without a bar is told of bars that don't show it:" + wrong);
 }
 
+// The same warning in another place. On hours with a night apart from the day the daily bar in front of a Thursday
+// without one can be that of the Wednesday or, if this one was off, of the Thursday. Here the Wednesday ends a month,
+// so a requested month holds the bar or doesn't. The run asks for all days off, also for those ahead of the data, which
+// no bar shows. Who has a market profile already isn't sent to one.
+void a_daily_bar_of_two_dates() {
+    std::vector<Bar> daily;
+    for (int day = 0; day < 7 * 7; ++day) {
+        if (day % 7 > 4 || day == 31) continue;  // no bar for Thursday, 1 February
+        const auto evening = static_cast<std::int64_t>(day - (day % 7 ? 1 : 3)) * 24 + 15;
+        const double price = 100.0 + day;
+        daily.push_back({price, price, price, price, 1, start_ms + evening * hour_ms});
+    }
+    std::string wrong;
+    for (const bool by_profile : {false, true}) {
+        SecurityHost host({{0, "M"}});
+        set_hours(host, "stock", "1500-0500,0845-1345");
+        if (by_profile) host.set_syminfo_metadata("days_off_until", 20240105);
+        run_success(host, daily, "1D", "1D");
+        std::string observed;
+        for (const auto& warning : warnings(host).elements)
+            if (warning.at("code").text() == "weekday_without_bars_counted") observed += warning.at("args").dump();
+        const std::string expected =
+            "{\"days\":1,\"first_day\":\"2024-02-01\",\"hint\":\"the daily bar stamped on the evening before 2024-01-31"
+            " can be that of 2024-01-31 or of 2024-02-01. Name all days off in session_holidays, also those of the same"
+            " year ahead of your first bar, such as 1 January"
+            + std::string(by_profile ? "" : ", or take a market profile that has them (--market-profile)")
+            + "; else a month or a week beside such a day can show the price of the next one's first day\","
+              "\"requested_tf\":\"M\"}";
+        if (observed != expected)
+            wrong += std::string(by_profile ? "\n  with" : "\n  without") + " a market profile: expected '" + expected
+                + "', got '" + observed + "'";
+    }
+    require(wrong.empty(), "a daily bar of two dates is not told right:" + wrong);
+}
+
 // The bars of Wednesday the 3rd stop three hours before the usual close, and Friday the 5th has none. The other symbol
 // trades round the clock. A chart bar that goes on behind such a stop shows its later prices, so a run that nobody told
 // says so once, and also whether an order can fill in that bar. Told by dates or by the list the bar ends in time. A
@@ -1526,8 +1561,9 @@ void another_symbol_beside_untold_days() {
         const auto expected = !row.first ? std::string()
             : std::string("{\"args\":{\"days\":1,\"first_day\":\"") + row.first
                 + "\",\"hint\":\"On these days the chart has no bars up to its usual close. If its market had closed,"
-                  " the script may have seen prices of the other symbol from after that. Name days off in"
-                  " session_holidays and short days with their hours in session_corrections."
+                  " the script may have seen prices of the other symbol from after that. Name all days off in"
+                  " session_holidays, also those of the same year ahead of your first bar, such as 1 January, and all"
+                  " short days with their hours in session_corrections."
                 + (row.fills_at_close ? " An order of this script can fill in that same bar, so a trade of such a day"
                                         " may have used a later price." : "")
                 + "\",\"symbol\":\"TEST:B\"},";
@@ -1640,7 +1676,8 @@ void a_day_off_of_another_symbol() {
             : "{\"args\":{\"days\":1,\"first_day\":\"2024-01-04\",\"hint\":\"On these days the other symbol's hours are"
               " open, but its file has no trades, and nobody told the run of a day off. With lookahead the script can"
               " see the day behind them too early or too late: it opens at its stamp, or with the next session where"
-              " the file shows that the market was closed. Name that symbol's days off in its own session_holidays, or"
+              " the file shows that the market was closed. Name all days off of that symbol in its own"
+              " session_holidays, also those of the same year ahead of its first bar, such as 1 January, or"
               " give it the list of all its trading days as session_calendar.\",\"symbol\":\"TEST:B\"},";
         if (observed != expected)
             wrong += std::string("\n  ") + row.name + ": expected '" + expected + "', got '" + observed + "'";
@@ -1664,9 +1701,14 @@ void a_date_beside_named_days() {
     for (const Bar& bar : hours_of({11, 11, 11, 11, 11}, 18)) nights_and_days.push_back(bar);
     std::sort(nights_and_days.begin(), nights_and_days.end(),
               [](const Bar& a, const Bar& b) { return a.timestamp < b.timestamp; });
+    // expectation corrected: "in session_corrections" alone -> "beside all days off, ..., and all days that close
+    // early", because with one date named alone every other weekday counts as a trading day (docs/pages/timeframes.md).
+    // expectation corrected: "days off", in two more texts above -> all of them, also those ahead of the data, for the
+    // same reason, and because the first week, the first month and a count of days begin with them.
     constexpr const char* as_a_day =
         "the hours don't name this date, but it has bars, so it was taken as a trading day;"
-        " list it with its hours in session_corrections to say so for good";
+        " list it with its hours in session_corrections, beside all days off, also those of the same year ahead of your"
+        " first bar, such as 1 January, and all days that close early, to say so for good";
     const auto taken = unnamed_day_warning("2024-01-06", six_hours, as_a_day);
     // expectation corrected: "these bars are in no day", also without a request and for a week or a month ->
     // the text of every other date, and only for a day, because "hours that run over midnight follow the same
@@ -1675,7 +1717,8 @@ void a_date_beside_named_days() {
     constexpr const char* night_apart = "1800-0800,0900-1700:23456";
     constexpr const char* as_the_next_day =
         "the hours don't name this date, so its bars count for the next trading day; if the market traded on it,"
-        " list it with its hours in session_corrections";
+        " list it with its hours in session_corrections, beside all days off, also those of the same year ahead of your"
+        " first bar, such as 1 January, and all days that close early";
     const auto goes_on = unnamed_day_warning("2024-01-06", night_apart, as_the_next_day);
     const auto behind_a_day_off = unnamed_day_warning("2024-01-06", over_midnight, as_the_next_day);
     constexpr const char* in_no_day =
@@ -2299,6 +2342,7 @@ int main(int argc, char** argv) {
         {"late_ends", late_ends}, {"late_ends_of_another_symbol", late_ends_of_another_symbol},
         {"late_ends_live", late_ends_live}, {"late_ends_chosen", late_ends_chosen},
         {"counted_weekdays", counted_weekdays}, {"bars_of_several_dates", bars_of_several_dates},
+        {"a_daily_bar_of_two_dates", a_daily_bar_of_two_dates},
         {"another_symbol_beside_untold_days", another_symbol_beside_untold_days},
         {"a_day_off_of_another_symbol", a_day_off_of_another_symbol},
         {"a_date_beside_named_days", a_date_beside_named_days},

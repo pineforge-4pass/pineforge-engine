@@ -186,6 +186,8 @@ bool play_live(const Case& run, const std::vector<Bar>& rows, std::unique_ptr<Sc
 
 // A market profile is the first way out, unless days off were told: by one, whose list doesn't hold these dates, or by
 // the user, whose list takes the place of a profile's.
+// expectation corrected: "from your first bar to your last" -> also those of the same year ahead of the first bar,
+// because the first week, month and count of days begin with them (docs/pages/report-schema.md).
 std::string sentence(Stamp first, bool told) {
     const std::string cure = told
         ? " Name"
@@ -193,10 +195,10 @@ std::string sentence(Stamp first, bool told) {
     return "This run can have more days than the exchange, and every average over days counts them. Many markets that"
            " open on the evening before also trade on holidays; the exchange counts those bars for its next trading"
            " day. The first date that looks like a holiday is " + text(first) + "; a trading day that closed early"
-           " looks the same." + cure + " every holiday of the exchange from your first bar to your last in"
-           " session_holidays, also those that traded, and each early close with its hours in session_corrections, such"
-           " as 20241129=1700-1215. If the run asks about one of these holidays once more (whole_session_on_day_off),"
-           " leave it on the list";
+           " looks the same." + cure + " every holiday of the exchange up to your last bar in session_holidays, also"
+           " those that traded and those of the same year ahead of your first bar, such as 1 January, and each early"
+           " close with its hours in session_corrections, such as 20241129=1700-1215. If the run asks about one of"
+           " these holidays once more (whole_session_on_day_off), leave it on the list";
 }
 
 bool check(const Case& run) {

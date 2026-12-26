@@ -168,7 +168,9 @@ void a_bar_goes_on_over_the_break() {
 
 // Bars are missing from 22:00 on, in the night before the Monday and in the one before the
 // Tuesday behind it. A stream says so in the same words, for the bars that it begins with
-// and for those that come later.
+// and for those that come later. expectation corrected: the same words -> the same but for
+// the date of the day off in them, because they name it now: that of the trading day, which
+// opens on the evening before.
 void a_missing_bar_is_named_on_both_evenings() {
     const std::string gap = "in-session gap: the first missing bar opens at ";
     for (const bool history : {true, false}) {
@@ -197,6 +199,10 @@ void a_missing_bar_is_named_on_both_evenings() {
             const auto said = place == text.npos ? text : text.substr(place + gap.size());
             same(name + ", the bar", said.substr(0, 16), evening + std::string(" 22:00"));
             words[date - 3] = said.size() > 16 ? said.substr(16) : said;
+            const auto off = std::to_string(20250300 + date) + "=DAYOFF";
+            const auto named = words[date - 3].find(off);
+            same(name + ", the day off that it names", named == text.npos ? words[date - 3] : off, off);
+            if (named != text.npos) words[date - 3].erase(named, off.size());
         }
         same(name + ", the words behind it", words[0], words[1]);
     }
