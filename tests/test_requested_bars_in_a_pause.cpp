@@ -46,14 +46,17 @@ struct Played {
     std::int64_t lookups;
     int read;
 };
-// The chart has a bar for each hour from nine o'clock to `last`, from Monday to Friday.
+// The chart has a bar for each hour from nine o'clock to `last`, from Monday to Friday. Each run has dates of its own,
+// a year behind those of the one before: it would find days that another has looked up.
 std::optional<Played> play(int weeks, int last, int width) {
+    static int runs = 0;
+    const auto first = monday + 364 * day_ms * runs++;
     std::vector<Bar> chart, bars;
     std::vector<std::int64_t> closes;
     for (int date = 0; date < weeks * 7; ++date)
         for (int hour = 9; hour < last && date % 7 < 5; ++hour)
-            chart.push_back({10, 10, 10, 10, 1, monday + date * day_ms + hour * 60 * minute});
-    for (auto open = monday; open < monday + weeks * 7 * day_ms; open += width * minute) {
+            chart.push_back({10, 10, 10, 10, 1, first + date * day_ms + hour * 60 * minute});
+    for (auto open = first; open < first + weeks * 7 * day_ms; open += width * minute) {
         bars.push_back({10, 10, 10, 10, 1, open});
         closes.push_back(open + width * minute);
     }

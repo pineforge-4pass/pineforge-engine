@@ -88,8 +88,9 @@ std::optional<BarOfDate> bar_of_date(const TradingDay& by_hours, std::int64_t fr
 // front of the day, and in a text of several entries, which says it itself.
 std::optional<bool> night_right_before_on_file(std::int64_t date, const std::string& tz, const std::string& session);
 
-// Another number as soon as one of these answers can be another one, for trading_days_mark(). The bars of a file stay
-// the same through a run, but a live chart of days gets new ones.
+// Another number as soon as one of these answers can be another one, for trading_days_mark(), and 0 without any file.
+// The bars of a file stay the same through a run, but a live chart of days gets new ones. As long as none comes, the
+// number stays from one call of the engine to the next.
 std::uint64_t bar_of_date_mark(const std::string& tz, const std::string& session);
 
 }  // namespace pineforge::internal

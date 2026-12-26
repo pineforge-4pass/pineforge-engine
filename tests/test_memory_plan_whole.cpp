@@ -397,9 +397,9 @@ int main() try {
     const auto script = kReportBlocks + native_calendar::kept_calendar_bytes(64, true)
         + 2 * native_calendar::day_memory_bytes(64);
     // A script asks for its own days, for those that its hours alone would have and for those of early and late
-    // trading. In a live run its first bars and the settings that come change what its days rest on, and each time they
-    // are kept anew. A program asks for none.
-    constexpr std::size_t over_history = 3, live = 4;
+    // trading. The live run is told the same and comes behind that one, so it goes on with the places that are open,
+    // whatever settings come that say nothing of its days. A program asks for none.
+    constexpr std::size_t over_history = 3, live = 0;
     // Over history a script marks its lots once, and no setting comes.
     const auto once = NativeExecutionConsumer::lot_marks_bytes() + SettingEdits::list_bytes()
         + SettingEdits::stream_bytes();

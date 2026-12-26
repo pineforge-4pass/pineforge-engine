@@ -705,6 +705,47 @@ void tells_symbols_apart_that_take_turns() {
     std::cerr << "FAIL a Wednesday without trading counts for a stock, or doesn't for the other kind behind it\n";
 }
 
+// A live run calls the engine for each row. As long as nothing has changed the days are kept from call to call, and so
+// they are beside the days of a file, which can be in force in one place of a call and not in the next one. What the
+// run is told between two rows counts for the next one, also where a list keeps its place and its length.
+void keeps_its_days_from_call_to_call() {
+    const std::string clock = zone, hours = "0930-1600:23456";
+    SymInfo symbol;
+    symbol.timezone = clock;
+    symbol.session = hours;
+    symbol.session_holidays = wednesday;
+    symbol.session_corrections = {{20290126, "0930-1200,1230-1300"}};
+    const internal::RowsOfRun none;
+    const auto in_a_call = [&](const auto& ask) {
+        const tz_util::ZoneRestoreScope call;
+        const auto scope = scope_of(symbol, nullptr, none);
+        return ask();
+    };
+    const auto day_of = [&](int day) {
+        return in_a_call([&] { return internal::trading_day_of(before_january + day, clock, hours); });
+    };
+    const auto mark = [&] { return internal::trading_days_mark(clock, hours); };
+    NativeDayPartition file;
+    file.tz = clock;
+    file.session = hours;
+    file.stamps.push_back(at(23, 930));
+    const auto first = in_a_call(mark), second = in_a_call(mark), beside = in_a_call([&] {
+        const NativeDayPartitionScope days(&file);
+        return mark();
+    });
+    if (first != second || first != beside) {
+        ok = false;
+        std::cerr << "FAIL the mark is another one in the next call, or beside the days of a file\n";
+    }
+    hold("a day off", day_of(24), std::nullopt);
+    hold("a short day", day_of(26), made({26, 19, By::own_hours, {{26, 930, 1200}, {26, 1230, 1300}}}));
+    symbol.session_holidays.front() = 20290125;
+    symbol.session_corrections.front().second.replace(15, 4, "1330");
+    hold("another day off in its place", day_of(25), std::nullopt);
+    hold("the date that was off before", day_of(24), made({24, 18, By::hours, {{24, 930, 1600}}}));
+    hold("another close in its place", day_of(26), made({26, 19, By::own_hours, {{26, 930, 1200}, {26, 1230, 1330}}}));
+}
+
 // Nobody trades from Monday, the 8th, to the end of March 2030: each date is off, or the hours leave it out. Then they
 // go on, or a date has hours of its own.
 void finds_the_next_day_after_a_year() {
@@ -821,6 +862,7 @@ int main() {
     counts_a_moment_on_a_date_without_a_day();
     sees_a_day_off_that_comes_later();
     tells_symbols_apart_that_take_turns();
+    keeps_its_days_from_call_to_call();
     finds_the_next_day_after_a_year();
     ends_with_time_itself();
     takes_the_days_that_a_test_lends();

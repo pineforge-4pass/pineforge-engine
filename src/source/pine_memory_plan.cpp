@@ -14,6 +14,7 @@
 #include "../setting_edits.hpp"
 #include "../strategy_history_policy.hpp"
 #include "../strategy_module_symbol.hpp"
+#include "../trading_day.hpp"
 #include "../../runner/json.hpp"
 
 #include <orders/closes.hpp>
@@ -569,27 +570,33 @@ void PineMemoryPlan::feeds(const PineStrategyHost& host, MemoryParts& parts) {
         return plus(symbol.session_holidays.size(), symbol.session_corrections.size(),
                     calendar && native_calendar::opens_both_evenings(*calendar) ? changes : 0);
     };
+    // The trading days that are kept have copies beside them of what they were told (internal::kept_days_bytes): of so
+    // many symbols at most, so the longest lists stand for each. A row on the list has its date there, too, in a list
+    // that has grown. The kernel counts the single dates of the chart's own symbol.
+    constexpr std::uint64_t row_beside = sizeof(SessionDates::value_type) + 2 * sizeof(std::int64_t);
+    std::uint64_t beside = 0;
     using Facts = decltype(host.symbol_facts_);
     for (const auto& [key, facts] : host.symbol_facts_) {
+        auto dates = plus(heap_bytes(facts.session_corrections), heap_bytes(facts.session_holidays));
+        for (const auto& correction : facts.session_corrections) dates = plus(dates, heap_bytes(correction.second));
         feed = plus(feed, node_bytes<Facts>, heap_bytes(key), heap_bytes(facts.canonical),
                     heap_bytes(facts.type), heap_bytes(facts.country), heap_bytes(facts.timezone),
                     heap_bytes(facts.session), heap_bytes(facts.regular_hours),
                     heap_bytes(facts.extended_hours), heap_bytes(facts.currency),
-                    heap_bytes(facts.pro_name), heap_bytes(facts.session_corrections),
-                    heap_bytes(facts.session_holidays));
-        for (const auto& correction : facts.session_corrections)
-            feed = plus(feed, heap_bytes(correction.second));
+                    heap_bytes(facts.pro_name), dates);
         for (const auto& [name, text] : facts.others)
             feed = plus(feed, node_bytes<decltype(facts.others)>, heap_bytes(name), heap_bytes(text));
         if (facts.calendar)
             feed = plus(feed, node_bytes<Facts>, times(facts.calendar->size(), day));
         feed = plus(feed, times(openings(facts, facts.session), day));
+        beside = std::max(beside, plus(dates, times(facts.calendar ? facts.calendar->size() : 0, row_beside)));
     }
     for (const auto& [name, text] : host.chart_texts_)
         feed = plus(feed, node_bytes<decltype(host.chart_texts_)>, heap_bytes(name), heap_bytes(text));
     const auto days = std::max<std::uint64_t>(host.symbol_calendar_.size(),
         static_cast<std::uint64_t>(std::max<long long>(0, host.symbol_calendar_days_)));
-    feed = plus(feed, times(plus(days, openings(host.syminfo_, host.syminfo_.session)), day));
+    feed = plus(feed, times(plus(days, openings(host.syminfo_, host.syminfo_.session)), day),
+                times(std::max(beside, times(days, row_beside)), internal::most_kept_symbols));
     // The bars of a file can be days, weeks or months by themselves (NativeSecurityFeed::own_periods). Or it can cut
     // that list, or without one the days on which the rows trade, about as many as it has bars. Then these are there
     // once more (NativeSecurityFeed::cut_days).

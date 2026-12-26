@@ -7,6 +7,7 @@
 #include "timezone.hpp"
 
 #include <algorithm>
+#include <array>
 
 namespace pineforge::internal {
 namespace {
@@ -61,16 +62,36 @@ std::optional<BarOfDate> bar_in(const DaysOnFile& file, const TradingDay& by_hou
     if (told == file.not_in_front.end() || told->first != by_hours.date) return BarOfDate{bar, false};
     return told->second ? std::optional(BarOfDate{bar + 1, false}) : std::nullopt;
 }
+
+// Whether the files have the regular hours alone: on an extended chart that is told them.
+bool regular_alone(const SymInfo* symbol) {
+    return symbol && symbol->session_kind == "extended" && !symbol->regular_hours.empty();
+}
+
+// A number for a file that a run lends. Behind the end of the run its place in memory can be another one's. So the
+// number goes by what owns it, and that lasts as long as anybody remembers it.
+std::uint64_t number_of(const std::shared_ptr<const DaysOnFile>& file) {
+    struct Known {
+        std::weak_ptr<const DaysOnFile> file;
+        std::uint64_t number = 0;
+    };
+    thread_local std::array<Known, 8> known;
+    thread_local std::uint64_t numbers = 0;
+    for (const auto& one : known)
+        if (one.number && !one.file.owner_before(file) && !file.owner_before(one.file)) return one.number;
+    auto& place = known[numbers % known.size()];
+    place = {file, ++numbers};
+    return place.number;
+}
 }  // namespace
 
 std::optional<BarOfDate> bar_of_date(const TradingDay& by_hours, std::int64_t front_closes, std::optional<bool> by_day,
                                      const std::string& tz, const std::string& session) {
-    const auto* const symbol = Scope::symbol_in_force(tz, session);
-    const bool regular_alone = symbol && symbol->session_kind == "extended" && !symbol->regular_hours.empty();
+    const bool regular = regular_alone(Scope::symbol_in_force(tz, session));
     std::optional<BarOfDate> found;
     std::size_t asked = 0;  // the bars of the files that had no answer
     each_file(tz, session, [&](const DaysOnFile& file) {
-        found = bar_in(file, by_hours, front_closes, by_day, regular_alone);
+        found = bar_in(file, by_hours, front_closes, by_day, regular);
         if (found) found->bar += asked;
         asked += file.stamps->size();
         return found.has_value();
@@ -111,17 +132,23 @@ std::uint64_t bar_of_date_mark(const std::string& tz, const std::string& session
         mark = (mark ^ value) * 0x9e3779b97f4a7c15u;
         mark ^= mark >> 32;
     };
-    // Within an engine call a file only grows. Outside of one nothing tells when another file has taken its place, so
-    // all that stands in it is a part of the mark.
-    const bool in_call = tz_util::ZoneRestoreScope::calendar_generation() != 0;
+    // In a run a file only grows, as that of a live chart of days, and it is the same one from call to call.
+    if (Scope::in_force() && tz_util::ZoneRestoreScope::calendar_generation()) {
+        const auto* const symbol = Scope::symbol_in_force(tz, session);
+        const auto* const shown = symbol ? Scope::openings_in_force() : nullptr;
+        if (!shown || shown->days_on_file.empty()) return 0;
+        mix(1 + regular_alone(symbol));
+        for (const auto& file : shown->days_on_file) {
+            mix(number_of(file));
+            mix(file->stamps->size());
+            if (!file->stamps->empty()) mix(static_cast<std::uint64_t>(file->stamps->back()));
+        }
+        return mark;
+    }
+    // Outside of one nothing tells when another file has taken its place, so all that stands in it is a part of it.
     each_file(tz, session, [&](const DaysOnFile& file) {
         const auto& stamps = *file.stamps;
         mix(stamps.size());
-        if (in_call) {
-            mix(reinterpret_cast<std::uintptr_t>(&stamps));
-            if (!stamps.empty()) mix(static_cast<std::uint64_t>(stamps.back()));
-            return false;
-        }
         for (const auto stamp : stamps) mix(static_cast<std::uint64_t>(stamp));
         mix(static_cast<std::uint64_t>(file.how) * 2 + file.dates);
         mix(static_cast<std::uint64_t>(file.rows_from));
@@ -129,6 +156,7 @@ std::uint64_t bar_of_date_mark(const std::string& tz, const std::string& session
             mix(static_cast<std::uint64_t>(date) * 2 + next_one_holds_it);
         return false;
     });
+    if (mark) mix(regular_alone(Scope::symbol_in_force(tz, session)));
     return mark;
 }
 

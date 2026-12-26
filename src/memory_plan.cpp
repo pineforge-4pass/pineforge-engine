@@ -296,7 +296,8 @@ detail::MemoryParts NativeExecutionConsumer::memory_parts(
         heap_bytes(info.session_holidays), heap_bytes(info.tick_table.thresholds),
         heap_bytes(info.tick_table.ticks));
     for (const auto& day : info.session_corrections) calendar = plus(calendar, heap_bytes(day.second));
-    feed = plus(feed, times(calendar, 2)); // the setting and the run's own
+    // The setting, the run's own and what stands beside the trading days that are kept (internal::kept_days_bytes).
+    feed = plus(feed, times(calendar, 2 + internal::most_kept_symbols));
     if (spec) {
         feed = plus(feed, feed_heap_bytes(spec->instrument_feeds), heap_bytes(spec->subscriptions));
         for (const auto& one : spec->subscriptions) feed = plus(feed, heap_bytes(one.authoritative_bars));

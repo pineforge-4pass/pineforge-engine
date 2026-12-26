@@ -1,5 +1,6 @@
 #include "trading_day.hpp"
 
+#include <pineforge/detail/store_memory.hpp>
 #include <pineforge/engine.hpp>
 #include <pineforge/native_calendar.hpp>
 #include <pineforge/session_time.hpp>
@@ -14,12 +15,11 @@
 
 #include <atomic>
 #include <cstdlib>
+#include <cstring>
 #include <ctime>
-#include <functional>
 #include <limits>
 #include <memory>
 #include <string_view>
-#include <type_traits>
 #include <utility>
 
 namespace pineforge::internal {
@@ -107,7 +107,95 @@ void in_order(std::vector<Window>& windows) {
     std::stable_sort(windows.begin(), windows.end(), [](const Window& a, const Window& b) { return a.from < b.from; });
 }
 
-// The days of one symbol that were asked for last, each in the place of its date. What they rest on is told by `mark`.
+// All that a run is told of the days of a symbol, as it was when somebody asked last, and a number for it. Whatever
+// else can say something of a day one time needs its place here and in number_of_told(), or the days stay as they were.
+struct Told {
+    std::uint64_t number = 0, used_at = 0;
+    bool of_a_symbol = false, by_user = false, in_sessions = false, rows_ahead = false;
+    SessionHolidays off;
+    SessionCorrections own, by_rows;
+    std::size_t days = 0;  // on the list of all trading days
+    SessionDates::Values list;
+    std::array<std::uint64_t, 2> number_of_list{};  // in place of the list, where a run has a limit on its memory
+    std::string zones;                              // the folder of the zone data
+};
+
+// Under a limit the list lies in a file, and no copy of it may stand in memory.
+std::array<std::uint64_t, 2> number_of_list(const TradingSessions& list) {
+    std::array<std::uint64_t, 2> number{1, 2};
+    for (const auto& [opens, closes] : list)
+        for (const auto time : {opens, closes}) {
+            number[0] = (number[0] ^ static_cast<std::uint64_t>(time)) * 0x9e3779b97f4a7c15u;
+            number[0] ^= number[0] >> 32;
+            number[1] = (number[1] + static_cast<std::uint64_t>(time)) * 0xd6e8feb86659fd93u;
+            number[1] ^= number[1] >> 29;
+        }
+    return number;
+}
+
+// The number of what is told just now. A live run calls the engine for each row, and between two calls any of these
+// lists can have changed, also in its place and without another length. Nearly always none has. So each call holds them
+// against their copies once. As long as they are the same the number stays, and with it all days that rest on them.
+std::uint64_t number_of_told(const std::string& tz, const std::string& session) {
+    static const SymInfo nobody{};
+    static const TradingSessions no_list;
+    static const SessionCorrections no_dates;
+    const auto* const symbol = Scope::symbol_in_force(tz, session);
+    const auto* const days = symbol ? Scope::days_in_force() : nullptr;
+    const auto* const openings = symbol ? Scope::openings_in_force() : nullptr;
+    const auto& list = days ? *days : no_list;
+    const auto& off = (symbol ? *symbol : nobody).session_holidays;
+    const auto& own = (symbol ? *symbol : nobody).session_corrections;
+    const auto& by_rows = openings ? openings->bars_of : no_dates;  // those of its dates that the run's own rows show
+    const bool by_user = Scope::run_lists_days(tz, session);
+    const bool in_sessions = symbol && trades_in_listed_sessions(symbol->type);
+
+    // Within a call a list only grows, or another one takes its place.
+    const auto place = [](const auto* first) { return reinterpret_cast<std::uintptr_t>(first); };
+    using Places = std::array<std::uintptr_t, 10>;
+    const Places places{place(symbol), place(list.begin()), list.size(), place(off.data()), off.size(),
+                        place(own.data()), own.size(), place(by_rows.data()), by_rows.size(),
+                        std::uintptr_t{by_user} * 4 + std::uintptr_t{in_sessions} * 2 + list.rows_ahead()};
+    struct Seen {
+        std::uint64_t call = 0, number = 0;
+        Places places{};
+    };
+    thread_local std::array<Seen, 8> seen;
+    thread_local std::size_t next = 0;
+    const auto call = tz_util::ZoneRestoreScope::calendar_generation();
+    if (call)
+        for (const auto& one : seen)
+            if (one.call == call && one.places == places) return one.number;
+
+    thread_local std::array<Told, most_kept_symbols> kept;
+    thread_local std::uint64_t clock = 0;
+    const auto zones = tz_util::ZoneRestoreScope::database_root();
+    const auto& memory = pineforge::detail::StoreMemory::current();
+    const bool copied = !memory || !memory->limited();
+    const auto listed = copied ? std::array<std::uint64_t, 2>{} : number_of_list(list);
+    const auto same = [&](const Told& one) {
+        return one.number && one.of_a_symbol == (symbol != nullptr) && one.by_user == by_user
+            && one.in_sessions == in_sessions && one.rows_ahead == list.rows_ahead() && one.zones == zones
+            && one.off == off && one.own == own && one.by_rows == by_rows && one.days == list.size()
+            && one.number_of_list == listed
+            // Ten years are 2,500 days, so all their bytes at once.
+            && (!copied || list.empty()
+                || !std::memcmp(one.list.data(), list.begin(), list.size() * sizeof(list.front())));
+    };
+    auto told = std::find_if(kept.begin(), kept.end(), same);
+    if (told == kept.end()) {
+        told = std::min_element(kept.begin(), kept.end(),
+                                [](const Told& a, const Told& b) { return a.used_at < b.used_at; });
+        *told = Told{next_mark(), 0, symbol != nullptr, by_user, in_sessions, list.rows_ahead(), off, own, by_rows,
+                     list.size(), copied ? SessionDates::Values(list.begin(), list.end()) : SessionDates::Values{},
+                     listed, std::string(zones)};
+    }
+    told->used_at = ++clock;
+    if (call) seen[next++ % seen.size()] = {call, told->number, places};
+    return told->number;
+}
+
+// The days of one symbol that were asked for last, each in the place of its date.
 struct KeptDays {
     struct Place {
         std::optional<std::int64_t> date, usual_date, shown_date;  // of the day and of the two below it
@@ -123,7 +211,10 @@ struct KeptDays {
         std::optional<std::int64_t> january;
         std::vector<int> numbers;
     };
-    std::uint64_t mark = 0, used_at = 0;
+    // What they rest on: all that the run is told, its files with a bar for each day, and its rows.
+    std::uint64_t told = 0, on_file = 0, shown = 0;
+    const RowsOfRun* rows = nullptr;
+    std::uint64_t used_at = 0;
     std::string tz, session;
     std::array<Place, 64> places;
     std::array<Year, 2> years;
@@ -133,36 +224,49 @@ struct KeptDays {
     std::int64_t opened = 0, from = 0, until = 0;
 
     Place& place_of(std::int64_t date) { return places[static_cast<std::uint64_t>(date) % places.size()]; }
+    void forget_days() {
+        from = until = 0;
+        for (auto& place : places) {
+            place.date.reset();
+            place.usual_date.reset();
+            place.shown_date.reset();
+        }
+        for (auto& year : years) year.january.reset();
+    }
 };
 
 KeptDays& kept_days(const std::string& tz, const std::string& session) {
     thread_local std::vector<std::unique_ptr<KeptDays>> kept;
     thread_local std::uint64_t clock = 0;
-    const auto mark = trading_days_mark(tz, session);
-    KeptDays* spare = nullptr;
+    const auto told = number_of_told(tz, session);
+    const auto on_file = bar_of_date_mark(tz, session), shown = shown_by_rows_mark(tz, session);
+    const auto* const rows = Scope::rows_in_force();
+    KeptDays *days = nullptr, *spare = nullptr;
     for (const auto& one : kept) {
-        const bool same = one->tz == tz && one->session == session;
-        if (same && one->mark == mark) {
-            one->used_at = ++clock;
-            return *one;
+        if (one->told == told && one->on_file == on_file && one->tz == tz && one->session == session) {
+            if (one->shown == shown) {
+                one->used_at = ++clock;
+                return *one;
+            }
+            if (rows && one->rows == rows) days = one.get();
         }
         if (!spare || one->used_at < spare->used_at) spare = one.get();
     }
-    if (kept.size() < most_kept_symbols) spare = kept.emplace_back(std::make_unique<KeptDays>()).get();
-    spare->mark = mark;
-    spare->used_at = ++clock;
-    spare->tz = tz;
-    spare->session = session;
-    spare->from = spare->until = 0;
-    for (auto& place : spare->places) {
-        place.date.reset();
-        place.usual_date.reset();
-        place.shown_date.reset();
+    if (!days) {
+        days = kept.size() < most_kept_symbols ? kept.emplace_back(std::make_unique<KeptDays>()).get() : spare;
+        days->told = told;
+        days->on_file = on_file;
+        days->rows = rows;
+        days->tz = tz;
+        days->session = session;
+        days->listed.clear();
+        days->days_ahead = 0;
     }
-    for (auto& year : spare->years) year.january.reset();
-    spare->listed.clear();
-    spare->days_ahead = 0;
-    return *spare;
+    // A row that has come can only change the days themselves. What is told of them stays as it was read.
+    days->forget_days();
+    days->shown = shown;
+    days->used_at = ++clock;
+    return *days;
 }
 
 // All days of a symbol, out of what the run knows of it. The first one that speaks of a date is right: hours of the
@@ -1035,56 +1139,24 @@ int trading_day_number(const TradingDay& day, const std::string& tz, const std::
 
 std::uint64_t trading_days_mark(const std::string& tz, const std::string& session) {
     if (const auto* const other = TradingDayScope::in_force(tz, session)) return other->mark();
-    static const TradingSessions none;
-    const auto* const symbol = Scope::symbol_in_force(tz, session);
-    const auto* const days = symbol && Scope::days_in_force() ? Scope::days_in_force() : &none;
     std::uint64_t mark = 0;
-    const auto mix = [&mark](std::uint64_t value) {
-        mark = (mark ^ value) * 0x9e3779b97f4a7c15u;
+    for (const auto part : {number_of_told(tz, session), bar_of_date_mark(tz, session),
+                            shown_by_rows_mark(tz, session)}) {
+        mark = (mark ^ part) * 0x9e3779b97f4a7c15u;
         mark ^= mark >> 32;
-    };
-    mix(shown_by_rows_mark(tz, session));
-    mix(bar_of_date_mark(tz, session));
-    // Within a run a list only grows, or another one takes its place.
-    const auto now = Scope::mark(*days);
-    if (now.generation) {
-        mix(now.generation);
-        for (const auto* const owner : now.owners) mix(reinterpret_cast<std::uintptr_t>(owner));
-        for (const auto length : now.lengths) mix(length);
-        if (!symbol) return mark;
-        // A requested symbol takes the very place of the chart's, and its lists can be as long.
-        mix(reinterpret_cast<std::uintptr_t>(symbol->session_holidays.data()));
-        mix(reinterpret_cast<std::uintptr_t>(symbol->session_corrections.data()));
-        mix(trades_in_listed_sessions(symbol->type));
-        return mark;
     }
-    // Outside of one nothing tells when a list has changed, so all that stands in it is a part of the mark.
-    const auto mix_all = [&mix](const auto& rows) {
-        mix(rows.size());
-        for (const auto& [date, value] : rows) {
-            mix(static_cast<std::uint64_t>(date));
-            mix(std::hash<std::decay_t<decltype(value)>>{}(value));
-        }
-    };
-    mix(std::hash<std::string_view>{}(tz_util::ZoneRestoreScope::database_root()));
-    mix_all(*days);
-    if (!symbol) return mark;
-    mix(std::hash<std::string>{}(symbol->type));
-    mix(symbol->session_holidays.size());
-    for (const auto date : symbol->session_holidays) mix(static_cast<std::uint64_t>(date));
-    mix_all(symbol->session_corrections);
-    if (const auto* const shown = Scope::openings_in_force()) mix_all(shown->bars_of);
     return mark;
 }
 
 std::uint64_t kept_days_bytes(std::size_t session_length) {
     // A window takes nine characters and a separator. A day with more than four parts has them in a list, three of them
-    // for each date, and the numbers of a year stand in another one. Such a list has twice the room at most.
+    // for each date, and the numbers of a year stand in another one. Such a list has twice the room at most. What was
+    // told of the days lies beside them, and its lists count with those of the run.
     const auto windows = (session_length + 1) / 10;
     const auto parts = windows > 4 ? 2 * windows * sizeof(Part) : 0;
     constexpr auto lists = 3 * std::tuple_size_v<decltype(KeptDays::places)>;
     constexpr auto numbers = 2 * 366 * std::tuple_size_v<decltype(KeptDays::years)>;
-    return sizeof(KeptDays) + lists * parts + numbers * sizeof(int);
+    return sizeof(KeptDays) + sizeof(Told) + lists * parts + numbers * sizeof(int);
 }
 
 }  // namespace pineforge::internal
