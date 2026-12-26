@@ -557,6 +557,34 @@ void sees_a_day_off_that_comes_later() {
     std::cerr << "FAIL the same mark with a day off more\n";
 }
 
+// Nobody trades from Monday, the 8th, to the end of March 2030: each date is off, or the hours leave it out. Then they
+// go on, or a date has hours of its own.
+void finds_the_next_day_after_a_year() {
+    constexpr Stamp last = before_january + 5, next = native_calendar::native_civil_days(2030, 4, 1);
+    std::vector<std::int32_t> off;
+    for (auto date = last + 3; date < next; ++date) {
+        const auto day = native_calendar::native_civil_date(date);
+        off.push_back(static_cast<std::int32_t>(day.year * 10000 + day.month * 100 + day.day));
+    }
+    const std::string pause = "0930-1600:23456#20290106/x";
+    const std::vector<Scene> long_ones{
+        {"a year of days off", "0930-1600:23456", off, {}, {}, {}},
+        {"a year without hours", pause + "#20300401/0930-1600:23456", {}, {}, {}, {}},
+        {"a date behind the last hours", pause, {}, {{20300401, "1015-1200"}}, {}, {}}};
+    const auto date_of = [](const std::optional<TradingDay>& day) { return day ? day->date - before_january : 0; };
+    for (const auto& scene : long_ones) {
+        const auto symbol = symbol_of(scene);
+        const internal::RowsOfRun none;
+        const auto scope = scope_of(symbol, nullptr, none);
+        const auto behind = date_of(internal::trading_day_behind(last, zone, scene.hours));
+        const auto before = date_of(internal::trading_day_before(next, zone, scene.hours));
+        if (behind == next - before_january && before == last - before_january) continue;
+        ok = false;
+        std::cerr << "FAIL " << scene.name << ": expected the day " << next - before_january << " behind "
+                  << last - before_january << ", and back, got " << behind << " and " << before << '\n';
+    }
+}
+
 // A date whose times 64 bits can't name has no day.
 void ends_with_time_itself() {
     const std::string clock = zone;
@@ -637,6 +665,7 @@ int main() {
     reads_the_file_of_days();
     counts_a_moment_on_a_date_without_a_day();
     sees_a_day_off_that_comes_later();
+    finds_the_next_day_after_a_year();
     ends_with_time_itself();
     takes_the_days_that_a_test_lends();
     keeps_the_hours_of_the_symbol();

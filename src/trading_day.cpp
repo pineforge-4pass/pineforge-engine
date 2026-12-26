@@ -30,7 +30,7 @@ using Part = TradingDay::Part;
 using Parts = TradingDay::Parts;
 using By = TradingDay::By;
 
-constexpr int most_dates = 400;      // that the hours and the lists can leave out in a row
+constexpr int most_dates = 400;      // in a row without a day whose trading can count for the next one
 constexpr int most_days_ahead = 31;  // of its date on which a day can open
 // Some days ahead of the last one that 64 bits can name in ms, and as many behind the first. No date beyond has a day.
 constexpr std::int64_t last_date = std::numeric_limits<std::int64_t>::max() / 86'400'000 - 8;
@@ -188,26 +188,55 @@ public:
         if (!behind) {
             const auto next_date = next(date + 1, 1);
             behind = next_date ? own_day(*next_date)->opens : std::numeric_limits<std::int64_t>::max();
-            // A search over many dates can have taken the place.
-            if (auto& place = kept_.place_of(date); place.date == date) place.behind = behind;
+            (void)own_day(date);  // a search over many dates can have taken its place
+            kept_.place_of(date).behind = behind;
         }
         end_at(day, *behind);
         if (day.number) day.number = number_of(date);
         return day;
     }
 
-    // The first date from `date` on that has a day, or back from it with a `step` of -1. Hours that change on a date
-    // can leave out years.
+    // The first date from `date` on that has a day, or back from it with a `step` of -1. The hours repeat each week, so
+    // beyond a week without a day it can only be a date that somebody names.
     std::optional<std::int64_t> next(std::int64_t date, int step) {
-        for (int left = most_dates, without_hours = 100 * most_dates; left > 0 && without_hours > 0; date += step) {
+        for (int looked_at = 0; -last_date <= date && date <= last_date; date += step) {
             if (own_day(date)) return date;
-            const auto* const calendar = text();
-            --(calendar && calendar->dated() && !calendar->on_day(date).valid() ? without_hours : left);
+            if (++looked_at < 8) continue;
+            const auto named = next_with_hours(date, step);
+            if (!named) break;
+            date = *named - step;
+            looked_at = 0;
         }
         return std::nullopt;
     }
 
 private:
+    // The first date behind this one, or with a `step` of -1 the last one before it, on which the usual hours can
+    // trade, or that has hours of its own or a row on the list. Hours that change on a date can leave out years.
+    std::optional<std::int64_t> next_with_hours(std::int64_t date, int step) const {
+        const auto* const calendar = text();
+        if (calendar && !calendar->dated()) return date + step;
+        std::optional<std::int64_t> found;
+        const auto take = [&](std::int64_t one) {
+            if ((one - date) * step > 0 && (!found || (*found - one) * step > 0)) found = one;
+        };
+        if (calendar && step > 0) {
+            if (const auto day = native_calendar::listed_from(*calendar, date + 1)) take(day->date);
+        } else if (calendar) {
+            // In the week behind the last hours a Saturday can have traded.
+            const auto day = native_calendar::listed_before(*calendar, date);
+            if (day) take(std::min(day->date + 7, date - 1));
+        }
+        if (symbol_)
+            for (const auto& [key, hours] : symbol_->session_corrections)
+                take(native_calendar::native_civil_days(key / 10000, key / 100 % 100, key % 100));
+        if (list_) {
+            (void)on_list(date);  // dates its rows
+            for (const auto one : kept_.listed) take(one);
+        }
+        return found;
+    }
+
     // What is said of a date, by the first one that speaks of it.
     struct Word {
         By by = By::hours;
