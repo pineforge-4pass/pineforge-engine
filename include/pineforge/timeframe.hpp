@@ -1610,6 +1610,28 @@ struct EarlyOpenings {
     std::vector<std::shared_ptr<const DaysOnFile>> days_on_file;
     mutable KeptAnswers answers;
 };
+// The rows of a run, for whoever asks what they show of its trading days (shown_by_rows).
+struct RowsOfRun {
+    const Bar* history = nullptr;  // in order of time. Whoever hands them in keeps them
+    std::size_t count = 0;
+    int64_t width_ms = 0;  // of each of them. 0 for those of a day or longer, which show nothing here
+    // The rows that came later. A live run doesn't keep them, so the first one and the last one stand for all of them
+    // between two moments at which the hours open or close, or a midnight. The newest stretch ends at `until`.
+    struct Stretch {
+        int64_t first = 0, last = 0;
+    };
+    std::vector<Stretch> live;
+    int64_t until = 0;
+    bool alone = false;  // whether it lies behind hours of its date in which nobody has traded
+    // Another number as soon as a row has come that can change an answer. No two runs have the same one.
+    std::uint64_t mark = 0;
+    // For each date whose night can lie on two evenings, whether the history has it on the later one. Once asked.
+    mutable std::optional<std::vector<std::pair<int64_t, bool>>> nights;
+
+    void take_history(const Bar* rows, std::size_t n, int64_t width);
+    // A row that came later, by its opening and for a symbol with these hours. The same one can come again.
+    void note(int64_t ms, const std::string& tz, const std::string& session);
+};
 // Whether the usual hours put both instants into one session day. False where a
 // day partition or several entries decide that.
 bool shares_session_day(int64_t a, int64_t b, const std::string& tz, const std::string& session,
@@ -1647,13 +1669,13 @@ public:
     // `stands_for` each one stands for its stamp, and without `row_before` none counts in the evening
     // alone (holds_evening). `of_days` is a chart whose bars take a day or longer (evening_until).
     // `weeks` are the days by which weeks and months go beside `daily`, if these are others
-    // (NativeSecurityFeed::days_of_weeks).
+    // (NativeSecurityFeed::days_of_weeks). `rows` are those of the symbol.
     TradingCalendarScope(const NativeDayPartition* daily, const TradingSessions* days,
                          const SymInfo* symbol, const EarlyOpenings* openings = nullptr,
                          const EarlyOpenings* keeper = nullptr, AskPrint print_at = nullptr,
                          const void* run = nullptr, AskInstant stands_for = nullptr,
                          AskRow row_before = nullptr, bool of_days = false,
-                         const NativeDayPartition* weeks = nullptr);
+                         const NativeDayPartition* weeks = nullptr, const RowsOfRun* rows = nullptr);
     ~TradingCalendarScope();
     TradingCalendarScope(const TradingCalendarScope&) = delete;
     TradingCalendarScope& operator=(const TradingCalendarScope&) = delete;
@@ -2061,6 +2083,9 @@ public:
     static const EarlyOpenings* openings_in_force();
     // Whether there is any scope at all, also one without a symbol, which asks for the hours alone.
     static bool in_force();
+
+    // The rows in that scope, null where nobody has lent them.
+    static const RowsOfRun* rows_in_force();
     // The hours that the run gives a trading date: its own, else those of the
     // list of all trading days. `usual_close` is when the usual hours end that
     // date, the close itself where they have no session. Empty where neither
@@ -2099,6 +2124,7 @@ private:
     const void* run_;
     AskInstant stands_for_;
     AskRow row_before_;
+    const RowsOfRun* rows_;
     const bool of_days_;
     std::optional<SessionPeriod> input_day_;
     bool every_bar_ = false, named_days_ = false;

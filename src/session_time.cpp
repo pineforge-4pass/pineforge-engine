@@ -7959,10 +7959,11 @@ struct TradingDays {
 internal::TradingCalendarScope::TradingCalendarScope(
         const NativeDayPartition* daily, const TradingSessions* days, const SymInfo* symbol,
         const EarlyOpenings* openings, const EarlyOpenings* keeper, AskPrint print_at, const void* run,
-        AskInstant stands_for, AskRow row_before, bool of_days, const NativeDayPartition* weeks)
+        AskInstant stands_for, AskRow row_before, bool of_days, const NativeDayPartition* weeks,
+        const RowsOfRun* rows)
     : previous_(trading_calendar), daily_(daily), weeks_(daily && weeks ? weeks : daily), days_(days),
       symbol_(symbol), openings_(openings), keeper_(keeper ? keeper : openings), print_at_(print_at), run_(run),
-      stands_for_(stands_for), row_before_(row_before), of_days_(of_days) {
+      stands_for_(stands_for), row_before_(row_before), rows_(rows), of_days_(of_days) {
     trading_calendar = this;
 }
 
@@ -8406,6 +8407,10 @@ const internal::EarlyOpenings* internal::TradingCalendarScope::openings_in_force
 }
 
 bool internal::TradingCalendarScope::in_force() { return trading_calendar != nullptr; }
+
+const internal::RowsOfRun* internal::TradingCalendarScope::rows_in_force() {
+    return trading_calendar ? trading_calendar->rows_ : nullptr;
+}
 
 std::optional<internal::TradingCalendarScope::ListedDay> internal::TradingCalendarScope::listed_day(
         int64_t date, const std::string& tz, const std::string& session) {

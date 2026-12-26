@@ -170,6 +170,8 @@ set(PINEFORGE_KERNEL_SOURCES src/array.cpp
     src/trading_day.cpp
     src/trading_day_of_row.cpp
     src/bar_of_date.cpp
+
+    src/shown_by_rows.cpp
     src/report_sink_writer.cpp
     src/report_sink_blocks.cpp
     src/report_sink_output.cpp

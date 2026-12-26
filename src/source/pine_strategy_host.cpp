@@ -275,6 +275,8 @@ struct source::PineStrategyHost::RequestedSession {
     std::size_t next_missing = 0;
     // What the symbol's bars tell about openings that the hours leave open.
     std::optional<internal::EarlyOpenings> openings;
+    // Those bars, where the symbol is another one than the chart's (rows_of_run).
+    internal::RowsOfRun rows;
     // Where the hours hold more than the regular ones, made on first read.
     std::optional<RegularHours> regular;
 
@@ -9570,15 +9572,29 @@ internal::EarlyOpenings* source::PineStrategyHost::early_openings(bool keep) con
     return &**kept;
 }
 
+internal::RowsOfRun& source::PineStrategyHost::rows_of_run() const {
+    auto& rows = foreign_context_ ? requested_session().rows : chart_clock_.rows;
+    if (foreign_context_ && rows.mark) return rows;
+    const auto history = calendar_input();
+    // The run can end its history sooner than it was handed in.
+    if (rows.mark && rows.history == history.data() && rows.count == history.size()) return rows;
+    const auto& timeframe = foreign_context_ ? foreign_context_->tf : input_tf_;
+    const bool within_a_day = internal::tf_is_shorter_than_day(timeframe);
+    rows.take_history(history.data(), history.size(),
+                      within_a_day ? std::int64_t{1000} * internal::tf_to_clock_seconds(timeframe) : 0);
+    return rows;
+}
+
 internal::TradingCalendarScope source::PineStrategyHost::scoped_trading_days(bool keep) const {
     const auto* const openings = early_openings(keep);
+    const auto& rows = rows_of_run();
     const bool of_days = script_tf_seconds_ < 0 || script_tf_seconds_ >= kSecPerDay;
     if (foreign_context_)
         return {nullptr, foreign_context_->dates.get(), &dated_symbol(openings), openings, nullptr, &print_at, this,
-                nullptr, &PineScheduler::row_before, of_days};
+                nullptr, &PineScheduler::row_before, of_days, nullptr, &rows};
     const bool daily = !native_security_feeds_.empty() && has_native_daily_feed();
     return {daily ? &chart_day_partition_ : nullptr, &symbol_calendar_, &dated_symbol(openings), openings, nullptr,
-            &print_at, this, &stands_for, &PineScheduler::row_before, of_days, days_of_weeks()};
+            &print_at, this, &stands_for, &PineScheduler::row_before, of_days, days_of_weeks(), &rows};
 }
 
 std::int64_t source::PineStrategyHost::stands_for(const void* host, std::int64_t stamp) {

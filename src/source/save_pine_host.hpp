@@ -62,7 +62,7 @@ PF_SAVED_NOT(PineExecutionAdapter, staged_values_, "the settings");
 PF_SAVED(PineStrategyHost::SessionFlags, market, first, last, first_regular, last_regular);
 PF_SAVED(PineStrategyHost::ChartFlags, bar, before, unread, flags);
 PF_SAVED(PineStrategyHost::ChartClock, extended, warned_outside_hours, asked_for_date, beside_from, picked_days,
-         unnamed_day, unnamed_goes_on, moved_row);
+         unnamed_day, unnamed_goes_on, moved_row, rows);
 PF_SAVED_BY_HAND(PineStrategyHost::ChartClock, request); // with the callers of the requests
 PF_SAVED_NONE(PineStrategyHost::ChartClock, "answers of the calendar that are kept to spare a question", symbol, flags,
               flag_day, none_first, late_rows, no_openings, no_early_close);
@@ -146,6 +146,10 @@ PF_SAVED_NOT(internal::EarlyOpenings, hours, "from the settings");
 PF_SAVED_NOT(internal::EarlyOpenings, days, "from the settings");
 PF_SAVED_NOT(internal::EarlyOpenings, days_on_file, "from the start, where the run opens its files");
 PF_SAVED_NOT(internal::EarlyOpenings, answers, "answers of the calendar that are kept to spare a question");
+PF_SAVED(internal::RowsOfRun::Stretch, first, last);
+PF_SAVED(internal::RowsOfRun, live, until, alone);
+PF_SAVED_NONE(internal::RowsOfRun, "a view of the history, which whoever loads has", history, count, width_ms, nights);
+PF_SAVED_NOT(internal::RowsOfRun, mark, "a number of its own in each run");
 // The trading days that only the live bars have shown. Whoever counts days asks for them.
 PF_SAVED(source::multi_day_detail::HeldDay, ordinal, value);
 PF_SAVED(source::multi_day_detail::LiveDays, extra_);

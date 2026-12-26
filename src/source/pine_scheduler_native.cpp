@@ -750,6 +750,7 @@ void PineScheduler::input(
             : host(value), previous(value.bar_index_) { host.bar_index_ = index; }
         ~InputBarIndexScope() { host.bar_index_ = previous; }
     } input_bar_index(host, context.input_index);
+    if (retained_.is_stream) host.rows_of_run().note(bar.timestamp, host.syminfo_.timezone, host.syminfo_.session);
     // The auxiliary slice is fed per chart bar (scheduler_feed_chart_security);
     // sites the kernel steps (declare_security_sites_to_kernel) are fed by
     // its own pump, right after this callback returns.
@@ -808,6 +809,8 @@ void PineScheduler::tick(const Bar& bar, const NativeTickContext& context,
     if (!retained_.is_stream) return;
     input_is_observed_ticks_ = true;
     const auto& interval = context.decision.input_interval;
+    // A trade shows what its row does, however late in it.
+    host.rows_of_run().note(interval.open_ms, host.syminfo_.timezone, host.syminfo_.session);
     // The run takes this trade into its row only after this call.
     Bar so_far = bar;
     if (const auto* before = detail::run_consumer(host).forming_input();

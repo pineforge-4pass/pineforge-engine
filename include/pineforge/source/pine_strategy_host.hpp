@@ -3293,6 +3293,8 @@ protected:
         std::array<bool, 2> own_bars_asked{};
         // For requests of the chart's own symbol and the time of its other bars; made on first read.
         std::shared_ptr<RequestedSession> request;
+        // The input of the run, asked for by rows_of_run().
+        internal::RowsOfRun rows;
     };
     mutable ChartClock chart_clock_;
     // The chart's own bars, empty when the input alone builds them: as they were handed in, and those of the run. A bar
@@ -3708,6 +3710,8 @@ private:
     bool hours_count_dates() const {
         return !told_days_off().empty() || !symbol_calendar().empty() || !data_end_days() || days_meet();
     }
+    // The rows of the symbol that is read, with those that came live.
+    internal::RowsOfRun& rows_of_run() const;
     // `keep`: the caller asks on every bar, so the answers are kept for it.
     internal::EarlyOpenings* early_openings(bool keep = false) const;
     // Adds the dates that only these bars show, if they are days and the file stamps each where the one before it

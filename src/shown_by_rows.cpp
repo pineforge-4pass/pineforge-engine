@@ -1,0 +1,237 @@
+#include "shown_by_rows.hpp"
+
+#include <pineforge/bar.hpp>
+#include <pineforge/native_calendar.hpp>
+#include <pineforge/timeframe.hpp>
+
+#include "native_calendar_memo.hpp"
+#include "session_grid_policy.hpp"
+#include "timezone.hpp"
+
+#include <algorithm>
+#include <atomic>
+#include <cstddef>
+#include <ctime>
+#include <limits>
+#include <utility>
+#include <vector>
+
+// A day comes here with any parts that lie in order of time, on whatever dates an `F` puts them: a Monday's can lie on
+// the Saturday before it. Where parts of two days hold the same row it is named for both, and the list of days decides
+// between them. On which evening the night in front of a date trades is asked by the date and the hours, and not by
+// these parts, also for one text that names its days, such as `1900-0745,0830-1320:23456`.
+
+namespace pineforge::internal {
+namespace {
+using native_calendar::SessionCalendar;
+using native_calendar::SessionWindow;
+using Part = TradingDay::Part;
+
+constexpr int day_minutes = 1440;
+constexpr auto no_row = std::numeric_limits<std::int64_t>::min(), any_row = std::numeric_limits<std::int64_t>::max();
+
+// No two runs get the same one.
+std::uint64_t next_mark() {
+    static std::atomic<std::uint64_t> marks{0};
+    return ++marks;
+}
+
+const RowsOfRun* rows_of(const std::string& tz, const std::string& session) {
+    const bool known = TradingCalendarScope::symbol_in_force(tz, session) != nullptr;
+    const auto* const rows = known ? TradingCalendarScope::rows_in_force() : nullptr;
+    return rows && rows->width_ms ? rows : nullptr;
+}
+
+// A moment on the exchange's clock.
+struct Clock {
+    std::int64_t date;  // in days since 1970
+    int minute;
+};
+Clock clock_of(std::int64_t ms, const std::string& tz) {
+    std::tm local{};
+    decompose_ms_local(ms, tz, local);
+    return {native_calendar::native_civil_days(local.tm_year + 1900, local.tm_mon + 1, local.tm_mday),
+            local.tm_hour * 60 + local.tm_min};
+}
+
+const Bar* history_from(const RowsOfRun& rows, std::int64_t ms) {
+    return std::lower_bound(rows.history, rows.history + rows.count, ms,
+                            [](const Bar& row, std::int64_t at) { return row.timestamp < at; });
+}
+// The first row from `ms` on, and the last one before it.
+std::optional<std::int64_t> first_from(const RowsOfRun& rows, std::int64_t ms) {
+    if (const auto* const row = history_from(rows, ms); row != rows.history + rows.count) return row->timestamp;
+    const auto stretch = std::lower_bound(rows.live.begin(), rows.live.end(), ms,
+                                          [](const auto& one, std::int64_t at) { return one.last < at; });
+    if (stretch == rows.live.end()) return std::nullopt;
+    return stretch->first < ms ? stretch->last : stretch->first;
+}
+std::optional<std::int64_t> last_before(const RowsOfRun& rows, std::int64_t ms) {
+    const auto behind = std::lower_bound(rows.live.begin(), rows.live.end(), ms,
+                                         [](const auto& one, std::int64_t at) { return one.first < at; });
+    if (behind != rows.live.begin()) return behind[-1].last < ms ? behind[-1].last : behind[-1].first;
+    const auto* const row = history_from(rows, ms);
+    return row != rows.history ? std::optional(row[-1].timestamp) : std::nullopt;
+}
+
+// An auction behind a part is its own.
+std::int64_t over(const Part& part) { return std::max(part.to, part.late_until); }
+
+// A single row at `close`, where the day before ends, is the print there and lies in no part.
+bool has_row(const RowsOfRun& rows, const Part& part, std::int64_t close) {
+    auto row = first_from(rows, part.from);
+    if (row == close) row = first_from(rows, close + 1);
+    return row && *row < over(part);
+}
+// Whether a row opens in the break between two parts and reaches the second one.
+bool has_row_in_break(const RowsOfRun& rows, const Part& before, const Part& part) {
+    const auto row = last_before(rows, part.from);
+    return row && over(before) <= *row && part.from < *row + rows.width_ms;
+}
+
+// The text can put the night in front of a date on an earlier evening than the one right before it. It does so for the
+// first date that the hours name behind others that they leave out, as for a Monday, whose night it puts on Friday's.
+class NightsBehindWeekends {
+public:
+    NightsBehindWeekends(const SessionCalendar& hours, const RowsOfRun& rows) : hours_(hours), rows_(rows) {}
+
+    // Whether the night of this date trades right before it: by its own rows, else by those of the last such date with
+    // any, else, for a history, by those of the next one.
+    std::optional<bool> right_before(std::int64_t date) const {
+        if (!has_two_evenings(date)) return std::nullopt;
+        if (!rows_.live.empty())
+            for (const auto first = clock_of(rows_.live.front().first, hours_.timezone()).date; date >= first; --date)
+                if (const auto shown = by_rows(date, any_row)) return shown;
+        const auto& nights = of_the_history();
+        if (nights.empty()) return std::nullopt;
+        const auto later = std::upper_bound(nights.begin(), nights.end(), date,
+                                            [](std::int64_t one, const auto& night) { return one < night.first; });
+        return (later == nights.begin() ? *later : later[-1]).second;
+    }
+
+private:
+    bool names(std::int64_t date) const {
+        const auto weekday = ((date + 4) % 7 + 7) % 7;  // 0 is a Sunday
+        return (hours_.trading_days() >> (weekday + 1) & 1) != 0;
+    }
+    bool has_two_evenings(std::int64_t date) const { return names(date) && !names(date - 1); }
+
+    // By the rows up to `newest`. The first evening with a row is the one that trades.
+    std::optional<bool> by_rows(std::int64_t date, std::int64_t newest) const {
+        if (!has_two_evenings(date)) return std::nullopt;
+        auto named = date - 2;
+        while (!names(named)) --named;
+        if (trades_on(named, newest)) return false;
+        return trades_on(date - 1, newest) ? std::optional(true) : std::nullopt;
+    }
+    bool trades_on(std::int64_t evening, std::int64_t newest) const {
+        const auto ms_of = [this](std::int64_t minute) { return wall_minute_ms(minute, hours_.timezone()); };
+        return std::any_of(hours_.windows().begin(), hours_.windows().end(), [&](const SessionWindow& window) {
+            if (window.start_minutes() < hours_.origin_minutes()) return false;  // it trades by day
+            const auto opens = evening * day_minutes + window.start_minutes();
+            const auto row = first_from(rows_, ms_of(opens));
+            return row && *row <= newest && *row < ms_of(opens + session_grid_policy::window_minutes(window));
+        });
+    }
+
+    // Each such date with a row on one of its evenings. A row of a live run says nothing of the dates before it.
+    const std::vector<std::pair<std::int64_t, bool>>& of_the_history() const {
+        auto& nights = rows_.nights;
+        if (nights) return *nights;
+        nights.emplace();
+        if (!rows_.count) return *nights;
+        const auto newest = rows_.history[rows_.count - 1].timestamp;
+        const auto last = clock_of(newest, hours_.timezone()).date + 7;
+        for (auto date = clock_of(rows_.history->timestamp, hours_.timezone()).date; date <= last; ++date)
+            if (const auto shown = by_rows(date, newest)) nights->emplace_back(date, *shown);
+        return *nights;
+    }
+
+    const SessionCalendar& hours_;
+    const RowsOfRun& rows_;
+};
+}  // namespace
+
+void RowsOfRun::take_history(const Bar* rows, std::size_t n, int64_t width) {
+    history = rows;
+    count = n;
+    width_ms = width;
+    nights.reset();
+    mark = next_mark();
+}
+
+void RowsOfRun::note(int64_t ms, const std::string& tz, const std::string& session) {
+    const auto newest = !live.empty() ? live.back().last : count ? history[count - 1].timestamp : no_row;
+    if (!width_ms || ms <= newest) return;  // each of its trades can tell the same row
+    const bool begins = live.empty() || until <= ms, second = !begins && live.back().first == newest;
+    if (begins) {
+        const auto now = clock_of(ms, tz);
+        const auto ms_of = [&](int minute) { return wall_minute_ms(now.date * day_minutes + minute, tz); };
+        int ends = day_minutes;
+        bool inside = false, closed = false, traded = false;  // whether a window holds it, and of those behind it today
+        const auto look = [&](const SessionCalendar& entry) {
+            inside = inside || entry.all_day();
+            for (const auto& window : entry.windows()) {
+                const int from = window.start_minutes(), to = window.end_minutes();
+                const bool over_midnight = to <= from, opened = from <= now.minute, closes = now.minute < to;
+                for (const int edge : {from, to, window.extended_end_minutes()})
+                    if (now.minute < edge) ends = std::min(ends, edge);
+                inside = inside || (over_midnight ? opened || closes : opened && closes);
+                if (!to || closes) continue;
+                const auto row = first_from(*this, ms_of(over_midnight ? 0 : from));
+                closed = true;
+                traded = traded || (row && *row < ms_of(to));
+            }
+            return true;
+        };
+        if (const auto* const hours = native_calendar::kept_calendar(session, tz)) (void)hours->every_schedule(look);
+        alone = !inside && closed && !traded;
+        until = ms_of(ends);
+        live.push_back({ms, ms});
+    } else {
+        live.back().last = ms;
+    }
+    // A part trades with its first row, or with its second one where the day before closes with the first. An evening
+    // alone goes on with each row, and one in a break can reach the part behind it. Any other row shows nothing new.
+    if (begins || second || alone || until < ms + width_ms) mark = next_mark();
+}
+
+ShownByRows shown_by_rows(const TradingDay& before, const TradingDay& day, const TradingDay& behind,
+                          const std::string& tz, const std::string& session) {
+    ShownByRows shown;
+    const auto* const rows = rows_of(tz, session);
+    if (!rows || day.parts.empty()) return shown;
+    const auto ends = over(day.parts.back());
+    shown.all_known = rows->count && rows->history->timestamp < day.parts.front().from
+        && ends <= rows->history[rows->count - 1].timestamp;
+
+    const auto midnight = wall_minute_ms(day.date * day_minutes, tz);
+    const auto next_midnight = wall_minute_ms((day.date + 1) * day_minutes, tz);
+    for (std::size_t place = 0; place < day.parts.size(); ++place) {
+        const auto& part = day.parts[place];
+        const bool trades = has_row(*rows, part, before.closes)
+            || (place && has_row_in_break(*rows, day.parts[place - 1], part));
+        if (trades) shown.traded.push_back(part);
+        const bool by_day = day.parts.size() == 1 || (midnight <= part.from && part.from < next_midnight);
+        if (by_day && (trades || (shown.all_known && !shown.by_day))) shown.by_day = trades;
+    }
+    if (shown.traded.empty()) {
+        const auto until = behind.parts.empty() ? next_midnight : std::min(next_midnight, behind.opens);
+        const auto first = first_from(*rows, ends);
+        if (first && *first < until) {
+            const auto to = std::min(last_before(*rows, until).value_or(*first) + rows->width_ms, until);
+            shown.late_alone = Part{*first, to, to, *first, Part::Begins::anew};
+        }
+    }
+    const auto* const hours = native_calendar::kept_calendar(session, tz);
+    if (hours && !hours->dated() && native_calendar::splits_overnight(*hours))
+        shown.night_right_before = NightsBehindWeekends(*hours, *rows).right_before(day.date);
+    return shown;
+}
+
+std::uint64_t shown_by_rows_mark(const std::string& tz, const std::string& session) {
+    const auto* const rows = rows_of(tz, session);
+    return rows ? rows->mark : 0;
+}
+
+}  // namespace pineforge::internal
