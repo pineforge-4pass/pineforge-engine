@@ -64,7 +64,7 @@ std::optional<BarOfDate> bar_in(const DaysOnFile& file, const TradingDay& by_hou
 std::optional<BarOfDate> bar_of_date(const TradingDay& by_hours, std::int64_t front_closes, std::optional<bool> by_day,
                                      const std::string& tz, const std::string& session) {
     const auto* const symbol = Scope::symbol_in_force(tz, session);
-    const bool regular_alone = symbol && symbol->session_kind == "extended";
+    const bool regular_alone = symbol && symbol->session_kind == "extended" && !symbol->regular_hours.empty();
     std::optional<BarOfDate> found;
     std::size_t asked = 0;  // the bars of the files that had no answer
     each_file(tz, session, [&](const DaysOnFile& file) {

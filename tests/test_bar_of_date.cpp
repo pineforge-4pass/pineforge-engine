@@ -74,6 +74,7 @@ struct Scene {
     std::vector<DaysOnFile> files;
     std::vector<Ask> asks;
     const char* kind = "regular";
+    const char* regular_hours = "";  // as the run is told them
 };
 
 const std::optional<bool> unknown;
@@ -108,9 +109,12 @@ const std::vector<Scene> scenes{
      {{24, true, 2, true}, {25, true, 3}, {26, true, 3, true}}},
     // Such a file has the regular hours alone, so the 24th can have traded outside them.
     {"beside early and late trading", early_and_late, {regular},
-     {{22, true, 0, true}, {24, true, none}, {24, false, none}, {25, true, 2, true}}, "extended"},
+     {{22, true, 0, true}, {24, true, none}, {24, false, none}, {25, true, 2, true}}, "extended", "0930-1600"},
     {"where they end, beside early and late trading", early_and_late, {regular_closes},
-     {{23, true, 1}, {24, true, none}, {25, true, 2}}, "extended"},
+     {{23, true, 1}, {24, true, none}, {25, true, 2}}, "extended", "0930-1600"},
+    // Without its regular hours such a chart is one like any other.
+    {"an extended chart that isn't told its regular hours", evenings, {openings},
+     {{24, true, 2, true}, {25, true, 2}, {25, false, 3}, {26, true, 3, true}}, "extended"},
     // The bars of the second one are counted behind those of the first.
     {"two files", evenings, {dated({22, 23, 25}), openings},
      {{25, true, 2}, {26, true, 6, true}, {29, true, 7, true}, {30, true, none}}},
@@ -146,6 +150,7 @@ void check(const Scene& scene) {
     symbol.timezone = zone;
     symbol.session = scene.windows + ":23456";
     symbol.session_kind = scene.kind;
+    symbol.regular_hours = scene.regular_hours;
     internal::EarlyOpenings shown;
     for (const auto& file : scene.files) shown.days_on_file.push_back(std::make_shared<const DaysOnFile>(file));
     const internal::TradingCalendarScope run(nullptr, nullptr, &symbol, &shown);

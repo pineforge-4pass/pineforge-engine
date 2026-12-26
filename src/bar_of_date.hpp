@@ -70,8 +70,8 @@ struct BarOfDate {
 // the hours go on to decide.
 //
 // None, so that the hours decide: ahead of the first bar and behind the last one, for a date on which no bar opens
-// ahead of the run's own rows, since then nobody can tell whether it traded `by_day`, and for a date without a bar on a
-// chart that shows more than the regular hours, since the file has these alone. The last bar has its own date, and
+// ahead of the run's own rows, since then nobody can tell whether it traded `by_day`, and for a date without a bar on
+// an extended chart that is told its regular hours, since the file has these alone. The last bar has its own date, and
 // nobody knows yet whether a later one belongs to it as well. So a date that the hours leave out is a day only if the
 // next one has another bar.
 //
