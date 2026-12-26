@@ -52,7 +52,7 @@ FEED_CSV = (
     "1743984900000,1743985800000,50.5,50.625,50.25,50.375,NaN,\n"
     "1743985800000,1743986700000,50.375,50.5,50.25,50.5,5,-3.5\n"
 ).encode()
-TAPE_CSV = b"chart_open_ms,value\n1746192600000,1.65\n1754055000000,1.57\n"
+TAPE_CSV = b"chart_open_ms,value\n1746192600000,2.75\n1754055000000,2.5\n"
 LIBRARY = b"//@version=6\nlibrary(\"xsymd\")\nexport f() => 1\n"
 FACTS_SHA = "a" * 64
 PROV_SHA = "b" * 64
@@ -166,8 +166,8 @@ def _strategy(fake) -> Strategy:
 def _chart(root: Path) -> Path:
     chart = root / "chart.csv"
     chart.write_text("timestamp,open,high,low,close,volume\n"
-                     "1744032600000,9.06,9.1,9.0,9.05,100\n"
-                     "1744033500000,9.05,9.2,9.0,9.18,120\n", encoding="utf-8")
+                     "1744032600000,10,12,9,11,100\n"
+                     "1744033500000,11,13,10,12,120\n", encoding="utf-8")
     return chart
 
 
@@ -212,7 +212,9 @@ class LoadRequests(unittest.TestCase):
             self.assertEqual(values[2], -3.5)
             tape = requests["recorded"][0]
             self.assertEqual(tape["rows"], 2)
-            self.assertEqual([tape["values"][i] for i in range(2)], [1.65, 1.57])
+            # expectation corrected: the old two values -> 2.75 and 2.5, because the
+            # list above is made up. It is read back as it is written there.
+            self.assertEqual([tape["values"][i] for i in range(2)], [2.75, 2.5])
             facts = {s["symbol"]: dict(s["facts"]) for s in requests["symbols"]}
             self.assertEqual(facts["SYN:DXY"]["type"], "index")
             self.assertEqual(facts["SYN:DXY"]["mintick"], "0.001")
