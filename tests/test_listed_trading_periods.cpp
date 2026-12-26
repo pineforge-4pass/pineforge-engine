@@ -6,11 +6,14 @@
 #include <pineforge/timeframe.hpp>
 #include "../src/timezone.hpp"
 
+#include <algorithm>
+#include <array>
 #include <cerrno>
 #include <csignal>
 #include <cstdint>
 #include <exception>
 #include <iostream>
+#include <iterator>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -403,29 +406,37 @@ bool special_monday_in_one_entry() {
     return days_turn(symbol, {{{2030, 1, 4, 14, 15}, {2030, 1, 7, 10, 15}, true}});
 }
 
-// A live chart of days whose script asks when two days end, and then whether two new
-// ones begin. Friday, the 18th, is off, and what trades there counts for the Monday
-// behind it. That one trades up to 19:00 by hours of its own, two hours into
-// Tuesday's by the usual ones. `long_days` have rows from 7:00 to 19:00 as well.
-bool live_run_over_a_friday_off(const char* monday, const std::vector<int>& long_days) {
+// A live chart whose script asks when `days` end, whether new ones begin, and when they
+// began. Friday, the 18th, is off, and what trades there counts for the Monday behind it.
+// That one trades up to 19:00 by hours of its own, but Tuesday opens at 17:00 by the usual
+// ones, and with it two new days. `long_days` have rows from 7:00 to 19:00 as well. The
+// live run has the bars of the same run over history and reads on each what that one reads.
+bool live_run_over_a_friday_off(const char* chart, const std::array<const char*, 2>& days, const char* monday,
+                                const std::vector<int>& long_days) {
     class Script final : public source::PineStrategyHost {
     public:
-        explicit Script(const char* own) {
+        Script(const std::array<const char*, 2>& asked, const char* own) : asked_(asked) {
             set_syminfo_type("futures");
             set_syminfo_timezone("UTC");
             set_syminfo_session("1700-1600");
             told = add_session_holiday(20300118) && add_session_correction(20300121, own);
         }
         bool told = false;
+        std::vector<std::array<Stamp, 7>> read;  // the bar, then three words of each timeframe
 
     private:
         void on_source_bar(const Bar& bar) override {
-            const auto &zone = syminfo_.timezone, &hours = syminfo_.session;
-            (void)pine_time_close(bar.timestamp, "2D", "", "", "D", zone, hours);
-            (void)(last_ && tf_change(last_, bar.timestamp, "2D", zone, hours));
-            last_ = bar.timestamp;
+            const auto &zone = syminfo_.timezone, &hours = syminfo_.session, &own = session_timeframe();
+            const auto now = bar.timestamp, before = read.empty() ? now : read.back()[0];
+            std::array<Stamp, 7> said{now};
+            for (std::size_t one = 0; one < asked_.size(); ++one) {
+                said[3 * one + 1] = pine_time_close(now, asked_[one], "", "", own, zone, hours);
+                said[3 * one + 2] = before != now && tf_change(before, now, asked_[one], zone, hours);
+                said[3 * one + 3] = pine_time(now, asked_[one], "", "", own, zone, hours);
+            }
+            read.push_back(said);
         }
-        Stamp last_ = 0;
+        const std::array<const char*, 2> asked_;
     };
     constexpr Stamp hour = 60 * minute_ms, day = 24 * hour;
     const auto on = [](int date, int clock) { return stamp("UTC", {2030, 1, date, clock, 0}); };
@@ -438,13 +449,33 @@ bool live_run_over_a_friday_off(const char* monday, const std::vector<int>& long
         if (trades) rows.push_back({50, 51, 49, 50, 1, at});
         if (at < on(13, 17)) history = rows.size();
     }
-    Script script(monday);
-    const bool begun = script.told && script.stream_begin(rows.data(), static_cast<int>(history), "30", "D");
+    Script script(days, monday), finished(days, monday);
+    const bool begun = script.told && script.stream_begin(rows.data(), static_cast<int>(history), "30", chart);
     auto taken = history;
     while (begun && taken < rows.size() && script.stream_push_bar(rows[taken])) ++taken;
-    if (begun && taken == rows.size() && script.stream_end()) return true;
-    std::cerr << "expected all of the " << rows.size() << " rows to be taken, got " << taken << ", '"
-              << script.last_error() << "'\n";
+    if (!begun || taken != rows.size() || !script.stream_end()) {
+        std::cerr << "expected all of the " << rows.size() << " rows to be taken, got " << taken << ", '"
+                  << script.last_error() << "'\n";
+        return false;
+    }
+    finished.run(rows.data(), static_cast<int>(rows.size()), "30", chart);
+    const auto &want = finished.read, &got = script.read;
+    bool ok = !want.empty() && want.size() == got.size();
+    if (!ok) std::cerr << "expected " << want.size() << " bars as over history, got " << got.size() << '\n';
+    const char* const words[]{"time_close", "timeframe.change", "time"};
+    for (std::size_t bar = 0; bar < std::min(want.size(), got.size()); ++bar)
+        for (std::size_t word = 0; word < want[bar].size(); ++word) {
+            if (want[bar][word] == got[bar][word]) continue;
+            ok = false;
+            std::cerr << "at " << want[bar][0] << ", ";
+            if (word) std::cerr << words[(word - 1) % 3] << "(\"" << days[(word - 1) / 3] << "\")";
+            else std::cerr << "the bar";
+            std::cerr << ": expected " << want[bar][word] << " as over history, got " << got[bar][word] << '\n';
+        }
+    const auto tuesday = std::find_if(want.begin(), want.end(), [&](const auto& bar) { return bar[0] == on(21, 17); });
+    if (tuesday != want.end() && (*tuesday)[2] && (*tuesday)[3] == on(21, 17)) return ok;
+    std::cerr << "expected a bar at " << on(21, 17) << " that begins two days, got "
+              << (tuesday == want.end() ? "none" : "others that began at " + std::to_string((*tuesday)[3])) << '\n';
     return false;
 }
 }  // namespace
@@ -461,8 +492,16 @@ int main() {
     ok &= passes("two years without trading", trading_resumes_after_two_years);
     ok &= passes("days before the first hours", days_before_the_first_hours);
     ok &= passes("a special Monday, one entry", special_monday_in_one_entry);
-    ok &= passes("a live run over a Friday off", [] { return live_run_over_a_friday_off("0700-1900", {21}); });
-    ok &= passes("a live run over a Friday off that Monday's own hours name, too",
-                 [] { return live_run_over_a_friday_off("0700F3-1900F3,0700-1900", {18, 21}); });
+    const std::pair<const char*, std::vector<int>> mondays[]{
+        {"0700-1900", {21}}, {"0700F3-1900F3,0700-1900", {18, 21}}};
+    for (const auto& monday : mondays) {
+        const auto name = std::string("live over a Friday off, with Monday's hours ") + monday.first;
+        ok &= passes((name + ", on a chart of days").c_str(), [&] {
+            return live_run_over_a_friday_off("D", {"2D", "3D"}, monday.first, monday.second);
+        });
+        ok &= passes((name + ", on a chart of two days").c_str(), [&] {
+            return live_run_over_a_friday_off("2D", {"2D", "D"}, monday.first, monday.second);
+        });
+    }
     return ok ? 0 : 1;
 }

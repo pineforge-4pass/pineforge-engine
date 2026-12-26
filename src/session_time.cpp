@@ -8652,13 +8652,15 @@ internal::TradingCalendarScope::corrected_day(
     }();
 
     const auto told = told_alone(symbol, days);
-    // A date with hours of its own has each instant in them, whatever date the usual ones give it. Where these put a
-    // night in front of the day, a date that they leave out lasts up to the next evening.
+    // A date with hours of its own has each instant in them, also one that the usual ones count for an earlier date.
+    // But it is over where these open the next one, unless they leave it out, such as a Saturday. Where they put a
+    // night in front of the day, such a date lasts up to the next evening.
     const auto opened = trading_date ? std::nullopt : trading_day_at(ms, tz, session);
     auto day = opened;
-    const bool another = day && day->by == TradingDay::By::own_hours && day->date != date;
-    const bool left_out = another && evening_date(ms, tz, session) == day->date
-        && !recurring_day(day->date, tz, session).traded;
+    const auto usually_off = [&] { return !recurring_day(day->date, tz, session).traded; };
+    const bool another = day && day->by == TradingDay::By::own_hours
+        && (day->date > date || (day->date < date && usually_off()));
+    const bool left_out = another && evening_date(ms, tz, session) == day->date && usually_off();
     const bool named = another && (left_out || day->trades_at(ms));
     // The time through which an answer for an instant holds, for a walk goes forth or back. One that goes by the shown
     // days as well ends with the row of theirs that has it.
@@ -8705,7 +8707,7 @@ internal::TradingCalendarScope::corrected_day(
         auto& hours = arg_cache(calendar->literal(), tz, ms);
         if (hours.ok && hours.parsed.days_back > 1) held = date_holds(hours, day->date, ms);
     }
-    const bool carried = day->date != date && !(named && (left_out || !held));
+    const bool carried = day->date > date && !(named && (left_out || !held));
     // Only the date moves: trading on a day off keeps its own time and the usual hours that hold it.
     const auto usual = recurring_day(day->date, tz, session);
     SessionPeriod bounds{day->opens, day->closes};
