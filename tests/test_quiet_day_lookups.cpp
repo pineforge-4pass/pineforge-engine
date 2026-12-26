@@ -157,6 +157,29 @@ std::optional<std::uint64_t> count(Shape shape, bool lists) {
     return host.lookups[wednesday + bars_a_day - 2] - host.lookups[wednesday + (shape >= LongerChange ? 2 : 1)];
 }
 
+// What trades on a date, with its early and its late trading, is worked out once: at its first bar, and not again on the
+// next day, which reads what all dates before it have shown beside their hours. The first bar of a history asks for the
+// dates of its first weeks all at once, and those aren't worked out again either.
+bool each_date_once(bool lists) {
+    const auto chart = bars_of(15);
+    Host host(Change);
+    const bool ready = !lists || host.list_dates();
+    const auto before = tz_util::ZoneRestoreScope::dates_worked_out_for_test;
+    if (ready) host.run(chart.data(), static_cast<int>(chart.size()), "15", "15");
+    const auto worked_out = tz_util::ZoneRestoreScope::dates_worked_out_for_test - before;
+    const auto dates = chart.size() / bars_a_day;
+    const char* const beside = lists ? ", dates listed" : ", no dates";
+    if (!ready || host.last_run_status() != 0 || !host.last_error().empty() || host.lookups.size() != chart.size()) {
+        std::cerr << "NOT COMPARED what trades on a date" << beside << ": expected " << chart.size()
+                  << " bars and no error, got " << host.lookups.size() << " bars, '" << host.last_error() << "'\n";
+        return false;
+    }
+    if (worked_out && worked_out <= dates) return true;
+    std::cerr << "FAIL what trades on a date" << beside << ": expected it to be worked out at most once for each of the "
+              << dates << " dates, got " << worked_out << " times\n";
+    return false;
+}
+
 // Two weeks of a market whose date begins on the evening before, with the parts of its day in minutes from the
 // midnight that begins the date. The lookups that the script itself makes from the third bar of the second
 // Wednesday's first part to its last. `lists`: the symbol lists dates, none of them in these weeks.
@@ -605,6 +628,7 @@ int main() {
                   << " lookups for the bars of a day and no more with listed dates, got " << *plain << " and "
                   << *listed << '\n';
     }
+    for (const bool lists : {false, true}) ok = each_date_once(lists) && ok;
     for (const auto shape : {LongerChange, Openings, Average}) ok = two_bars_a_day(shape) && ok;
     // A Saturday, and the night from Sunday to Monday.
     constexpr Stamp saturday = monday + 5 * day_ms, sunday = saturday + day_ms;

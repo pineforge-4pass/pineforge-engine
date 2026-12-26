@@ -7,7 +7,9 @@
 #include "timezone.hpp"
 
 #include <algorithm>
+#include <cstddef>
 #include <ctime>
+#include <vector>
 
 namespace pineforge::internal {
 namespace {
@@ -38,17 +40,15 @@ std::optional<TradingDay> by_text(std::int64_t date, const std::string& tz, cons
     day->closes = moved(day->closes);
     return day;
 }
-}  // namespace
 
-std::int64_t date_on_clock(std::int64_t ms, const std::string& tz) {
-    const auto minute = minute_on_clock(ms, tz);
-    return (minute - (minute % 1440 + 1440) % 1440) / 1440;
-}
-
-std::optional<TradingOnDate> trading_on_date(std::int64_t ms, const std::string& tz, const std::string& session,
-                                             const std::string& extended_hours) {
+// This moment lies on `date`.
+std::optional<TradingOnDate> work_out(std::int64_t ms, std::int64_t date, const std::string& tz,
+                                      const std::string& session, const std::string& extended_hours) {
+#ifndef NDEBUG
+    ++tz_util::ZoneRestoreScope::dates_worked_out_for_test;
+#endif
     TradingOnDate here;
-    const auto date = here.date = date_on_clock(ms, tz);
+    here.date = date;
     here.from = wall_minute_ms(date * 1440, tz);
     here.until = wall_minute_ms((date + 1) * 1440, tz);
     std::optional<TradingDay> extended;
@@ -93,6 +93,45 @@ std::optional<TradingOnDate> trading_on_date(std::int64_t ms, const std::string&
     here.extended_until = std::min(here.until, extended->closes - (short_day ? here.usual.closes - closes : 0));
     here.late_until = std::max(closes, here.extended_until);
     return here;
+}
+
+// The dates that were asked for last. A chart within the day asks for each of them twice: at its first bar, and once
+// more for what all dates before the next one show beside their hours (shown_beside_hours).
+struct KeptDate {
+    std::uint64_t mark = 0;  // of all that its day rests on (trading_days_mark), or 0 for none
+    std::string tz, session, extended_hours;
+    TradingOnDate on;
+};
+}  // namespace
+
+std::int64_t date_on_clock(std::int64_t ms, const std::string& tz) {
+    const auto minute = minute_on_clock(ms, tz);
+    return (minute - (minute % 1440 + 1440) % 1440) / 1440;
+}
+
+std::optional<TradingOnDate> trading_on_date(std::int64_t ms, const std::string& tz, const std::string& session,
+                                             const std::string& extended_hours) {
+    // The first dates of a history are asked for all at once (shown_beside_hours), and then one by one.
+    thread_local std::vector<KeptDate> kept(32);
+    thread_local std::size_t next = 0;
+    const auto date = date_on_clock(ms, tz);
+    const auto mark = trading_days_mark(tz, session);
+    if (mark)
+        for (const auto& one : kept)
+            // Behind the opening of the next day the date is over.
+            if (one.mark == mark && one.on.date == date && ms < one.on.until && one.tz == tz && one.session == session
+                && one.extended_hours == extended_hours) return one.on;
+    auto on = work_out(ms, date, tz, session, extended_hours);
+    if (on) {
+        auto& place = kept[next++ % kept.size()];
+        place.mark = 0;  // a copy that fails leaves none
+        place.tz = tz;
+        place.session = session;
+        place.extended_hours = extended_hours;
+        place.on = *on;
+        place.mark = mark;
+    }
+    return on;
 }
 
 }  // namespace pineforge::internal
