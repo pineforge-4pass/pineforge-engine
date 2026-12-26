@@ -184,11 +184,10 @@ requested bar has no such flag of its own. A library whose entry doesn't say whe
 the script reads the flag is refused too and has to be compiled anew.
 
 The runner defaults input to the script clock. Closed bars can also be
-[finer](../runner/README.md#finer-bars): the runner cuts the chart bars out of them,
-and the strategy sees only these, so the rules above stay the same. A ledger that a
-runner before 1.4.0 made of one-minute input under a coarser script clock is refused:
-such a deployment begins a new one. Feeds must deliver actual bars of the input
-timeframe, labelled at session-aware opening times. The market's calendar says
+[finer](../runner/README.md#finer-bars): the strategy joins them into the chart's bars,
+as in a backtest, and the rules above stay the same. A ledger that a runner of 2.0.2 or
+before made of finer bars is refused: such a deployment begins a new one. Feeds must
+deliver actual bars of the input timeframe, labelled at session-aware opening times. The market's calendar says
 where each bar begins and ends, for every period of seconds, minutes, days, weeks
 or months, so a live run starts wherever a run over history starts
 ([Warmup and feeds](../runner/README.md#warmup-and-feeds)). A day off that the run

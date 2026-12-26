@@ -3065,7 +3065,9 @@ print reaches `on_native_tick` and the orders that were sent before, and a confi
 bar is refused, for such a feed doesn't fit the hours. Behind the close of a date with
 hours of its own (`session_corrections`) the usual hours still run, and some feeds go
 on there. Then a confirmed bar is taken as well, so that no such day ends the run, and
-no order trades in either. The print reaches `on_native_tick`, and what a program
+no order trades in either. It is the same with a bar of a Saturday or a Sunday that
+trades although the hours name no days: a week and a month have ended with the trading
+of their last weekday by then. The print reaches `on_native_tick`, and what a program
 trades at once in that hook still trades at it. The bar reaches the declared series
 and `on_native_input`, where `completes_script_interval` is false. The run warning
 `bars_in_no_chart_bar` names the first of them (@ref report_schema). Whatever comes
