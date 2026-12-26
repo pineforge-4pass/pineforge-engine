@@ -3831,11 +3831,14 @@ AggregatedBar TimeframeAggregator::feed(const Bar& fed_bar, std::optional<int64_
         // that the first days were off: such a period opens with its own bar, and has its prices.
         if (own >= 0 && calendar_period_for(input_tf) != CalendarPeriod::NONE)
             s.period_open = std::max(*s.period_open, own_open(static_cast<std::size_t>(own)));
-        // The first of its days can be a Sunday's short one, stamped ahead of the session with which it counts. A bar
-        // of its own on file opens with that session, and its prices are found there.
+        // On any chart the hours can open the period ahead of its bar on file: with a Sunday's short day, stamped ahead
+        // of the session with which it counts, with a day off, or with a weekend on which nobody trades. The prices of
+        // that bar are found where it opens, for ahead of it lies the bar in front. None lies in front of the first
+        // one, so that one goes on to open with the hours, unless such a Sunday begins it.
         if (own >= 0)
             if (const auto on_file = native_group_open_[static_cast<std::size_t>(own)]; *s.period_open < on_file
-                && with_next_session(*s.period_open, *s.period_open) >= on_file) s.period_open = on_file;
+                && (on_file != native_group_open_.front()
+                    || with_next_session(*s.period_open, *s.period_open) >= on_file)) s.period_open = on_file;
         // The inputs of one trading day are in the same group, and only its last ones can end it.
         // Without a next input the chart bar above can reach the close from any of them.
         FeedPeriod bounds;
