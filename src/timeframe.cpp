@@ -2190,14 +2190,15 @@ static int64_t session_window_close_ms(int64_t ms, const std::string& tz, const 
         const internal::TradingCalendarScope usual(nullptr, nullptr, nullptr);
         return session_window_close_ms(ms, tz, session, bucket_ms, bucket_end_ms, next_input_ms);
     }
-    const bool own = listed && !listed->carried && ms >= listed->bounds.open;
+    // They can hold trading on a day off in front of the date, as intraday_bucket says.
+    const bool own = listed && (!listed->carried || listed->held.value_or(false)) && ms >= listed->bounds.open;
     const auto& hours = own ? listed->hours : session;
     const auto local = calendar_clock_ms(ms, tz, true);
     const auto* calendar = native_calendar::kept_calendar(hours, tz);
     const auto* cal = calendar ? &native_calendar::schedule_at(*calendar, ms) : nullptr;
     // The run's list can stop trading inside this bucket. A date's own hours with breaks or marks
     // tell it by their grid, below.
-    if (listed && !(own && cal && cal->has_grid_marks()))
+    if (listed && !(own && !listed->carried && cal && cal->has_grid_marks()))
         if (const auto stop = listed->stops_before(bucket_end_ms, ms, tz)) return *stop;
     const auto day = floor_div_day(session_relative_ms(local, cal));
     if (cal && cal->has_grid_marks()) {

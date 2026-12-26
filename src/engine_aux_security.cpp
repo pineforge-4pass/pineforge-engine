@@ -2082,6 +2082,13 @@ void BacktestEngine::prepare_native_security_feeds(const Bar* input_bars, int n_
         keep_late_opens_on_file(late_day_opens, native_security_feeds_[f].behind);
         break;
     }
+    // Within the day a bar on file lies in the cell that the run counts for its date: where the date has hours of its
+    // own, by these (aggregate_security_input). The host of a script can have put its dates in force by now.
+    using Dates = internal::TradingCalendarScope;
+    const bool own_hours = !syminfo_.session_corrections.empty()
+        && !Dates::symbol_in_force(syminfo_.timezone, syminfo_.session);
+    internal::EarlyOpenings answers;
+    if (own_hours) answers.hours = native_calendar::kept_calendar(syminfo_.session, syminfo_.timezone);
     std::shared_ptr<SecurityEvalState::Labels::Directory> labels;
     for (auto& state : security_eval_states_) {
         // The feed index, labels and clock were reset above for every request.
@@ -2093,6 +2100,9 @@ void BacktestEngine::prepare_native_security_feeds(const Bar* input_bars, int n_
         if (!state.aggregator.is_active()) {
             continue;
         }
+        std::optional<Dates> dates;
+        if (own_hours && state.aggregator.calendar_period() == CalendarPeriod::NONE)
+            dates.emplace(nullptr, &daily_stamp_calendar_, &syminfo_, nullptr, &answers);
         if (!labels) labels = std::make_shared<SecurityEvalState::Labels::Directory>(
             NativeExecutionConsumer::bound(*this).host_windows().site_window_bytes,
             report_scratch_directory(), scratch_io_policy_for_run());
