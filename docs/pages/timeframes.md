@@ -242,12 +242,13 @@ with the hours `1700-1700` begins at 17:00, for `time("D")`, `time_tradingday`,
 `timeframe.change("D")` and every request.
 
 Hours with a night in front of the day, such as `1900-0745,0830-1320:23456`, put the
-night of a Monday on Friday's evening. So write the hours as TradingView has them for the
-symbol, not as the exchange prints them: `1900-0745U0830-1320` for corn, wheat and soybeans,
-whose bars count on from the night into the day. Without the break, `1900-1320:23456` puts that night
-on Sunday's evening. If a market with such a break trades it on Sunday's evening
-instead, the bars show it: those shorter than a day by where they lie, the exchange's own
-daily bars by their stamps. The list of all trading days (`symbol_calendar_days`) says it,
+night of a Monday on Friday's evening. Write the hours so that they give the bars that
+TradingView shows, not as the exchange prints them: `1900-0745U0830-1320` for corn and soybeans,
+whose bars count on from the night into the day. An hour opens at 7:00, 8:00 and 9:00 then. Only a
+file whose hours begin anew behind the break, at 8:30 and 9:30, takes the comma. Without the
+break, `1900-1320:23456` puts that night on Sunday's evening. If a market with such a break trades
+it on Sunday's evening instead, the bars show it: those shorter than a day by where they lie, the
+exchange's own daily bars by their stamps. The list of all trading days (`symbol_calendar_days`) says it,
 too. A daily, weekly or monthly bar stamped at midnight carries only a date, so a chart that
 the run joins from such bars goes by the list. Then `time()`, `time_close()` and the time of
 a requested bar give Sunday's evening, for a day, several days, a week and a month. Where the

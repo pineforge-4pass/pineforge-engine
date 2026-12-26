@@ -4025,8 +4025,8 @@ struct Untold {
     enum : int { evening = 1, opening = 2, hidden = 4, begun = 8, counted = 16, lacking = 32, to_come = 64 };
     std::map<std::int64_t, int> dates;
 
-    // `each_counts`: PineStrategyHost::hours_stand_alone.
-    void tell(NativeExecutionConsumer& run, bool each_counts) const {
+    // `each_counts`: PineStrategyHost::hours_stand_alone, `or_by_profile`: the one of that name.
+    void tell(NativeExecutionConsumer& run, bool each_counts, const char* or_by_profile) const {
         if (dates.empty()) return;
         int why = 0;
         for (const auto& [date, its] : dates) why |= its;
@@ -4055,6 +4055,7 @@ struct Untold {
             if (why & evening) hint += ", also a holiday that traded by day";
             // A named day off ends the look for early closes in the bars.
             hint += ", and all early closes in session_corrections, such as 20251128=0930-1300";
+            hint += or_by_profile;
         }
         run.withdraw_run_warning(-1, "untold_days_without_bars");
         run.record_live_run_warning(-1, "untold_days_without_bars", "{\"days\":" + std::to_string(dates.size())
@@ -4129,14 +4130,17 @@ std::pair<int, std::int64_t> days_left_out(const SessionDates& listed, const int
     return out;
 }
 
-// Several days are counted by the hours here, so a weekday counts without a bar, too. The run
-// says so once: the bars alone don't show whether the market was closed.
+// Several days are counted by the hours here, so a weekday counts without a bar, too. The run says so once: the bars
+// alone don't show whether the market was closed. Beside one named day off every other weekday counts, so all of them
+// have to be named. No bar shows those ahead of the data, and the first week, month or year begins with them.
 void warn_of_counted_weekdays(const BacktestEngine& host, const std::string& timeframe,
-                              const source::WeekdaysWithoutBars& without, const char* hint =
-                                  "if the market was closed on it, name it in session_holidays") noexcept {
+                              const source::WeekdaysWithoutBars& without, const char* or_by_profile,
+                              const char* why = "if the market was closed on it") noexcept {
     try {
         std::string args = "{\"days\":" + std::to_string(without.count) + ",\"first_day\":\"" + date_text(without.first)
-            + "\",\"hint\":\"" + hint + "\",\"requested_tf\":";
+            + "\",\"hint\":\"" + why + ", name all days off in session_holidays, also those of the same year ahead of"
+              " your first bar, such as 1 January, and each early close with its hours in session_corrections"
+            + or_by_profile + "\",\"requested_tf\":";
         internal::canonical_json::append_json_string(args, timeframe);
         auto& run = NativeExecutionConsumer::bound(host);
         run.withdraw_run_warning(-1, "untold_days_without_bars");  // of the same days
@@ -4151,7 +4155,7 @@ void warn_of_counted_weekdays(const BacktestEngine& host, const std::string& tim
 // inside the first chart bar, so that one tells nothing.
 void warn_of_openings_without_rows(const BacktestEngine& host, const SymInfo& symbol,
                                    source::PineScheduler::InputView rows, bool of_days,
-                                   const std::string& chart_tf) noexcept {
+                                   const std::string& chart_tf, const char* or_by_profile) noexcept {
     try {
         const auto& run = NativeExecutionConsumer::bound(host);
         const auto date_of = [&](std::int64_t at) {
@@ -4185,9 +4189,9 @@ void warn_of_openings_without_rows(const BacktestEngine& host, const SymInfo& sy
                 [](const Bar& one, std::int64_t at) { return one.timestamp < at; });
         }
         if (without.count)
-            warn_of_counted_weekdays(host, chart_tf, without,
+            warn_of_counted_weekdays(host, chart_tf, without, or_by_profile,
                 "a chart bar opens on this weekday though no bar came on it, so a trade at its opening has that date;"
-                " if the market was closed then, name the day in session_holidays");
+                " if the market was closed then");
     } catch (...) {
         NativeExecutionConsumer::mark_run_warnings_unavailable(const_cast<BacktestEngine&>(host));
     }
@@ -4626,7 +4630,8 @@ std::shared_ptr<TimeframeAggregator::PeriodSource> source::PineStrategyHost::cou
     };
     // A list of all trading days counts by itself, and so do the days of another symbol.
     if (without.count && feeds.days > 1 && symbol_calendar_.empty() && !foreign_context_
-        && !scheduler_.retains_stream() && show_days()) warn_of_counted_weekdays(*this, timeframe, without);
+        && !scheduler_.retains_stream() && show_days())
+        warn_of_counted_weekdays(*this, timeframe, without, or_by_profile());
     const auto tf = native_calendar::parse_timeframe(timeframe);
     if (!fallback || !tf) return fallback;
     using Source = TimeframeAggregator::PeriodSource;
@@ -5161,7 +5166,8 @@ void source::PineStrategyHost::scheduler_prepare_security_sequence(
     if (native_aggregates_input_bars() && row_period < CalendarPeriod::WEEK && chart_bars_.empty()
         && calendar_period_for(script_tf_) >= CalendarPeriod::WEEK && !scheduler_.retains_stream()
         && syminfo_.session_holidays.empty() && symbol_calendar_.empty())
-        warn_of_openings_without_rows(*this, syminfo_, bars, row_period != CalendarPeriod::NONE, script_tf_);
+        warn_of_openings_without_rows(*this, syminfo_, bars, row_period != CalendarPeriod::NONE, script_tf_,
+                                      or_by_profile());
     const auto asks_for_days = [](const auto& state) { return calendar_period_for(state.tf) != CalendarPeriod::NONE; };
     // A chart that is run from its own bars shows them as they are.
     if ((native_aggregates_input_bars() && calendar_period_for(script_tf_) != CalendarPeriod::NONE)
@@ -5858,7 +5864,9 @@ void source::PineStrategyHost::warn_of_unlisted_days() const noexcept {
             + ",\"first_day\":\"" + first + "\",\"hint\":\"The list of trading days leaves out " + first
             + ", but there are prices of that day. It counts as a day off then, so a day, a week, a month or another"
               " bar of several days can come out wrong, also with a price that is still to come. If the market was open"
-              " that day, put it on the list. If it was shut, name it in session_holidays.\"}");
+              " that day, put it on the list. If the exchange counts these prices for its next trading day, as on many"
+              " holidays, name each such date in session_holidays. If the market was shut, take these rows out of the"
+              " file.\"}");
     } catch (...) {
         NativeExecutionConsumer::mark_run_warnings_unavailable(const_cast<PineStrategyHost&>(*this));
     }
@@ -6001,7 +6009,7 @@ void source::PineStrategyHost::look_for_untold_days() const noexcept {
                 now = std::move(next);
             }
         }
-        found.tell(run, each_counts);
+        found.tell(run, each_counts, or_by_profile());
     } catch (...) {
         NativeExecutionConsumer::mark_run_warnings_unavailable(const_cast<PineStrategyHost&>(*this));
     }
@@ -6104,7 +6112,7 @@ void source::PineStrategyHost::hear_of_untold_day(std::int64_t ms) const noexcep
         Untold passed;
         for (const auto date : untold_between(before, ms, stamps, syminfo_))
             if (!profile_tells_of(date)) passed.dates[date] = Untold::to_come;
-        passed.tell(run, false);
+        passed.tell(run, false, or_by_profile());
     } catch (...) {
         NativeExecutionConsumer::mark_run_warnings_unavailable(const_cast<PineStrategyHost&>(*this));
     }
@@ -6144,9 +6152,11 @@ void source::PineStrategyHost::warn_of_regular_bars_alone() const noexcept {
         if (days < 20) return;
         std::string args = "{\"days\":" + std::to_string(days)
             + ",\"hint\":\"session_kind says extended, but no bar of the chart opens outside the regular hours. If the"
-              " file holds the regular hours alone, set session_kind to regular and give session these hours. If its"
-              " early and late bars are missing, add them. As it is, session.islastbar waits for late bars that never"
-              " come, and every day begins and ends with the hours in session\",\"regular_hours\":";
+              " file holds the regular hours alone, set session_kind to regular, give session these hours and each"
+              " short day in session_corrections its regular ones, such as 20251128=0930-1300, or take a market profile"
+              " that is for the regular hours alone (--market-profile). If its early and late bars are missing, add"
+              " them. As it is, session.islastbar waits for late bars that never come, and every day begins and ends"
+              " with the hours in session\",\"regular_hours\":";
         internal::canonical_json::append_json_string(args, regular);
         args += ",\"session\":";
         internal::canonical_json::append_json_string(args, session);
@@ -6251,7 +6261,9 @@ void source::PineStrategyHost::warn_of_days_without_last_bar(bool live) const no
         args += "a day whose bars stop ahead of its end has none with session.islastbar, so what a script closes there"
                 " stays open. TradingView gives such a day no last bar either, unless the exchange closed early. If it"
                 " did, name the day with its hours in session_corrections, such as 20251128=0930-1300, and your days"
-                " off in session_holidays\"";
+                " off in session_holidays";
+        args += or_by_profile();
+        args += '"';
         if (!live) args += ",\"of_days\":" + std::to_string(of_days);
         NativeExecutionConsumer::bound(*this).record_live_run_warning(-1, "days_without_last_bar", args + '}');
     } catch (...) {
@@ -6331,8 +6343,10 @@ void source::PineStrategyHost::note_unnamed_day(std::int64_t at) {
     }
     if (!unnamed(at)) return;
     const auto date = nc::session_day_ordinal(any_day.calendar, at, any_day.memo);
+    // The night of a Monday can trade on Sunday's evening where the hours put it on Friday's. They name its date.
     // Reading a list can end the loan of the hours, so it comes last.
-    if (!date || symbol_calendar_day(at) || Days::corrected_day(at, tz, session)) return;
+    if (!date || internal::named_by_hours(*date, tz, session) || symbol_calendar_day(at)
+        || Days::corrected_day(at, tz, session)) return;
     // Nor does a bar beside the listed hours of its date tell anything new about it.
     if (const auto listed = Days::filed_day(at, *date, tz, session); listed && listed->trades) return;
     const auto civil = nc::native_civil_date(*date);

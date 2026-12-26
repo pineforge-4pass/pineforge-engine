@@ -382,7 +382,8 @@ follows the same rule as every other chart: bars of the closed market are refuse
   on any other evening. Write corn,
   wheat and soybeans as `1900-0745U0830-1320`. `U` counts the bars on from the
   night's opening: those of an hour open at 7:00, 8:00 and 9:00, while behind a
-  comma the day begins with a bar of its own at 8:30. A
+  comma the day begins with a bar of its own at 8:30. If your feed has that bar, keep
+  the comma. A
   bar of days, weeks or months carries the opening of its first day with trading
   by session and lists. A Pine strategy also takes the stamps that its feed gives such
   bars elsewhere: at midnight, at the opening by day behind a night, or at the close.

@@ -2787,6 +2787,11 @@ private:
     // A live row opens at `ms`. If it is the first one behind such a date, the run says so, unless it has already.
     void hear_of_untold_day(std::int64_t ms) const noexcept;
     bool profile_tells_of(std::int64_t date) const;  // whether a market profile's list of days off reaches this date
+    // The other way out where a warning asks for all days off. Nothing for a run that has the days of a profile.
+    const char* or_by_profile() const {
+        return is_na(get_syminfo_metadata("days_off_until"))
+            ? ", or take a market profile that has them (--market-profile)" : "";
+    }
     // Keeps a timeframe of a day or longer among those that the script has asked for. True where it wasn't yet.
     bool asks_anew(const std::string& timeframe, int by) const noexcept {
         int count = 0;

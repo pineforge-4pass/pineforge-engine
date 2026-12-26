@@ -575,9 +575,12 @@ that the script requests, for example
 `1900-0745,0830-1320`: the night before the day comes first, a comma splits the
 two, and no days are named. Friday's evening and Sunday's are then both open, and a
 live run gives Monday's bar of a chart of days the time of Friday's evening. Name the
-days: `1500-0500,0845-1345:23456` where the night before Monday trades on Friday
-evening. If the market trades on Sunday evening, write U in place of the comma as
-well: `1900-0745U0830-1320:23456`. A run reports this
+days, as in `1500-0500,0845-1345:23456`. If the market trades the night before Monday on
+Sunday evening, its bars show that (@ref timeframes). Then the sign between the two parts
+says how a chart within the day counts its bars. For corn and soybeans write `U`, as in
+`1900-0745U0830-1320:23456`: the bars count on from the night into the day, as on TradingView,
+and an hour opens at 7:00, 8:00 and 9:00. Keep the comma only for a file whose bars begin anew
+behind the break, with an hour at 8:30 and at 9:30. A run reports this
 once: for the chart's hours at its start, else for the first such requested symbol.
 `args` holds `session` (string): the chart's hours as the run's settings show them,
 those of a requested symbol as written.
@@ -663,7 +666,11 @@ for a request, a chart or a call with a timeframe such as `8D`, and no bar came 
 weekday that the hours name. That day counts all the same where the hours end the days:
 with a list of days off, on the types `forex`, `cfd` and `crypto`, and in hours without a
 close between two days, such as `1700-1700`. A date with hours of its own always counts.
-If the market was closed, name the day in `session_holidays`. A price can come too early
+If the market was closed, name all days off in `session_holidays`, also those of the same year ahead of
+your first bar, such as 1 January, and each early close with its hours in `session_corrections`: a week
+or a month that ends with one has its `time_close` at the usual close otherwise. Or take a market profile
+that has them ([The facts of a market](@ref market_facts)). The warning names the first date alone, and with this one named it is
+gone while every other weekday off still counts. A price can come too early
 without the name: on hours over midnight, on a chart of weeks made from daily bars beside the
 exchange's own weekly bars, a request for `W` shows the close of the next week where an
 unnamed day off ends a week. `args` holds `days`
@@ -716,7 +723,8 @@ be wrong around the next one. If the script asks for any of these, the run names
 history, since they tell that the market has days off. If the history has none, it names the first one
 that comes live, with the first bar or trade behind it.
 
-Name the days off in `session_holidays`, all of them: beside a named one every other weekday counts as
+Take a market profile that has the days off of your market ([The facts of a market](@ref market_facts)), or
+name them in `session_holidays`, all of them: beside a named one every other weekday counts as
 a trading day. That includes a holiday on which the market traded by day, if the exchange counts it for
 its next trading day, as in Osaka. And name the days that closed early with their hours in
 `session_corrections`, for a named day also ends the look for early closes in the bars (@ref live_surface).
@@ -966,7 +974,10 @@ shorter than a day, trade on twenty days or more without one that opens outside 
 The file then holds the regular hours alone, or its early and late bars are missing. On a chart with
 early and late trading `session.islastbar` waits for the last late bar, so it is true on no regular
 one, and every day begins and ends with the hours in `session`. If the file holds the regular hours
-alone, set `session_kind` to `regular` and give `session` these hours. The regular hours are those of
+alone, set `session_kind` to `regular`, give `session` these hours and each short day in
+`session_corrections` its regular ones, such as `0930-1300` in place of `0400-1700`: else a short day has no
+last bar, and its value comes with the next day. Or take a market profile that is for the regular hours
+alone, such as `us-shares` ([The facts of a market](@ref market_facts)). The regular hours are those of
 a share in New York (`0930-1600`, where `session` holds these or `0400-2000`), for any other symbol
 the `regular_hours` of its facts; without them it does not appear. A print at the close counts as no
 late bar. A live run looks through its warmup. `args` holds `days` (integer), on how many days the
@@ -1072,9 +1083,12 @@ leaves out a weekday of the hours between two others, the run's bars show that i
 script requests bars of a day or longer, or the run joins its chart's from shorter ones. The run
 takes such a day for a day off (@ref timeframes). A day, a week, a month or another bar of several
 days can come out wrong then, also with a price that is still to come. If the market was open that
-day, put it on the list. If it was shut, name it in `session_holidays`; with that, or with hours of
-its own in `session_corrections`, it does not appear. Beside bars of several days, weeks or months only the
-exchange's days
+day, put it on the list. If the exchange counts these prices for its next trading day, as on many
+holidays of futures markets, name each such date in `session_holidays`: then they count so here, too. If the
+market was shut, a seller has filled in the rows: take them out of the file. Naming the date would put
+them into the next day, which would open at their price. With the date in `session_holidays`, or with hours
+of its own in `session_corrections`, the warning does not appear. Beside bars of several days, weeks or
+months only the exchange's days
 (#strategy_set_native_security_feed) or the shorter bars of an auxiliary feed show such a day.
 Without them the run says nothing. Nor does it where bars of days can hold the evening of another
 trading day, as with hours over midnight in a file that another place's midnight cuts. `args` holds
@@ -1103,7 +1117,8 @@ closes with the flag stays open over such a day. On TradingView a day without a 
 last bar either, and a thin share can have such days every week. But where the exchange closed early,
 TradingView gives the flag to the last bar of the short day. The run knows that only if you name the
 day with its hours in `session_corrections`, such as `[20251128, "0930-1300"]` for a share in New York,
-and your days off in `session_holidays` (@ref timeframes).
+and your days off in `session_holidays` (@ref timeframes), or take a market profile that has them
+([The facts of a market](@ref market_facts)).
 
 A run over history looks through its days at the end. The last day of the data doesn't count, since it
 can still go on, nor does a date that is named. On a chart of the regular hours alone it needs one named
