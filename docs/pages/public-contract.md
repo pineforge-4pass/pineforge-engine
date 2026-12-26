@@ -471,6 +471,14 @@ a date with hours of its own is told (#strategy_add_syminfo_session_holiday,
 session, as in `0845-1345,1500-0500`. Such a date is that of the day session, and up to 2.0.2 it was
 the one on which that night ends (@ref report_schema). Its arguments are `hint` and `session`.
 
+`days_without_last_bar` appears once per historical or live run, at site -1, when the script reads
+`session.islastbar` and the bars of a day stop ahead of its end, on a date that nobody named. No bar of
+that day has the flag (@ref report_schema). Its arguments are `first_day` (`yyyy-mm-dd`) and `first_time`
+(`hh:mm`), the opening of the last bar of the first such day by the clock of the exchange, and `hint`.
+Over history, that of a live run too, it also has `days`, how many such days there are, and `of_days`,
+how many days are over. A live run that meets the first one behind its start names it with the next day's
+first bar, without these two.
+
 `live_input_at_a_close` appears once per live run, at site -1, when a bar of the chart's own
 timeframe is stamped where trading ends, or a trade comes in the minute that begins there, and
 `closing_prints` is not set (#strategy_set_syminfo_metadata). The run takes it like any other one,

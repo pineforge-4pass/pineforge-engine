@@ -834,7 +834,8 @@ When a run has ended well, `pineforge-run` and `docker/run_json.py` also write t
 the screen (stderr) that tell of a wrong or untold day: `weekday_without_bars_counted`,
 `bars_outside_named_hours`, `bars_stamped_at_their_end`, `bars_stamped_on_another_date`,
 `chart_bars_stamped_ahead`, `closing_print_before_day_off`, `dates_named_by_day_session`,
-`days_cut_elsewhere`, `days_stamped_at_a_close`, `exchange_bars_stamped_at_a_close`,
+`days_cut_elsewhere`, `days_stamped_at_a_close`, `days_without_last_bar`,
+`exchange_bars_stamped_at_a_close`,
 `listed_days_begin_late`, `bars_on_unlisted_day`, `bars_on_unnamed_day`,
 `no_bars_outside_regular_hours`, `other_symbol_beside_daily_bars`,
 `other_symbol_beside_unlisted_day`, `other_symbol_stamped_early`, `other_symbol_stamped_late`
@@ -995,6 +996,24 @@ that gives two dates the same hours, such as a Friday from 08:00 to 18:00 and th
 from that Friday's 07:00 on. The chart's bar of the later date then opens ahead of bars that the
 script has had, so the script doesn't get it, and `first_day` and `first_time` are the opening of
 that chart bar. A run over history shows it. Give each hour to one date.
+
+`days_without_last_bar` appears once when the script reads `session.islastbar` and some days have no
+bar with the flag: their bars stop ahead of the end of the day, and nobody named the date. What a script
+closes with the flag stays open over such a day. On TradingView a day without a bar at its end has no
+last bar either, and a thin share can have such days every week. But where the exchange closed early,
+TradingView gives the flag to the last bar of the short day. The run knows that only if you name the
+day with its hours in `session_corrections`, such as `[20251128, "0930-1300"]` for a share in New York,
+and your days off in `session_holidays`, or if you take a market profile that has them (@ref timeframes).
+
+A run over history looks through its days at the end. The last day of the data doesn't count, since it
+can still go on, nor does a date that is named. On a chart of the regular hours alone it needs one named
+day at least: without any, the last bar of each day has the flag (@ref live_surface). A live run gives
+the warning for its history, or else with the first bar behind the first such day. There a day that
+stopped early has no last bar in any case, since no later bar had come yet.
+
+`args` holds `first_day` (string, `yyyy-mm-dd`) and `first_time` (string, `hh:mm`), the opening of the
+last bar of the first such day by the clock of the exchange, and `hint` (string), what to do. For a
+history there are also `days` (integer), how many such days it has, and `of_days` (integer), of how many.
 
 `live_input_at_a_close` appears once in a live run when a trade, or a bar of the chart's own
 timeframe, is stamped where trading ends, by the hours and by the dates that the run lists, and

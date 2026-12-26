@@ -5849,11 +5849,11 @@ _DAY_WARNINGS = frozenset((
     "bars_on_unlisted_day", "bars_on_unnamed_day", "bars_outside_named_hours", "bars_stamped_at_their_end",
     "bars_stamped_on_another_date", "chart_bars_stamped_ahead", "closes_count_as_one",
     "closing_print_before_day_off", "dates_named_by_day_session", "days_cut_elsewhere",
-    "days_stamped_at_a_close", "entries_below_smallest_quantity", "entries_not_paid_for",
-    "entry_served_by_earlier_close", "exchange_bars_stamped_at_a_close", "listed_days_begin_late",
-    "no_bars_outside_regular_hours", "other_symbol_beside_daily_bars", "other_symbol_beside_unlisted_day",
-    "other_symbol_stamped_early", "other_symbol_stamped_late", "weekday_without_bars_counted",
-    "whole_session_on_day_off"))
+    "days_stamped_at_a_close", "days_without_last_bar", "entries_below_smallest_quantity",
+    "entries_not_paid_for", "entry_served_by_earlier_close", "exchange_bars_stamped_at_a_close",
+    "listed_days_begin_late", "no_bars_outside_regular_hours", "other_symbol_beside_daily_bars",
+    "other_symbol_beside_unlisted_day", "other_symbol_stamped_early", "other_symbol_stamped_late",
+    "weekday_without_bars_counted", "whole_session_on_day_off"))
 
 
 def _say_day_warnings(warnings):

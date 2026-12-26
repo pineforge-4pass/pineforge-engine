@@ -57,6 +57,7 @@ inline int sample_index(int index) { return is_na(index) ? 0 : index; }
 namespace pineforge::source {
 
 class PineStrategyHost;
+class SessionWords;
 struct MultiDayFeeds;
 
 // The alert texts of one strategy.exit call: the call's own, and one for each kind of leg.
@@ -1136,24 +1137,21 @@ protected:
                                const std::string& timezone,
                                std::int64_t bar_ms) const {
         if (session.empty()) require_session_hours();
-        if (reads_requested_bar(bar_ms)
-            && session == syminfo_.session && timezone == syminfo_.timezone)
-            return session_ismarket_;
-        if (const auto part = day_part(session, timezone, bar_ms)) return *part == DayPart::Market;
+        if (const auto own = words_at(session, timezone, bar_ms)) return own->market;
         return pineforge::pine_session_ismarket(session, timezone, bar_ms, session_timeframe());
     }
     bool pine_session_ispremarket(const std::string& session,
                                   const std::string& timezone,
                                   std::int64_t bar_ms) const {
         if (session.empty()) require_session_hours();
-        if (const auto part = day_part(session, timezone, bar_ms)) return *part == DayPart::Early;
+        if (const auto own = words_at(session, timezone, bar_ms)) return own->early;
         return session_in_premarket(session, timezone, bar_ms, session_timeframe(), syminfo_.extended_hours);
     }
     bool pine_session_ispostmarket(const std::string& session,
                                    const std::string& timezone,
                                    std::int64_t bar_ms) const {
         if (session.empty()) require_session_hours();
-        if (const auto part = day_part(session, timezone, bar_ms)) return *part == DayPart::Late;
+        if (const auto own = words_at(session, timezone, bar_ms)) return own->late;
         return session_in_postmarket(session, timezone, bar_ms, session_timeframe(), syminfo_.extended_hours);
     }
     const std::vector<FixtureIntentRow>& source_pending_view() const;
@@ -1345,6 +1343,7 @@ private:
     bool opens_counted_request(std::int64_t ms, const std::string& tf) const;
     friend class PendingIntentView;
     friend class OrderLink;
+    friend class SessionWords;
     friend class PineRequestCallerScope;
     friend class PineRequestDeliveryScope;
     friend struct PineRuntimeSecurityCursor;
@@ -1567,37 +1566,20 @@ private:
     bool has_regular_hours() const noexcept {
         return syminfo_.session_kind == "extended" && !syminfo_.regular_hours.empty();
     }
-    enum class DayPart { Early, Market, Late, Closed };
-    // The part of its date in which a bar trades that opens at `ms`, by the regular hours of that date.
-    // Empty where these aren't told, for other hours and on a chart of days or longer.
-    std::optional<DayPart> day_part(const std::string& session, const std::string& timezone,
-                                    std::int64_t ms) const {
-        if (!has_regular_hours() || session != syminfo_.session || timezone != syminfo_.timezone)
-            return std::nullopt;
-        return day_part(ms);
-    }
-    std::optional<DayPart> day_part(std::int64_t ms) const;
     struct RegularHours;
     RegularHours& regular_hours() const;  // of the symbol being read
+    // What the words of the session say of a bar (src/source/session_words.hpp).
     struct SessionFlags {
-        bool market = false;
+        bool market = false, early = false, late = false;
         bool first = false, last = false;
         bool first_regular = false, last_regular = false;
-
-        // With `alike` only the first pair is worked out. After a bar that opens
-        // nothing the time goes there up to which no other bar opens anything either.
-        // With `by` the bar is read by the regular hours of its symbol alone.
-        template<class Next, class Slot, class Edges>
-        void update(const PineStrategyHost&, const NativeDecisionContext&,
-                    const native_calendar::SessionCalendar*, int seconds,
-                    std::optional<std::int64_t> before, Next next, Slot slot, Edges edges,
-                    std::int64_t* alike = nullptr, const RegularHours* by = nullptr);
+        // The first one that came of its session. A second bar can be `first` as well, but no session begins with it.
+        bool begins = false;
     };
-    // The market word and the _regular pair of a bar whose symbol has_regular_hours. `before` and
-    // `after` are the bars beside it, and `opens` says that the run knows no input ahead of it.
-    void tell_regular_words(SessionFlags&, const native_calendar::Timeframe&, int seconds, std::int64_t at,
-                            std::optional<std::int64_t> before, std::optional<std::int64_t> after,
-                            bool opens) const;
+    // Those of the bar that opens at `ms` in the timeframe being read. None for any other hours than the symbol's
+    // own ones, and for bars of a day or longer.
+    std::optional<SessionFlags> words_at(const std::string& session, const std::string& timezone,
+                                         std::int64_t ms) const;
     struct RequestedSession;
     std::uint64_t request_active_caller() const noexcept {
         return request_active_caller_;
@@ -2753,7 +2735,7 @@ private:
     void scheduler_mark_curve_point(std::int64_t script_bar_ts);
     void scheduler_record_broker_hash();
     void capture_script_continuation_hash();
-    // Notes the script bar being published. SessionFlags::update answers its
+    // Notes the script bar being published. SessionWords answers its
     // flags, as those of a request, when a script first reads one; they are
     // kept until the next bar is noted.
     void scheduler_update_session_state();
@@ -2781,6 +2763,10 @@ private:
     // Warns once where the run was told that the chart has early and late trading and its file shows none: on twenty
     // days or more no bar opens outside the regular hours. Where nobody knows these hours it says nothing.
     void warn_of_regular_bars_alone() const noexcept;
+    // Warns once where the script reads session.islastbar and a day that nobody has named has no bar with it, since
+    // its bars stop ahead of the end. Behind the last row of a history it looks through all days that are over.
+    // `live`: at the one before the bar at work, if that begins another date.
+    void warn_of_days_without_last_bar(bool live = false) const noexcept;
     // Warns once where the script has asked for the date or the clock of a chart bar of days, weeks or months, and by
     // the exchange's clock most of these bars are stamped on another date than the one on which they open.
     void warn_of_stamps_on_another_date() const noexcept;
@@ -2788,8 +2774,12 @@ private:
     // nobody told the run of an early close or a day off that the rows show.
     void warn_beside_untold_days(const ForeignSecuritySite& site) const noexcept;
     const SessionFlags& chart_session_flags() const;
+    // The words of any chart bar, with the bar in front of it, and those of any bar of the timeframe being read.
+    SessionFlags words_of_chart_bar(const NativeDecisionContext& bar, std::optional<std::int64_t> before) const;
+    SessionFlags words_of_bar(SessionWords&, std::int64_t open, std::int64_t width, std::optional<std::int64_t> before,
+                              bool of_chart) const;
     // The number of the day that the three daily limits count for this bar: one more where the bar has
-    // session.isfirstbar, or begins a session on a date that the hours leave out. Ask once a bar.
+    // session.isfirstbar. Ask once a bar.
     std::int64_t limits_day(const NativeDecisionContext& bar) const;
     RequestedSession& requested_session() const;  // of the request being read
     void require_session_hours() const;  // refuses the session flags of a symbol without hours
@@ -3223,12 +3213,14 @@ protected:
     bool probe_suppress_tail_logic_ = false;
 
     // A request reads its own bar and neighbours without overwriting the chart.
-    // The first read of a bar works out all five flags.
+    // The first read of a bar works out all of them.
     template<bool SessionFlags::*Value>
     struct SessionFlag {
         const PineStrategyHost& host;
         operator bool() const {
             const auto* bar = host.running_request();
+            if constexpr (Value == &SessionFlags::last)
+                if (!host.foreign_context_) host.chart_clock_.read_last_bar = true;
             return (bar ? host.requested_session_flags(*bar) : host.chart_session_flags()).*Value;
         }
     };
@@ -3245,25 +3237,20 @@ protected:
         SessionFlags flags{};
     };
     mutable ChartFlags chart_flags_;
-    void work_out_flags(ChartFlags&, std::int64_t* alike = nullptr) const;
     // The run's syminfo session and timezone, parsed at begin for the flag
     // lookup. Derived from the run inputs, so it folds into no hash.
     std::optional<native_calendar::SessionCalendar> session_flag_calendar_;
     struct ChartClock {
-        internal::CalendarBinding symbol, flags;
-        compat::pine::IntradayCap::DayCursor flag_day;
-        // No bar in this span has session.isfirstbar. Its key is 1 for a window of a date that the hours
-        // leave out: there no bar begins a session by the clock either, and none is an early or a late one.
-        compat::pine::IntradayCap::DayCursor none_first;
+        internal::CalendarBinding symbol;
+        // The day of the last chart bar whose words were asked for; made on first read.
+        std::shared_ptr<SessionWords> words;
         std::optional<native_calendar::Timeframe> frame;
         std::optional<CalendarPeriod> period;
-        // The bars of this run have shown early and late trading.
-        bool extended = false;
         bool warned_outside_hours = false;
+        // The script has read session.islastbar, of the chart or in a request of its symbol.
+        bool read_last_bar = false;
         // The script has asked for the date or the clock of a chart bar of a day or longer.
         bool asked_for_date = false;
-        // Until then: where the last bars ahead of the hours of a date, or behind them, begin.
-        std::optional<std::int64_t> beside_from;
         // The script picked a timeframe while it ran that hears of the date below
         // (hears_of_unnamed_day).
         bool picked_days = false;
@@ -3672,13 +3659,12 @@ private:
                                   const PineRuntimeSecurityCursor::Delivery&);
     // The rows a request's bars are cut from. They name the requested bar
     // before an opening (na before the first bar, empty where the rows end
-    // before that opening) and the first row past the bar being read. `counting`
-    // walks the whole series, also from behind its last row.
+    // before that opening). `counting` walks the whole series, also from behind
+    // its last row.
     struct RequestRows;
     std::array<RequestRows, 3> request_rows(const internal::RequestedBar&) const;
     std::optional<std::int64_t> requested_open_before(const internal::RequestedBar&,
                                                       std::int64_t open_ms, bool counting = false) const;
-    std::optional<std::int64_t> requested_row_after(const internal::RequestedBar&) const;
     // The opening of a request's first bar (limit_security_bars): the `count`th from the end of
     // the chart, set for every registered request when a run starts, and the one a running
     // request has. The smallest instant stands for a request without a count, the next one for

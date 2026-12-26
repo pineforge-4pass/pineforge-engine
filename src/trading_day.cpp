@@ -125,7 +125,6 @@ struct KeptDays {
 };
 
 KeptDays& kept_days(const std::string& tz, const std::string& session) {
-    constexpr std::size_t most_symbols = 8;
     thread_local std::vector<std::unique_ptr<KeptDays>> kept;
     thread_local std::uint64_t clock = 0;
     const auto mark = trading_days_mark(tz, session);
@@ -138,7 +137,7 @@ KeptDays& kept_days(const std::string& tz, const std::string& session) {
         }
         if (!spare || one->used_at < spare->used_at) spare = one.get();
     }
-    if (kept.size() < most_symbols) spare = kept.emplace_back(std::make_unique<KeptDays>()).get();
+    if (kept.size() < most_kept_symbols) spare = kept.emplace_back(std::make_unique<KeptDays>()).get();
     spare->mark = mark;
     spare->used_at = ++clock;
     spare->tz = tz;
@@ -1064,6 +1063,16 @@ std::uint64_t trading_days_mark(const std::string& tz, const std::string& sessio
     mix_all(symbol->session_corrections);
     if (const auto* const shown = Scope::openings_in_force()) mix_all(shown->bars_of);
     return mark;
+}
+
+std::uint64_t kept_days_bytes(std::size_t session_length) {
+    // A window takes nine characters and a separator. A day with more than four parts has them in a list, three of them
+    // for each date, and the numbers of a year stand in another one. Such a list has twice the room at most.
+    const auto windows = (session_length + 1) / 10;
+    const auto parts = windows > 4 ? 2 * windows * sizeof(Part) : 0;
+    constexpr auto lists = 3 * std::tuple_size_v<decltype(KeptDays::places)>;
+    constexpr auto numbers = 2 * 366 * std::tuple_size_v<decltype(KeptDays::years)>;
+    return sizeof(KeptDays) + lists * parts + numbers * sizeof(int);
 }
 
 }  // namespace pineforge::internal

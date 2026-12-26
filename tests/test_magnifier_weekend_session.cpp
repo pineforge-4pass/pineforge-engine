@@ -110,7 +110,8 @@ bool same_smaller_bars(const std::vector<Bar>& feed) {
     return same;
 }
 
-// Hours that name their days leave the Sunday out of both readers.
+// Hours that name their days leave the Sunday without smaller bars. For the script it is a day like any other,
+// because its bars show that it trades. Expectation corrected: no word of the session was true on it.
 bool named_days_exclude(const std::vector<Print>& prints) {
     const auto got = smaller_bars(three_days(prints), named, sunday);
     bool ok = got.empty();
@@ -119,9 +120,9 @@ bool named_days_exclude(const std::vector<Print>& prints) {
     if (!run("named days", host, prints)) return false;
     for (std::size_t i = 4; i < 8; ++i) {
         const auto& row = host.rows[i];
-        if (!row.market && !row.first && !row.last) continue;
-        std::cerr << "named days FAIL at bar " << i << ": expected market/first/last 0/0/0, got "
-                  << row.market << '/' << row.first << '/' << row.last << '\n';
+        if (row.market && row.first == (i == 4) && row.last == (i == 7)) continue;
+        std::cerr << "named days FAIL at bar " << i << ": expected market/first/last 1/" << (i == 4) << '/'
+                  << (i == 7) << ", got " << row.market << '/' << row.first << '/' << row.last << '\n';
         ok = false;
     }
     return ok;

@@ -646,7 +646,33 @@ static void test_marked_session_clocks() {
           == first + day + 1020 * minute);
 }
 
+// Tuesday to Friday open on the evening before. So a Monday trades up to 12:00 and again from 21:00 on, for the
+// Tuesday. Behind that opening no bar of the Monday is early or late, whether or not the hours of such trading are
+// told. The hours are made up.
+static void test_evening_of_the_next_date() {
+    constexpr int64_t hour = 3600000;
+    constexpr int64_t monday = 1578268800000LL;  // 2020-01-06
+    const std::string hours = "2100F-2300F,0800-1200:3456|0800-1200:2";
+    // P session.ispremarket, M session.ismarket, Q session.ispostmarket.
+    const auto words = [&](int at, const char* extended) {
+        const auto ms = monday + at * hour;
+        std::string told;
+        if (session_in_premarket(hours, "UTC", ms, "60", extended)) told += 'P';
+        if (session_in_market(hours, "UTC", ms, "60")) told += 'M';
+        if (session_in_postmarket(hours, "UTC", ms, "60", extended)) told += 'Q';
+        return told;
+    };
+    for (const char* extended : {"", "0600-2330"}) {
+        CHECK(words(7, extended) == "P");
+        CHECK(words(11, extended) == "M");
+        CHECK(words(19, extended) == "Q");
+        CHECK(words(21, extended) == "M");
+        CHECK(words(23, extended).empty());
+    }
+}
+
 int main() {
+    test_evening_of_the_next_date();
     test_marked_session_clocks();
     test_time_hourly_bucket_utc();
     test_time_session_ny_inside();

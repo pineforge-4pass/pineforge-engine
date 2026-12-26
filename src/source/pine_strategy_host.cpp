@@ -31,6 +31,7 @@
 #include "pine_value_admit_risk.hpp"
 #include "pine_command_scratch_production.hpp"
 #include "pine_memory_plan.hpp"
+#include "session_words.hpp"
 #include <algorithm>
 #include <array>
 #include <charconv>
@@ -194,11 +195,11 @@ source::PineStrategyHost::PineStrategyHost()
 // with the regular hours of that date, as time("D", "regular") tells them: a day that a list
 // shortens ends as much earlier.
 struct source::PineStrategyHost::RegularHours {
-    RegularHours(const SymInfo& whole, const internal::TradingSessions* whole_days)
-        : symbol(whole), calendar(native_calendar::parse_session(whole.regular_hours, whole.timezone,
-                                                                 native_calendar::as_written)) {
+    RegularHours(const SymInfo& whole, const internal::TradingSessions* whole_days) : symbol(whole) {
         symbol.session = whole.regular_hours;
-        if (symbol.extended_hours.empty()) symbol.extended_hours = whole.session;
+        if (symbol.extended_hours.empty() && regular_beside_whole_day(whole)) symbol.extended_hours = whole.session;
+        const auto calendar = native_calendar::parse_session(whole.regular_hours, whole.timezone,
+                                                             native_calendar::as_written);
         if (!calendar) return;
         const auto& tz = whole.timezone;
         const internal::TradingCalendarScope lists(nullptr, whole_days, &whole);
@@ -229,26 +230,26 @@ struct source::PineStrategyHost::RegularHours {
             for (const auto& row : *whole_days)
                 if (const auto day = day_of(internal::session_trading_date(row.second, tz, whole.session)))
                     days.emplace_back(day->open, day->close);
-        memo.own_hours(*calendar, symbol.session_corrections);
     }
-    // A bar is told by its opening: the hourly one of 09:00 is an early bar beside hours from 09:30
-    // on. Behind the close of a short day the late trading begins. Recorded on TradingView.
-    DayPart part(std::int64_t ms) const {
-        const internal::TradingCalendarScope lists(nullptr, &days, &symbol);
-        const auto &tz = symbol.timezone, &hours = symbol.session;
-        std::tm local{};
-        decompose_ms_local(ms, tz, local);
-        const auto listed = internal::TradingCalendarScope::listed_day(
-            native_calendar::native_civil_days(local.tm_year + 1900, local.tm_mon + 1, local.tm_mday), tz, hours);
-        if (listed && listed->bounds.close <= ms && ms < listed->usual_close) return DayPart::Late;
-        if (session_in_market(hours, tz, ms)) return DayPart::Market;
-        if (session_in_premarket(hours, tz, ms, {}, symbol.extended_hours)) return DayPart::Early;
-        return session_in_postmarket(hours, tz, ms, {}, symbol.extended_hours) ? DayPart::Late : DayPart::Closed;
+    // The bar by these hours alone. `whole_rows` are the rows of the symbol, which show the same dates here.
+    SessionFlags words_of(const SessionWords::Asked& bar, const internal::RowsOfRun& whole_rows, bool days_named) {
+        if (seen != whole_rows.mark) {
+            rows = whole_rows;
+            rows.nights.reset();
+            rows.beside = {};
+            seen = whole_rows.mark;
+        }
+        const internal::TradingCalendarScope dates(nullptr, &days, &symbol, nullptr, nullptr, nullptr, nullptr, nullptr,
+                                                   nullptr, false, nullptr, &rows);
+        return words.of(bar, symbol, days_named);
     }
     SymInfo symbol;
     internal::TradingSessions days;
-    std::optional<native_calendar::SessionCalendar> calendar;
-    native_calendar::SessionDayMemo memo;
+
+private:
+    SessionWords words;
+    internal::RowsOfRun rows;  // with the answers for these hours
+    std::uint64_t seen = 0;
 };
 
 struct source::PineStrategyHost::RequestedSession {
@@ -279,6 +280,8 @@ struct source::PineStrategyHost::RequestedSession {
     std::optional<internal::EarlyOpenings> openings;
     // Those bars, where the symbol is another one than the chart's (rows_of_run).
     internal::RowsOfRun rows;
+    // The day of the last bar whose words were asked for.
+    SessionWords words;
     // Where the hours hold more than the regular ones, made on first read.
     std::optional<RegularHours> regular;
 
@@ -5660,118 +5663,6 @@ void source::PineStrategyHost::scheduler_record_range_end(const Bar& terminal_ba
 
 namespace {
 
-std::optional<Bar> next_session_input(const PineScheduler& scheduler,
-                                     const NativeDecisionContext& facts,
-                                     const NativeExecutionConsumer::Unmoved& run) {
-    // The next script bar opens at or after this one's interval end: an
-    // aggregated bucket's, or -- a FeedTolerant chart bar's interval being its
-    // label alone -- the instant after the label.
-    const auto at = facts.script_bar_open_ms;
-    const auto next_open = std::max(at + 1, facts.script_interval.next_period_open_ms);
-    const auto index = facts.coordinate.input_interval_index;
-    const auto next = scheduler.retained_input_from(index, next_open);
-    // A print at a clipped close can still belong to this chart bar.
-    // Resume at its grid end so a later post-market bar still counts.
-    if (next && next->timestamp < facts.script_interval.next_input_open_ms && run.aggregates_input()) {
-        const auto owner = run.script_calendar_interval(next->timestamp);
-        if (owner && owner->open_ms == at)
-            return scheduler.retained_input_from(index, owner->next_period_open_ms);
-    }
-    return next;
-}
-
-// A clipped opening cell can share the day's first flag with the next
-// cell even when the two opens fall in different windows of the day.
-bool same_session_day(const native_calendar::SessionCalendar& calendar,
-                      std::int64_t before, std::int64_t current) {
-    const auto day = native_calendar::session_day_at(calendar, current);
-    return day && day->in_session_at(before);
-}
-
-// Whether the hours trade again before `end` in a bar that opened in a break of theirs.
-bool holds_reopening(const native_calendar::SessionCalendar& hours, std::int64_t open, std::int64_t end) {
-    // Hours in one piece have no break.
-    if (!hours.dated() && hours.windows().size() < 2) return false;
-    const auto day = native_calendar::session_day_at(hours, open);
-    if (!day) return false;
-    const auto behind = std::find_if(day->spans.begin(), day->spans.end(),
-                                     [&](const auto& part) { return part.first > open; });
-    return behind != day->spans.begin() && behind != day->spans.end() && behind->first < end;
-}
-
-// After a comma each window is a session of its own. U and S go on with the
-// one before.
-bool has_comma(const native_calendar::SessionCalendar& hours) {
-    const auto& windows = hours.windows();
-    return std::any_of(windows.begin(), windows.end(),
-        [](const auto& window) { return window.separator_before() == ','; });
-}
-
-// The default week dates periods without a bar. A bar at hand that only this
-// default leaves out trades on a day of its own. The day keeps the usual
-// hours: return them open on every day. The filter takes several windows for
-// Monday to Friday. One that opens on a Saturday holds its bars all the same,
-// unless U joins a night to the day: there no bar shows whose night it is.
-std::optional<native_calendar::SessionCalendar> hours_at_hand(
-        const std::string& session, const std::string& tz,
-        const native_calendar::SessionCalendar& calendar, std::int64_t at) {
-    const auto own = native_calendar::day_at_hand(calendar, at);
-    const auto& usual = own ? *own->hours : native_calendar::schedule_at(calendar, at);
-    if (usual.declared_days()) return std::nullopt;
-    auto hours = usual.without_day_mask();
-    const auto day = native_calendar::session_day_at(hours, at);
-    if (!day || !day->in_session_at(at)) return std::nullopt;
-    if (passes_session_filter(session, tz, at)) return hours;
-    if ((calendar.dated() && !own) || session_grid_policy::joined_over_night(usual)) return std::nullopt;
-    const auto window = std::find_if(day->spans.begin(), day->spans.end(),
-                                     [&](const auto& span) { return at < span.second; });
-    std::tm opens{};
-    decompose_ms_local(window->first, calendar.timezone(), opens);
-    const auto date = native_calendar::native_civil_days(opens.tm_year + 1900, opens.tm_mon + 1, opens.tm_mday);
-    const bool saturday = (date + 5) % 7 == 0;  // 1 January 1970 was a Thursday
-    return saturday ? std::optional(std::move(hours)) : std::nullopt;
-}
-
-// A closed weekday is not a gap in the hours. A session that spans midnight
-// can also be closed by the next day's mask even though its hours cover the bar.
-bool outside_named_hours(const native_calendar::SessionCalendar& calendar, std::int64_t at) {
-    std::tm local{};
-    decompose_ms_local(at, calendar.timezone(), local);
-    const auto date = native_calendar::native_civil_days(local.tm_year + 1900, local.tm_mon + 1, local.tm_mday);
-    const auto& hours = calendar.on_day(date);
-    if (!(hours.trading_days() & (1u << (local.tm_wday + 1)))) return false;
-    return !native_calendar::in_session(hours.without_day_mask(), at);
-}
-
-// The close of the listed day that holds a bar ahead of the usual hours or behind them, where the list gives that date
-// hours of its own. What trades there is no early or late trading. A listed day with all of the one or the other is
-// that of a chart which has such trading.
-std::optional<std::int64_t> close_by_the_list(const SymInfo& symbol, const std::string& timeframe, std::int64_t at,
-                                              const std::pair<std::int64_t, std::int64_t>* day) {
-    if (!day) return std::nullopt;
-    const auto [opens, closes] = *day;
-    const auto early = [&](std::int64_t ms) {
-        return session_in_premarket(symbol.session, symbol.timezone, ms, timeframe, symbol.extended_hours);
-    };
-    const auto late = [&](std::int64_t ms) {
-        return session_in_postmarket(symbol.session, symbol.timezone, ms, timeframe, symbol.extended_hours);
-    };
-    if (early(at) ? !early(opens - 1) : !(late(at) && late(closes))) return std::nullopt;
-    return closes;
-}
-
-// A share in New York has early trading from 04:00 and late trading up to 20:00. Of another symbol the run knows these
-// hours only if the host names them.
-bool share_in_new_york(const SymInfo& symbol) {
-    const auto& session = symbol.session;
-    return symbol.timezone == "America/New_York" && session.substr(0, session.find(':')) == "0930-1600";
-}
-
-// Whether bars beside the hours can show that a chart has early and late trading.
-bool knows_extended_hours(const SymInfo& symbol) {
-    return !symbol.extended_hours.empty() || share_in_new_york(symbol);
-}
-
 // The first row behind the date of `row`.
 const Bar* behind_date(const Bar* row, const Bar* end, std::int64_t date, const std::string& tz) {
     return std::lower_bound(row + 1, end, wall_minute_ms((date + 1) * 1440, tz),
@@ -5877,7 +5768,7 @@ void source::PineStrategyHost::warn_of_regular_bars_alone() const noexcept {
         const auto clocks = [](const std::string& hours) { return hours.substr(0, hours.find(':')); };
         // The regular hours of a share in New York are known, also where the session holds its whole day.
         const bool share = share_in_new_york(syminfo_)
-            || (tz == "America/New_York" && clocks(session) == "0400-2000");
+            || (tz == "America/New_York" && clocks(session) == internal::usual_extended_hours);
         const auto regular = share ? std::string("0930-1600") : syminfo_.regular_hours;
         if (tz.empty() || regular.empty() || (!share && clocks(regular) == clocks(session))) return;
         // A print at the close shows no late trading.
@@ -5950,31 +5841,78 @@ void source::PineStrategyHost::warn_of_stamps_on_another_date() const noexcept {
     }
 }
 
+void source::PineStrategyHost::warn_of_days_without_last_bar(bool live) const noexcept {
+    if (!chart_clock_.read_last_bar || !session_flag_calendar_ || script_tf_seconds_ <= 0
+        || script_tf_seconds_ >= kSecPerDay) return;
+    const auto now = chart_flags_.bar.script_bar_open_ms;
+    const auto& before = chart_flags_.before;
+    const auto& kept = chart_clock_.words;
+    // Most live bars go on with the day of the one before.
+    if (live && (!before || (kept && kept->goes_on(now, before, chart_clock_.rows.mark)))) return;
+    try {
+        const auto &tz = syminfo_.timezone, &session = syminfo_.session;
+        const auto run = detail::quiet_reads(*this);
+        const auto width = std::int64_t{1000} * script_tf_seconds_;
+        const bool named = lists_trading_days();
+        const auto trading_days = scoped_trading_days();
+        SessionWords words;
+        int days = 0, of_days = 0;
+        std::int64_t first = 0;
+        const auto asked = [&, joined = run.joins_input()](std::int64_t open) {
+            return SessionWords::Asked{open, width, {}, &run, joined, !live};
+        };
+        // `open`: the last chart bar of a day that is over.
+        const auto look = [&](std::int64_t open) {
+            ++of_days;
+            if (words.stops_short(asked(open), syminfo_, named) && !days++) first = open;
+        };
+        if (live) {
+            if (words.day_until(asked(*before), syminfo_, named) <= now) look(*before);
+        } else {
+            const auto rows = scheduler_.retained_input();
+            for (const auto* row = rows.begin(); row != rows.end();) {
+                const auto until = words.day_until(asked(row->timestamp), syminfo_, named);
+                row = std::lower_bound(row + 1, rows.end(), until,
+                                       [](const Bar& bar, std::int64_t ms) { return bar.timestamp < ms; });
+                if (row == rows.end()) break;  // the data can end inside their last day
+                const auto stamp = row[-1].timestamp;
+                const auto chart = run.joins_input() ? run.script_calendar_interval(stamp) : std::nullopt;
+                look(chart ? std::max(chart->open_ms, chart->eligible_open_ms) : stamp);
+            }
+        }
+        if (!days) return;
+        std::tm local{};
+        decompose_ms_local(first, tz, local);
+        char clock[64];
+        std::snprintf(clock, sizeof clock, "\",\"first_time\":\"%02d:%02d\",\"hint\":\"", local.tm_hour, local.tm_min);
+        std::string args = "{";
+        // The rows of the feed aren't kept, so a live run doesn't count.
+        if (!live) args += "\"days\":" + std::to_string(days) + ',';
+        const auto day = internal::trading_day_at(first, tz, session);
+        const auto date = day && first < day->closes ? day->date : internal::date_on_clock(first, tz);
+        args += "\"first_day\":\"" + date_text(date) + clock;
+        args += "a day whose bars stop ahead of its end has none with session.islastbar, so what a script closes there"
+                " stays open. TradingView gives such a day no last bar either, unless the exchange closed early. If it"
+                " did, name the day with its hours in session_corrections, such as 20251128=0930-1300, and your days"
+                " off in session_holidays, or take a market profile, which has them all\"";
+        if (!live) args += ",\"of_days\":" + std::to_string(of_days);
+        NativeExecutionConsumer::bound(*this).record_live_run_warning(-1, "days_without_last_bar", args + '}');
+    } catch (...) {
+        NativeExecutionConsumer::mark_run_warnings_unavailable(const_cast<PineStrategyHost&>(*this));
+    }
+}
+
 void source::PineStrategyHost::scheduler_update_session_state() {
     const NativeCurrentPointView* point = detail::callback_point(*this);
     if (!point) return;
     const auto& bar = point->decision;
-    const auto outside = [](const NativeDecisionContext& at) {
-        return !at.in_session || at.script_interval.eligible_open_ms > at.script_bar_open_ms;
-    };
-    const bool behind_one = outside(chart_flags_.bar);
     chart_flags_.bar = bar;
     chart_flags_.before = scheduler_.last_published_script_open();
     chart_flags_.unread = true;
     chart_flags_.flags = {};
-    // Behind another bar in a window of a date that the hours leave out, which limits_day has met before,
-    // a bar is no early or late one, and the windows hold it.
-    const auto& alike = chart_clock_.none_first;
-    const bool left_out = !bar.in_session && alike.key && alike.from < bar.script_bar_open_ms
-        && alike.holds(bar.script_bar_open_ms);
-    // Where their hours are known, early and late bars can make the chart an extended one for the bars after them,
-    // also when no script reads their flags: each by itself, or with the first bar behind them. Their labels are out
-    // of session.
-    if (!left_out && !chart_clock_.extended && (outside(bar) || (behind_one && chart_flags_.before))
-        && knows_extended_hours(syminfo_)) (void)chart_session_flags();
+    // With the first live bar of a date the one before it is over.
+    if (chart_clock_.read_last_bar && stream_is_realtime()) warn_of_days_without_last_bar(true);
 
-    // The chart has the first say: an eligible opening can be later than its
-    // label. A break between two windows counts even without early or late bars.
     // A bar of days always lies inside the hours, also on a date that they don't name.
     const bool whole_days = script_tf_seconds_ >= kSecPerDay;
     try {
@@ -5982,11 +5920,11 @@ void source::PineStrategyHost::scheduler_update_session_state() {
             note_usual_opening(*this, syminfo_, *session_flag_calendar_, bar);
         if ((bar.in_session && !whole_days) || !session_flag_calendar_ || script_tf_seconds_ <= 0) return;
         note_unnamed_day(bar.script_bar_open_ms);
-        if (whole_days || left_out || chart_clock_.warned_outside_hours
-            || chart_session_flags().market
-            || !outside_named_hours(*session_flag_calendar_, bar.script_bar_open_ms)
-            || close_by_the_list(syminfo_, session_timeframe(), bar.script_bar_open_ms,
-                                 symbol_calendar_day(bar.script_bar_open_ms))) return;
+        if (whole_days || chart_clock_.warned_outside_hours || chart_session_flags().market) return;
+        // A date without trading is no gap in the hours.
+        const auto trading_days = scoped_trading_days();
+        const auto &tz = syminfo_.timezone, &session = syminfo_.session;
+        if (!internal::trading_day_of(internal::date_on_clock(bar.script_bar_open_ms, tz), tz, session)) return;
         chart_clock_.warned_outside_hours = true;
         std::string args = "{\"hint\":\"some of the chart's bars open outside these hours. If every day has a bar"
             " at the close and none at the opening, the file stamps each bar at its end: stamp it at its opening."
@@ -6149,118 +6087,68 @@ void source::PineStrategyHost::warn_of_open_end(const std::string& timeframe, bo
 }
 
 const source::PineStrategyHost::SessionFlags& source::PineStrategyHost::chart_session_flags() const {
-    if (chart_flags_.unread) work_out_flags(chart_flags_);
-    return chart_flags_.flags;
+    auto& chart = chart_flags_;
+    if (chart.unread) chart.flags = words_of_chart_bar(chart.bar, chart.before);
+    chart.unread = false;
+    return chart.flags;
 }
 
 std::int64_t source::PineStrategyHost::limits_day(const NativeDecisionContext& bar) const {
     const auto last = link_.run_->bar.day;
-    auto& none_first = chart_clock_.none_first;
-    const auto open = bar.script_bar_open_ms;
-    const auto& symbol = syminfo_;
-    const auto listed = [&] {
-        if (symbol.session_corrections.empty() && symbol.session_holidays.empty()) return false;
-        const auto trading_days = scoped_trading_days();
-        return internal::TradingCalendarScope::corrected_day(open, symbol.timezone, symbol.session).has_value();
-    };
-    // A bar can open on a date that the hours leave out and trade in a window that they name.
-    if (none_first.holds(open) && !(none_first.key && bar.in_session) && !listed()) return last;
-    ChartFlags asked;
-    asked.bar = bar;
-    asked.before = scheduler_.last_published_script_open();
-    std::int64_t alike = open;
-    work_out_flags(asked, &alike);
-    none_first = {tz_util::ZoneRestoreScope::calendar_generation(), open, alike, 0};
-    // On a date that the hours leave out, such as a Saturday that trades, the flags can be off all
-    // day. Its sessions begin by the clock all the same.
-    const auto begins_by_clock = [&] {
-        if (asked.flags.market || !asked.before) return false;
-        const auto trading_days = scoped_trading_days();
-        // The memo keeps the days of its own calendar alone. Asked with a copy it forgets them.
-        const auto* hours = native_calendar::kept_calendar(symbol.session, symbol.timezone);
-        if (!hours) return false;
-        const auto any_day = native_calendar::hours_on_any_day(*hours, native_calendar::window_calendar_memo(*hours));
-        std::pair<std::int64_t, std::int64_t> window{open, open};
-        if (!native_calendar::in_session(any_day.calendar, open, any_day.memo, &window)) return false;
-        // The rest of this window is of the same session. A listed date asks for every bar.
-        if (!hours->dated() && !listed()) none_first = {none_first.generation, open, window.second, 1};
-        const auto session_of = [&](std::int64_t ms) {
-            return compat::pine::IntradayCap::session_day_key(ms, symbol.session, symbol.timezone);
-        };
-        return session_of(*asked.before) != session_of(open);
-    };
-    return last + (asked.flags.first || begins_by_clock() ? 1 : 0);
+    const auto before = scheduler_.last_published_script_open();
+    const auto& words = chart_clock_.words;
+    if (words && words->goes_on(bar.script_bar_open_ms, before, chart_clock_.rows.mark)) return last;
+    // By the flag, and not by SessionFlags::begins: nobody has recorded yet whether the limits begin anew with the
+    // second first bar of a session.
+    return last + words_of_chart_bar(bar, before).first;
 }
 
-void source::PineStrategyHost::work_out_flags(ChartFlags& chart, std::int64_t* alike) const {
+source::PineStrategyHost::SessionFlags source::PineStrategyHost::words_of_chart_bar(
+        const NativeDecisionContext& bar, std::optional<std::int64_t> before) const {
+    const auto unit = chart_clock_.period ? *chart_clock_.period : calendar_period_for(script_tf_);
+    if (unit == CalendarPeriod::NONE && session_flag_calendar_ && script_tf_seconds_ > 0) {
+        if (!chart_clock_.words) chart_clock_.words = std::make_shared<SessionWords>();
+        const NativeDayPartitionScope partition(nullptr);
+        const auto width = std::int64_t{1000} * script_tf_seconds_;
+        return words_of_bar(*chart_clock_.words, bar.script_bar_open_ms, width, before, true);
+    }
+    // A bar of days, weeks or months holds whole days.
+    SessionFlags flags;
+    flags.market = bar.in_session;
+    flags.first = flags.first_regular = flags.begins = bar.opens_session_day;
+    flags.last = flags.last_regular = bar.closes_session_day_open_ended;
+    return flags;
+}
+
+source::PineStrategyHost::SessionFlags source::PineStrategyHost::words_of_bar(
+        SessionWords& words, std::int64_t open, std::int64_t width, std::optional<std::int64_t> before,
+        bool of_chart) const {
+    const bool history = !scheduler_.retains_stream() && !realtime_tail_, named = lists_trading_days();
     const auto run = detail::quiet_reads(*this);
-    // Wherever the read stands, the bar is judged as it was published. A fill
-    // can publish it before its close, so look on from its own input index.
-    const NativeDayPartitionScope partition(nullptr);
-    const auto next = [&]() -> std::optional<std::int64_t> {
-        const auto bar = next_session_input(scheduler_, chart.bar, run);
-        // A bar of the chart that has no input can come before the next input.
-        const auto own = run.chart_only_after(chart.bar.script_bar_open_ms);
-        if (bar && (!own || bar->timestamp < *own)) return bar->timestamp;
-        return own;
-    };
-    const auto slot = [&](std::int64_t ms) { return run.script_calendar_interval(ms); };
-    const auto edges = [&] { return run.script_clipped_day_edges(chart.bar.script_bar_open_ms); };
-    chart.flags.update(*this, chart.bar, session_flag_calendar_ ? &*session_flag_calendar_ : nullptr,
-                       script_tf_seconds_, chart.before, next, slot, edges, alike);
-    if (!alike && has_regular_hours()) {
-        if (const auto frame = calendar_frame(); frame && frame->is_fixed())
-            tell_regular_words(chart.flags, *frame, script_tf_seconds_, chart.bar.script_bar_open_ms,
-                               chart.before, next(), chart.bar.opens_session_day);
-    }
-    chart.unread = false;
+    const bool joined = of_chart ? run.joins_input() : rows_of_run().width_ms < width;
+    const SessionWords::Asked bar{open, width, before, of_chart ? &run : nullptr, joined, history};
+    const auto trading_days = scoped_trading_days();
+    auto flags = words.of(bar, syminfo_, named);
+    if (!has_regular_hours()) return flags;
+    // The chart's own hours hold the early and the late trading as well. So all but the plain pair goes by the regular
+    // ones.
+    const auto whole = std::exchange(flags, regular_hours().words_of(bar, rows_of_run(), named));
+    flags.first = whole.first;
+    flags.last = whole.last;
+    flags.begins = whole.begins;
+    return flags;
 }
 
-namespace {
-// The facts that a decision of the run would have for a bar that opens at `at`, read from the hours.
-NativeDecisionContext facts_by_hours(std::int64_t at, const native_calendar::SessionCalendar* calendar,
-                                     const native_calendar::Timeframe& frame, bool opens,
-                                     native_calendar::SessionDayMemo& memo) {
-    NativeDecisionContext facts{};
-    facts.script_bar_open_ms = at;
-    if (frame.is_calendar()) {
-        facts.in_session = facts.opens_session_day = facts.closes_session_day_open_ended = true;
-    } else if (calendar) {
-        const auto cell = native_calendar::interval_containing(*calendar, frame, at, memo);
-        if (cell) facts.script_interval = *cell;
-        facts.in_session = native_calendar::in_session(
-            *calendar, cell ? std::max(at, cell->eligible_open_ms) : at, memo);
-        facts.opens_session_day = facts.in_session && opens;
-    }
-    return facts;
-}
-}  // namespace
-
-// The regular hours of the symbol judge the bar as they do on a chart whose own hours they are
-// and which has early and late bars beside them.
-void source::PineStrategyHost::tell_regular_words(
-        SessionFlags& flags, const native_calendar::Timeframe& frame, int seconds, std::int64_t at,
-        std::optional<std::int64_t> before, std::optional<std::int64_t> after, bool opens) const {
-    auto& by = regular_hours();
-    if (!by.calendar) return;
-    const auto& hours = *by.calendar;
-    // Ahead of the run's first bar can lie early input alone. That opens no regular day.
-    if (!before && !opens) {
-        const auto day = native_calendar::session_day_at(hours, at, by.memo);
-        opens = day && !day->spans.empty() && at <= day->spans.front().first;
-    }
-    const auto facts = facts_by_hours(at, &hours, frame, opens && !before, by.memo);
-    const auto slot = [&](std::int64_t ms) {
-        return native_calendar::interval_containing(hours, frame, ms, by.memo);
-    };
-    const auto edges = [&] { return native_calendar::clipped_day_edges(hours, frame, at, by.memo); };
-    SessionFlags regular;
-    regular.update(*this, facts, &hours, seconds, before, [&] { return after; }, slot, edges, nullptr, &by);
-    // A bar can open in a break of the hours and trade behind it.
-    flags.market = regular.market
-        && by.part(std::max(at, facts.script_interval.eligible_open_ms)) != DayPart::Late;
-    flags.first_regular = regular.first_regular;
-    flags.last_regular = regular.last_regular;
+std::optional<source::PineStrategyHost::SessionFlags> source::PineStrategyHost::words_at(
+        const std::string& session, const std::string& timezone, std::int64_t ms) const {
+    if (session.empty() || session != syminfo_.session || timezone != syminfo_.timezone
+        || tf_is_daily_or_higher(session_timeframe())) return std::nullopt;
+    const auto* const request = running_request();
+    if (request && request->open_ms == ms) return requested_session_flags(*request);
+    if (!request && chart_flags_.bar.script_bar_open_ms == ms) return chart_session_flags();
+    SessionWords words;
+    const int seconds = request ? requested_session().seconds : script_tf_seconds_;
+    return words_of_bar(words, ms, std::int64_t{1000} * std::max(1, seconds), std::nullopt, !request);
 }
 
 source::PineStrategyHost::RegularHours& source::PineStrategyHost::regular_hours() const {
@@ -6321,389 +6209,6 @@ std::int64_t source::PineStrategyHost::opening_of_date(std::int64_t stamp, Calen
     const auto* const told = foreign_context_ && foreign_context_->facts ? foreign_context_->facts->calendar.get()
                                                                          : nullptr;
     return first_opening(stamp, unit, syminfo_, trading_dates(), own_row_stamps(), told);
-}
-
-std::optional<source::PineStrategyHost::DayPart> source::PineStrategyHost::day_part(std::int64_t ms) const {
-    if (tf_is_daily_or_higher(session_timeframe())) return std::nullopt;
-    return regular_hours().part(ms);
-}
-
-// Whether a bar opens its session and whether it ends it. The chart and every
-// request ask here, in a batch and live.
-//
-// The first bar is the first one that came. The last bar goes by the timetable:
-// it is the one that reaches the end of its session, and a session that brings
-// no bar there has none. A list of trading days or hours gives that end, and the
-// usual hours give it on a day that the list does not name. A run without any
-// list has no timetable of a single day, so its data tell: the last bar before
-// the next session is then the last one. They also tell where trading on a listed
-// holiday ends. After the run's own final bar no bar tells, and the usual hours
-// decide. So they do on a market that never closes: recorded on TradingView, a
-// date there that falls silent before its end has no last bar.
-//
-// The _regular pair keeps to the regular hours. On a chart with early and late
-// bars the plain pair reads the whole day, up to the end of the late trading.
-template<class Next, class Slot, class Edges>
-void source::PineStrategyHost::SessionFlags::update(
-        const PineStrategyHost& host, const NativeDecisionContext& facts,
-        const native_calendar::SessionCalendar* calendar, int seconds,
-        std::optional<std::int64_t> before, Next next, Slot usual_slot, Edges usual_edges, std::int64_t* alike,
-        const RegularHours* by) {
-    auto& clock = host.chart_clock_;
-    // What the chart's clock keeps belongs to the chart's own hours.
-    const bool chart = !by && !host.running_request() && clock.period.has_value();
-    const bool fixed = (chart ? *clock.period : calendar_period_for(host.session_timeframe()))
-        == CalendarPeriod::NONE;
-    const auto& symbol = by ? by->symbol : host.syminfo_;
-    const auto &session = symbol.session, &tz = symbol.timezone;
-    const auto stamp = facts.script_bar_open_ms;
-    const auto step = static_cast<std::int64_t>(seconds) * 1000;
-
-    market = facts.in_session;
-    first = first_regular = facts.opens_session_day;
-    last = last_regular = facts.closes_session_day_open_ended;
-    // A bar of days, weeks or months holds whole days.
-    if (!fixed || !calendar) return;
-
-    // Chart flags are published before the script callback opens its clock.
-    const auto trading_days = by ? internal::TradingCalendarScope(nullptr, &by->days, &by->symbol)
-                                 : host.scoped_trading_days();
-    const auto listed_day = [&](std::int64_t ms) {
-        return by ? dated_session(by->days, ms) : host.symbol_calendar_day(ms);
-    };
-    const auto filed = internal::TradingCalendarScope::corrected_day(stamp, tz, session);
-    // Trading on a listed holiday is filed under a later date and keeps the
-    // usual hours. A date with hours of its own has only those, and they can
-    // name windows days before it.
-    const auto* own = filed && !filed->carried ? &*filed : nullptr;
-    // The market flag reads the recurring regular hours, never a dated entry. The
-    // facts of a bar go by the hours of its date.
-    if (own) {
-        // A bar can open in a break of these hours and trade behind it.
-        const auto timeframe = host.calendar_frame();
-        const auto usual = timeframe ? native_calendar::interval_containing(*calendar, *timeframe, stamp)
-                                     : std::nullopt;
-        market = native_calendar::in_session(*calendar, usual ? std::max(stamp, usual->eligible_open_ms) : stamp);
-    }
-    std::optional<native_calendar::SessionCalendar> extra_day;
-    // The facts know a date that the list of all trading days alone has, such as a Saturday.
-    if (!market || (calendar->dated() && !native_calendar::in_session(*calendar, stamp)))
-        extra_day = hours_at_hand(session, tz, *calendar, stamp);
-    market = market || extra_day;
-    if (seconds <= 0) return;
-
-    // The print at the close of a day beside the usual ones has that day's hours.
-    if (!market && !filed) {
-        extra_day = hours_at_hand(session, tz, *calendar, stamp - 1);
-        if (extra_day && native_calendar::in_session(*calendar, stamp - 1)) extra_day.reset();
-    }
-    std::optional<native_calendar::CalendarUse> use;
-    if (chart && !filed) use.emplace(clock.flags, session, tz);
-    const bool regular = own ? own->trades_at(stamp, tz)
-                             : market || (filed && filed->held.value_or(false));
-    // A chart bar that opens in a break and holds the reopening is in market, however the hours
-    // tell the break. After a comma they count anew and name no such bar, so the run joins none. One
-    // that was handed in whole can go on over the break all the same. The other flags stay with the
-    // hours, and so does a requested bar.
-    if (!market && !alike && !host.running_request() && !NativeExecutionConsumer::bound(host).joins_input())
-        market = holds_reopening(*calendar, stamp, stamp + step);
-    const auto* hours = own ? native_calendar::kept_calendar(own->hours, tz)
-                            : extra_day ? &*extra_day : calendar;
-    const auto frame = hours == calendar ? std::nullopt : host.calendar_frame();
-    native_calendar::SessionDayMemo extra_memo;
-    auto& memo = own ? native_calendar::window_calendar_memo(*hours) : extra_memo;
-    const auto cell_at = [&](std::int64_t ms) -> std::optional<native_calendar::NativeInterval> {
-        if (hours == calendar) return usual_slot(ms);
-        return native_calendar::interval_containing(*hours, *frame, ms, memo);
-    };
-
-    // The hours of early and late trading that the run was told count alone on a chart that has it. On any other one a
-    // date can go on beside the hours, as on a special evening, and there 4:00 to 20:00 count, too. A request goes by
-    // the told ones.
-    const auto& told_hours = symbol.extended_hours;
-    const auto in_early = [&](std::int64_t ms, const std::string& extended) {
-        return session_in_premarket(session, tz, ms, host.session_timeframe(), extended);
-    };
-    const auto in_late = [&](std::int64_t ms, const std::string& extended) {
-        return session_in_postmarket(session, tz, ms, host.session_timeframe(), extended);
-    };
-    const auto as_untold = [&] {
-        return chart && !told_hours.empty() && !clock.extended && symbol.session_kind != "extended";
-    };
-    const auto pre = [&](std::int64_t ms) {
-        return in_early(ms, told_hours) || (as_untold() && in_early(ms, {}));
-    };
-    const auto post = [&](std::int64_t ms) {
-        return in_late(ms, told_hours) || (as_untold() && in_late(ms, {}));
-    };
-    // Comparing civil dates needs no timestamp for either midnight.
-    const auto same_date = [&](std::int64_t ms) {
-        return local_dayofmonth(ms, tz) == local_dayofmonth(stamp, tz)
-            && local_month(ms, tz) == local_month(stamp, tz)
-            && local_year(ms, tz) == local_year(stamp, tz);
-    };
-    const auto late = [&](std::int64_t ms) { return post(ms) && same_date(ms); };
-    // The usual close on an extended chart. The late trading begins there, also
-    // on a short day. The host names such a chart, or its bars have shown that
-    // it is one. Only hours within one date have these.
-    const auto extended_close = [&]() -> std::optional<std::int64_t> {
-        if (symbol.session_kind != "extended" && !(chart && clock.extended)) return std::nullopt;
-        const auto usual = native_calendar::session_day_at(own ? *calendar : *hours, stamp);
-        if (!usual || usual->spans.empty() || !same_date(usual->spans.front().first)
-            || !same_date(usual->spans.back().second)) return std::nullopt;
-        return usual->spans.back().second;
-    };
-    // Whether a calendar ended the day of this bar before `ms`.
-    const auto cut_before = [&](std::int64_t ms) {
-        if (own) return false;
-        const auto day = native_calendar::session_day_at(*hours, stamp);
-        const auto* listed = day && !day->spans.empty() ? listed_day(day->spans.front().first) : nullptr;
-        return listed && listed->second < ms;
-    };
-    // A print exactly at the final span's end can open its own chart bar.
-    // Without extended trading it owns both last flags. A break ends only
-    // an inner span, and a continuous session's next open owns its own day.
-    const auto closing_print = [&](std::int64_t ms) {
-        const auto day = native_calendar::session_day_at(*hours, stamp);
-        if (!day || day->spans.empty() || day->spans.back().second != ms || !day->holds(ms))
-            return false;
-        // The usual close ends no day that a calendar ends earlier.
-        const auto usual_close = extended_close();
-        if ((usual_close && late(std::max(ms, *usual_close))) || cut_before(ms)) return false;
-        const auto bars = host.calendar_input();
-        const auto opening = std::lower_bound(bars.begin(), bars.end(), day->spans.front().first,
-            [](const Bar& bar, std::int64_t open) { return bar.timestamp < open; });
-        if (opening != bars.begin() && same_date(opening[-1].timestamp) && pre(opening[-1].timestamp))
-            return false;
-        const auto later = std::upper_bound(opening, bars.end(), ms,
-            [](std::int64_t close, const Bar& bar) { return close < bar.timestamp; });
-        if (later == opening || later[-1].timestamp != ms) return false;
-        // Another bar before the next session means that the feed goes on through the break, even on
-        // overnight markets with no post-market flag, unless it stands apart behind this one. Then, and
-        // where the data end with this bar, the other days tell it, as for a requested day.
-        const bool more = later != bars.end();
-        if (more && (!day->holds(later->timestamp) || pre(later->timestamp))) return true;
-        return (!more && (own || extra_day))
-            || internal::TradingCalendarScope::closing_print(ms, tz, session);
-    };
-    // The key of the daily limits names the session of an instant.
-    const auto& text = extra_day ? extra_day->literal() : session;
-    const auto day_key = [&](std::int64_t ms) {
-        return compat::pine::IntradayCap::session_day_key(ms, text, tz,
-            chart && !extra_day ? &clock.flag_day : nullptr);
-    };
-    // The bars behind one that opens nothing open nothing either up to `ms`, the end of
-    // its window or of its early or late trading. A listed date asks for every bar.
-    const auto keep = [&](std::int64_t ms) {
-        if (first || first_regular || filed || extra_day) return;
-        (void)day_key(stamp);
-        if (clock.flag_day.holds(stamp)) *alike = std::min(ms, clock.flag_day.until);
-    };
-
-    // Early and late trading shows itself by a bar that opens the one, by a bar that ends the other on a date with bars
-    // ahead of it, by bars on both sides of a date, or by bars that stand further from the hours than they reach
-    // themselves, which the first bar behind them can tell. Any other bar beside the hours only makes its date longer,
-    // also one inside the told hours of such trading: their end is a sign only if the date ends there, too. So do hours
-    // that the run was told of a date. A print exactly at the close shows nothing.
-    // All this holds only where the hours of such trading are known. Elsewhere a few odd bars look the same, and one of
-    // them took the last bar from every later date. There each bar beside the hours only makes its date longer, also on
-    // the days of a list.
-    const auto shows_more_trading = [&] {
-        const auto told = [&](std::int64_t ms) {
-            const auto day = internal::TradingCalendarScope::corrected_day(ms, tz, session);
-            return (day && !day->carried && day->trades_at(ms, tz))
-                || close_by_the_list(symbol, host.session_timeframe(), ms, listed_day(ms));
-        };
-        const auto beside = [&](std::int64_t ms) { return (pre(ms) || (post(ms) && post(ms - 1))) && !told(ms); };
-        const auto opening = [&] {
-            const auto date = native_calendar::native_civil_days(
-                local_year(stamp, tz), local_month(stamp, tz), local_dayofmonth(stamp, tz));
-            return wall_minute_ms(date * 1440 + hours->on_day(date).origin_minutes(), tz);
-        };
-        auto& from = clock.beside_from;
-        const bool here = !regular && beside(stamp), behind = before && beside(*before);
-        const bool goes_on = behind && same_date(*before);
-        if (behind && from && !(here && goes_on)) {
-            // The bars that begin there are over.
-            const auto reached = *before + step, reach = reached - *from;
-            if (pre(*before)) {
-                if (goes_on && opening() - reached > reach) return true;
-            } else if (!goes_on && !told_hours.empty() && in_late(*before, told_hours)
-                       && !in_late(reached, told_hours)) {
-                return true;
-            } else if (const auto day = goes_on ? std::nullopt : native_calendar::session_day_at(*calendar, *before);
-                       day && !day->spans.empty() && *from - day->spans.back().second > reach) {
-                return true;
-            }
-        }
-        if (!here) return false;
-        // The host names such a chart. Or the hours of this trading are known, as those of a share in New York, or the
-        // bar opens where the told ones do.
-        const bool known = share_in_new_york(symbol)
-            || (!told_hours.empty() && in_early(stamp, told_hours) && !in_early(stamp - 1, told_hours));
-        if (symbol.session_kind == "extended" || known || listed_day(stamp)) return true;
-        const bool ahead = pre(stamp);
-        // On a chart of hours an evening alone can reach the end of late trading, too.
-        const bool joined = goes_on ? from.has_value() : before && same_date(*before);
-        if (ahead ? !pre(stamp - 1) : joined && !late(stamp + step)) return true;
-        if (!ahead && from && same_date(*from) && pre(*from)) return true;
-        if (goes_on) return false;
-        // A bar that holds the opening joins on to it. And a date without a bar in the hours has a session of its own,
-        // such as an evening.
-        const bool begins = ahead ? stamp + step <= opening() : before && same_date(*before);
-        from = begins ? std::optional<std::int64_t>(stamp) : std::nullopt;
-        return false;
-    };
-    if (chart && !alike && !clock.extended && (!regular || clock.beside_from) && knows_extended_hours(symbol))
-        clock.extended = shows_more_trading();
-
-    if (!regular) {
-        const bool early = pre(stamp);
-        // A date that the list of trading days opens earlier or ends later ends where the list says.
-        const auto listed_close = !filed && (early || post(stamp))
-            ? close_by_the_list(symbol, host.session_timeframe(), stamp, listed_day(stamp)) : std::nullopt;
-        const auto in_chart_day = [&](std::int64_t ms) {
-            return (pineforge::session_in_market(session, tz, ms) || pre(ms) || post(ms)) && same_date(ms);
-        };
-        last_regular = closing_print(stamp);
-        // The print also opens its session when no other bar of it came.
-        first_regular = last_regular && !(before && day_key(*before) == day_key(stamp));
-        first = first_regular
-            || ((early || post(stamp)) && !last_regular && !(before && in_chart_day(*before)));
-        if (alike) {
-            const auto date = native_calendar::native_civil_days(
-                local_year(stamp, tz), local_month(stamp, tz), local_dayofmonth(stamp, tz));
-            if (early) keep(wall_minute_ms(date * 1440 + hours->on_day(date).origin_minutes(), tz));
-            else if (post(stamp)) keep(wall_minute_ms((date + 1) * 1440, tz));
-            return;
-        }
-        // Only the bar that reaches the end of the late trading ends its day.
-        if (!listed_close) {
-            last = last_regular || (late(stamp) && !late(stamp + step));
-            // On any other chart such bars only make their date longer, and the last one of them ends it.
-            if (!last && chart && !clock.extended && symbol.session_kind != "extended" && (early || post(stamp))) {
-                const auto after = next();
-                last = after ? !in_chart_day(*after) : !host.scheduler_.retains_stream() && !host.realtime_tail_;
-            }
-            return;
-        }
-        const auto after = extended_close() ? std::optional<std::int64_t>(stamp + step) : next();
-        last = stamp + step >= *listed_close && !(after && late(*after));
-        return;
-    }
-
-    const auto& schedule = native_calendar::schedule_at(*hours, stamp);
-    const bool several = schedule.windows().size() > 1;
-    const auto cell = cell_at(stamp);
-    const auto edges = hours == calendar ? usual_edges()
-        : native_calendar::clipped_day_edges(*hours, *frame, stamp, memo);
-    const auto at = cell ? std::max(stamp, cell->eligible_open_ms) : stamp;
-    // A grid cell ends where it last trades. A raw bar off the grid has the
-    // timeframe's width from its own open.
-    auto end = cell && (stamp == cell->open_ms || stamp == cell->eligible_open_ms)
-            && cell->last_traded_close_ms > stamp ? cell->last_traded_close_ms : stamp + step;
-
-    std::optional<std::int64_t> listed_end;
-    if (own) {
-        listed_end = own->bounds.close;
-    } else if (!filed) {
-        const auto* days = host.foreign_context_ && !by ? active_native_day_partition() : nullptr;
-        if (days && !days->empty()) listed_end = days->last_bound;
-        else if (const auto* day = listed_day(stamp)) listed_end = day->second;
-    }
-    // The usual close cuts no bar of a date that the list ends later, unless the next bar opens ahead of that end.
-    if (const auto until = listed_end ? std::min(*listed_end, stamp + step) : end; !own && end < until) {
-        const auto day = native_calendar::session_day_at(*hours, at);
-        const auto after = next();
-        if (day && !day->spans.empty() && day->spans.back().second == end && !(after && *after < *listed_end))
-            end = until;
-    }
-    // After a comma each window ends on schedule, with a list or without one. So does a requested
-    // day: recorded on TradingView, one that stops trading ahead of its hours has no last bar.
-    const bool learns = !has_comma(schedule) && !host.running_request()
-        && (!host.lists_trading_days() || (!listed_end && (filed || extra_day)));
-
-    // The first instant from `ms` on at which the hours trade.
-    const auto next_trade = [&](std::int64_t ms) {
-        const auto slot = cell_at(ms);
-        if (!slot) return ms;
-        return slot->last_traded_close_ms > ms ? std::max(ms, slot->eligible_open_ms)
-                                               : slot->next_input_open_ms;
-    };
-    // Whether the session of this bar is over at `ms`.
-    const auto over = [&](std::int64_t ms) {
-        if (listed_end && (!several || ms >= *listed_end)) return ms >= *listed_end;
-        const auto open = next_trade(ms);
-        return (listed_end && open >= *listed_end) || day_key(open) != day_key(at);
-    };
-
-    // Whether the hours open the session of this bar, also right at the close of the one before, as
-    // from 17:00 to 17:00. Hours that never close open none.
-    const auto reopens = [&] { return !continuous_symbol_session(session); };
-    const auto begins = [&] {
-        // The kernel knows an input before the chart's first bar, but neither
-        // the sessions that a comma splits nor a day beside the usual hours.
-        if (!before) return has_comma(schedule) || !facts.in_session || facts.opens_session_day;
-        if (edges.opens && same_session_day(*hours, *before, at)) return true;
-        if (filed && filed->session_open) return *before < *filed->session_open;
-        // Two days on file have two trading dates. Trading on a holiday has the
-        // date of a later day, but a first bar of its own: one day on file can hold
-        // two sessions of the hours.
-        const bool on_file = !several && !filed
-            && !internal::TradingCalendarScope::corrected_day(*before, tz, session);
-        const auto previous = on_file ? trading_days.held_trading_date(*before) : std::nullopt;
-        const auto current = previous ? trading_days.held_trading_date(stamp) : std::nullopt;
-        if (current && *previous != *current) return true;
-        if (day_key(*before) != day_key(at) && (!current || reopens())) return true;
-        // A bar outside the hours belongs to the session only inside a break.
-        const auto slot = cell_at(*before);
-        if (slot && slot->last_traded_close_ms > *before) return false;
-        const auto day = native_calendar::session_day_at(*hours, at);
-        return day && !day->spans.empty() && *before < day->spans.front().first;
-    };
-    const auto ends = [&](bool data_tell) {
-        // No weekly calendar places a window that a date names days before it:
-        // ask the date itself whether it trades on.
-        if (filed && filed->held.value_or(false)) {
-            const auto later = internal::TradingCalendarScope::corrected_day(end, tz, session, filed->date);
-            const auto* dated = later ? native_calendar::kept_calendar(later->hours, tz) : nullptr;
-            return end >= filed->bounds.close
-                || (dated && !later->held.value_or(true) && has_comma(dated->on_day(filed->date)));
-        }
-        if (edges.closes && cell && same_session_day(*hours, at, cell->next_input_open_ms)) return true;
-        const std::optional<std::int64_t> after = data_tell ? next() : std::nullopt;
-        // On a market that never closes a gap behind a bar ends no session.
-        return over(after.value_or(end)) && (!after || over(end) || reopens());
-    };
-
-    first_regular = begins();
-    first = first_regular && !(before && pre(*before) && same_date(*before));
-    if (alike) {
-        // Two days on file can share a window of the usual hours.
-        const bool on_file = trading_days.daily_feed() || !host.trading_dates()->empty();
-        const auto date = on_file ? trading_days.held_trading_date(stamp) : std::nullopt;
-        if (const auto day = native_calendar::session_day_at(*hours, stamp))
-            for (const auto& [open, close] : day->spans)
-                if (open <= stamp && stamp < close
-                    && (!on_file || (date && trading_days.held_trading_date(close - 1) == date))) keep(close);
-        return;
-    }
-    last = last_regular = ends(learns);
-    if (!last) return;
-    // After a comma the print at the close and the late trading belong to the
-    // last session of the day.
-    const auto day = native_calendar::session_day_at(*hours, at);
-    const bool more = day && !day->spans.empty() && day_key(day->spans.back().first) != day_key(at);
-    const auto after = more ? std::nullopt : next();
-    // A bar behind the listed end is a late one, also where the usual hours end.
-    if (cut_before(stamp + 1) || (after && closing_print(*after))) {
-        last = last_regular = false;
-        return;
-    }
-    // No stop of the data ends the whole day of an extended chart. On any other
-    // chart the next bar can still be its first late one.
-    const auto usual_close = more ? std::nullopt : extended_close();
-    last = usual_close ? ends(false) && !late(std::max(end, *usual_close)) : !(after && late(*after));
 }
 
 // A site of another symbol keeps its own hours. Requests of the chart's own
@@ -6873,21 +6378,12 @@ source::PineStrategyHost::requested_session_flags(const internal::RequestedBar& 
     // Only the next bar can lie beyond the available data.
     const auto open = pine_time_offset(at, 1, "", "", "", 0, false);
     const auto before = is_na(open) ? std::nullopt : std::optional<std::int64_t>(open);
-    const auto next = [&] { return requested_row_after(bar); };
-
-    // A request supplies prints, not decision callbacks: read the facts of a
-    // chart decision from the requested hours.
-    const auto* calendar = cache.calendar ? &*cache.calendar : nullptr;
-    const auto slot = [&](std::int64_t ms) {
-        return native_calendar::interval_containing(*calendar, cache.frame, ms, cache.memo);
-    };
-    const auto edges = [&] {
-        return native_calendar::clipped_day_edges(*calendar, cache.frame, at, cache.memo);
-    };
-    const auto facts = facts_by_hours(at, calendar, cache.frame, !before, cache.memo);
-    cache.flags.update(*this, facts, calendar, cache.seconds, before, next, slot, edges);
-    if (has_regular_hours() && calendar && !cache.frame.is_calendar())
-        tell_regular_words(cache.flags, cache.frame, cache.seconds, at, before, next(), true);
+    cache.flags = {};
+    auto& flags = cache.flags;
+    if (cache.frame.is_calendar())  // It holds whole days.
+        flags.market = flags.first = flags.last = flags.first_regular = flags.last_regular = true;
+    else if (cache.calendar)
+        flags = words_of_bar(cache.words, at, std::int64_t{1000} * std::max(1, cache.seconds), before, false);
     cache.site = site;
     cache.at = at;
     return cache.flags;
@@ -8775,13 +8271,19 @@ bool source::PineStrategyHost::shows_text_period(std::int64_t ms, const std::str
     };
     // A live run without a history begins with its own first bar.
     const bool history = !calendar_input().empty();
+    // The chart bar in front of the one at hand has come, so no step over the hours has to find it: these know nothing
+    // of an evening that only the rows show.
+    const auto& in_front = chart_flags_.before;
+    const bool on_chart = !running_request() && !foreign_context_ && ms == chart_flags_.bar.script_bar_open_ms;
     // Back to a period whose answer doesn't depend on the one before it. The answers
     // turn with each period on the way there, as no bar opens in any of them.
     bool shown = true, turned = false;
     for (auto bar = ms;; turned = !turned) {
         const auto open = opening(bar), end = last_hours_end(bar);
-        const auto latest = bar < end ? bar
-            : history ? pine_time_offset(end, 1, "", "", "", 0, false) : na<std::int64_t>();
+        const auto latest = bar < end                                      ? bar
+            : on_chart && bar == ms && in_front && *in_front < end ? *in_front
+            : history ? pine_time_offset(end, 1, "", "", "", 0, false)
+                      : na<std::int64_t>();
         shown = !is_na(latest) && latest >= open;
         if (shown) break;
         if (known && kept->period.close == open) {

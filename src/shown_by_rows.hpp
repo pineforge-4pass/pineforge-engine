@@ -65,17 +65,40 @@ std::uint64_t shown_by_rows_mark(const std::string& tz, const std::string& sessi
 // behind the last row nothing tells whether the day went on.
 std::optional<std::int64_t> next_row(std::int64_t ms, const std::string& tz, const std::string& session);
 
-// How long trading goes on behind the close of a day, in ms, as far as the rows of the dates before this one have shown
-// it: the longest time that two of them have reached. 0 where fewer than one date in ten has a row behind its close. A
-// thin share has one on a third of its dates or more, and a file of the regular hours an odd one on a date or two a
-// year. So an odd row counts for nothing, neither for whether there is late trading nor for its end, and the print at
-// the very close is none at all.
+struct TradingOnDate;  // trading_on_date.hpp
+
+// What the rows show of trading beside the hours, for whoever wasn't told of it. The times count from the close of each
+// day as the list of days gives it. So a short day that was named ends its late trading as much sooner.
+struct ShownBesideHours {
+    struct Row {
+        std::int64_t opens, ends;  // in ms behind the close. One that opens with 0 is the print at the very close
+    };
+    // Whether there is early and late trading inside the `extended_hours`: on any date, and on one in twenty or more. A
+    // date shows it by a row that ends by the opening, or by one that opens an hour or more behind the close. Nearer to
+    // the close an odd print looks the same, and an auction. A row that reaches the opening shows nothing, and neither
+    // does one behind an early close, for it can lie in the usual hours.
+    bool once = false, often = false;
+    // Whether the date itself has a row ahead of its opening.
+    bool early = false;
+    // How long two of the dates have gone on behind their close. A single one can be odd.
+    std::int64_t late = 0;
+    // The last row of the date, if half of the dates or more, and three at least, end with one at that very time.
+    std::optional<Row> last_row;
+};
+
+// By the dates before this one and at least the first thirty of a history, for a thin share can trade for months before
+// it trades late. The early rows of the date itself count as well, because they come long before its close. A live run
+// has the first dates in its warm-up. With fewer than thirty it knows less than its own finished run, and on these
+// dates the two can differ, unless the run was told of such trading.
 //
-// A live run knows no later dates, so a history goes by the earlier ones, too. Where only one date lies before this one
-// it says it alone, and the first date of a history has its own rows.
+// `on` is what trades on the date with these extended hours, and null on hours over midnight. These have no early and
+// no late trading, but a last row.
 //
-// It counts from the close that the list of days gives. So a short day that was named ends its late trading as much
-// sooner, and so does a weekday that closes sooner than the others.
-std::int64_t late_trading_shown(std::int64_t date, const std::string& tz, const std::string& session);
+// Whether a chart has early and late trading was counted on shares of New York beside TradingView's own flags: whole
+// files, the same ones from many later beginnings and cut to a few days, and cut to the regular hours with odd rows put
+// in. Of other markets nothing is known. A trade an hour behind the close can be anything there, so whoever asks has to
+// know the hours of such trading (SessionWords).
+ShownBesideHours shown_beside_hours(std::int64_t date, const TradingOnDate* on, const std::string& tz,
+                                    const std::string& session, const std::string& extended_hours);
 
 }  // namespace pineforge::internal

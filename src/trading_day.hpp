@@ -147,4 +147,10 @@ private:
     const std::uint64_t mark_;
 };
 
+// The days that were asked for last stay in memory, for so many symbols on each thread. One whose mark has changed
+// counts as another. And how many bytes those of one symbol take, if its hours are a text of this length: for the plan
+// of a run's memory.
+constexpr std::size_t most_kept_symbols = 8;
+std::uint64_t kept_days_bytes(std::size_t session_length);
+
 }  // namespace pineforge::internal

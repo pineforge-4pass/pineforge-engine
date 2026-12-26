@@ -179,7 +179,8 @@ def lists(runner, module, work):
     # expectation corrected: 21 -> 22, because one more tells of bars that are stamped on another date than they open
     # expectation corrected: 22 -> 23, because one more tells of entries that the account can't pay
     # expectation corrected: 23 -> 24, because one more tells of entries that are smaller than the smallest quantity
-    assert names[0] == names[1] and len(names[0]) == 24, names
+    # expectation corrected: 24 -> 25, because one more tells of days without a bar at their end, on any chart
+    assert names[0] == names[1] and len(names[0]) == 25, names
     engine = "".join(path.read_text(encoding="utf-8") for path in (ROOT / "src").rglob("*.[ch]pp"))
     assert [name for name in names[0] if f'"{name}"' not in engine] == []
 

@@ -3,6 +3,7 @@
 #include <pineforge/timeframe.hpp>
 
 #include "../src/shown_by_rows.hpp"
+#include "../src/trading_on_date.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -11,10 +12,11 @@
 #include <utility>
 #include <vector>
 
-// Has a chart late trading, and how long does it go on behind the close? Where nobody tells it the rows do
-// (late_trading_shown in src/shown_by_rows.hpp). They speak for the dates behind them, so a live run hears the same as
-// its own finished run. An odd row says nothing, neither that there is late trading nor how long it lasts, and the
-// print at the close is no trading behind it. A short day that was named has its late trading sooner.
+// Has a chart early and late trading, how long does it go on behind the close, and does a date mostly end with a row
+// there? Where nobody tells it the rows do (shown_beside_hours in src/shown_by_rows.hpp). A finished run looks at the
+// first thirty dates together, a live one at those that it has. A row that ends by the opening shows such trading, and
+// so does one an hour or more behind the close. Nearer to the close it can be an odd print. A short day that was named
+// has its late trading sooner.
 //
 // next_row() tells a chart where a day ended that nobody named. Only a history has such a row.
 
@@ -35,43 +37,70 @@ std::int32_t yyyymmdd(int day) {
     return static_cast<std::int32_t>(civil.year * 10000 + civil.month * 100 + civil.day);
 }
 
-// The weekdays from the 1st on have rows from 9:30 up to the close, and these up to another clock.
-struct Until {
-    int day, clock;
+// The rows of one date, from one clock up to another.
+struct Rows {
+    int day, from, until;
 };
+// What they show of all dates: early and late trading (never, once, often), how long two dates have gone on behind the
+// close, and how far behind it the last row opens on most of them. All in minutes, and -1 for none.
+struct Shown {
+    const char* trading;
+    int late, last_row;
+    bool operator==(const Shown& other) const {
+        return std::string(trading) == other.trading && late == other.late && last_row == other.last_row;
+    }
+};
+constexpr Shown nothing{"never", 0, -1};
 struct Asked {
-    int day, minutes;  // how long its late trading lasts
+    int day;
+    Shown finished, live;
 };
 struct Scene {
     const char* name;
     const char* hours;
-    int width;     // of a row, in minutes
-    int last_day;  // of the rows
-    int every_day;  // up to this clock
-    std::vector<Until> others;
+    int width;      // of a row, in minutes
+    int last_day;   // of the rows
+    Rows every;     // weekday from the 1st on
+    std::vector<Rows> others;
     std::vector<Asked> asked;
+    const char* extended_hours = "0400-2000";
     int short_day = 0;  // named, from 9:30 to 13:00
     int evening = 0;    // from this clock up to 23:00 there are rows, too
 };
 
 const std::vector<Scene> scenes{
-    // The first date has its own rows, for no other one lies before it.
-    {"late trading on every date", "0930-1600", 15, 12, 2000, {}, {{1, 240}, {2, 240}, {12, 240}}},
-    {"the regular hours alone", "0930-1600", 15, 12, 1600, {}, {{1, 0}, {2, 0}, {12, 0}}},
-    {"an odd row on one date", "0930-1600", 5, 19, 1600, {{4, 1610}}, {{4, 0}, {5, 0}, {19, 0}}},
-    // Two of 22 dates are fewer than one in ten. Two of 19 are more.
-    {"an odd row on two dates of a month", "0930-1600", 5, 31, 1600, {{4, 1610}, {25, 1615}}, {{26, 10}, {31, 0}}},
-    // A thin share: every third date trades behind the close, and only two of them up to 20:00.
-    {"a thin share", "0930-1600", 15, 31, 1600, {{3, 1745}, {8, 2000}, {11, 1815}, {16, 2000}, {19, 1700}},
-     {{4, 0}, {9, 105}, {12, 135}, {17, 240}, {31, 240}}},
-    {"the same with a single row at 20:15", "0930-1600", 15, 31, 1600,
-     {{3, 1745}, {8, 2000}, {11, 1815}, {16, 2000}, {19, 1700}, {22, 2030}}, {{23, 240}, {31, 240}}},
-    {"a print at every close", "0930-1600", 15, 12, 1615, {}, {{1, 0}, {2, 0}, {12, 0}}},
+    // The first date of a live run has its own rows, for no other one lies before it.
+    {"late trading on every date", "0930-1600", 15, 12, {0, 930, 2000}, {},
+     {{1, {"often", 240, 225}, {"often", 0, -1}}, {2, {"often", 240, 225}, {"often", 0, -1}},
+      {12, {"often", 240, 225}, {"often", 240, 225}}}},
+    {"the regular hours alone", "0930-1600", 15, 12, {0, 930, 1600}, {},
+     {{1, nothing, nothing}, {2, nothing, nothing}, {12, nothing, nothing}}},
+    {"a print at every close", "0930-1600", 15, 12, {0, 930, 1615}, {},
+     {{2, {"never", 0, 0}, nothing}, {12, {"never", 0, 0}, {"never", 0, 0}}}},
+    {"a late print on three dates", "0930-1600", 15, 45, {0, 930, 1600},
+     {{3, 930, 1630}, {4, 930, 1630}, {24, 930, 1630}},
+     {{2, {"never", 30, -1}, nothing}, {45, {"never", 30, -1}, {"never", 30, -1}}}},
+    // Thirty dates know of one, and a live run on the 5th knows four of them. By the 61st it is as rare there.
+    {"one evening", "0930-1600", 15, 61, {0, 930, 1600}, {{4, 930, 1800}},
+     {{5, {"once", 0, -1}, {"often", 0, -1}}, {61, {"once", 0, -1}, {"once", 0, -1}}}},
+    // Up to forty dates two are one in twenty.
+    {"two evenings", "0930-1600", 15, 61, {0, 930, 1600}, {{4, 930, 1800}, {5, 930, 1800}},
+     {{1, {"often", 120, -1}, nothing}, {61, {"once", 120, -1}, {"once", 120, -1}}}},
+    // The live run learns it with the early row of the 2nd. A quarter of an hour ahead of the opening is enough.
+    {"a thin share with early rows alone", "0930-1600", 15, 31, {0, 930, 1600}, {{2, 915, 1600}, {9, 915, 1600}},
+     {{1, {"often", 0, -1}, nothing}, {2, {"often", 0, -1}, {"often", 0, -1}},
+      {31, {"often", 0, -1}, {"often", 0, -1}}}},
+    {"rows of two hours, and the first one reaches the opening", "0930-1600", 120, 12, {0, 800, 1600}, {},
+     {{2, nothing, nothing}, {12, nothing, nothing}}},
+    // Behind their end nothing counts as late trading. But the date ends there.
+    {"told hours that end soon behind the close", "0930-1600", 15, 12, {0, 930, 1900}, {},
+     {{12, {"never", 180, 165}, {"never", 180, 165}}}, "0900-1630"},
     // 13:00 to 17:00 lasts as long as 16:00 to 20:00.
-    {"a short day that was named", "0930-1600", 15, 12, 2000, {{2, 1700}}, {{2, 240}, {3, 240}, {12, 240}}, 2},
-    {"a short day that nobody named", "0930-1600", 15, 12, 2000, {{2, 1700}}, {{2, 240}, {3, 60}, {4, 240}}},
-    // From 15:00 on the next day trades.
-    {"hours with a night", "1500-0500,0930-1345", 15, 12, 1345, {}, {{2, 0}, {12, 0}}, 0, 1500},
+    {"a short day that was named", "0930-1600", 15, 12, {0, 930, 2000}, {{2, 930, 1700}},
+     {{12, {"often", 240, 225}, {"often", 240, 225}}}, "0400-2000", 2},
+    // From 15:00 on the next day trades. At 13:45 there is a print.
+    {"hours with a night", "1500-0500,0930-1345", 15, 12, {0, 930, 1400}, {},
+     {{2, {"never", 0, 0}, nothing}, {12, {"never", 0, 0}, {"never", 0, 0}}}, "0400-2000", 0, 1500},
 };
 
 std::vector<Bar> rows_of(const Scene& scene) {
@@ -81,23 +110,18 @@ std::vector<Bar> rows_of(const Scene& scene) {
     };
     for (int day = 1; day <= scene.last_day; ++day) {
         if ((day - 1) % 7 > 4) continue;
-        int until = scene.every_day;
+        auto its = scene.every;
         for (const auto& other : scene.others)
-            if (other.day == day) until = other.clock;
-        add(at(day, 930), at(day, until));
+            if (other.day == day) its = other;
+        add(at(day, its.from), at(day, its.until));
         if (scene.evening) add(at(day, scene.evening), at(day, 2300));
     }
     return rows;
 }
 
 bool ok = true;
-void hold(const std::string& what, Stamp got, Stamp expected) {
-    if (got == expected) return;
-    ok = false;
-    std::cerr << "FAIL " << what << ": expected " << expected << ", got " << got << '\n';
-}
 
-void lasts_as_long_as_the_rows_have_shown(const Scene& scene) {
+void shows_what_the_rows_have(const Scene& scene) {
     const auto rows = rows_of(scene);
     SymInfo symbol;
     symbol.timezone = zone;
@@ -112,20 +136,28 @@ void lasts_as_long_as_the_rows_have_shown(const Scene& scene) {
         of_run.take_history(rows.data(), next, scene.width * minute);
         const internal::TradingCalendarScope scope(nullptr, nullptr, &symbol, nullptr, nullptr, nullptr, nullptr,
                                                    nullptr, nullptr, false, nullptr, &of_run);
-        for (const auto& [day, minutes] : scene.asked) {
-            for (; next < rows.size() && rows[next].timestamp < at(day, 1200); ++next)
+        const auto hold = [&](const Asked& asked, const char* how) {
+            const auto on = internal::trading_on_date(at(asked.day, 0), zone, scene.hours, scene.extended_hours);
+            const auto got = internal::shown_beside_hours(before_january + asked.day, on ? &*on : nullptr, zone,
+                                                          scene.hours, scene.extended_hours);
+            const Shown shown{got.often ? "often" : got.once ? "once" : "never", static_cast<int>(got.late / minute),
+                              got.last_row ? static_cast<int>(got.last_row->opens / minute) : -1};
+            const auto& right = live ? asked.live : asked.finished;
+            const bool lasts = !got.last_row || got.last_row->ends == got.last_row->opens + scene.width * minute;
+            if (shown == right && lasts) return;
+            ok = false;
+            std::cerr << "FAIL " << scene.name << (live ? ", live, day " : ", day ") << asked.day << how
+                      << ": expected " << right.trading << ' ' << right.late << ' ' << right.last_row << ", got "
+                      << shown.trading << ' ' << shown.late << ' ' << shown.last_row
+                      << (lasts ? "" : ", a row of another length") << '\n';
+        };
+        for (const auto& asked : scene.asked) {
+            for (; next < rows.size() && rows[next].timestamp < at(asked.day, 1200); ++next)
                 of_run.note(rows[next].timestamp, zone, scene.hours);
-            const auto name = std::string(scene.name) + (live ? ", live, day " : ", day ") + std::to_string(day);
-            const auto shown = [&, date = before_january + day] {
-                return internal::late_trading_shown(date, zone, scene.hours) / minute;
-            };
-            hold(name, shown(), minutes);
-            hold(name + ", asked again", shown(), minutes);
+            hold(asked, "");
+            hold(asked, ", asked again");
         }
-        // Somebody can ask for an earlier date once more.
-        const auto& [day, minutes] = scene.asked.front();
-        hold(std::string(scene.name) + ", back again",
-             internal::late_trading_shown(before_january + day, zone, scene.hours) / minute, minutes);
+        hold(scene.asked.front(), ", back again");
     }
 }
 
@@ -143,14 +175,18 @@ void finds_the_next_row_of_a_history() {
                                                      {at(1, 931), at(1, 945)},   {at(1, 1000), at(2, 930)},
                                                      {at(1, 930), at(1, 930)},   {at(2, 930), at(2, 930)},
                                                      {at(2, 945), Stamp{0}}};  // a live row is none
-    for (const auto& [ms, row] : right)
-        hold("the next row from minute " + std::to_string((ms - at(1, 0)) / minute) + " on",
-             internal::next_row(ms, zone, symbol.session).value_or(0), row);
+    for (const auto& [ms, row] : right) {
+        const auto got = internal::next_row(ms, zone, symbol.session).value_or(0);
+        if (got == row) continue;
+        ok = false;
+        std::cerr << "FAIL the next row from minute " << (ms - at(1, 0)) / minute << " on: expected " << row
+                  << ", got " << got << '\n';
+    }
 }
 }  // namespace
 
 int main() {
-    for (const auto& scene : scenes) lasts_as_long_as_the_rows_have_shown(scene);
+    for (const auto& scene : scenes) shows_what_the_rows_have(scene);
     finds_the_next_row_of_a_history();
     return ok ? 0 : 1;
 }

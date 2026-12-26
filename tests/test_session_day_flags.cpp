@@ -193,7 +193,7 @@ int main() {
     if (!check("24x7", 60, {{at(0, 0), at(0, 2300), true, true}}, 0, "0030-2330"))
         return 1;
     if (!check("24x7", 15, {{at(0, 0), at(0, 2345), true, true}})) return 1;
-    // A clipped opening cell and the adjacent closing cell share both day edges.
+    // A clipped opening cell and the adjacent closing cell share both day edges. Recorded on TradingView.
     if (!check("0800-1000A0700U1100-1400", 240,
                {{at(0, 800), at(0, 800), true, true},
                 {at(0, 1100), at(0, 1100), true, true}})) return 1;

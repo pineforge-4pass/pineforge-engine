@@ -7,6 +7,7 @@
 #include "native_calendar_memo.hpp"
 #include "session_grid_policy.hpp"
 #include "timezone.hpp"
+#include "trading_on_date.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -160,21 +161,42 @@ private:
     const RowsOfRun& rows_;
 };
 
-// How long the rows of a date up to `newest` go on behind the close of its day. A row at the very close shows nothing.
-std::int64_t late_on(const RowsOfRun& rows, std::int64_t date, std::int64_t newest, const std::string& tz,
-                     const std::string& session) {
+// What the rows of one date show beside its hours.
+struct Beside {
+    bool early = false;                  // a row ahead of the opening
+    bool shows = false;                  // early or late trading
+    std::optional<std::int64_t> behind;  // how far behind the close the last one opens, if that isn't in the hours
+};
+// `is_over`: all rows of the date count. Else only its early ones do.
+Beside beside_hours(const RowsOfRun& rows, const TradingOnDate& on, bool is_over) {
+    constexpr std::int64_t hour = 3'600'000;
+    Beside its;
+    if (!on.trades) return its;
+    // An evening alone lies behind the hours, too.
+    const auto& hours = (on.evening_alone ? on.usual : on.day).parts;
+    const auto opens = hours.front().from;
+    const auto first = first_from(rows, on.early_from);
+    its.early = first && *first < opens;
+    its.shows = first && *first + rows.width_ms <= opens;
+    if (!is_over) return its;
+    // Behind an early close the usual hours go on, and a row there shows nothing.
+    const auto ends = hours.back().to, closes = std::max(ends, on.usual.closes);
+    const auto last = last_before(rows, on.until), late = last_before(rows, on.extended_until);
+    if (last && (*last == ends || closes <= *last)) its.behind = *last - ends;
+    its.shows = its.shows || (late && closes + hour <= *late);
+    return its;
+}
+Beside beside_hours(const RowsOfRun& rows, std::int64_t date, const std::string& tz, const std::string& session,
+                    const std::string& extended_hours) {
+    if (const auto on = trading_on_date(wall_minute_ms(date * day_minutes, tz), tz, session, extended_hours))
+        return beside_hours(rows, *on, true);
+    // Hours over midnight have no such trading. But a print can follow their close.
+    Beside its;
     const auto day = trading_day_of(date, tz, session);
-    if (!day) return 0;
-    // When the last row ahead of this moment is over, if it lies behind the close.
-    const auto over_by = [&](std::int64_t until) {
-        const auto last = std::min(last_before(rows, until).value_or(no_row), newest);
-        const bool late = last > day->closes && last >= over(day->parts.back());
-        return late ? std::min(last + rows.width_ms, until) : day->closes;
-    };
-    const auto midnight = wall_minute_ms((date + 1) * day_minutes, tz);
-    if (over_by(midnight) == day->closes) return 0;
-    const auto behind = trading_day_behind(date, tz, session);
-    return over_by(behind ? std::min(midnight, behind->opens) : midnight) - day->closes;
+    const auto next = day ? trading_day_behind(date, tz, session) : std::nullopt;
+    const auto last = next ? last_before(rows, next->opens) : std::nullopt;
+    if (last && day->closes <= *last) its.behind = *last - day->closes;
+    return its;
 }
 }  // namespace
 
@@ -183,7 +205,7 @@ void RowsOfRun::take_history(const Bar* rows, std::size_t n, int64_t width) {
     count = n;
     width_ms = width;
     nights.reset();
-    late = {};
+    beside = {};
     looked_at = 0;
     mark = next_mark();
 }
@@ -268,29 +290,50 @@ std::optional<std::int64_t> next_row(std::int64_t ms, const std::string& tz, con
     return row && row != rows->history + rows->count ? std::optional(row->timestamp) : std::nullopt;
 }
 
-std::int64_t late_trading_shown(std::int64_t date, const std::string& tz, const std::string& session) {
+ShownBesideHours shown_beside_hours(std::int64_t date, const TradingOnDate* on, const std::string& tz,
+                                    const std::string& session, const std::string& extended_hours) {
+    constexpr std::int64_t first_dates = 30;
+    ShownBesideHours shown;
     const auto* const rows = rows_of(tz, session);
-    if (!rows) return 0;
-    auto& late = rows->late;
-    if (date < late.next_date) late = {};  // somebody asks for an earlier date once more
-    // A chart asks date for date, so there is one of them to count each time.
-    while (const auto row = first_from(*rows, late.from)) {
-        const auto of = clock_of(*row, tz).date;
-        if (of >= date) break;
-        const auto length = late_on(*rows, of, any_row, tz, session);
-        ++late.dates;
-        late.late += length > 0;
-        if (length > late.longest) late.second = std::exchange(late.longest, length);
-        else late.second = std::max(late.second, length);
-        late.next_date = of + 1;
-        late.from = wall_minute_ms(late.next_date * day_minutes, tz);
+    if (!rows) return shown;
+    auto& known = rows->beside;
+    // Somebody can ask for an earlier date once more. All but the first dates of a history have to go then.
+    if (date < known.next_date && (first_dates < known.dates || !rows->live.empty())) known = {};
+    const auto newest = rows->count ? rows->history[rows->count - 1].timestamp : no_row;
+    // A chart asks date for date, so mostly there is one of them to count. A live run can go on with the last date of
+    // its history, so that one never counts ahead of its time.
+    while (const auto row = first_from(*rows, known.from)) {
+        const auto of = clock_of(*row, tz).date, behind = wall_minute_ms((of + 1) * day_minutes, tz);
+        if (date <= of && (first_dates <= known.dates || newest < behind)) break;
+        const auto its = beside_hours(*rows, of, tz, session, extended_hours);
+        ++known.dates;
+        known.show += its.shows;
+        if (its.behind) {
+            const auto times = ++known.ends[*its.behind];
+            if (known.often_times <= times) known.often = *its.behind, known.often_times = times;
+        }
+        known.next_date = of + 1;
+        known.from = behind;
     }
-    if (!late.dates) {
-        const auto newest = rows->count ? rows->history[rows->count - 1].timestamp : no_row;
-        return late_on(*rows, date, newest, tz, session);
+
+    // The early rows of the date itself come long before its close. Without another date all it has so far count.
+    auto dates = known.dates, show = known.show;
+    const auto here = on ? beside_hours(*rows, *on, !dates) : Beside{};
+    if (known.next_date <= date) {
+        dates += !dates || here.shows;
+        show += here.shows;
     }
-    if (late.dates == 1) return late.longest;
-    return late.late * 10 >= late.dates ? late.second : 0;
+    shown.early = here.early;
+    shown.once = show > 0;
+    shown.often = show > 0 && dates <= show * 20;
+    std::int64_t reached = 0;
+    for (auto end = known.ends.begin(); end != known.ends.end() && end->first > 0 && reached < 2; ++end) {
+        reached += end->second;
+        if (reached >= 2) shown.late = end->first + rows->width_ms;
+    }
+    if (3 <= known.often_times && known.dates <= known.often_times * 2)
+        shown.last_row = ShownBesideHours::Row{known.often, known.often + rows->width_ms};
+    return shown;
 }
 
 }  // namespace pineforge::internal

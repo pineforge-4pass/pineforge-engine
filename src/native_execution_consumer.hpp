@@ -920,6 +920,7 @@ public:
         bool in_run_begin() const noexcept { return run_.in_run_begin(); }
         bool calculating() const noexcept { return run_.calculating(); }
         bool aggregates_input() const noexcept { return run_.aggregates_input(); }
+        bool joins_input() const noexcept { return run_.joins_input(); }
         const CacheDefaults::LinkWindows& link_windows() const noexcept { return run_.link_windows(); }
         std::optional<native_calendar::NativeInterval> script_period_interval(std::int64_t stamp) const {
             return run_.script_period_interval(stamp);

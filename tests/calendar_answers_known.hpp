@@ -9,11 +9,11 @@ namespace calendar_answers {
 
 // What has to be mended for a row to go.
 enum Root {
-    list_of_days, days_of_the_rows, longer_periods, bars_on_file, words_of_the_session, finished_and_live
+    list_of_days, days_of_the_rows, longer_periods, bars_on_file, finished_and_live
 };
 constexpr const char* roots[]{"one list of trading days", "the days that only the rows show",
                               "weeks, months and several days", "the day of a bar on file",
-                              "the words of the session", "one way for finished and live runs"};
+                              "one way for finished and live runs"};
 
 // Something that is wrong, by its cause. A fact, a chart or a value stands for all that begin so, several are parted by
 // a bar, and without any it is each one. The first row that fits and is counted for these hours takes the value. So
@@ -111,15 +111,7 @@ const std::vector<Known> known{
      " traded. So its bar in front of a day off that nobody names comes a day late.",
      "none yet"},
 
-    // The words of the session.
-    {44, words_of_the_session, "an evening of a day off that has a bar on file", "", "session.islastbar",
-     "Behind an evening outside the hours no later day has a last bar.", "none yet"},
-    {3, words_of_the_session, "", "", "session.",
-     "The session's words go by the usual hours alone. They leave out a Saturday that only the rows or the list show,"
-     " the evening behind one, and the last bar of a date with hours of its own round the clock.",
-     "none yet"},
-
-    // Behind the words, for the days of the exchange's file take all others of their hours.
+    // The days of the exchange's file take all others of their hours.
     {47, longer_periods, "closes of the exchange's own", "", "request(\"2D\")|request(\"3D\")",
      "Within the day a bar of several days closes with the day's last row and not at the exchange's own close.",
      "none yet"},
@@ -257,29 +249,7 @@ const std::vector<Count> counts{
     {2, "ahead/on_file", 83, 531, 5},  // until a Monday behind its Saturday opens with its own next window
     {2, "ahead/rows", 58, 2693},
     {2, "changed/rows", 58, 2531},
-    {3, "entries/rows", 2, 48},
-    {3, "friday/rows", 4, 4},
-    {3, "half/rows", 4, 4},
-    {3, "joined/rows", 4, 4},
-    {3, "night/all_beside", 4, 6},
-    {3, "night/days_beside", 4, 6},
-    {3, "night/live", 4, 6},
-    {3, "night/rows", 4, 6},
-    {3, "night/told_by_file", 6, 12},
-    {3, "one/all_beside", 4, 4},
-    {3, "one/days_beside", 4, 4},
-    {3, "one/live", 2, 2},
-    {3, "one/rows", 4, 4},
-    {3, "own_night/rows", 4, 8},
-    {3, "pause/rows", 4, 8},
-    {3, "round/live", 2, 2},
-    {3, "round/rows", 4, 4},
-    {3, "weekday_nights/all_beside", 5, 8},
-    {3, "weekday_nights/days_beside", 5, 8},
-    {3, "weekday_nights/live", 2, 5},  // the same Saturday, in the run that stopped
-    {3, "weekday_nights/rows", 5, 8},
-    {3, "weekday_nights/told_by_file", 6, 12},
-    {4, "entries/live", 2, 2},  // yes is right here, and the twin in one entry says no
+    {4, "entries/live", 1, 1},
     {4, "moved/all_beside", 5, 10},
     {4, "moved/days_beside", 5, 10},
     {4, "own_night/rows", 1, 1},
@@ -426,7 +396,6 @@ const std::vector<Count> counts{
     {42, "night/told_by_file", 4, 171, 19},
     {42, "one/told_by_file", 4, 63, 7},
     {42, "weekday_nights/told_by_file", 4, 171, 19},
-    {44, "one/told_by_file", 3, 111},
     {46, "night/told_by_file", 180, 689, 22},
     {46, "one/told_by_file", 8, 10},
     {46, "weekday_nights/told_by_file", 240, 3460, 43},
@@ -449,7 +418,7 @@ const std::vector<Count> counts{
     {57, "one/on_file", 3, 3},
     {58, "night/told_by_file", 1, 18},
     {58, "weekday_nights/told_by_file", 1, 18},
-    {60, "unnamed_entries/rows", 109, 25720},
+    {60, "unnamed_entries/rows", 108, 25719},
     {61, "unnamed/rows", 10, 4272},
     {62, "joined/told_by_file", 40, 48550},
     {62, "night/told_by_file", 40, 40110},

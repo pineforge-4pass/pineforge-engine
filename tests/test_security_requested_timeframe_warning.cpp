@@ -693,21 +693,21 @@ void chart_hours(const char* session, const std::vector<Bar>& bars, const std::s
 }
 
 // The list of trading days opens this Monday at 08:00, ahead of the hours. So the run was told of the bars there, and
-// they are no early ones, for which the hint names other settings. A listed day from 04:00 to 20:00 is that of a chart
-// with early and late trading, and there the hint is right.
+// they are no early ones, for which the hint names other settings. The same goes for a listed day from 04:00 to 20:00.
+// Expectation corrected there: the warning -> none, because a listed day has the hours that the list gives it.
 void bars_inside_a_listed_day() {
     const auto bars = five_minute_bars(8 * 60, 15 * 60 + 55);
     const auto four = bars.front().timestamp - 4 * hour_ms;
     const SessionDates::Values monday_from_8{{bars.front().timestamp, bars.back().timestamp + hour_ms / 12}};
     const SessionDates::Values whole_day{{four, four + 16 * hour_ms}};
-    for (const auto& [list, count] : {std::pair(monday_from_8, 0), std::pair(whole_day, 1)}) {
+    for (const auto& list : {monday_from_8, whole_day}) {
         SecurityHost host;
         host.requests.clear();
         host.set_syminfo_timezone("America/New_York");
         host.set_syminfo_session("0930-1600");
         require(host.set_symbol_calendar(list), "the list was refused");
         run_success(host, bars, "5", "5");
-        expect_count(warnings(host), static_cast<std::size_t>(count));
+        expect_count(warnings(host), 0);
     }
 }
 
@@ -2251,8 +2251,9 @@ int main(int argc, char** argv) {
                         outside_hours_warning("0930-1200,1300-1600:23456"));
         }},
         {"day_not_named", [] {
-            // The hours name Tuesday through Friday. These Monday bars are on a day off.
-            chart_hours("0930-1600:3456", five_minute_bars(8 * 60, 10 * 60), "[]");
+            // The hours name Tuesday through Friday. Bars from 09:30 on show that this Monday trades all the same, and
+            // those from 08:00 on lie ahead of its hours. Expectation corrected: none -> the warning, for that reason.
+            chart_hours("0930-1600:3456", five_minute_bars(8 * 60, 10 * 60), outside_hours_warning("0930-1600:3456"));
         }},
         {"whole_day_from_evening", [] {
             // Monday's full day ends at 17:00. Tuesday is not named.

@@ -11,6 +11,7 @@
 #include "../src/native_execution_consumer.hpp"
 #include "../src/report_scratch.hpp"
 #include "../src/setting_edits.hpp"
+#include "../src/trading_day.hpp"
 
 #include <pineforge/cache_policy.hpp>
 #include <pineforge/detail/live_memory.hpp>
@@ -92,6 +93,7 @@ struct Wishes {
     std::size_t letters = 0; // a trace, of as many names as a run finds in memory, with so many letters each
     bool all_day = false;    // hours of one window
 };
+constexpr char six_windows[] = "0000-0200,0210-0400,0410-0600,0610-0800,0810-1000,1010-1200", all_day[] = "24x7";
 // One lot, and one order that waits for a price that never comes.
 struct Program final : NativeStrategyHost {
     Seen seen;
@@ -102,7 +104,7 @@ struct Program final : NativeStrategyHost {
         // two memories of trading days that the number has for it.
         if (!wishes.all_day) {
             spec.timezone = "Europe/London";
-            spec.session = "0000-0200,0210-0400,0410-0600,0610-0800,0810-1000,1010-1200";
+            spec.session = six_windows;
         }
         set_trace_enabled(letters != 0);
         if (wishes.recorded) spec.report_policy = NativeReportPolicy::KernelRecorded;
@@ -237,6 +239,10 @@ std::uint64_t own_space(const pf_memory_plan_v1& plan, std::uint64_t shut) {
         + 2 * Text::chunk_bytes + Text::time_work_bytes + native_calendar::day_memory_bytes(64);
     return plan.fixed_bytes - std::min<std::uint64_t>(plan.fixed_bytes, shut);
 }
+// The list of all trading days keeps the days of several symbols, and a run with these hours opens so many of them.
+std::uint64_t shut_days(const std::string& session, std::size_t open) {
+    return (internal::most_kept_symbols - open) * internal::kept_days_bytes(session.size());
+}
 
 // Runs, with so many of the bars live, and answers with the most that lay on the heap beside the stores. It goes on
 // recording, for a report behind the run.
@@ -291,7 +297,8 @@ bool wished(const std::string& name, const Wishes& more) {
         const auto plan = planned(host, bars.size());
         const auto used = most_held(host, bars, 0);
         heap::recording = false;
-        return std::pair<std::uint64_t, std::uint64_t>(own_space(plan, kReportBlocks), used);
+        const auto shut = kReportBlocks + shut_days(six_windows, 0);
+        return std::pair<std::uint64_t, std::uint64_t>(own_space(plan, shut), used);
     };
     Wishes recorded;
     recorded.recorded = true;
@@ -350,7 +357,8 @@ bool with_its_report() {
     BacktestEngine::free_report(&report);
     std::cout << "the run " << used << ", the report " << blocks << '\n';
     require(blocks >= report_sink::kScratchWindowBytes, "NOT COMPARED: the report opens no block");
-    return held("a program of 10,000 bars and its report", own_space(plan, 0), used + blocks, kReportBlocks);
+    const auto own = own_space(plan, shut_days(all_day, 0));
+    return held("a program of 10,000 bars and its report", own, used + blocks, kReportBlocks);
 }
 
 std::size_t asked = 0; // the most that the counted tables have held, with the block that is just being made
@@ -388,12 +396,18 @@ int main() try {
     // three memories of trading days beside them, hours of one window fill next to nothing.
     const auto script = kReportBlocks + native_calendar::kept_calendar_bytes(64, true)
         + 2 * native_calendar::day_memory_bytes(64);
+    // A script asks for its own days, for those that its hours alone would have and for those of early and late
+    // trading. In a live run its first bars and the settings that come change what its days rest on, and each time they
+    // are kept anew. A program asks for none.
+    constexpr std::size_t over_history = 3, live = 4;
     // Over history a script marks its lots once, and no setting comes.
-    const auto once = NativeExecutionConsumer::lot_marks_bytes();
-    bool ok = small<Script>("a script", 0, script + once + SettingEdits::list_bytes() + SettingEdits::stream_bytes());
-    ok &= small<Program>("a program", 0, kReportBlocks);
-    ok &= small<Script>("a live run of a script", 4, script);
-    ok &= small<Program>("a live run of a program", 4, kReportBlocks);
+    const auto once = NativeExecutionConsumer::lot_marks_bytes() + SettingEdits::list_bytes()
+        + SettingEdits::stream_bytes();
+    const auto program = kReportBlocks + shut_days(six_windows, 0);
+    bool ok = small<Script>("a script", 0, script + once + shut_days(all_day, over_history));
+    ok &= small<Program>("a program", 0, program);
+    ok &= small<Script>("a live run of a script", 4, script + shut_days(all_day, live));
+    ok &= small<Program>("a live run of a program", 4, program);
     ok &= with_a_trace();
     Wishes marks, replay;
     marks.recorded = marks.marks = replay.recorded = true;

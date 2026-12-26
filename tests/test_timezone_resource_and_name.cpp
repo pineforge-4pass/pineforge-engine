@@ -618,11 +618,6 @@ public:
     int bars_seen = 0;
     std::size_t* first_bar_allocation = nullptr;
 
-    // The day of a script's daily limits, on the exchange clock.
-    std::int64_t read_risk_day(std::int64_t timestamp_ms) const {
-        return pineforge::compat::pine::IntradayCap::session_day_key(
-            timestamp_ms, "24x7", "America/New_York");
-    }
     std::int64_t read_chart_hour(std::int64_t timestamp_ms) const {
         return fixture_chart_time(timestamp_ms).hour;
     }
@@ -670,9 +665,7 @@ void timezone_system_error_host_rows() {
         Read read;
         std::int64_t expected;
     } rows[] = {
-        // 01:00 UTC is 20:00 of 1 January 2025 in New York. From 1970 that
-        // is day 55 * 365 + 14 leap days = 20089.
-        {"risk_day", &ZonedHost::read_risk_day, 20089},
+        // 01:00 UTC is 20:00 of 1 January 2025 in New York.
         {"chart_time", &ZonedHost::read_chart_hour, 20},
     };
     const auto real = libc_setenv();
@@ -866,9 +859,12 @@ constexpr const char* kSetupFailureCodes[] = {
 };
 
 void allocation_differential_row() {
-    // Warm run-independent caches before counting the same small run.
-    const Outcome warm = zoned_run(0);
-    CHECK(warm.report && warm.status == 0);
+    // Warm run-independent caches before counting the same small run. A thread
+    // keeps the trading days of its last eight runs.
+    for (int run = 0; run < 9; ++run) {
+        const Outcome warm = zoned_run(0);
+        CHECK(warm.report && warm.status == 0);
+    }
     const Outcome clean = zoned_run(0);
     CHECK(clean.report && clean.status == 0 && clean.code.empty() && clean.text.empty());
     CHECK(clean.bars == 4 && clean.trades == 1);

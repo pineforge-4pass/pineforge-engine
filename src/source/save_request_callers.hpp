@@ -24,7 +24,7 @@ PF_SAVED_BY_HAND(PineStrategyHost::RequestedSession, delivered);
 PF_SAVED_NOT(PineStrategyHost::RequestedSession, calendar, "from the settings");
 PF_SAVED_NOT(PineStrategyHost::RequestedSession, regular, "from the settings");
 PF_SAVED_NONE(PineStrategyHost::RequestedSession, "the last answers, kept to spare a question", frame, seconds, memo,
-              missing, next_missing, site, at, flags);
+              missing, next_missing, words, site, at, flags);
 PF_SAVED_NONE(PineStrategyHost::RequestedSession, "of another symbol, and a live run reads no bar of one", openings,
               rows);
 PF_NEVER_SAVED(PineStrategyHost::RequestedSession::MissingBar, "an answer that is kept to spare a question");

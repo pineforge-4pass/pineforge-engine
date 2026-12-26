@@ -774,12 +774,9 @@ speak of these hours, `session.ispremarket` and `session.ispostmarket` of the
 trading before and behind them. A bar is told by its opening: an hourly bar of
 09:00 is still an early one, and the first regular one is that of 10:00.
 `session.isfirstbar` and `session.islastbar` take in every bar of the chart.
-Without `regular_hours` every bar of such a chart is in the market. On a Saturday that
-trades, the words hold at the usual times, or as `session_corrections` lists it. But if
-the hours name their days and leave it out, or if they name none and join a night to the
-day with `U`, as in `1500-0500U0845-1345`, `session.ismarket`, `session.ispremarket` and
-`session.ispostmarket` are false on it. Beside `regular_hours` with a break the last two
-are false on it in any case.
+Without `regular_hours` every bar in the hours of such a chart is in the market. On a
+Saturday that trades, the words hold as on any other day: at the usual times, or as
+`session_corrections` lists it, also if the hours name their days and leave it out.
 
 A chart bar that the hours do not cover lasts as long as its timeframe says,
 but not beyond the next opening: with `0930-1600` an hourly bar of 09:00 ends
@@ -865,8 +862,8 @@ still ends with Friday then, and a request for that week shows it with the next 
 The run says once which date it met
 (`bars_on_unnamed_day`). List the date
 with its hours in `session_corrections`, and it is a trading day for good, also for
-`time_tradingday`, which goes by the named days until then. `session.ismarket` always goes
-by them and stays false on that date.
+`time_tradingday`, which goes by the named days until then. `session.ismarket` and the other
+words of the session don't need that: on such a date they are those of any other day.
 
 `timeframe.change(tf)` is true exactly where `time(tf)` shows a new opening, on
 the chart and in a request. With hours that cover the early and late bars, the
@@ -894,7 +891,8 @@ strategy_set_syminfo_string(s, "extended_hours", "0400-2000");
 
 `extended_hours` also says where early trading begins and late trading ends, for
 `session.ispremarket`, `session.ispostmarket` and the first and last bar of the
-day (@ref live_surface). A symbol without them keeps 04:00 and 20:00 local time.
+day (@ref live_surface). A symbol without them keeps 04:00 and 20:00 local time, and goes on behind
+20:00 as long as two days of its bars have shown.
 
 The hours hold from Monday to Friday unless the text names its days. A date
 given to `strategy_add_syminfo_session_holiday` has no session, unless a

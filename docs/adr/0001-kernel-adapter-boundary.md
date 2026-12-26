@@ -336,22 +336,19 @@ and supplies the account, market and calculation settings to the order machine.
 - **Pine language state and harness flags.** Series, the tick-level barstate flags and
   position-view freezing (`PineLanguageState` `pine_language_state.hpp:12`); the session flags,
   `PineStrategyHost` members since the kernel session-day integration (`session_ismarket_`
-  `pine_strategy_host.hpp:3232`). `scheduler_update_session_state`
-  (`pine_strategy_host.cpp:5919-5968`) notes the kernel's session-day facts; the first read
-  of a flag asks `SessionFlags::update` (`pine_strategy_host.cpp:6301-6659`), which also uses the chart's
-  trading dates to detect a new day. The two last-bar flags go by the timetable, not by the
-  kernel's close facts, and the plain `session.isfirstbar` / `islastbar` pair includes
-  extended hours: both are Pine policies. Generated code reads these members on the chart and
+  `pine_strategy_host.hpp:3227`). `scheduler_update_session_state`
+  (`pine_strategy_host.cpp:5903`) notes the bar at hand; the first read
+  of a flag asks `SessionWords` (`src/source/session_words.hpp:48`), which reads them off the trading day that holds
+  the bar (`trading_day_at` `src/trading_day.hpp:96`). Below a day the kernel's own session-day facts have no say in
+  them. The plain `session.isfirstbar` / `islastbar` pair includes
+  extended hours: that is a Pine policy. Generated code reads these members on the chart and
   inside a `request.security` payload alike; there each of them is the requested bar's own flag, for every
   symbol and timeframe, with lookahead and on an extended-hours chart too (`requested_session_flags`
-  `pine_strategy_host.cpp:6829`). `session.ismarket` is the kernel's `in_session` fact. A check of the
-  time of day at the bar's open would miss on TradingView's tapes the week's opening bar of a weekday-masked
-  overnight session and every bar of an all-day session, where the kernel's fact is right on every bar (the kernel/adapter differential study).
-  It would also put a bar that opens
-  inside a break out of market, which the kernel's fact holds in market; the last bar, its index and
-  its time (`barstate_islast_` `pine_strategy_host.hpp:3079`), which only this host writes; the live-tail /
-  probe-suppress overrides (`set_realtime_tail` `pine_strategy_host.hpp:839`,
-  `set_probe_suppress_tail_logic` `pine_strategy_host.hpp:845`), whose live-probe protocol is
+  `pine_strategy_host.cpp:6368`). `session.ismarket` says that the bar trades in a part of its day, also
+  where it opens inside a break and holds the reopening; the last bar, its index and
+  its time (`barstate_islast_` `pine_strategy_host.hpp:3072`), which only this host writes; the live-tail /
+  probe-suppress overrides (`set_realtime_tail` `pine_strategy_host.hpp:840`,
+  `set_probe_suppress_tail_logic` `pine_strategy_host.hpp:846`), whose live-probe protocol is
   also a Pine policy. The session flags do not read it: a forming bar is last only where it
   reaches the end of its day.
 

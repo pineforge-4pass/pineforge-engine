@@ -11,6 +11,7 @@
 #include "session_grid_policy.hpp"
 #include "timezone.hpp"
 #include "trading_day.hpp"
+#include "trading_on_date.hpp"
 #include <algorithm>
 #include <array>
 #include <bitset>
@@ -676,30 +677,6 @@ const native_calendar::SessionCalendar* session_at(const std::string& session,
     const auto* calendar = native_calendar::kept_calendar(session, tz);
     const auto day = entry_day(calendar, ms);
     return day ? day->hours : calendar;
-}
-
-// The session day's first open and last close, in minutes of the local day,
-// over EVERY "HHMM-HHMM" window of `windows` (the session without its day
-// mask), in whatever order they are written: what session.ispremarket and
-// session.ispostmarket are measured from. False when the session has no
-// pre- or post-market: no window parses, one spans 24 hours (start == end, as
-// TradingView spells it on OANDA forex, or "0000-2400"), or one wraps
-// midnight, so the session day opens on the previous date. TradingView flags
-// no bar of such a session pre- or post-market (CME_MINI:ES1!, CBOT:ZC1!,
-// OANDA:XAUUSD / EURUSD, BINANCE:ETHUSDT.P; lane K-SESSION-WINDOWS F6).
-static bool extended_hours_bounds(const ArgSession& hours, int& first_open,
-                                  int& last_close) {
-    bool any = false;
-    for (const auto& window : hours.windows) {
-        const int sm = window.start;
-        const int em = sm + window.length;
-        if (window.day_offset || window.length >= 1440 || em > 1440)
-            return false;
-        if (!any || sm < first_open) first_open = sm;
-        if (!any || em > last_close) last_close = em;
-        any = true;
-    }
-    return any;
 }
 
 // Whether the local time of `local_tm` lies in a window of `windows` whose
@@ -1907,19 +1884,6 @@ bool session_in_market(const std::string& session,
         session, tz_util::resolve_script_timezone(tz, "time"), bar_ms);
 }
 
-// The hours of a bar's own date, which pre- and post-market surround: before
-// the first open the day before is still in force.
-static const ArgSession& hours_on_date(const std::string& session, const std::string& tz, int64_t ms) {
-    const auto* calendar = native_calendar::kept_calendar(session, tz);
-    if (!calendar || !calendar->dated()) return arg_cache_of(session, tz, calendar).parsed;
-    struct tm local {};
-    decompose_ms_local(ms, tz, local);
-    const auto& hours = calendar->on_day(
-        days_from_civil(local.tm_year + 1900, local.tm_mon + 1, local.tm_mday));
-    static const ArgSession closed{};
-    return hours.valid() ? arg_cache(hours.literal(), tz, ms).parsed : closed;
-}
-
 namespace {
 int64_t recurring_date(int64_t ms, const std::string& tz, const std::string& session);
 ArgDayBar recurring_day(int64_t date, const std::string& tz, const std::string& session);
@@ -1927,86 +1891,35 @@ int64_t open_behind_own_dates(int64_t open, int64_t day, const std::string& tz, 
                               const SymInfo& symbol);
 internal::TradingCalendarScope told_alone(const SymInfo& symbol, const internal::TradingSessions* days);
 
-// The extended hours of a bar's own date. Overnight ones begin the evening before.
-ArgDayBar extended_day(const std::string& hours, const std::string& tz, const struct tm& local) {
-    return recurring_day(days_from_civil(local.tm_year + 1900, local.tm_mon + 1, local.tm_mday), tz, hours);
+// A bar of a day or longer is a regular one, and only a date with a market has something beside it. A text of one
+// window that names no days has one on every date.
+std::optional<internal::TradingOnDate> beside_hours(const std::string& session, const std::string& tz, int64_t bar_ms,
+                                                    const std::string& chart_tf, const std::string& extended_hours) {
+    const std::string& zone = tz_util::resolve_script_timezone(tz, "time");
+    if (tf_is_daily_or_higher(chart_tf)) return std::nullopt;
+    auto date = internal::trading_on_date(bar_ms, zone, session,
+                                          extended_hours.empty() ? internal::usual_extended_hours : extended_hours);
+    if (date && !date->trades && !session_in_market(session, zone, date->day.opens)) date.reset();
+    return date;
 }
 } // namespace
 
 bool session_in_premarket(const std::string& session,
-                              const std::string& tz_in,
+                              const std::string& tz,
                               int64_t bar_ms,
                               const std::string& chart_tf,
                               const std::string& extended_hours) {
-    const std::string& tz = tz_util::resolve_script_timezone(tz_in, "time");
-    if (tf_is_daily_or_higher(chart_tf))
-        return false;
-    // The days it trades are the in-market predicate's:
-    // a Saturday of a session of several windows and no list is no day of
-    // it. The session day of a bar before its open is the bar's own date:
-    // an overnight session has no pre-market (extended_hours_bounds).
-    const auto& hours = hours_on_date(session, tz, bar_ms);
-    const auto& day_filter = hours.days;
-
-    // Up to the session day's first open, over every window: a
-    // break between two windows is not before the open.
-    int first_open = 0;
-    int last_close = 0;
-    if (!extended_hours_bounds(hours, first_open, last_close))
-        return false;
-
-    struct tm local_tm {};
-    decompose_ms_local(bar_ms, tz, local_tm);  // gmtime_r for UTC (no TZ flip)
-
-    int day_of_week_sun1 = local_tm.tm_wday + 1;
-    if (!day_filter.empty() && day_filter.count(day_of_week_sun1) == 0)
-        return false;
-
-    int mod = local_tm.tm_hour * 60 + local_tm.tm_min;
-    if (mod >= first_open)
-        return false;
-    // It begins with the extended hours, or at 04:00 where none are given.
-    if (extended_hours.empty())
-        return mod >= 4 * 60;
-    const auto day = extended_day(extended_hours, tz, local_tm);
-    return day.traded && bar_ms >= day.open_ms;
+    const auto date = beside_hours(session, tz, bar_ms, chart_tf, extended_hours);
+    return date && date->early(bar_ms);
 }
 
 bool session_in_postmarket(const std::string& session,
-                               const std::string& tz_in,
+                               const std::string& tz,
                                int64_t bar_ms,
                                const std::string& chart_tf,
                                const std::string& extended_hours) {
-    const std::string& tz = tz_util::resolve_script_timezone(tz_in, "time");
-    if (tf_is_daily_or_higher(chart_tf))
-        return false;
-    // The days it trades are the in-market predicate's,
-    // and a bar after the close is on its session day's own date.
-    const auto& hours = hours_on_date(session, tz, bar_ms);
-    const auto& day_filter = hours.days;
-
-    // From the session day's last close on, over every window: a
-    // break between two windows is not after the close.
-    int first_open = 0;
-    int last_close = 0;
-    if (!extended_hours_bounds(hours, first_open, last_close))
-        return false;
-
-    struct tm local_tm {};
-    decompose_ms_local(bar_ms, tz, local_tm);  // gmtime_r for UTC (no TZ flip)
-
-    int day_of_week_sun1 = local_tm.tm_wday + 1;
-    if (!day_filter.empty() && day_filter.count(day_of_week_sun1) == 0)
-        return false;
-
-    int mod = local_tm.tm_hour * 60 + local_tm.tm_min;
-    if (mod < last_close)
-        return false;
-    // It ends with the extended hours, or at 20:00 where none are given.
-    if (extended_hours.empty())
-        return mod < 20 * 60;
-    const auto day = extended_day(extended_hours, tz, local_tm);
-    return day.traded && bar_ms < day.close_ms;
+    const auto date = beside_hours(session, tz, bar_ms, chart_tf, extended_hours);
+    return date && date->late(bar_ms);
 }
 
 // Chart-timeframe forms (see session_time.hpp): a D/W/M chart bar is the

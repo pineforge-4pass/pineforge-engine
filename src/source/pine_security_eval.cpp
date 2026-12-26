@@ -7427,24 +7427,6 @@ void source::PineStrategyHost::begin_requests_at_last_bars() {
     }
 }
 
-std::optional<std::int64_t> source::PineStrategyHost::requested_row_after(
-        const internal::RequestedBar& bar) const {
-    const auto trading_days = scoped_trading_days();
-    const RequestCut cut(bar, session_timeframe(), symbol_calendar_, syminfo_);
-    const auto opened = has_rows_of(bar.timeframe) ? opening_of_row(bar.open_ms) : bar.open_ms;
-    const auto bucket = cut.bucket(opened);
-    std::optional<std::int64_t> after;
-    for (const auto& rows : request_rows(bar)) {
-        const auto row = rows.first([&](std::int64_t open) {
-            return cut.instant(open) > opened && cut.bucket(open) > bucket;
-        });
-        if (row == rows.size()) continue;
-        const auto open = cut.instant(rows.open(row));
-        after = after ? std::min(*after, open) : open;
-    }
-    return after;
-}
-
 }  // namespace pineforge
 
 bool pineforge::source::PineStrategyHost::has_native_daily_feed() const {
