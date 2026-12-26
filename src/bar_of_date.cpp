@@ -36,9 +36,11 @@ void each_file(const std::string& tz, const std::string& session, const Ask& ask
 std::optional<BarOfDate> bar_in(const DaysOnFile& file, const TradingDay& by_hours, std::int64_t front_closes,
                                 std::optional<bool> by_day, bool regular_alone) {
     const auto *const first = file.stamps->begin(), *const end = file.stamps->end();
+    // The text can open a date while the day in front still trades: a Monday on Friday's evening, ahead of a Saturday.
+    const auto from = std::max(by_hours.opens, front_closes);
     if (file.dates || file.how == RowStamps::own_close) {
         const auto* const bar = file.dates ? std::lower_bound(first, end, by_hours.date)
-                                           : std::upper_bound(first, end, by_hours.opens);
+                                           : std::upper_bound(first, end, from);
         if (bar == end) return std::nullopt;
         const bool own = *bar <= (file.dates ? by_hours.date : by_hours.closes);
         if (!own && (bar == first || regular_alone)) return std::nullopt;
@@ -46,7 +48,7 @@ std::optional<BarOfDate> bar_in(const DaysOnFile& file, const TradingDay& by_hou
     }
     const bool at_openings = file.how == RowStamps::plain;
     const auto* const behind = at_openings ? std::lower_bound(first, end, by_hours.closes)
-                                           : std::upper_bound(first, end, by_hours.opens);
+                                           : std::upper_bound(first, end, from);
     if (behind == first) return std::nullopt;
     const auto bar = static_cast<std::size_t>(behind - first) - 1;
     if (front_closes <= first[bar]) return BarOfDate{bar, at_openings};

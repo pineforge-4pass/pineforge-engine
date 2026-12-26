@@ -60,8 +60,9 @@ struct BarOfDate {
 //
 // It is one bar for each way in which a file can stamp its rows:
 // - with dates, by the exchange's midnight or that of UTC: the first bar from this date on,
-// - where they end (RowStamps::own_close): the first bar stamped behind the opening of the date,
-// - at a close in front of them (close_before, last_close): the last bar stamped no later than this opening,
+// - where they end (RowStamps::own_close): the first bar stamped behind the opening of the date, or behind
+//   `front_closes` if that is later,
+// - at a close in front of them (close_before, last_close): the last bar stamped no later than that,
 // - where they open: the last bar stamped ahead of the end of the date. If that lies ahead of `front_closes`, no bar
 //   opens on this date, not even between the two days. Then the bar is the one in front only if the date trades
 //   `by_day`, and else the next one, which holds this evening.

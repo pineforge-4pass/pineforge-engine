@@ -483,6 +483,7 @@ void reads_the_file_of_days() {
         std::vector<std::pair<int, int>> stamps;  // the day of January and the clock
         std::vector<Part> rows;
         std::vector<Day> days;
+        internal::RowStamps how = internal::RowStamps::plain;
     };
     const std::vector<Filed> filed{
         // Nobody has told that the exchange counts the Wednesday for Thursday.
@@ -508,6 +509,26 @@ void reads_the_file_of_days() {
          {{26, 20, By::file, {{25, 1500, 2900}, {26, 845, 1345}}},
           {27, 21, By::file, {{26, 1500, 2900}, {27, 845, 1345}}},
           {29, 22, By::file, {{27, 1500, 2900}, {29, 845, 1345}}}}},
+        // By the text Monday opens on Friday's evening, too, and each of the two dates finds its own bar all the same.
+        {"such a Saturday in a file of closes", "1500-0500,0845-1345:23456", {}, false,
+         {{25, 1345}, {26, 1345}, {27, 1345}, {29, 1345}, {30, 1345}},
+         {{25, 1500, 2900}, {26, 845, 1345}, {26, 1500, 2900}, {27, 845, 1345}, {29, 845, 1345}, {30, 845, 1345}},
+         {{26, 20, By::file, {{25, 1500, 2900}, {26, 845, 1345}}},
+          {27, 21, By::file, {{26, 1500, 2900}, {27, 845, 1345}}},
+          {29, 22, By::file, {{27, 1500, 2900}, {29, 845, 1345}}}}, internal::RowStamps::own_close},
+        {"such a Saturday in a file of the closes in front", "1500-0500,0845-1345:23456", {}, false,
+         {{24, 1345}, {25, 1345}, {26, 1345}, {27, 1345}, {29, 1345}},
+         {{25, 1500, 2900}, {26, 845, 1345}, {26, 1500, 2900}, {27, 845, 1345}, {29, 845, 1345}, {30, 845, 1345}},
+         {{26, 20, By::file, {{25, 1500, 2900}, {26, 845, 1345}}},
+          {27, 21, By::file, {{26, 1500, 2900}, {27, 845, 1345}}},
+          {29, 22, By::file, {{27, 1500, 2900}, {29, 845, 1345}}}}, internal::RowStamps::last_close},
+        // Behind the last bar nothing tells whether Monday has it as well. But the Saturday has traded by day.
+        {"a Saturday with the last bar on file", "1500-0500,0845-1345:23456", {}, false,
+         {{24, 1500}, {25, 1500}, {26, 1500}},
+         {{24, 1500, 2900}, {25, 845, 1345}, {25, 1500, 2900}, {26, 845, 1345}, {26, 1500, 2900}, {27, 845, 1345}},
+         {{26, 20, By::file, {{25, 1500, 2900}, {26, 845, 1345}}},
+          {27, 21, By::file, {{26, 1500, 2900}, {27, 845, 1345}}},
+          {29, 22, By::hours, {{27, 1500, 2900}, {29, 845, 1345}}}}},
         // The text puts Monday's night on Friday's evening. On a chart of days its own stamp alone shows where it is.
         {"a chart of days with a night on Sunday's evening", "1900-0745,0830-1320:23456", {}, false,
          {{23, 1900}, {24, 1900}, {25, 1900}, {28, 1900}, {29, 1900}}, {},
@@ -547,6 +568,7 @@ void reads_the_file_of_days() {
             stamps.push_back(scene.dates ? before_january + day : at(day, clock));
         internal::DaysOnFile file;
         file.stamps = std::make_shared<const internal::PeriodStamps>(std::move(stamps));
+        file.how = scene.how;
         file.dates = scene.dates;
         internal::EarlyOpenings shown;
         shown.days_on_file.push_back(std::make_shared<const internal::DaysOnFile>(file));

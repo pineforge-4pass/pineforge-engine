@@ -401,7 +401,8 @@ private:
     void on_free_date(std::int64_t date, const ShownByRows& rows, Word& word) {
         const auto bar = bar_of(date);
         const auto joined = bar ? goes_on(date, bar->bar) : std::nullopt;
-        if (joined && !*joined) {
+        // Which date the last bar on file has only the rows can tell: this one, if they trade by day.
+        if (joined ? !*joined : bar && rows.by_day.value_or(false)) {
             word.by = By::file;
             word.trades = true;
             return;
