@@ -564,11 +564,18 @@ private:
         }
         return std::nullopt;
     }
-    // Whether the next date has this bar as well. None if that one has no bar, for then nobody knows it yet.
+    // Whether the next date has this bar as well. It can even have one ahead of it, and that one holds both dates then.
+    // A date on which nobody trades by day only seems to have the bar behind this one, and a later date can still have
+    // this one. None if the next date has no bar, for then nobody knows it yet.
     std::optional<bool> goes_on(std::int64_t date, std::size_t bar) {
-        const auto next = neighbour(date, 1);
-        const auto its = next ? bar_of(*next) : std::nullopt;
-        return its ? std::optional(its->bar == bar) : std::nullopt;
+        std::optional<bool> on;
+        for (auto next = neighbour(date, 1); next; next = neighbour(*next, 1)) {
+            const auto its = bar_of(*next);
+            if (!its) break;
+            on = its->bar <= bar;
+            if (its->bar != bar + 1 || rows_on(*next).by_day.value_or(true)) break;
+        }
+        return on;
     }
     bool has_own_bar(std::int64_t date) {
         const auto bar = bar_of(date);
