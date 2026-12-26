@@ -478,7 +478,8 @@ int main() {
     for (const bool trades : {false, true}) {
         for (const char* const chart : {"2D", "3D"})
             count({hourly, chart, {}, false, at(live_day, 570), trades, thursday});
-        count({hourly, "1W", {}, false, at(live_day, 570), trades, friday});
+        // The requested week is over with that evening, too, though trades make a row there that opens ahead of it.
+        count({hourly, "1W", {"1W"}, false, at(live_day, 570), trades, friday});
         count({hourly, "2D", {}, false, at(live_day, 570), trades, saturday});
     }
     // Day 26 is a Saturday, 1 February. The month that it opens isn't over with it, nor is the week with the Friday.
