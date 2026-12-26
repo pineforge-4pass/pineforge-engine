@@ -97,9 +97,6 @@ const std::vector<Known> known{
      "! A flat bar on file is a day though the run is told that this date is off, or the hours leave it out. Beside a"
      " named day off `D` with lookahead then has the day's own last price at `close[1]`.",
      "none yet"},
-    {48, bars_on_file, "", "a chart round the clock", "request(\"D\")",
-     "! Another symbol's bar that opens in front of a day off is over with that date and not with the day behind it.",
-     "none yet"},
     {49, bars_on_file, "", "a chart round the clock", "the warning of a day off that nobody has named",
      "The warning names the trading day behind a day off and not the day off, also if the run is told of this.",
      "none yet"},
@@ -454,8 +451,6 @@ const std::vector<Count> counts{
     {47, "night/told_by_file", 8, 8022},
     {47, "one/told_by_file", 8, 2958},
     {47, "weekday_nights/told_by_file", 8, 8022},
-    {48, "night/other_symbol", 8, 284, 142},
-    {48, "weekday_nights/other_symbol", 8, 284, 142},
     {49, "night/other_symbol", 4, 4},
     {49, "weekday_nights/other_symbol", 4, 4},
     {50, "united/live", 2, 168},
