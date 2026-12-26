@@ -34,8 +34,8 @@
 // each of them. A run that nobody told has the Saturday in Monday's bar, and the file's two bars are one there,
 // from the open of the first to the close of the last. Beside hours without a night a Sunday's few rows are a
 // chart bar of their own. Where the file has none for it, the request has the chart bar itself. By weekday the
-// hours still have a Saturday on file in Monday's week there, and one on the list in Monday's bar. That is wrong, and
-// it isn't asked here. The dates and the prices are made up.
+// hours still have a Saturday on file in Monday's week there if nobody tells the run of it. That is wrong, and it
+// isn't asked here. The dates and the prices are made up.
 
 namespace {
 using namespace pineforge;
@@ -427,10 +427,10 @@ int main() {
             const bool joins_by_weekday = hours != texts[0] && chart != std::string("60");
             for (const bool midnight : {false, true}) {
                 ok &= check(hours, "the file has no bar for the Saturday", rows, with_monday, midnight, Nothing, chart);
-                ok &= check(hours, "the file has a bar for the Saturday", rows, own, midnight, OwnHours, chart);
-                if (joins_by_weekday) continue;
-                for (const Told told : {Nothing, AllDays})
+                for (const Told told : {AllDays, OwnHours})
                     ok &= check(hours, "the file has a bar for the Saturday", rows, own, midnight, told, chart);
+                if (joins_by_weekday) continue;
+                ok &= check(hours, "the file has a bar for the Saturday", rows, own, midnight, Nothing, chart);
                 for (const bool weeks : {false, true})
                     ok &= check(hours, "the file has a bar for the Saturday, and Monday's night is on its evening",
                                 nights, each, midnight, Nothing, chart, false, weeks);

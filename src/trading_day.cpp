@@ -918,6 +918,12 @@ private:
             auto windows = windows_of(date, word);
             open_with(date, windows, word.listed->first);
             if (what_ == AskedFor::bars && has_usual_hours(date) && !windows.empty()) {
+                // A window of the text that is over ahead of the listed opening is no part of the day, such as a
+                // Monday's night on Friday's evening. A listed Saturday can trade in between.
+                const auto first = std::find_if(windows.begin(), windows.end(), [&](const Window& window) {
+                    return word.listed->first < ms_of(window.to);
+                });
+                if (first != windows.end()) windows.erase(windows.begin(), first);
                 day = day_of(date, windows);
             } else {
                 day.opens = word.listed->first;
