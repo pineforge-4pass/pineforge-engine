@@ -97,6 +97,12 @@ MACD(12,26,9) on made_up_15m_7d.csv — 672 bars, 2026-04-29 18:15 → 2026-05-0
 The 49th trade is still open when the data end. It stays in the trade list, with
 `open_at_end` 1; the net profit is that of the 48 closed ones.
 
+**Which market is your file from?** [Say which market it is](https://github.com/pineforge-4pass/pineforge-release#say-which-market-it-is)
+before you run a file of your own, with the image of Path B or with `pineforge-run`: this
+script can't be told. The prices here are made up, for a coin that trades round the clock,
+and a run takes every file for one until you say otherwise. A future's or a share's days,
+weeks and months can then be wrong, and beside a second price file too early.
+
 For a run on real prices fetch the last seven days and name the file:
 
 ```bash
