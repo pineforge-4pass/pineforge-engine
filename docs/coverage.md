@@ -1327,7 +1327,7 @@ compared as they are printed, trade by trade, before anything is joined or trimm
 | Profit | at most half a cent apart; above about 130,000 the same as a 32-bit number |
 
 - "The same number" is the same decimal number: 1.50 is 1.5. The noise of a floating-point
-  number doesn't count: 3085.7400000000002 is 3085.74.
+  number doesn't count: 2500.7000000000003 is 2500.7.
 - TradingView prints whole cents, hence the half cent. Its lists show a profit as a 32-bit
   number holds it, and from about 130,000 on such a number has no room for every cent. There
   both profits have to be the same 32-bit number.
