@@ -21,6 +21,8 @@
 //   is over with the print, also among the rows with which the live run begins.
 // - In two markets the rows are of an hour and the chart's own bars, each of them whole when it comes. A day closes on
 //   their grid, or a quarter of an hour behind it.
+// - Without prints such a row is longer than what trades in front of a break, and by its length alone it reaches the
+//   day's close. The requested day, two days or week that holds it goes on behind the break.
 // - The hours have two parts, joined by a comma or by a U.
 // - The print is the first thing that the live run gets, or the feed sends single trades. Or the run begins with a
 //   single row.
@@ -247,6 +249,15 @@ std::string name_of(const Play& play, std::size_t place) {
     return '"' + play.requests[(place - 1) % count] + (place > count ? "\", requested during the run," : "\"");
 }
 
+// When the row that opens at `row` is over: a close or a break can cut it short.
+Stamp end_of(const Play& play, Stamp row) {
+    Stamp ends = row + play.market.step * minute;
+    for (int day = 0; day <= play.until; ++day)
+        for (const Part& part : parts_on(play, day))
+            if (at(day, part.opens) <= row && row < at(day, part.closes)) ends = std::min(ends, at(day, part.closes));
+    return ends;
+}
+
 bool taken_live(Script& live, const std::vector<Bar>& rows, const Play& play, bool ends = true) {
     const int step = play.market.step;
     auto row = rows.begin();
@@ -264,7 +275,7 @@ bool taken_live(Script& live, const std::vector<Bar>& rows, const Play& play, bo
             taken = taken && live.stream_push_tick({time, ++number, price, row->volume / 4});
             if (!print) time += minute;
         }
-        taken = taken && live.stream_advance_time(row->timestamp + (print ? 0 : step * minute));
+        taken = taken && live.stream_advance_time(print ? row->timestamp : end_of(play, row->timestamp));
     }
     return taken && (!ends || live.stream_end(false));
 }
@@ -468,6 +479,19 @@ int main() {
         for (const bool trades : {false, true})
             count({moving, "60", hours, true, at(10, 555), trades, {"a close that moves", later, {}, by_list}});
         count({day_alone, "60", hours, true, at(live_day, 630), false, {"rows of an hour", {}, {}, by_list}});
+    }
+    // Here it is longer than the morning. On day 10 the afternoon is short, by hours of its own or by the list. The
+    // night is a part in front of a break, too.
+    const Market eight_hours{two_parts.hours, two_parts.parts, 480}, five_hours{two_parts.hours, two_parts.parts, 300};
+    const Market by_night{evening_by_days.hours, evening_by_days.parts, 480};
+    const std::vector<OddDay> afternoon{{10, {{570, noon, false}, {780, 870}}}};
+    const std::vector<std::string> longer{"1D", "2D", "1W"};
+    for (const bool trades : {false, true}) {
+        count({eight_hours, "480", longer, false, at(live_day, 570), trades});
+        count({by_night, "480", longer, false, at(live_day, 525), trades});
+        for (const Odd& days : {Odd{"a short afternoon", afternoon, {{10, "0930-1200,1300-1430"}}},
+                                Odd{"a list of all trading days with a short afternoon", afternoon, {}, true}})
+            count({five_hours, "300", longer, false, at(live_day, 570), trades, days});
     }
     // Each of these days is the last one in a bar of the chart. Day 10 is a Thursday.
     const Market hourly{"0930-1600", {{570, 960}}, 60};
