@@ -10040,6 +10040,11 @@ std::optional<std::int64_t> source::PineStrategyHost::due_after(
     const auto behind = open_ms + native_calendar::fixed_bucket_ms(*input);
     if (!listed && behind > open_ms && behind < slot->next_input_open_ms
         && !native_calendar::closed_until(*hours, symbol, behind, open_ms, any_time, memo)) return behind;
+    // A later date can have the trading of this one in its hours, as that of a short holiday. They say when the next
+    // row comes, also if nobody has told that the holiday is off.
+    const auto held = listed ? std::nullopt
+        : trading_days.corrected_day(at, syminfo_.timezone, syminfo_.session);
+    if (held && held->carried && held->held.value_or(false)) return run.next_opening(at, any_time);
     // The usual hours skip a date that they leave out, such as a Saturday. With hours of its own it opens all
     // the same.
     const auto due = listed || syminfo_.session_corrections.empty() ? slot->next_input_open_ms
