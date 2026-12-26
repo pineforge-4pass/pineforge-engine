@@ -433,9 +433,9 @@ public:
                           const std::string& timezone, const std::string& session,
                           bool on_listed_day = false, internal::KeptAnswers::Stretch* quiet = nullptr) const;
     // The instant by which that list knows an input of `seconds` length. The chart bar that reaches the close of a
-    // listed day can hold inputs behind it, and they count with the day's last instant. So does the print at a close,
-    // for a bar within the day at the usual close. The chart bar in which a listed day opens can hold inputs ahead of
-    // it, and for a requested day, week or month they count with its opening.
+    // listed day can hold inputs behind it, and they count with the day's last instant. So does the print at a close.
+    // The chart bar in which a listed day opens can hold inputs ahead of it, and for a requested day, week or month
+    // they count with its opening.
     std::int64_t listed_instant(const TimeframeAggregator& requested, std::int64_t stamp, std::int64_t seconds,
                                 const std::string& timezone, const std::string& session) const;
     // Where the chart bar opens that holds such an input. One as long as the chart's bars is one

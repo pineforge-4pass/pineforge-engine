@@ -2278,9 +2278,9 @@ private:
     // Whether passed_early_close is known to have nothing for a row of the history, without a look at the calendar.
     bool ahead_of_early_close(std::int64_t row_ms) const noexcept;
     // The early close that a row lies behind, also one at that close itself. Nothing for the print
-    // there, which belongs to its day as at the usual one (TradingCalendarScope::closing_print), nor
-    // on an extended chart, whose days have every row. To a bar of whole hours these are rows like the
-    // others there, and that one asks with `by_hours`, here and in has_late_rows.
+    // there, which belongs to its day and to the bars that this close cuts short, as at the usual one
+    // (TradingCalendarScope::closing_print), nor on an extended chart, whose days have every row. To a
+    // bar of whole hours the latter are late rows as well, and it asks with `by_hours`, here and in has_late_rows.
     std::optional<std::int64_t> passed_early_close(std::int64_t row_ms, bool by_hours = false) const;
     // aggregate_request_input for the requests of a script. A row behind an early close goes by
     // late_request_bar. Over history the chart bar that reaches that close shows a bar of whole
@@ -3750,10 +3750,13 @@ private:
     // That close behind the live row at `at`, if it is the last one before it. It is that of the day, or the end of
     // a part in front of a break if the feed sends one there as well.
     std::optional<std::int64_t> print_behind(std::int64_t at, const TimeframeAggregator* request = nullptr) const;
-    // Whether an announced print at `close` ends the requested bars within the day that this close cuts short: at the
-    // usual last close of a trading day, and in front of a break if the feed sends one there as well. Such a break is
-    // also the weekend behind Friday's night, where Monday's day begins with it.
+    // Whether the print that follows at `close` ends the requested bars within the day that this close cuts short: at
+    // the last close of a trading day, an early one too, and in front of a break if the feed has announced one there as
+    // well. Such a break is also the weekend behind Friday's night, where Monday's day begins with it.
     bool ends_with_print(std::int64_t close) const;
+    // The close behind the live row at `at` (print_behind) at which a print is due that such bars wait for. The feed
+    // has announced it, or it is an early close and the day before ended with one.
+    std::optional<std::int64_t> print_due_behind(std::int64_t at, const TimeframeAggregator* request = nullptr) const;
     // Whether the requested bar in progress still waits for the print at `close`, behind the chart bar that ends there:
     // a day, a week and a month do, and so does a bar within the day that this close cuts short. A live run can take
     // it by print_follows. Over history the rows tell it.

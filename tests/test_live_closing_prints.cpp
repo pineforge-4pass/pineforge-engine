@@ -35,8 +35,6 @@
 //
 // NOT ASKED YET:
 // - A print in front of a break inside the day, for which nothing waits.
-// - Whole hours at an early close within one date. A finished run shows the print one chart bar ahead there, as
-//   recorded on TradingView, and no live run can.
 // - On charts of 15 and 30 minutes a holiday with hours of its own that end at noon. A live run gives the requested bar
 //   that such a print opens one chart bar late.
 //

@@ -13,9 +13,10 @@
 // It belongs to every bar that has opened before the close and isn't full there: "The chart's last bar in front of such
 // a close then waits for the print [...] and holds the print, as in a run over all bars at once. So does a requested
 // bar that holds it, also where the print makes a chart bar of its own" (docs/pages/streaming.md). It is so at the
-// close of a day and in front of a break, over which the bars count on (`U`) or not. A list of all trading days changes
-// nothing in it, nor does it matter whether the run is finished or live, and whether the live run gets rows or single
-// trades. No request has the price of a print before the print has come.
+// close of a day, an early one too, and in front of a break, over which the bars count on (`U`) or not. It doesn't
+// matter whether a date tells its own hours, a list of all trading days does, or both, nor whether the run is finished
+// or live, and whether the live run gets rows or single trades. No request has the price of a print before the print
+// has come.
 //
 // What each chart bar shows is counted here from the rows alone. A bar of so many minutes has the rows that its count
 // gives it, from where the count begins. If it is full at the very close, the print is the first row of the next bar. A
@@ -34,18 +35,31 @@ using Stamp = std::int64_t;
 constexpr Stamp minute = 60'000;
 constexpr int step = 15;                    // the minutes of a row
 constexpr int monday = 23'895;              // 4 June 2035 in days from 1 January 1970, day 0
-constexpr int live_day = 9, last_day = 14;
-constexpr int quiet_day = 11;               // nobody trades right in front of its last print
+constexpr int live_day = 9, last_day = 15;
+constexpr bool is_quiet(int day) { return day == 11 || day == 14; }  // nobody trades right in front of its last print
 constexpr Stamp at(int day, int minutes) { return (Stamp{monday + day} * 1440 + minutes) * minute; }
 
 struct Part {
     int opens, closes;  // in minutes of the day
 };
+struct Own {
+    int day;  // with hours of its own
+    const char* hours;
+    std::vector<Part> parts;
+};
 struct Market {
     const char* hours;
     std::vector<Part> parts;
+    std::vector<Own> own;
     int counts_from = 0;  // if the count of the bars goes on over the break, the minute at which it begins
+    const std::vector<Part>& parts_on(int day) const {
+        for (const Own& date : own)
+            if (date.day == day) return date.parts;
+        return parts;
+    }
 };
+// Who tells the hours of those dates.
+enum class Told { hours, list, both };
 enum class Way {
     finished,
     untold,    // finished, and only the rows show that these are prints
@@ -55,16 +69,17 @@ enum class Way {
 };
 struct Run {
     const Market& market;
-    bool listed;  // whether the run has a list of all trading days
+    Told told;
     Way way;
     const char* chart;
     bool by_trades() const { return way == Way::trades || way == Way::own_bars; }
 };
 std::string name_of(const Run& run) {
+    const char* const tells[]{"each date by its hours", "all dates by a list", "each date by its hours and a list"};
     const char* const ways[]{"finished", "finished, prints not announced", "live", "live by single trades",
                              "live by single trades behind the chart's own bars"};
-    return std::string(run.market.hours) + (run.listed ? ", with a list of all trading days" : "") + ", chart \""
-        + run.chart + "\", " + ways[static_cast<int>(run.way)];
+    return std::string(run.market.hours) + ", " + tells[static_cast<int>(run.told)] + ", chart \"" + run.chart
+        + "\", " + ways[static_cast<int>(run.way)];
 }
 
 struct Row {
@@ -74,15 +89,15 @@ struct Row {
     bool print;
     double price;
 };
-// Behind each part comes its print. A live run that gets rows would stop at the one that the quiet day lacks.
+// Behind each part comes its print. A live run that gets rows would stop at the one that a quiet day lacks.
 std::vector<Row> rows_of(const Run& run) {
     std::vector<Row> rows;
     for (int day = 0; day <= last_day; ++day) {
         if (day % 7 > 4) continue;
-        const auto& parts = run.market.parts;
+        const auto& parts = run.market.parts_on(day);
         for (const Part& part : parts) {
             const Part count = run.market.counts_from ? Part{run.market.counts_from, parts.back().closes} : part;
-            const bool last = part.closes == parts.back().closes, quiet = last && day == quiet_day;
+            const bool last = part.closes == parts.back().closes, quiet = last && is_quiet(day);
             const Stamp behind = last ? at(day + 1, 0) : at(day, parts.back().opens);
             for (int time = part.opens; time <= part.closes; time += step)
                 if (!quiet || run.way == Way::live || time != part.closes - step)
@@ -179,7 +194,10 @@ private:
 bool tell(Script& script, const Run& run, const std::vector<Row>& rows) {
     script.set_syminfo_session(run.market.hours);
     if (run.way != Way::untold) script.set_syminfo_metadata("closing_prints", run.market.parts.size() > 1 ? 2 : 1);
-    if (!run.listed) return true;
+    if (run.told != Told::list)
+        for (const Own& date : run.market.own)
+            if (!script.add_session_correction(20350604 + date.day, date.hours)) return false;
+    if (run.told == Told::hours) return true;
     SessionDates days;
     for (const Made& day : days_of(rows)) days.emplace_back(day.opens, day.ends);
     return script.set_symbol_calendar(days);
@@ -282,11 +300,22 @@ int wrong_values(const Run& run) {
 }  // namespace
 
 int main() {
-    const std::vector<Part> whole{{570, 960}}, two{{570, 720}, {780, 960}};
-    const std::vector<Market> markets{{"0930-1600", whole},
-                                      {"0930-1200,1300-1600", two},
-                                      {"0930-1200U1300-1600", two, 570},
-                                      {"0930-1200A0900U1300-1600", two, 540}};
+    // Four dates of each have hours of their own. The first one closes as usual and the others early, the last two of
+    // them in the live part of the run.
+    const std::vector<Part> one{{570, 960}}, two{{570, 720}, {780, 960}}, morning{{570, 720}}, noon{{570, 780}};
+    const std::vector<Part> up_to_1415{{570, 720}, {780, 855}}, up_to_1430{{570, 720}, {780, 870}};
+    const std::vector<Market> markets{
+        {"0930-1600", one,
+         {{2, "0930-1600", one}, {3, "0930-1245", {{570, 765}}}, {10, "0930-1300", noon}, {14, "0930-1300", noon}}},
+        {"0930-1200,1300-1600", two,
+         {{2, "0930-1200,1300-1600", two}, {3, "0930-1200,1300-1415", up_to_1415}, {10, "0930-1200", morning},
+          {14, "0930-1200,1300-1430", up_to_1430}}},
+        {"0930-1200U1300-1600", two,
+         {{2, "0930-1200U1300-1600", two}, {3, "0930-1200U1300-1415", up_to_1415}, {10, "0930-1200", morning},
+          {14, "0930-1200U1300-1430", up_to_1430}}, 570},
+        {"0930-1200A0900U1300-1600", two,
+         {{2, "0930-1200A0900U1300-1600", two}, {3, "0930-1200A0900U1300-1415", up_to_1415},
+          {10, "0930-1200A0900", morning}, {14, "0930-1200A0900U1300-1430", up_to_1430}}, 540}};
     int runs = 0, unlike = 0, values = 0;
     const auto count = [&](const Run& run) {
         const int wrong = wrong_values(run);
@@ -296,11 +325,11 @@ int main() {
     };
     for (const Market& market : markets)
         for (const char* const chart : {"15", "30", "45", "60", "90", "120"})
-            for (const bool listed : {false, true}) {
+            for (const Told told : {Told::hours, Told::list, Told::both}) {
                 for (const Way way : {Way::finished, Way::untold, Way::live, Way::trades})
-                    count({market, listed, way, chart});
+                    count({market, told, way, chart});
                 // With a U a chart bar can open in the break, and nothing says how the exchange stamps it.
-                if (!market.counts_from) count({market, listed, Way::own_bars, chart});
+                if (!market.counts_from) count({market, told, Way::own_bars, chart});
             }
     std::cout << runs << " runs, " << unlike << " of them wrong in " << values << " values\n";
     return unlike ? 1 : 0;

@@ -5190,10 +5190,10 @@ bool NativeExecutionConsumer::chart_bar_counts(const TimeframeAggregator& reques
     const auto* const list = Days::days_in_force();
     if (quiet->holds(stamp)
         && (on_listed_day || !list || list->empty() || !Days::passed_close(stamp, timezone, session))) return true;
-    // The print at a close belongs to the day that ends there. For a bar within the day it is an
-    // input like any other.
-    if (requested.calendar_period() != CalendarPeriod::NONE && Days::closing_print(stamp, timezone, session))
-        return true;
+    // The print at a close belongs to every bar that goes on up to that close: to the day, the week and the month, and
+    // to a bar within the day that the close cuts short. One that is full there is over, and the print opens the
+    // next one.
+    if (Days::closing_print(stamp, timezone, session)) return true;
     return requested.takes(stamp, chart_bar_opening(stamp, requested.input_seconds()));
 }
 
@@ -5205,8 +5205,9 @@ std::int64_t NativeExecutionConsumer::listed_instant(
     // It goes by its stamp, on a short day and in front of a listed Saturday as on all others.
     if (seconds >= kSecPerDay && internal::TradingPeriod::counting_instant(stamp, timezone, session) != stamp)
         return stamp;
+    // The print at a close is of the day that ended there.
+    if (const auto within = Days::instant_in_day(stamp, timezone, session); within != stamp) return within;
     if (requested.calendar_period() != CalendarPeriod::NONE) {
-        if (const auto within = Days::instant_in_day(stamp, timezone, session); within != stamp) return within;
         const bool finer = script_tf_.is_fixed() && seconds * 1000 < native_calendar::fixed_bucket_ms(script_tf_);
         const auto chart = finer ? script_calendar_interval(stamp) : std::nullopt;
         const auto from = chart ? chart->open_ms : stamp;
@@ -5214,8 +5215,7 @@ std::int64_t NativeExecutionConsumer::listed_instant(
         if (const auto at = Days::opens_inside(from, length, timezone, session); at && stamp < *at) return *at;
     }
     const auto close = Days::passed_close(stamp, timezone, session);
-    if (!close) return Days::instant_in_day(stamp, timezone, session);  // the print is of the day that ended there
-    return chart_bar_opening(stamp, seconds) < *close ? *close - 1 : stamp;
+    return close && chart_bar_opening(stamp, seconds) < *close ? *close - 1 : stamp;
 }
 
 std::int64_t NativeExecutionConsumer::chart_bar_opening(std::int64_t stamp, std::int64_t seconds) const {

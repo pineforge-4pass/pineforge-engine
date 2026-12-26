@@ -8424,7 +8424,7 @@ std::optional<internal::TradingCalendarScope::ListedDay> internal::TradingCalend
 
 bool internal::TradingCalendarScope::behind_early_close(
         int64_t ms, const std::string& tz, const std::string& session, bool by_hours) {
-    if (!by_hours && holds_chart_open(ms, tz, session)) return false;
+    if (by_hours ? closing_print(ms, tz, session) : holds_chart_open(ms, tz, session)) return false;
     const auto filed = corrected_day(ms, tz, session);
     const auto day = listed_day(filed ? filed->date : recurring_date(ms, tz, session), tz, session);
     return day && day->bounds.close <= ms && ms < day->usual_close;

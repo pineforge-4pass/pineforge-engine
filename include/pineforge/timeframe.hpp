@@ -2065,8 +2065,8 @@ public:
                                                const std::string& session);
     // Whether a bar that opens at `ms` comes behind the early close of a listed day,
     // while the usual hours still run. Such a bar has no day. The print at that close
-    // has one, and so has every bar where `session_kind` is "extended". They are such
-    // bars only with `by_hours`, which asks the hours alone.
+    // has one, and so has every bar where `session_kind` is "extended". The latter are
+    // such bars with `by_hours`, which goes by the hours, and the print is none there.
     static bool behind_early_close(int64_t ms, const std::string& tz, const std::string& session,
                                    bool by_hours = false);
     // Borrow the symbol's own lists, without a daily feed or its openings.

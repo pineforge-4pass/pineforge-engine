@@ -25,8 +25,8 @@
 // break, or inside a part of a day. The requests are plain, or they look ahead and read close[1]. A close or a break
 // can cut the last bar of a request short, and what the history has finished there is finished when the live rows
 // begin.
-// The third week has a day off, and a day that closes early. The rows are of 15 minutes and the dates are made up.
-// The prices jump, so that a wrong bar shows in the trades.
+// The third week has a day off, and a day that closes early, where the feed sends its print, too. The rows are of 15
+// minutes and the dates are made up. The prices jump, so that a wrong bar shows in the trades.
 // By itself the program plays 28 live runs on the second and the third week (`scenes`). With the word `all` behind its
 // name it plays each market with every kind of prints, of requests and of charts from every beginning, on four weeks:
 // 679 live runs, which take half a minute in Release. Play them when you change how a live run reads its rows.
@@ -36,8 +36,6 @@
 // - lookahead beside a print at every part's end where the hours have one part. It is the print at the last close.
 // - rows that end with a print in front of a break inside the trading day. A live run gives the chart bar that has
 //   this print alone at once, a finished run only when a later row shows that the bar is over.
-// NOT ASKED YET:
-// - a closing print on a day that closes early. A finished chart bar in front of it already has the print's price.
 
 namespace {
 using namespace pineforge;
@@ -152,7 +150,7 @@ struct Script final : source::PineStrategyHost {
         set_syminfo_session(market.hours);
         if (play.prints) set_syminfo_metadata("closing_prints", play.prints);
         if (market.has_day_off) taken = strategy_add_syminfo_session_holiday(handle(*this), written(day_off)) == 0;
-        if (const char* const hours = play.prints ? nullptr : market.short_hours)
+        if (const char* const hours = market.short_hours)
             taken &= strategy_add_syminfo_session_correction(handle(*this), written(short_day), hours) == 0;
     }
     void configure_security_evaluators() override {
@@ -234,7 +232,7 @@ Rows rows_of(const Market& market, const Play& play) {
     const int last = std::min(market.last_day, play.last_day);
     for (int day = play.first_day; day <= last; ++day) {
         if (day % 7 > 4 || (day == day_off && market.has_day_off)) continue;
-        const bool closes_early = day == short_day && market.short_hours && !play.prints;
+        const bool closes_early = day == short_day && market.short_hours;
         const auto& parts = closes_early ? market.short_parts : market.parts;
         for (std::size_t i = 0; i < parts.size(); ++i) {
             if (day == live_from) rows.known[i] = rows.all.size();

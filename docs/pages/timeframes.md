@@ -312,11 +312,11 @@ A bar stamped at the close itself is the print there if no other bar follows it 
 the next session, and if the day before ended with one or the feed has announced such
 prints (@ref streaming). Otherwise it is trading behind the close like any other. At the
 usual close a bar that comes a good while later changes nothing (@ref mtf). The print
-belongs to the day that ends, on every chart, and to
-its week and its month. A bar of whole hours holds it like every other bar of its hours,
-such as the `"60"` bar of 12:30. One of `"30"`, `"45"` or `"90"` has it only where the
-chart's own bar does. A live run can't know whether another bar comes, and takes this
-one.
+belongs to the day that ends, on every chart, to its week and its month, and to each
+requested bar within the day that this close cuts short, whatever its length: the `"45"`,
+the `"60"` and the `"90"` bar of 12:30 hold the print of 13:00 and come with it, as at the
+usual close. The `"30"` bar of 12:30 is full at 13:00, and the print opens the next one. A
+live run can't know whether another bar comes, and takes this one.
 
 All of this holds whether the date has hours of its own or the list of all trading days
 (`symbol_calendar_days`, see @ref live_surface) names the close. In a live run both say that

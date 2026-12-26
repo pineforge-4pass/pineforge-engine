@@ -480,12 +480,10 @@ bool shorter_requests(Told told, Hours way) {
                 script, played, own ? an_hour_without_rows : on_hours);
 }
 
-// The row of 12:30 alone is the print at the close where the day before ended with one, and else trading
-// behind the close like several rows. The day asks for that. A bar within the day goes by its length
-// either way: the one of whole hours has the row, and comes with the chart bar that reaches the close.
-// expectation corrected: a print came with its own chart bar, in a bar of 90 minutes, too -> this rule,
-// because "one of whole hours holds every bar of its hours" and one of any other length only "bars that
-// open before the close" (docs/pages/timeframes.md).
+// The row of 12:30 alone is trading behind the close like several rows, unless the day before ended with a print.
+// Then a bar within the day goes by its length: the one of whole hours has the row, and comes with the chart bar that
+// reaches the close, because "one of whole hours holds every bar of its hours" and one of any other length only "bars
+// that open before the close" (docs/pages/timeframes.md).
 const std::vector<Ask> ending = and_with_gaps({{"60", false, false, true}, {"90", false, false, true},
                                                {"240", false, false, true}, {"60", true, false, true},
                                                {"240", true, false, true}});
@@ -505,6 +503,29 @@ const std::vector<Line> one_live_row{
                        "0/240/180900"}},
 };
 
+// If each day ends with a print, so does this Friday. As at the usual close every bar within the day that this close
+// cuts short has it and comes with its own chart bar. Thursday's last hours end with 141530, the print there.
+// expectation corrected: the one of whole hours had it one chart bar before it came, and the one of 90 minutes never
+// -> this rule, which 1.16.0 kept as well, because the print "belongs to the day that ends [...] and to each requested
+// bar within the day that this close cuts short, whatever its length" (docs/pages/timeframes.md).
+const std::vector<Line> one_print{
+    {friday, 720, 15, {"-60/0/151145", "-90/0/151145", "-1380/-1230/141530", "0/30/151230", "-180/30/151230"}},
+    {friday, 735, 15, {"-75/-15/151145", "-105/-15/151145", "-1395/-1245/141530", "-15/15/151230",
+                       "-195/15/151230"}},
+    {friday, 750, 15, {"-30/0/151230", "-30/0/151230", "-210/0/151230", "-30/0/151230", "-210/0/151230"}},
+    {monday, 540, 15, {"-4140/-4110/151230", "-4140/-4110/151230", "-4320/-4110/151230", "0/60/180945",
+                       "0/240/181245"}},
+};
+// With lookahead a live run shows what has come by then.
+const std::vector<Line> one_live_print{
+    {friday, 720, 15, {"-60/0/151145", "-90/0/151145", "-1380/-1230/141530", "0/30/151200", "-180/30/151200"}},
+    {friday, 735, 15, {"-75/-15/151145", "-105/-15/151145", "-1395/-1245/141530", "-15/15/151215",
+                       "-195/15/151215"}},
+    one_print[2],
+    {monday, 540, 15, {"-4140/-4110/151230", "-4140/-4110/151230", "-4320/-4110/151230", "0/60/180900",
+                       "0/240/180900"}},
+};
+
 bool one_row_at_the_close(Told told, bool prints, bool live) {
     const auto rows = rows_of(15, opens, {early}, prints);
     Script script(ending, rows);
@@ -514,10 +535,7 @@ bool one_row_at_the_close(Told told, bool prints, bool live) {
     } else {
         played = played && go_live(script, rows);
     }
-    auto want = live ? one_live_row : one_late_row;
-    // Thursday ends at the usual close, and its last hours have the print there. expectation corrected: with the list
-    // they had none -> they have it, for the reason at at_the_usual_close.
-    if (prints) want.front().shows[2] = "-1380/-1230/141530";
+    const auto& want = prints ? (live ? one_live_print : one_print) : (live ? one_live_row : one_late_row);
     return same(std::string(prints ? "one row at the close" : "one row at the close and none the day before")
                     + (live ? ", live" : "") + ", told by " + name_of(told),
                 script, played, want);

@@ -1663,15 +1663,14 @@ bool source::PineStrategyHost::requested_close_ahead(
 }
 
 bool source::PineStrategyHost::waits_for_print(const TimeframeAggregator& requested, std::int64_t close) const {
-    if (requested.calendar_period() != CalendarPeriod::NONE) return print_follows(close, &requested);
-    if (requested.bucket_open_ms(close) != requested.current().timestamp || !counts_for_request(requested, close))
-        return false;
-    if (scheduler_.retains_stream()) return print_follows(close) && ends_with_print(close);
-    const auto &tz = syminfo_.timezone, &session = syminfo_.session;
+    const bool in_days = requested.calendar_period() != CalendarPeriod::NONE;
+    if (!in_days && (requested.bucket_open_ms(close) != requested.current().timestamp
+                     || !counts_for_request(requested, close))) return false;
+    if (scheduler_.retains_stream()) return print_follows(close, &requested) && (in_days || ends_with_print(close));
     const auto trading_days = scoped_trading_days();
     const auto chart = NativeExecutionConsumer::bound(*this).script_calendar_interval(close);
-    return !foreign_context_ && chart && chart->open_ms == close && !trading_days.passed_close(close, tz, session)
-        && trading_days.closing_print(close, tz, session);
+    return !foreign_context_ && chart && chart->open_ms == close && !(in_days && requested.prints_apart())
+        && trading_days.closing_print(close, syminfo_.timezone, syminfo_.session);
 }
 
 // Rows end these bars in aggregate_request_input: the last row of the bar, or the first one behind it. Without a last

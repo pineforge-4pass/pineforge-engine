@@ -56,8 +56,9 @@ look-ahead information is unavailable to a continuing live run:
 - Historical EOF can seal the final run/session boundary. Live needs an explicit
   end event or a known calendar boundary; provisional last-regular-session-bar
   facts cannot assume an unseen next bar or session closure.
-- On a day that closes early a request within the day has, over history, the price of
-  the closing row one chart bar before that row, as in Pine. Live gets it with the row.
+- On a day that closes early and trades on behind that close a request of whole hours has,
+  over history, the later rows of its hours one chart bar before the first of them, as in
+  Pine. Live gets them as they come. A closing print there comes with its own row in both.
 
 These look-ahead differences are deliberate, like TradingView history versus
 realtime. They are not emulated by supplying future data to live execution.
@@ -428,10 +429,11 @@ follows the same rule as every other chart: bars of the closed market are refuse
   a time behind the close, and holds the print, as in a run over all bars at once. So does
   a requested bar that holds it, also where the print makes a chart bar of its own, as at
   16:00 on 15 minutes. Say no time behind the close before the print has come: the day is
-  over then, `pineforge-live` refuses the print, and the run stops. At an early close that the run was told the print belongs in the
-  feed, too: the chart's bar and a requested day wait for it. A feed that trades on behind
-  an early close must not set it: a live run would take the bar at that close for the
-  print, and the day's value would differ by that bar from a run over history.
+  over then, `pineforge-live` refuses the print, and the run stops. At an early close that
+  the run was told the print belongs in the feed, too, and the same bars wait for it. A feed
+  that trades on behind an early close must not set it: a live run would take the bar at
+  that close for the print, and the day's value would differ by that bar from a run over
+  history.
 
   Say what the feed sends, not more and not less. With 1 nothing waits in front of a break.
   If a print comes there all the same, the run names the first in the warning
