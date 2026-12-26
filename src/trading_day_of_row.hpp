@@ -6,11 +6,12 @@
 
 #include "trading_day.hpp"
 
-#include <pineforge/timeframe.hpp>  // RowStamps
+#include <pineforge/timeframe.hpp>  // CalendarPeriod, RowStamps
 
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace pineforge::internal {
 
@@ -63,5 +64,16 @@ RowOpening opening_of_row(std::int64_t stamp, RowStamps how, const std::string& 
 // stamp the hours alone say it. A row that is stamped where a day of the run opens is that day's, whichever date the
 // hours alone would give it: the night in front of a day off counts for the next day, which opens there then.
 bool stands_for_no_day(std::int64_t stamp, RowStamps how, const std::string& tz, const std::string& session);
+
+// A file can date each day by its opening, and each week and month by that of its first day. That is the evening in front
+// of a day mostly, and the next day behind this date. But a day can also open in the morning of its own date, as all of
+// them do from a change of the hours on, and then no evening of the next day begins there. By the hours none begins in
+// front of days off either, but the row in front holds that date then, or is of the same week or month. Gives the
+// exchange's own midnight of each row's trading date. Empty if a stamp is no date, or if two rows would get one.
+std::vector<std::int64_t> dates_of_openings(const std::vector<Bar>& rows, CalendarPeriod unit, int count,
+                                            const std::string& tz, const std::string& session);
+
+// Whether a stamp is no more than the date on which its day `opens`.
+bool names_opening(std::int64_t stamp, std::int64_t opens, const std::string& tz);
 
 }  // namespace pineforge::internal

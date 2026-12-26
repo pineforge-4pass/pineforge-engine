@@ -2,6 +2,7 @@
 
 #include <pineforge/native_calendar.hpp>
 
+#include "engine_internal.hpp"
 #include "timezone.hpp"
 
 #include <algorithm>
@@ -76,6 +77,41 @@ bool stands_for_no_day(std::int64_t stamp, RowStamps how, const std::string& tz,
     }();
     const auto day = trading_day_of_row(stamp, how, tz, session);
     return meant && (!day || (day->date != *meant && day->opens != stamp));
+}
+
+std::vector<std::int64_t> dates_of_openings(const std::vector<Bar>& rows, CalendarPeriod unit, int count,
+                                            const std::string& tz, const std::string& session) {
+    const auto begins = [&](std::int64_t date) {
+        return unit == CalendarPeriod::DAY ? date : joined_period(date, unit, count).first;
+    };
+    std::vector<std::int64_t> dates;
+    std::int64_t in_front = 0;  // the date on which the row in front opens
+    for (const Bar& row : rows) {
+        const auto named = by_clock(row.timestamp, tz).named;
+        if (!named) return {};
+        const auto begins_there = [&](const std::optional<TradingDay>& day) {
+            return day && std::any_of(day->parts.begin(), day->parts.end(), [&](const TradingDay::Part& part) {
+                return by_clock(part.from, tz).date == *named;
+            });
+        };
+        const auto next = trading_day_behind(*named, tz, session);
+        const bool held = !dates.empty() && begins(dates.back()) >= begins(*named);  // by the row in front
+        const bool own = !held && !begins_there(next) && begins_there(trading_day_of(*named, tz, session));
+        const auto date = own || !next ? *named + !own : next->date;
+        // By the hours two rows can open in front of one day, as beside a Saturday that trades without a word to the
+        // run. The date of the first one lies right behind its opening then.
+        const auto ordered = [&dates] { return dates.size() < 2 || dates.end()[-2] < dates.back(); };
+        dates.push_back(date);
+        if (!ordered()) dates.end()[-2] = in_front + 1;
+        if (!ordered() || (dates.size() > 2 && dates.end()[-2] <= dates.end()[-3])) return {};
+        in_front = *named;
+    }
+    for (auto& date : dates) date = wall_minute_ms(date * 1440, tz);
+    return dates;
+}
+
+bool names_opening(std::int64_t stamp, std::int64_t opens, const std::string& tz) {
+    return by_clock(stamp, tz).named == by_clock(opens, tz).date;
 }
 
 }  // namespace pineforge::internal

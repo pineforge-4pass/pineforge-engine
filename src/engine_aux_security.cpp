@@ -1330,20 +1330,33 @@ void BacktestEngine::open_native_feeds(const Bar* rows, int n, bool carry_on, bo
     // Where a file has whole trading days and the run counts them from elsewhere, its stamps are midnights of another
     // place and only name dates. So it is read as one that is stamped at the exchange's own midnights, and its weeks
     // and months with it, too few of which can lie beside the rows to show it themselves. A bar of the day before comes
-    // earlier so. It has to have all prices of that day.
+    // earlier so. It has to have all prices of that day. Where the bars open with the day behind their dates and on the
+    // evenings of these, each one has the day that opens on its own date (dates_of_openings).
     std::optional<int64_t> apart;  // in minutes, from that midnight to a stamp, once a file is read so
+    bool by_openings = false;
     const auto lay_by_dates = [&](NativeSecurityFeed& feed) {
         lay(feed);
         if (row_unit != CalendarPeriod::NONE || calendar_period_for(feed.tf) == CalendarPeriod::NONE
             || feed.own_periods || feed.ends_at_stamps) return;
         auto its = apart;
-        if (const auto& other = feed.elsewhere; other && (other->days >= 0 || other->holds))
-            its = internal::minutes_behind_midnight(feed.bars[other->bar].timestamp, other->opens, syminfo_.timezone,
-                                                    syminfo_.session);
-        const auto dates = its ? internal::dates_of_stamps(feed.bars, *its, syminfo_.timezone)
-                               : std::vector<int64_t>{};
+        bool of_openings = by_openings;
+        if (const auto& other = feed.elsewhere; other && (other->days >= 0 || other->holds)) {
+            const auto stamp = feed.bars[other->bar].timestamp;
+            its = internal::minutes_behind_midnight(stamp, other->opens, syminfo_.timezone, syminfo_.session);
+            of_openings = other->days > 0 && internal::names_opening(stamp, other->opens, syminfo_.timezone);
+        }
+        if (!its) return;
+        std::vector<int64_t> dates;
+        if (of_openings) {
+            const internal::TradingCalendarScope known(nullptr, &daily_stamp_calendar_, &syminfo_);
+            const NativeDayPartitionScope by_hours(nullptr);
+            dates = internal::dates_of_openings(feed.bars, calendar_period_for(feed.tf), tf_multiplier(feed.tf),
+                                                syminfo_.timezone, syminfo_.session);
+        }
+        if (dates.empty()) dates = internal::dates_of_stamps(feed.bars, *its, syminfo_.timezone);
         if (dates.empty()) return;
         apart = its;
+        by_openings = of_openings;
         for (std::size_t i = 0; i < dates.size(); ++i)
             feed.given.push_back(std::exchange(feed.bars[i].timestamp, dates[i]));
         lay(feed);
