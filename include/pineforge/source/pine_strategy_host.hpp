@@ -3848,9 +3848,16 @@ private:
     // chart has in Friday's bar. Nothing where the two agree, and for every other request.
     std::optional<SessionPeriod> own_bar_beside_list(const TimeframeAggregator& request, const std::string& timeframe,
                                                      std::int64_t ms) const;
-    // Such a request takes `row` with that bar. `next` is the next row, where that is known.
+    // Such a request takes `row` with that bar. `next` is the next row, where that is known. Each live row of every
+    // request comes by here, and most runs have no such list.
     std::optional<AggregatedBar> take_own_bar(TimeframeAggregator& request, const Bar& row,
-                                              const std::string& timeframe, std::optional<std::int64_t> next) const;
+                                              const std::string& timeframe, std::optional<std::int64_t> next) const {
+        if (symbol_calendar_.empty()) return std::nullopt;
+        return take_bar_beside_list(request, row, timeframe, next);
+    }
+    std::optional<AggregatedBar> take_bar_beside_list(TimeframeAggregator& request, const Bar& row,
+                                                      const std::string& timeframe,
+                                                      std::optional<std::int64_t> next) const;
     // Where a live row lies in front of a break inside its trading day, the opening behind that break. A row can be
     // longer than what trades there. By its length alone it reaches the day's close then, and a day, a week or a month
     // would end with it.

@@ -9882,8 +9882,8 @@ std::optional<SessionPeriod> source::PineStrategyHost::own_bar_beside_list(
         const TimeframeAggregator& request, const std::string& timeframe, std::int64_t ms) const {
     const auto& days = symbol_calendar_;
     if (days.empty() || foreign_context_ || request.calendar_period() == CalendarPeriod::NONE
-        || request.has_native_periods() || !scheduler_.retains_stream()
-        || !internal::tf_is_shorter_than_day(input_tf_) || !is_chart_timeframe(timeframe)) return std::nullopt;
+        || !is_chart_timeframe(timeframe) || request.has_native_periods() || !scheduler_.retains_stream()
+        || !internal::tf_is_shorter_than_day(input_tf_)) return std::nullopt;
     const auto frame = native_calendar::parse_timeframe(timeframe);
     const auto bar = NativeExecutionConsumer::bound(*this).script_calendar_interval(ms);
     if (!frame || frame->count() != 1 || !bar) return std::nullopt;
@@ -9901,7 +9901,7 @@ std::optional<SessionPeriod> source::PineStrategyHost::own_bar_beside_list(
     return SessionPeriod{bar->open_ms, behind[-1].second};
 }
 
-std::optional<AggregatedBar> source::PineStrategyHost::take_own_bar(
+std::optional<AggregatedBar> source::PineStrategyHost::take_bar_beside_list(
         TimeframeAggregator& request, const Bar& row, const std::string& timeframe,
         std::optional<std::int64_t> next) const {
     const auto bar = own_bar_beside_list(request, timeframe, row.timestamp);
