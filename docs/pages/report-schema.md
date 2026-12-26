@@ -437,12 +437,26 @@ each symbol. The array is not part of the fingerprint.
 
 `/diagnostics/price_step_not_given` is an object. It is present only when the
 file for the symbol names no price step (no `mintick`, no `variable_tick_size` and
-no `pricescale` with `minmove`) and one of the first 1,000 chart bars has a price that lies
-between two steps of 0.01, so that fills are rounded. `price_step` is that 0.01,
-a number; `price` is the first such price, a number, and `time_ms` the open time
+no `pricescale` with `minmove`) and more than two thirds of the prices of the last 250 chart bars
+lie between two steps of 0.01, so that fills are rounded. The open, high, low and close of each bar
+count, and a shorter chart counts with all its bars. A price is on a step if it is less than a
+millionth of itself away, because a file can hold four-byte numbers. `price_step` is that 0.01,
+a number; `price` is the first such price of these bars, a number, and `time_ms` the open time
 of its bar, an integer. The screen (stderr) says the same once. The object is not
 part of the fingerprint. A native module (`PINEFORGE_EXPORT_NATIVE_STRATEGY`)
 sets its own step and never has it.
+
+`/diagnostics/price_step_too_coarse` is an object with the same three members. It is present only when
+the file for the symbol names the price step, or a market profile does, and more than two thirds of the
+same prices lie between two steps. With the 0.01 of a coin of a hundred dollars every fill of one of
+0.02 dollars is at 0.02. `price_step` is the step that counts at the first such price: the one of a
+`variable_tick_size` table, or `minmove` divided by `pricescale`, or the `mintick`, in this order.
+A step ten or a hundred times too coarse shows in most prices, the newest ones as well. Trades at half
+a cent don't show one: some shares have more than half of their prices there. Nor do older bars that are
+adjusted for a split, or that come from a time with another step. A step twice as coarse isn't noticed,
+because half of the prices lie on it. Where the last bars themselves are adjusted for splits or
+dividends, the object is there although the step is right. The screen (stderr) says the same once. The
+object is not part of the fingerprint, and a native module never has it.
 
 `/applied_runtime/market_profile` is an object. It is present only for a run with
 `--market-profile` ([The facts of a market](@ref market_facts)), and it is also in

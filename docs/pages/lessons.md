@@ -47,7 +47,8 @@ fits a coin that trades around the clock:
 {"type": "crypto", "currency": "USD", "mintick": 0.01, "pointvalue": 1, "mincontract": 0.00001, "session": "24x7", "timezone": "UTC"}
 ```
 
-`currency` is what the prices are in. `mintick` is the smallest step of the price, and
+`currency` is what the prices are in. `mintick` is the smallest step of the price. Take it from your
+market: 0.01 fits a coin of a hundred dollars, and one of 0.02 dollars needs a far smaller step.
 `pointvalue` is what one unit earns when the price rises by 1. `mincontract` is the smallest number
 of units in an order. `session` holds the trading hours, in the local time of `timezone`. For a
 future, a share or a currency pair, copy the line for your market from

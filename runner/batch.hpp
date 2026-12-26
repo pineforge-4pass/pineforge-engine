@@ -269,7 +269,7 @@ struct Inputs {
     Bars aux_security_finer;
     vector<Recorded> recorded;
     Bars magnifier_chart;
-    // For the report: what note_ignored_names and note_price_step have said, else null.
+    // For the report: what note_ignored_names and note_price_step have said, the second one under its key. Else null.
     Value ignored_names, price_step;
     std::map<string, std::uint64_t> csv_rows; // of each CSV file, once they are counted
     std::size_t rows_of(const string& path) const {

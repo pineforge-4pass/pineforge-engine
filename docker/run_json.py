@@ -2411,9 +2411,9 @@ def _currency_rates_record(one, other, times, rates):
 
 
 class _SyminfoRecord(dict):
-    """apply_syminfo's record of what it set, which also remembers whether the file names the
-    price step (a mintick, a tick table, or a pricescale with its minmove)."""
-    names_price_step = False
+    """apply_syminfo's record of what it set, which also remembers how the file names the price
+    step (_named_price_step)."""
+    price_step = None
 
 
 # The texts and numbers of the chart's record that apply_syminfo checks one by one.
@@ -2722,8 +2722,6 @@ def apply_syminfo(lib, strat, syminfo_path):
 
     si = _symbol_record(syminfo_path)
     applied = _SyminfoRecord()
-    applied.names_price_step = ("mintick" in si or si.get("variable_tick_size") is not None
-                                or {"pricescale", "minmove"} <= si.keys())
     calls = []
     lot_values = {}
     for key in ("qty_step", "mincontract"):
@@ -2913,6 +2911,7 @@ def apply_syminfo(lib, strat, syminfo_path):
             raise SyminfoError("the engine refused syminfo.variable_tick_size " + shown,
                                "symbol_metadata_rejected", {"field": "price_tick_table"})
         applied["variable_tick_size"] = shown
+    applied.price_step = _named_price_step(si, tick_table)
     return applied
 
 
@@ -2934,30 +2933,35 @@ def series_origin_echo(applied, first_bar_ms):
 
 
 def _price_step_note(lib, named, bars, count):
-    """The report's price_step_not_given object, or None. Without a step from the symbol file the
-    engine counts in steps of 0.01 (SymInfo::mintick). When one of the first 1,000 chart bars has a
-    price between two of those, the screen says so once, with the first such price. A native module
-    sets its own step and is told nothing; only such a module has the export asked for here."""
-    if named or hasattr(lib, "strategy_metrics_only_capability_v1"):
+    """The report's note on the price step, under its key, or None. Without a step from the symbol
+    file the engine counts in steps of 0.01 (SymInfo::mintick). When more than two thirds of the
+    prices of the last 250 chart bars lie between two steps, those or the ones that the file names
+    (_named_price_step), the screen says so once, with the first such price. A step ten or a hundred
+    times too coarse shows in most prices, the newest ones as well. Trades at half a cent don't show
+    one: they can be more than half of a share's prices. Nor do older bars that are adjusted for a
+    split or that have another step. A native module sets its own step and is told nothing; only
+    such a module has the export asked for here. runner/batch_feeds.cpp has the same rule."""
+    if hasattr(lib, "strategy_metrics_only_capability_v1"):
         return None
-    for index in range(min(count, 1000)):
+    prices, between = 0, []
+    for index in range(max(count - 250, 0), count):
         bar = bars[index]
         for price in (bar.open, bar.high, bar.low, bar.close):
-            if not math.isfinite(price) or round(price, 2) == price:
+            if not math.isfinite(price):
                 continue
-            shown, _, exponent = repr(price).partition("e")
-            if exponent:  # repr writes a number under 0.0001 with an exponent
-                sign, digits = ("-", shown[1:]) if shown.startswith("-") else ("", shown)
-                shown = sign + "0." + "0" * (-int(exponent) - 1) + digits.replace(".", "")
-            example = "0." + "0" * (len(shown.partition(".")[2]) - 1) + "1"
-            with suppress(OSError, ValueError):  # a closed screen does not end the run
-                sys.stderr.write(
-                    "No price step was given, so this run counts in steps of 0.01. The price "
-                    f"{shown} lies between two steps, and fills are rounded. Name the step in the "
-                    f'file for PINEFORGE_SYMINFO, for example {{"mintick": {example}}}.\n')
-                sys.stderr.flush()
-            return {"price_step": 0.01, "price": price, "time_ms": int(bar.timestamp)}
-    return None
+            prices += 1
+            step = named[2][sum(limit <= price for limit in named[1])] if named else 0.01
+            # In a file of four-byte numbers 5.31 is 5.309999942779541, and that is on a step of 0.01.
+            if abs(math.remainder(price, step)) > abs(price) * 1e-6:
+                between.append((price, step, int(bar.timestamp)))
+    if len(between) * 3 <= prices * 2:
+        return None
+    price, step, time_ms = between[0]
+    with suppress(OSError, ValueError):  # a closed screen does not end the run
+        sys.stderr.write(_price_step_words(price, step, named))
+        sys.stderr.flush()
+    return {"price_step_too_coarse" if named else "price_step_not_given": {
+        "price_step": step, "price": price, "time_ms": time_ms}}
 
 
 def _ignored_names_note(args):
@@ -3023,7 +3027,7 @@ def _add_input_notes(diagnostics, ignored_names, price_step):
     if ignored_names is not None:
         diagnostics["syminfo_metadata_ignored"] = ignored_names
     if price_step is not None:
-        diagnostics["price_step_not_given"] = price_step
+        diagnostics.update(price_step)
     if annualization is not None:
         diagnostics["annualization"] = annualization
 
@@ -4861,7 +4865,7 @@ def _selected_run(args, inputs, overrides, input_tf, script_tf, bar_magnifier,
         aux_feed = _AuxSecurityFeed(lib, args.aux_security_feed, args.aux_security_input_tf)
     bar_magnifier, vw_on = _magnifier_settings(lib, bar_magnifier, args.magnifier_volume_weighted)
     syminfo_applied: dict = {}
-    price_step_named = False  # by the --syminfo file
+    price_step_named = None  # by the --syminfo file
     if getattr(args, "report_sink_format", 1) == 2:
         args._sink_origin = _result_origin(args, source_values_sha256)
 
@@ -4876,7 +4880,7 @@ def _selected_run(args, inputs, overrides, input_tf, script_tf, bar_magnifier,
             apply_settings(lib, st, inputs, overrides, checked)
             if args.syminfo:
                 r = apply_syminfo(lib, st, args.syminfo)
-                price_step_named = getattr(r, "names_price_step", False)
+                price_step_named = getattr(r, "price_step", None)
                 syminfo_applied = series_origin_echo(
                     dict(r) if isinstance(r, dict) else {},
                     chart["bars"][0].timestamp if fed_count else None)
@@ -5448,7 +5452,7 @@ def _main(argv, binary_inputs) -> int:
     # The metadata the last _make_state() applied (the body run's), for
     # applied_runtime["syminfo"]; {} when none.
     syminfo_applied: dict = {}
-    price_step_named = False  # by the --syminfo file
+    price_step_named = None  # by the --syminfo file
     # Request feeds, read once before the first state (None without
     # --symbol-feeds).
     symbol_feeds = None
@@ -5470,7 +5474,7 @@ def _main(argv, binary_inputs) -> int:
             if args.syminfo:
                 r = (metrics.apply_syminfo(st) if metrics is not None
                      else apply_syminfo(lib, st, args.syminfo))
-                price_step_named = getattr(r, "names_price_step", False)
+                price_step_named = getattr(r, "price_step", None)
                 syminfo_applied = series_origin_echo(
                     dict(r) if isinstance(r, dict) else {}, first_ts)
             if symbol_feeds:
@@ -12207,6 +12211,50 @@ def _tell_long_bars(symbols):
                   f"as {length} long and can show a {name} late. Put the time at which each bar closes "
                   "into a column time_close, in Unix milliseconds.", file=sys.stderr)
     return symbols
+
+
+def _named_price_step(record, table):
+    """How a symbol file names the price step: its key there, the prices at which the next step begins,
+    and the steps, one more than those. None without one. The engine takes the table of steps first,
+    then pricescale with minmove, which count in syminfo_metadata as well, and then the mintick."""
+    if table is not None:
+        return ("variable_tick_size", *table[:2])
+    more = record.get("syminfo_metadata")
+
+    def whole(key):  # or 0
+        own, later = record.get(key), more.get(key) if isinstance(more, dict) else None
+        value = later if _in_table(key, later) else own if type(own) in (int, float) else None
+        return float(value) if _in_table(key, value) and float(value).is_integer() else 0.0
+
+    scale, move = whole("pricescale"), whole("minmove")
+    if scale >= 1 and move >= 1:
+        return "pricescale", [], [move / scale]
+    return ("mintick", [], [float(record["mintick"])]) if "mintick" in record else None
+
+
+def _written_out(number):
+    """The shortest digits of a number without an exponent, and how many of them stand behind the point."""
+    digits, _, power = repr(number).partition("e")
+    places = max(len(digits.removesuffix(".0").partition(".")[2]) - int(power or 0), 0)
+    return f"{number:.{places}f}", places
+
+
+def _price_step_words(price, step, named):
+    """What the screen says of prices between two steps, such as this one (_price_step_note)."""
+    shown, places = _written_out(price)
+    key = named[0] if named else "mintick"
+    advice = {"mintick": 'for example {"mintick": ' + ("0." + "0" * (places - 1) if places else "") + "1}",
+              "pricescale": 'for example {"pricescale": 1' + "0" * places + ', "minmove": 1}',
+              "variable_tick_size": "in variable_tick_size"}[key]
+    if named:
+        given = f"The price step was given as {_written_out(step)[0]}."
+        right = "If that is not the market's own step, name the right one" + "s" * (key == "variable_tick_size")
+        also = " Prices adjusted for splits or dividends lie between steps as well; then the step is right."
+    else:
+        given = "No price step was given, so this run counts in steps of 0.01."
+        right, also = "Name the step", ""
+    return (f"{given} More than two thirds of the newest prices lie between two steps, such as {shown}, and "
+            f"fills are rounded. {right} in the file for PINEFORGE_SYMINFO, {advice}.{also}\n")
 
 
 if __name__ == "__main__":

@@ -722,34 +722,98 @@ void note_ignored_names(Inputs& in) {
     if (!all.items.empty()) in.ignored_names = std::move(all);
 }
 
-// Without a step from the symbol file the engine counts in steps of 0.01 (SymInfo::mintick). When
-// one of the first 1,000 chart bars has a price between two of those, the screen and the report say
-// so, with the first such price. A native module sets its own step and is told nothing; only such a
-// module has the export asked for here.
-void note_price_step(const Library& lib, Inputs& in) {
-    if (lib.optional<std::int32_t (*)()>("strategy_metrics_only_capability_v1")) return;
-    if (in.info.has("mintick") || !in.info.get("variable_tick_size").null() ||
-        (in.info.has("pricescale") && in.info.has("minmove"))) return;
-    const auto* bars = in.chart.data();
-    for (int i = 0; i < std::min(in.chart.count, 1000); ++i) {
-        for (const double price : {bars[i].open, bars[i].high, bars[i].low, bars[i].close}) {
-            char spelled[400];
-            double two = 0; // the price rounded to two decimals
-            auto end = std::to_chars(spelled, spelled + sizeof spelled, price, std::chars_format::fixed, 2).ptr;
-            std::from_chars(spelled, end, two);
-            if (!std::isfinite(price) || two == price) continue;
-            end = std::to_chars(spelled, spelled + sizeof spelled, price, std::chars_format::fixed).ptr;
-            const string shown(spelled, end);
-            const auto decimals = shown.size() - shown.find('.') - 1;
-            try {
-                write_all(2, "No price step was given, so this run counts in steps of 0.01. The price " + shown +
-                             " lies between two steps, and fills are rounded. Name the step in the file for "
-                             "PINEFORGE_SYMINFO, for example {\"mintick\": 0." + string(decimals - 1, '0') + "1}.\n");
-            } catch (const std::runtime_error&) {} // a closed screen does not end the run
-            in.price_step = object({{"price_step",0.01},{"price",price},{"time_ms",bars[i].timestamp}});
-            return;
+namespace {
+// How the symbol file names the price step: its key there, the prices at which the next step begins, and the steps,
+// one more than those. The engine takes the table of steps first, then pricescale with minmove, which count in
+// syminfo_metadata as well, and then the mintick.
+struct NamedStep {
+    string key; // empty without one
+    vector<double> limits, steps;
+    explicit NamedStep(const Value& info) {
+        const auto whole = [&](const char* name) { // or 0
+            const auto &own = info.get(name), &later = info.get("syminfo_metadata").get(name);
+            double number = 0;
+            const auto read = [&](const Value& v) {
+                try {
+                    if (const double d = as_number(v); std::isfinite(d)) number = d;
+                } catch (const std::runtime_error&) {} // no number, so it sets nothing
+            };
+            if (own.kind == Value::Kind::Number) read(own);
+            if (!later.null()) read(later);
+            return number >= 1 && number == std::floor(number) ? number : 0.0;
+        };
+        const double scale = whole("pricescale"), move = whole("minmove");
+        if (TickTable table(info.get("variable_tick_size")); !table.ticks.empty()) {
+            key = "variable_tick_size";
+            limits = std::move(table.limits);
+            steps = std::move(table.ticks);
+        } else if (scale > 0 && move > 0) {
+            key = "pricescale";
+            steps = {move / scale};
+        } else if (info.has("mintick")) {
+            key = "mintick";
+            steps = {as_number(info.at("mintick"))};
         }
     }
+    double at(double price) const {
+        return steps[std::upper_bound(limits.begin(), limits.end(), price) - limits.begin()];
+    }
+};
+// The shortest digits of a number, without an exponent.
+string written_out(double number) {
+    char digits[400];
+    const auto end = std::to_chars(digits, digits + sizeof digits, number, std::chars_format::fixed).ptr;
+    return string(digits, end);
+}
+} // namespace
+
+// Without a step from the symbol file the engine counts in steps of 0.01 (SymInfo::mintick). When
+// more than two thirds of the prices of the last 250 chart bars lie between two steps, those or the
+// ones that the file names, the screen and the report say so, with the first such price. A step ten or
+// a hundred times too coarse shows in most prices, the newest ones as well. Trades at half a cent
+// don't show one: they can be more than half of a share's prices. Nor do older bars that are adjusted
+// for a split or that have another step. A native module sets its own step and is told nothing; only
+// such a module has the export asked for here. docker/run_json.py has the same rule.
+void note_price_step(const Library& lib, Inputs& in) {
+    if (lib.optional<std::int32_t (*)()>("strategy_metrics_only_capability_v1")) return;
+    const NamedStep named(in.info);
+    const bool given = !named.key.empty();
+    const auto* bars = in.chart.data();
+    int prices = 0, between = 0;
+    double first = 0, step = 0; // the first price between two steps, and the step there
+    std::int64_t time_ms = 0; // of its bar
+    for (int i = std::max(in.chart.count - 250, 0); i < in.chart.count; ++i) {
+        for (const double price : {bars[i].open, bars[i].high, bars[i].low, bars[i].close}) {
+            if (!std::isfinite(price)) continue;
+            ++prices;
+            const double here = given ? named.at(price) : 0.01;
+            // In a file of four-byte numbers 5.31 is 5.309999942779541, and that is on a step of 0.01.
+            if (std::fabs(std::remainder(price, here)) <= std::fabs(price) * 1e-6 || between++) continue;
+            first = price;
+            step = here;
+            time_ms = bars[i].timestamp;
+        }
+    }
+    if (between * 3 <= prices * 2) return;
+    const auto shown = written_out(first);
+    const auto dot = shown.find('.');
+    const string zeros(dot == string::npos ? 0 : shown.size() - dot - 1, '0'); // one for each decimal
+    const string advice = named.key == "variable_tick_size" ? "in variable_tick_size"
+        : named.key == "pricescale" ? "for example {\"pricescale\": 1" + zeros + ", \"minmove\": 1}"
+        : "for example {\"mintick\": " + (zeros.empty() ? "" : "0." + zeros.substr(1)) + "1}";
+    try {
+        write_all(2, (given ? "The price step was given as " + written_out(step) + "."
+                            : string("No price step was given, so this run counts in steps of 0.01."))
+                         + " More than two thirds of the newest prices lie between two steps, such as " + shown
+                         + ", and fills are rounded. "
+                         + (given ? "If that is not the market's own step, name the right one" : "Name the step")
+                         + (named.limits.empty() ? "" : "s") + " in the file for PINEFORGE_SYMINFO, " + advice + "."
+                         + (given ? " Prices adjusted for splits or dividends lie between steps as well; then the"
+                                    " step is right." : "")
+                         + "\n");
+    } catch (const std::runtime_error&) {} // a closed screen does not end the run
+    in.price_step = object({{given ? "price_step_too_coarse" : "price_step_not_given",
+        object({{"price_step",step},{"price",first},{"time_ms",time_ms}})}});
 }
 
 Value install_feeds(const Library& lib, pf_strategy_t state, const Inputs& in) {

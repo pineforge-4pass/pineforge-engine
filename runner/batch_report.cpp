@@ -308,7 +308,7 @@ Value diagnostics(const Options& o, const Inputs& inputs, const Run& run, const 
         {"bar_magnifier_enabled",bool(r.bar_magnifier_enabled)}});
     if (auto limits = list_limits(o, run); !limits.null()) d["list_limits"] = std::move(limits);
     if (!inputs.ignored_names.null()) d["syminfo_metadata_ignored"] = inputs.ignored_names;
-    if (!inputs.price_step.null()) d["price_step_not_given"] = inputs.price_step;
+    if (const auto& note = inputs.price_step; !note.null()) d[note.keys.front()] = note.items.front();
     annualization(d, run, rows, o.selected);
     if (auto fn = PF_BATCH_OPTION(run.lib, pf_report_scratch_arena_stats); fn && o.metrics.empty()) {
         std::uint64_t high{}, capacity{};

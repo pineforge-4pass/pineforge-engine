@@ -835,9 +835,14 @@ for both runners to agree.
   as `[name, value]` pairs so that the fingerprint retains their order. Nonfinite
   doubles are recorded as `"nan"`, `"inf"` or `"-inf"`.
 - Without a `mintick` (or a `variable_tick_size`, or `pricescale` with `minmove`) a run counts prices in steps of
-  0.01. When one of the first 1,000 chart bars has a price between two of those
-  steps, the screen (stderr) says once which price and which `mintick` to give,
+  0.01. When more than two thirds of the prices of the last 250 chart bars lie between two of those
+  steps, the screen (stderr) names one of them, once, and the `mintick` to give,
   and the report has `/diagnostics/price_step_not_given`.
+- A step that you name has to be your market's own. With the 0.01 of a coin of a hundred dollars every
+  fill of one of 0.02 dollars is at 0.02. If more than two thirds of these prices lie between two steps,
+  the screen says so once, and the report has `/diagnostics/price_step_too_coarse`. A step twice as
+  coarse isn't noticed: half of the prices lie on it. The prices of a share that are adjusted for splits
+  or dividends lie between its steps as well. Then the step is right, and you can leave it.
 
 - `series_origin_ms` declares the open time in epoch
   milliseconds of the **first bar of the series the reference ran on**,
