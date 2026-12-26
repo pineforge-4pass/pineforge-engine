@@ -4,7 +4,8 @@
 // shows it. The run says once, at its start or with the first such request, that nobody has named the days off, and
 // what to do (days_off_not_named in docs/pages/report-schema.md). It says so whether or not there is one: with all of
 // them named every such run is right. Where somebody has named them, where the market has none, and where nothing that
-// long is requested, it says nothing. The dates and the prices are made up.
+// long is requested, it says nothing. On forex and cfd each date of the hours counts, as on TradingView, so there it
+// speaks only if the bars themselves pass over one. The dates and the prices are made up.
 #include <pineforge/native_calendar.hpp>
 #include <pineforge/pineforge.h>
 #include <pineforge/source/pine_strategy_host.hpp>
@@ -35,19 +36,31 @@ struct Market {
 const Market over_midnight{"1700-1600", "futures", -420, 960}, with_night{"1700-0300,0900-1500", "futures", -420, 900},
     round_the_clock{"24x7", "crypto", 0, 1440}, never_shut{"1700-1700", "futures", -420, 1020};
 
-// The market's bars of this timeframe, each with the stamp at which its first day opens.
-std::vector<Bar> bars_of(const Market& market, const std::string& timeframe) {
+// How a file counts its days and stamps its bars, if not by the days that trade and each where its first one opens.
+struct File {
+    bool each_date = false;    // the days off count, too, and a bar that begins with one opens with the next day
+    bool at_closes = false;    // each bar has the stamp at which its last day closes
+    bool year_before = false;  // the bars begin with the year before, and each year begins a count of its own
+    int until = dates;         // the first date behind them
+};
+std::vector<Bar> bars_of(const Market& market, const std::string& timeframe, const File& file = {}) {
     std::vector<Bar> bars;
-    int traded = 0, last = -1;
-    for (int date = 0; date < dates; ++date) {
-        const bool shut = date % 7 > 4 || std::find(std::begin(off), std::end(off), date) != std::end(off);
-        if (shut && market.hours != std::string("24x7")) continue;
+    const bool never_off = market.hours == std::string("24x7");
+    int counted = 0, last = -1, year = 2034;
+    for (int date = file.year_before ? -365 : 0; date < file.until; ++date) {
+        const bool shut = !never_off && std::find(std::begin(off), std::end(off), date) != std::end(off);
+        if ((!never_off && (date + 371) % 7 > 4) || (shut && !file.each_date)) continue;
+        if (std::exchange(year, 2034 + (date >= 0)) != 2034 + (date >= 0)) counted = 0;
         const int its = timeframe == "W" ? date / 7 : timeframe == "M" ? (date > 30) + (date > 58)
-                                                                      : traded / std::stoi(timeframe);
-        ++traded;
-        if (std::exchange(last, its) == its) continue;
-        const double price = 100 + traded;
-        bars.push_back({price, price + 1, price - 1, price, 10, ((january + date) * 1440 + market.opens) * minute});
+                                                                      : year * 1000 + counted / std::stoi(timeframe);
+        ++counted;
+        if (shut) continue;
+        const Stamp opens = ((january + date) * 1440 + market.opens) * minute;
+        if (std::exchange(last, its) != its) {
+            const auto price = 100 + static_cast<double>(bars.size());
+            bars.push_back({price, price + 1, price - 1, price, 10, opens});
+        }
+        if (file.at_closes) bars.back().timestamp = opens + (market.closes - market.opens) * minute;
     }
     return bars;
 }
@@ -65,6 +78,7 @@ struct Row {
     bool by_profile = false;  // the run has the days off of a market profile
     bool live = false;        // the last bar comes live
     bool counted = false;     // the older warning names such a day, weekday_without_bars_counted
+    File file{};
 };
 
 struct Script final : source::PineStrategyHost {
@@ -169,7 +183,25 @@ std::vector<Row> rows() {
         return true;
     };
     add("round the clock", false).market = round_the_clock;
-    for (const char* const type : {"forex", "cfd"}) add(type, false).market = {"1700-1600", type, -420, 960};
+    // On forex and cfd the bars tell whether the file counts each date of the hours or passes over days off, also where
+    // 1 January is the only one. A bar that opens late and a year that begins anew say nothing.
+    const auto of_currency = [&](const char* type, const char* chart, const File& file) {
+        const std::string name = std::string(type) + ", a chart of " + chart + (file.at_closes ? " at its closes" : "")
+            + (file.year_before ? " over a new year" : "") + (file.until < dates ? " up to 16 January" : "")
+            + (file.each_date ? ", each date counts" : ", the days off don't count");
+        auto& run = add(name, !file.each_date);
+        run.market = {"1700-1600", type, -420, 960};
+        run.chart = chart;
+        run.file = file;
+    };
+    for (const char* const type : {"forex", "cfd"})
+        for (const char* const chart : {"2D", "3D"})
+            for (const bool each_date : {true, false})
+                for (const bool at_closes : {false, true}) {
+                    of_currency(type, chart, {each_date, at_closes});
+                    of_currency(type, chart, {each_date, at_closes, true});
+                    of_currency(type, chart, {each_date, at_closes, false, 16});
+                }
 
     // Nothing that long is requested, or the bars are no longer than a day, or weeks or months.
     add("no request", false).requests = {};
@@ -212,7 +244,7 @@ bool check(const Row& row, Script& script) {
         std::cerr << "FAIL [" << row.name << "] " << what << '\n';
         return false;
     };
-    const auto bars = bars_of(row.market, row.chart);
+    const auto bars = bars_of(row.market, row.chart, row.file);
     const auto known = static_cast<int>(bars.size()) - row.live;
     try {
         if (!row.live) script.run(bars.data(), known, row.chart, row.chart);
