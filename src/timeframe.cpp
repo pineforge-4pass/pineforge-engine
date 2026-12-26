@@ -4923,10 +4923,12 @@ internal::PeriodStamps internal::two_leg_trading_day_stamps(const std::string& t
                 if (own && !own->carried && (i == 0 || own->bounds.open > bars[i - 1].timestamp))
                     open = std::min(own->bounds.open, ms);
                 // Trading on a day off opens with its own window, not with a night that had no bar. A night that
-                // the usual hours don't have there is the later date's own.
+                // the usual hours don't have there is the later date's own. So is a day part that the run was told of
+                // with that date, and then nobody has traded in the night ahead of it either.
                 else if (own && own->carried)
                     open = TradingCalendarScope::early_open(ms, tz, session, own)
-                               .value_or(std::min(open, own->bounds.open));
+                               .value_or(own->held.value_or(false) ? own->bounds.open
+                                                                   : std::min(open, own->bounds.open));
                 else if (!night)
                     open = opens_without_night(i, open);
                 if (next_day) nights.push_back(open);
