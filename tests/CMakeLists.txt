@@ -9033,6 +9033,12 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
     target_compile_definitions(test_cache_default_bounds PRIVATE PINEFORGE_LIBRARY_DEBUG_CHECKS=$<CONFIG:Debug>)
 endif()
 # --- lane cache-default-bounds end ---
+# --- lane live-day-asked-once begin ---
+if(PINEFORGE_BUILD_SOURCE_LAYER)
+    # The work counters are part of the debug library. There the test reads them as well.
+    target_compile_definitions(test_live_day_asked_once PRIVATE $<$<CONFIG:Debug>:COUNTS_LOOKS>)
+endif()
+# --- lane live-day-asked-once end ---
 # Keep the fast label and its build target last, after all test registrations.
 foreach(_pf_fast_test IN LISTS PINEFORGE_PR_FAST_TESTS)
     if(PINEFORGE_BUILD_SOURCE_LAYER AND (NOT TEST ${_pf_fast_test} OR NOT TARGET ${_pf_fast_test}))
