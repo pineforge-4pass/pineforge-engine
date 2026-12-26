@@ -6060,6 +6060,40 @@ static bool opens_a_bar(const std::optional<NativeInterval>& slot, int64_t ms) {
     return slot && (ms == slot->open_ms || ms == slot->eligible_open_ms);
 }
 
+std::string longer_day_text(const SessionCalendar& calendar, const SymInfo& symbol, const SessionDates& trading_days,
+                            int64_t ms, DayHoursSetting setting) {
+    using By = internal::TradingDay::By;
+    const internal::TradingCalendarScope known(nullptr, &trading_days, &symbol);
+    const auto day = internal::trading_day_at(ms, symbol.timezone, symbol.session);
+    if (!day || ms < day->closes || day->by == By::own_hours || day->by == By::list) return {};
+    const auto close = clock_text(calendar, day->closes);  // 2030-01-17 16:00 (America/New_York)
+    if (close.compare(0, 10, clock_text(calendar, ms), 0, 10) != 0) return {};
+    const auto civil = native_civil_date(day->date);
+    // That day's hours as they are written, with its last close open. On which evening a Monday's night lies, plain hours
+    // don't say, and a date of its own has it on the one before: that is left open, too.
+    const bool is_monday = ((day->date + 4) % 7 + 7) % 7 == 1;
+    const int until = std::atoi((close.substr(11, 2) + close.substr(14, 2)).c_str());
+    const auto& literal = schedule_at(calendar, day->closes - 1).literal();
+    const auto written = literal.substr(0, literal.find(':'));
+    std::string hours;
+    for (std::size_t at = 0; at < written.size();) {
+        const auto end = std::min(written.find_first_of(window_separators, at), written.size());
+        const auto part = written.substr(at, end - at);
+        const auto usual = part.substr(0, part.find('E'));  // without what goes on for a while behind its close
+        const auto digits = usual.find('-') + 1;
+        const auto clock = [&](std::size_t from) { return std::atoi(part.substr(from, 4).c_str()) % 2400; };
+        if (clock(digits) == until || clock(part.rfind('-') + 1) == until)
+            hours += usual.substr(0, digits) + "<close>" + usual.substr(digits + 4);
+        else
+            hours += is_monday && clock(0) >= clock(digits) && part.find('F') == part.npos ? "<its night>" : part;
+        if (end < written.size()) hours += written[end];
+        at = end + 1;
+    }
+    const auto date = std::to_string(civil.year * 10000 + civil.month * 100 + civil.day);
+    return ". If the market trades longer on " + date.substr(0, 4) + '-' + date.substr(4, 2) + '-' + date.substr(6)
+        + ", give the run that day's hours: " + setting(date, hours);
+}
+
 std::string unfit_print_text(bool prints) {
     return std::string(". A closing print has to fit the feed's own bars: leave it out, ")
         + (prints ? "and the setting closing_prints as well, " : "") + "or send shorter bars";

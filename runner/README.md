@@ -1154,9 +1154,11 @@ The runner then takes these prints in the warmup and in the feed, each as a bar 
 the chart. With `last` nothing waits for a print in front of a break: leave it out of the feed. If
 one comes all the same, the first is named on the screen. If the history has one, a chart of
 minutes or hours doesn't start, because a feed that sends them needs `all`. Without the setting
-the refusal of a bar at a close names it. With `--mode ticks`, and on hours such as `1700-1700`,
-no refusal comes: the run takes what is stamped at the close, and the warning
-`live_input_at_a_close` names the first one.
+the refusal of a bar at a close names it. At the last close of a day it first has the hours of
+that date, such as `--syminfo session_corrections=20350214=0930-<close>`: if the market trades
+longer on that day, they are what helps, with the real close, and the setting isn't. With
+`--mode ticks`, and on hours such as `1700-1700`, no refusal comes: the run takes what is stamped
+at the close, and the warning `live_input_at_a_close` names the first one.
 
 A print has to fit the feed's own bars. Bars of an hour that count from 9:30 have no place for
 one at 16:00: leave the prints out there, and don't set `closing_prints`, or hand in shorter bars.

@@ -1624,6 +1624,7 @@ void apply(Strategy &s, const Config &c, Cursor &cursor, const Json &frame) {
             if (!missing) {  // It came before the next bar is due.
                 const bool beside = !pineforge::native_calendar::beside_bars_text(*c.input_calendar, c.input_symbol,
                     *c.input_clock, asked, c.closing_prints, c.input_calendar_memo).empty();
+                std::string longer;
                 if (pineforge::native_calendar::in_session(*c.input_calendar, asked, c.input_calendar_memo)
                     || pineforge::native_calendar::trades_beside_own_hours(*c.input_calendar, asked,
                                                                            c.input_calendar_memo)) {
@@ -1633,8 +1634,11 @@ void apply(Strategy &s, const Config &c, Cursor &cursor, const Json &frame) {
                 } else {
                     words += ": the market is closed at timestamp " + std::to_string(b.timestamp);
                     if (print && beside) words += pineforge::native_calendar::unfit_print_text(c.closing_prints);
+                    else longer = pineforge::native_calendar::longer_day_text(*c.input_calendar, c.input_symbol,
+                        c.trading_days, asked, day_hours_setting(c.native.present));
+                    words += longer;
                 }
-                if (print && !beside) words += closing_prints_advice(c.native.present);
+                if (print && !beside) words += closing_prints_advice(c.native.present, !longer.empty());
                 if (!c.native.present && c.market_profile.empty())
                     words += early_and_late_advice(c.session, c.timezone, asked);
             }

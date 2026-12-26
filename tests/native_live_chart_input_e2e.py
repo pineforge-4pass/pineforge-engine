@@ -357,6 +357,40 @@ def hour_refusals(root, runner, library):
             assert database.execute("SELECT COUNT(*) FROM inputs").fetchone()[0] == 1, name
 
 
+def longer_day(root, runner, library):
+    """A day can trade longer than its hours say. A bar at the usual close is refused then, and the refusal begins with
+    that date's own hours ("If the market trades longer on a single day", docs/pages/streaming.md). Written as it says,
+    with the real close, they let the run go on, on a chart of one hour and on one of four."""
+    def at(day, minutes):
+        return int(datetime(2035, 2, day, tzinfo=ZoneInfo("UTC")).timestamp() * 1000) + minutes * 60000
+
+    bars = {day: [dict(ts_open=at(day, minutes), o=100, h=102, l=99, c=101, v=4)
+                  for minutes in range(570, 1140 if day == 14 else 960, 30)] for day in (12, 13, 14, 15)}
+    warmup, feed = root / "longer.csv", root / "longer.jsonl"
+    write_csv(warmup, bars[12] + bars[13])
+    write_events(feed, [dict(type="bar", bar=bar) for bar in bars[14] + bars[15]])
+    advice = "--syminfo session_corrections=20350214=0930-<close>"
+    for chart in ("60", "240"):
+        def run(name, *told):
+            ledger = root / f"longer-{chart}-{name}.sqlite"
+            command = [runner, "run", "--strategy", library, "--warmup", warmup, "--feed", feed, "--ledger", ledger,
+                       "--mode", "bars", "--input-tf", "30",
+                       *config_args({**config_for(chart), "session": "0930-1600"}), *told]
+            result = subprocess.run(list(map(str, command)), text=True, capture_output=True)
+            with sqlite3.connect(ledger) as database:
+                return result, database.execute("SELECT COUNT(*) FROM inputs").fetchone()[0]
+
+        result, taken = run("untold")
+        require_refusal(result, "pineforge-live: input bar cadence must follow the configured input timeframe and session "
+                                f"calendar: the market is closed at timestamp {at(14, 960)}. If the market trades longer "
+                                f"on 2035-02-14, give the run that day's hours: {advice}. If the feed sends the closing "
+                                "auction's price as a row of its own, set --syminfo closing_prints=last ")
+        assert taken == 13, (chart, taken)
+        result, taken = run("told", *advice.replace("<close>", "1900").split())
+        assert result.returncode == 0, (chart, result.stderr)
+        assert taken == len(bars[14]) + len(bars[15]), (chart, taken)
+
+
 def minute_refusals(root, runner, library):
     """A chart of one minute keeps the rule of every other chart (runner/README.md, "Pine strategies use
     chart-timeframe input"), and the refusal names the first minute of the closed market."""
@@ -373,7 +407,12 @@ def minute_refusals(root, runner, library):
     # close can be the first late one just as well (the same place).
     # expectation corrected: closing_prints=1 -> last, because that word is an answer on hours with a break, too
     # (the same place).
-    setting = (". If the feed sends closing prints, set --syminfo closing_prints=last for one at the last close of "
+    # expectation corrected: "If the feed sends closing prints" -> "... the closing auction's price as a row of its own",
+    # behind the hours of that date, because its trading can have gone on, and then the setting makes orders late ("If
+    # the market trades longer on a single day", docs/pages/streaming.md).
+    setting = (". If the market trades longer on 2025-03-07, give the run that day's hours: --syminfo "
+               "session_corrections=20250307=0930-<close>. If the feed sends the closing auction's price as a row of "
+               "its own, set --syminfo closing_prints=last for one at the last close of "
                "each trading day, closing_prints=all if it sends one in front of each break inside that day as well, "
                "such as noon or the end of a night. If the chart has early and late bars, give the run its whole day: "
                "all of its hours in --session, the regular ones in --syminfo regular_hours, and --syminfo "
@@ -947,6 +986,7 @@ def main():
             refusals(root, args.runner, args.oracle, args.library)
             minute_refusals(root, args.runner, args.library)
             hour_refusals(root, args.runner, args.library)
+            longer_day(root, args.runner, args.library)
             rows_behind_a_close(root, args.runner, args.oracle, args.library)
             prove_prices_and_volumes(root, args.runner, args.oracle, args.library)
             quiet_time(root, args.runner, args.library)

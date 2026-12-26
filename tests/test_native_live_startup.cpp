@@ -370,11 +370,18 @@ void warmup_refusal_reasons() {
     // a bar at the close itself is refused by naming it (runner/README.md, "Pine strategies use
     // chart-timeframe input"). The setting has a word for each kind of such a feed (the same page).
     // expectation corrected: true -> "last", because that word is an answer on hours with a break, too (the same page).
-    const std::string print = ". If the feed sends closing prints, set closing_prints in the native config, \"last\" "
-                              "for one at the last close of each trading day, \"all\" if it sends one in front of each "
-                              "break inside that day as well, such as noon or the end of a night";
-    CHECK(reason(at(15, 45), at(16, 0)) == closed(at(16, 0)) + print);
-    CHECK(reason(at(15, 0), at(18, 0)) == closed(at(18, 0)));
+    // expectation corrected: "If the feed sends closing prints" -> "... the closing auction's price as a row of its own",
+    // behind the hours of that date, because its trading can have gone on, and then the setting makes orders late
+    // ("If the market trades longer on a single day", docs/pages/streaming.md).
+    const std::string longer = ". If the market trades longer on 2025-03-07, give the run that day's hours: "
+                               "[20250307,\"0930-<close>\"] in the native config's session_corrections";
+    const std::string print = ". If the feed sends the closing auction's price as a row of its own, set closing_prints "
+                              "in the native config, \"last\" for one at the last close of each trading day, \"all\" if "
+                              "it sends one in front of each break inside that day as well, such as noon or the end of "
+                              "a night";
+    CHECK(reason(at(15, 45), at(16, 0)) == closed(at(16, 0)) + longer + print);
+    // expectation corrected: no advice -> the hours of that date, for the same reason.
+    CHECK(reason(at(15, 0), at(18, 0)) == closed(at(18, 0)) + longer);
     const auto gap = [](const char* missing, const std::string& advice) {
         return std::string("native warmup has an in-session gap: the first missing bar opens at ") + missing +
                " (America/New_York). If the market was closed, add a day off to the run's session_holidays, or a "
@@ -392,8 +399,8 @@ void warmup_refusal_reasons() {
                                   "session_kind=extended. For a share in New York --market-profile "
                                   "us-shares-extended has them";
     CHECK(reason(at(15, 45) - kDayMs, at(8, 0), true) == closed(at(8, 0)) + whole_day);
-    CHECK(reason(at(15, 0), at(18, 0), true) == closed(at(18, 0)) + whole_day);
-    CHECK(reason(at(15, 45), at(16, 0), true) == closed(at(16, 0)) + print + whole_day);
+    CHECK(reason(at(15, 0), at(18, 0), true) == closed(at(18, 0)) + longer + whole_day);
+    CHECK(reason(at(15, 45), at(16, 0), true) == closed(at(16, 0)) + longer + print + whole_day);
     CHECK(reason(at(15, 45), saturday, true) == closed(saturday));
 
     // A correction excuses missing bars but does not reject a consecutive bar.
@@ -402,14 +409,15 @@ void warmup_refusal_reasons() {
     // With the short day in the session itself, 13:00 is outside trading hours.
     n.session_corrections.clear();
     n.session = "0930-1600:23456#20250307/0930-1300:23456#20250308/0930-1600:23456";
-    // expectation corrected: as above, with the setting behind it.
-    CHECK(reason(at(12, 45), at(13, 0)) == closed(at(13, 0)) + print);
+    // expectation corrected: as above, with the setting behind it, and now with the hours of that date ahead of it.
+    CHECK(reason(at(12, 45), at(13, 0)) == closed(at(13, 0)) + longer + print);
 
     // A feed that says so has them in its history, too. A bar can still be missing before one.
     n.optional_mask |= PF_NATIVE_SPEC_OPTIONAL_CLOSING_PRINTS;
     CHECK(reason(at(12, 45), at(13, 0)).empty());
     CHECK(reason(at(12, 30), at(13, 0)) == gap("2025-03-07 12:45", ""));
-    CHECK(reason(at(12, 45), at(13, 15)) == closed(at(13, 15)));
+    // expectation corrected: no advice -> the hours of that date, as above.
+    CHECK(reason(at(12, 45), at(13, 15)) == closed(at(13, 15)) + longer);
     n.optional_mask = complete_native().optional_mask;
 
     // The hours end within the bar of 13:45, and Monday, at UTC-4, opens behind it.

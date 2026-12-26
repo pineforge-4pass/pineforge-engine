@@ -1068,6 +1068,13 @@ std::string gap_text(const char* words, const char* outside, const SessionCalend
 // The refusal of a second bar with the time `ms`. At a close a feed's own print can meet one that was handed in.
 std::string second_bar_text(const char* words, const SessionCalendar& calendar, const SymInfo& symbol, int64_t ms,
                             SessionDayMemo& memo);
+// What to do first about a refused bar at `ms`, if it lies at the last close of a day or behind that on the same date and
+// nobody has told the run when this day ends: its trading can go on longer. `setting` writes the day's own hours as a
+// user gives them, out of the date, 20350214, and the hours that the run knows, 0930-<close>. Empty for any other bar,
+// and on a day with hours of its own, one off or one that the list of all trading days knows.
+using DayHoursSetting = std::string (*)(const std::string& date, const std::string& hours);
+std::string longer_day_text(const SessionCalendar& calendar, const SymInfo& symbol, const SessionDates& trading_days,
+                            int64_t ms, DayHoursSetting setting);
 // What to do with a closing print, a bar of its own, that opens beside the openings of the feed's bars: the close cuts
 // the last of these short. With `prints` the run was told that its feed sends such prints.
 std::string unfit_print_text(bool prints);

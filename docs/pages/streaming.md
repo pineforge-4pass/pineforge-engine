@@ -465,8 +465,16 @@ follows the same rule as every other chart: bars of the closed market are refuse
   warning `live_input_at_a_close` (@ref report_schema). A run over history reads a closing
   print otherwise in its requests, so these, and with them trades, can differ. If the feed
   sends closing prints, set `closing_prints` or leave them out. If it stamps each bar at its
-  end, stamp the bars at their openings. If it goes on behind the close, leave out what comes
-  then or give the run the longer hours.
+  end, stamp the bars at their openings. If it goes on behind the close every day, leave out what
+  comes then or give the run the longer hours.
+- If the market trades longer on a single day, give the run that date's own hours before the day
+  comes, such as `session_corrections=20350214=0930-1900`. Leave `closing_prints` as it is: with
+  that setting alone the run takes the first bar behind the usual close for a print, its orders
+  come late, and longer chart bars end too soon. If nobody has told the run, it refuses the bar
+  at the usual close, and the refusal has the date and its hours as far as the run knows them:
+  `0930-<close>`. Write the real close there. On a Monday `<its night>` can stand there, too:
+  write the evening that opened it, such as `1500F3-0500F2` for Friday's and `1500-0500` for
+  Sunday's.
 - Hours can go on for a while behind a close: for a minute, as in `0845-1345E0845-1346`, or for
   an auction, as in `1300-1600E1300-1611` (@ref mtf). A bar that opens there is part of the last
   bar in front of that close, as in a run over history. If that last bar is missing, the run stops

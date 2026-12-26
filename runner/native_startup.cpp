@@ -620,9 +620,19 @@ std::vector<pf_bar_t> history(const std::string& csv) {
     return rows.finish();
 }
 
-std::string closing_prints_advice(bool in_native_config) {
-    return std::string(". If the feed sends closing prints, set ") +
-           (in_native_config ? "closing_prints in the native config, \"last\"" : "--syminfo closing_prints=last") +
+DayHoursSetting day_hours_setting(bool in_native_config) {
+    using Text = const std::string&;
+    if (!in_native_config)
+        return [](Text date, Text hours) { return "--syminfo session_corrections=" + date + '=' + hours; };
+    return [](Text date, Text hours) {
+        return "[" + date + ",\"" + hours + "\"] in the native config's session_corrections";
+    };
+}
+
+std::string closing_prints_advice(bool in_native_config, bool longer) {
+    return std::string(longer ? ". If the feed sends the closing auction's price as a row of its own, set "
+                              : ". If the feed sends closing prints, set ") +
+           (in_native_config ?"closing_prints in the native config, \"last\"" : "--syminfo closing_prints=last") +
            " for one at the last close of each trading day, " + (in_native_config ? "\"all\"" : "closing_prints=all") +
            " if it sends one in front of each break inside that day as well, such as noon or the end of a night";
 }
@@ -801,8 +811,12 @@ void require_native_warmup(const NativeConfigValues& spec, const std::vector<pf_
         std::string words = std::string(alignment) + ". The market is closed at timestamp " +
                             std::to_string(timestamp) +
                             ". A ledger begun with such a bar cannot go on: begin a new one";
+        // This check knows no list of all trading days, so it asks for the hours of such a day in any case.
+        const auto longer = calendar ? pineforge::native_calendar::longer_day_text(
+            *calendar, symbol, {}, timestamp, day_hours_setting(spec.present)) : std::string();
+        words += longer;
         if (!prints && trades(timestamp - 1))  // the close itself
-            words += closing_prints_advice(spec.present);
+            words += closing_prints_advice(spec.present, !longer.empty());
         if (advises) words += early_and_late_advice(spec.session, spec.timezone, timestamp);
         throw std::runtime_error(words);
     }

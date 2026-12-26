@@ -6478,6 +6478,19 @@ const char* price_not_above_zero(const Bar& bar) noexcept {
     return bar.open <= 0.0 ? "open" : "low";
 }
 
+// What a refusal says of a row at a close, behind "it lies", if nobody has announced a print there. Its day can also have
+// gone on: then that comes first, and the setting is for a print alone.
+std::string unannounced_print_text(const native_calendar::SessionCalendar& calendar, const SymInfo& symbol,
+                                   const SessionDates& days, std::int64_t ms) {
+    const auto longer = native_calendar::longer_day_text(calendar, symbol, days, ms,
+        [](const std::string& date, const std::string& hours) { return "session_corrections=" + date + '=' + hours; });
+    return " at the close itself" + longer + ". If the feed sends "
+        + (longer.empty() ? "closing prints" : "the closing auction's price as a row of its own")
+        + ", set closing_prints in the run's settings: 1 (in pineforge-live the word last) for one at the last close of"
+          " each trading day, 2 (there the word all) if it sends one in front of each break inside that day as well,"
+          " such as noon or the end of a night";
+}
+
 // Such a refusal names the bar by its row and the price; any other one is `otherwise`.
 std::string bar_refusal_text(const char* bars, int row, const Bar& bar, const char* otherwise) {
     const char* price = price_not_above_zero(bar);
@@ -6596,12 +6609,10 @@ bool NativeExecutionConsumer::preflight_bars(NativeStrategyHost& engine, const B
         const auto at = bars[result.index].timestamp;
         const bool at_close = hours && native_calendar::in_session(*hours, at - 1)
             && !native_calendar::in_session(*hours, at);
-        timestamped(at_close && !spec->closing_prints
-            ? " lies at the close itself. If the feed sends closing prints, set closing_prints in the run's settings: "
-              "1 (in pineforge-live the word last) for one at the last close of each trading day, 2 (there the word "
-              "all) if it sends one in front of each break inside that day as well, such as noon or the end of a night"
+        timestamped((at_close && !spec->closing_prints
+            ? " lies" + unannounced_print_text(*hours, engine.syminfo_, engine.daily_stamp_calendar_, at)
             : warmup_gap_text(" follows an in-session gap", " lies outside the trading hours", *spec,
-                              bars[result.index - 1].timestamp, at).c_str(), "in_session_gap");
+                              bars[result.index - 1].timestamp, at)).c_str(), "in_session_gap");
         break;
     }
     case NativeInputPreflightError::CalendarFailure:
@@ -14747,11 +14758,8 @@ std::optional<Bar> NativeExecutionConsumer::series_bar(std::size_t subscription)
 }
 
 // Why a bar behind the end of trading is refused, after the words of every bar off the grid.
-static constexpr char kUnannouncedPrint[] =
-    "native confirmed bar timestamp is out of order or off the input grid: it lies at the close "
-    "itself. If the feed sends closing prints, set closing_prints in the run's settings: 1 (in pineforge-live "
-    "the word last) for one at the last close of each trading day, 2 (there the word all) if it sends one in "
-    "front of each break inside that day as well, such as noon or the end of a night";
+static constexpr char kAtTheClose[] =
+    "native confirmed bar timestamp is out of order or off the input grid: it lies";  // unannounced_print_text
 static constexpr char kEndedBar[] =
     "native confirmed bar timestamp is out of order or off the input grid: by the run's hours and "
     "listed dates the trading of the chart's bar that holds it was over";
@@ -15008,10 +15016,12 @@ bool NativeExecutionConsumer::admit_stream_interval(
             calendar_, engine.syminfo_, bar.timestamp, calendar_memo_, days);
         if (print && spec_ptr()->closing_prints) return true;
         processing_input_ = false;
-        present_refusal(engine, print ? kUnannouncedPrint
-                            : native_calendar::gap_text("native stream has an in-session gap",
-                                                        "native stream has a bar outside the trading hours", calendar_,
-                                                        input_tf_, missing, bar.timestamp, calendar_memo_).c_str(),
+        present_refusal(engine, (print
+                ? kAtTheClose + unannounced_print_text(calendar_, engine.syminfo_, engine.daily_stamp_calendar_,
+                                                       bar.timestamp)
+                : native_calendar::gap_text("native stream has an in-session gap",
+                                            "native stream has a bar outside the trading hours", calendar_,
+                                            input_tf_, missing, bar.timestamp, calendar_memo_)).c_str(),
                         RunFailureCode::stream_input_rejected);
         return false;
     }
@@ -15085,7 +15095,9 @@ bool NativeExecutionConsumer::consume_confirmed_input(NativeStrategyHost& engine
                 engine.syminfo_, engine.daily_stamp_calendar_, bar.timestamp);
             if (!print_alone) {
                 processing_input_ = false;
-                present_refusal(engine, print && !told ? kUnannouncedPrint : kEndedBar,
+                present_refusal(engine, print && !told
+                        ? (kAtTheClose + unannounced_print_text(calendar_, engine.syminfo_, engine.daily_stamp_calendar_,
+                                                                bar.timestamp)).c_str() : kEndedBar,
                                 RunFailureCode::stream_input_rejected);
                 return false;
             }

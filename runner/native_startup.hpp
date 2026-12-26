@@ -75,8 +75,13 @@ struct WarmupFile {
 WarmupFile read_warmup(const std::string& path, std::size_t limit,
                        std::optional<std::size_t> rows = std::nullopt);
 std::vector<pf_bar_t> history(const std::string& csv);
-// What a refusal of a bar at a close says behind its own words: the setting for a feed that sends such prints.
-std::string closing_prints_advice(bool in_native_config);
+// How a user gives a date hours of its own, on the command line or in a native configuration. The refusal of a bar behind
+// the close of a day that can have gone on says it with them (native_calendar::longer_day_text).
+using DayHoursSetting = std::string (*)(const std::string& date, const std::string& hours);
+DayHoursSetting day_hours_setting(bool in_native_config);
+// What a refusal of a bar at a close says behind its own words: the setting for a feed that sends such prints. Behind
+// that of a `longer` day it is for the price of an auction alone.
+std::string closing_prints_advice(bool in_native_config, bool longer = false);
 // Behind the refusal of a bar ahead of the hours of its date or behind them: how to run a chart that has such bars.
 // Nothing for any other bar.
 std::string early_and_late_advice(const std::string& session, const std::string& timezone, std::int64_t timestamp);
