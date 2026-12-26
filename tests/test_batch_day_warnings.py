@@ -196,7 +196,9 @@ def lists(runner, module, work):
     # (docs/pages/report-schema.md, session_cut_at_midnight)
     # expectation corrected: 31 -> 32, because one more names the dates for which the exchange's daily file has no bar
     # (docs/pages/report-schema.md, days_missing_in_daily_file)
-    assert names[0] == names[1] and len(names[0]) == 32, names
+    # expectation corrected: 32 -> 33, because one more tells of bars of several days and nobody has named a day off
+    # (docs/pages/report-schema.md, days_off_not_named)
+    assert names[0] == names[1] and len(names[0]) == 33, names
     engine = "".join(path.read_text(encoding="utf-8") for path in (ROOT / "src").rglob("*.[ch]pp"))
     assert [name for name in names[0] if f'"{name}"' not in engine] == []
 
