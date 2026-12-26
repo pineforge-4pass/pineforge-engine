@@ -1,5 +1,20 @@
 # Native live runner
 
+## In 2.0.0 and 2.0.2, a price of 0 in your feed can send out real orders
+
+**`pineforge-live` takes a price of 0 for a real price, and no warning says so: in our test, with a long position and a stop at 95, it sent out a sell order at 0, and two bars later a new buy order.** This happens if your feed writes zeros while trading is halted, or for a minute without a trade. Unless your market can really trade at 0, as a spread can, put these three lines today where your own program sends its events to `pineforge-live`:
+
+```python
+# event: each event that you are about to send, also one inside a `batch`; BAR_MS: how long a bar of your feed is, 300000 for five minutes; left_out: how many trades you have left out so far, 0 at first
+if event["type"] == "bar" and any(event["bar"][price] == 0 for price in "ohlc"): event = {"type": "time", "ts": event["bar"]["ts_open"] + BAR_MS}
+if event["type"] == "tick" and event["price"] == 0: event = {"type": "time", "ts": event["ts"]}; left_out += 1
+if event["type"] == "tick": event["seq"] -= left_out
+```
+
+The next version will take such a bar or trade as time without a trade, unless the market has traded below 0 or you say that it can stand at 0.
+
+---
+
 Regenerated strategies can provide the additive [checked settings extension](../docs/checked-settings.md).
 The runner validates inputs and overrides before ledger binding, includes the
 effective receipt in the deployment identity, and returns it in the run summary.
