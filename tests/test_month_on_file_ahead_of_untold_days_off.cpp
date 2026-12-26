@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <iostream>
 #include <string>
+#include <utility>
 #include <vector>
 
 // A month can begin behind days off that nobody has told. With 2000-1900 each day opens on the evening before its date,
@@ -16,9 +17,10 @@
 // From May on a Monday trades on its weekend, too, from 11:00 on. A bar of a week can show a Friday off by that stamp
 // then, and from the first such date on every bar is asked for its period by itself.
 //
-// A file can also give each month the date of its opening with the time cut off. With 1700-1600 that is the last
-// trading day of the month before. If the days are on file, too, that one has a bar of its own, and the run can be told
-// hours for it alone. Then the old month goes on up to its end (keeps_its_last_day).
+// A file can also give each week or month the date of its opening with the time cut off. With 1700-1600 that is the
+// last trading day of the one before. If the days are on file, too, that day has a bar of its own, and the run can be
+// told hours for it alone, as for a short day in front of a holiday. Then the old week or month goes on up to its end
+// (keeps_its_last_day).
 //
 // The hours, the dates and the prices are made up.
 
@@ -60,16 +62,16 @@ std::vector<Period> bars_of(bool months) {
 }
 
 struct Script final : source::PineStrategyHost {
-    std::vector<double> shown;  // by the request for months on each chart bar
+    std::vector<double> shown;  // by the request on each chart bar
 
-    Script() {
+    explicit Script(std::string request = "1M") : request_(std::move(request)) {
         set_syminfo_timezone("UTC");
         set_syminfo_session(hours);
         set_syminfo_type("futures");
     }
     void configure_security_evaluators() override {
         security_eval_states_.clear();
-        register_security_eval(0, "1M", input_tf_, false, false);
+        register_security_eval(0, request_, input_tf_, false, false);
     }
     void evaluate_security(int, const Bar& bar, bool complete) override {
         if (complete) known_ = bar.close;
@@ -77,45 +79,55 @@ struct Script final : source::PineStrategyHost {
     void on_source_bar(const Bar&) override { shown.push_back(known_); }
 
 private:
+    std::string request_;
     double known_ = 0;
 };
 
-// Rows of an hour. A month has its number for a price, and a Friday off was told. If `short_day`, February's last day
-// ends at noon, and the run is told so.
-bool keeps_its_last_day(bool short_day) {
-    constexpr int off = 81, last_of_february = 58;
-    const std::string name = std::string("months by the date of their opening")
-        + (short_day ? ", with hours for the last day alone" : "");
+// Rows of an hour. A week or a month has its number for a price, and a Friday off was told. If `short_day`, the last
+// day of March ends at noon. The Friday behind it is off, and the Monday opens right behind the short day. The run is
+// told so, with hours for each of these two days alone.
+bool keeps_its_last_day(const std::string& request, bool short_day) {
+    constexpr int off = 81, last_of_march = 87, early_monday = 91;
+    const auto period_of = [&](int day) { return request == "1M" ? month_of(day) : day / 7 + 1; };
     std::vector<Bar> rows, days, file;
-    std::vector<int> months;  // of each row
+    std::vector<int> periods;  // of each row
     const auto add = [](std::vector<Bar>& bars, int day, int hour, double price) {
         bars.push_back({price, price, price, price, 1, ((january + day) * 24 + hour) * 60 * minute});
     };
     for (int day = 0; day <= last_day; ++day) {
-        if (day % 7 > 4 || day == off) continue;
-        if (months.empty() || months.back() != month_of(day)) add(file, day - 1, 0, month_of(day));
+        if (day % 7 > 4 || day == off || (short_day && day == last_of_march + 1)) continue;
+        const bool early = short_day && day == early_monday;
+        const int opens = early ? last_of_march : day - 1;  // the date on whose evening it opens
+        if (periods.empty() || periods.back() != period_of(day)) add(file, opens, 0, period_of(day));
         add(days, day, 0, 100);
-        for (int hour = -7; hour < (short_day && day == last_of_february ? 12 : 16); ++hour) {
-            add(rows, day, hour, 100);
-            months.push_back(month_of(day));
-        }
+        const auto trade = [&](int date, int from, int to) {
+            for (int hour = from; hour < to; ++hour) {
+                add(rows, date, hour, 100);
+                periods.push_back(period_of(day));
+            }
+        };
+        if (early) trade(last_of_march, 17, 36);
+        trade(day, -7, short_day && day == last_of_march ? 12 : 16);
     }
-    Script script;
+    Script script(request);
     script.set_syminfo_session("1700-1600:23456");
-    const bool taken = script.add_session_holiday(20350323)
-        && (!short_day || script.add_session_correction(20350228, "1700-1200"))
+    bool taken = script.add_session_holiday(20350323)
         && script.set_native_security_feed("1D", days.data(), static_cast<int>(days.size()))
-        && script.set_native_security_feed("1M", file.data(), static_cast<int>(file.size()));
+        && script.set_native_security_feed(request, file.data(), static_cast<int>(file.size()));
+    if (short_day)
+        taken = script.add_session_holiday(20350330) && script.add_session_correction(20350329, "1700-1200")
+            && script.add_session_correction(20350402, "1700F4-1200F3,1700-1600") && taken;
     if (taken) script.run(rows.data(), static_cast<int>(rows.size()), "60", "60");
+    const auto name = request + " by the date of its opening" + (short_day ? ", behind a short day" : "");
     if (!taken || !script.last_error().empty() || script.shown.size() != rows.size()) {
         std::cerr << "FAIL [" << name << "]: " << script.shown.size() << " chart bars of " << rows.size() << ", '"
                   << script.last_error() << "'\n";
         return false;
     }
     for (std::size_t i = 0; i + 1 < rows.size(); ++i) {
-        const int over = months[i] - (months[i] == months[i + 1]);
+        const int over = periods[i] - (periods[i] == periods[i + 1]);
         if (over < 1 || script.shown[i] == over) continue;
-        std::cerr << "FAIL [" << name << "] on chart bar " << i + 1 << ": expected the month " << over << ", got "
+        std::cerr << "FAIL [" << name << "] on chart bar " << i + 1 << ": expected number " << over << ", got "
                   << script.shown[i] << '\n';
         return false;
     }
@@ -124,7 +136,10 @@ bool keeps_its_last_day(bool short_day) {
 }  // namespace
 
 int main() {
-    if (!keeps_its_last_day(false) || !keeps_its_last_day(true)) return 1;
+    bool kept = true;
+    for (const char* const request : {"1M", "1W"})
+        for (const bool short_day : {false, true}) kept = keeps_its_last_day(request, short_day) && kept;
+    if (!kept) return 1;
     const auto weeks = bars_of(false), months = bars_of(true);
     std::vector<Bar> rows, file;
     for (const Period& week : weeks) rows.push_back(week.bar);

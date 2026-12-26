@@ -4230,16 +4230,23 @@ bool TimeframeAggregator::night_begins_period(int64_t ms, int64_t opens, std::op
     // 1900-1850, and by the hours and the lists the period opens elsewhere (`by_hours`). Each evening does so where a
     // night is cut at midnight, as in 0845-1345,1500-0000,0000-0500, and tells nothing of the period. Nor does a day
     // that has hours of its own, a place on the list of all trading days or a bar on file: a month that carries the
-    // date of its opening lies on the last day before it.
+    // date of its opening lies on the last day before it. But where the days on file make the week or the month
+    // themselves, they have told already for which of them the night counts, and by finer rows than the list of days
+    // knows.
     const auto moved = [&](int64_t night, std::optional<int64_t> by_hours) {
         const int at = native_index(night);
         const bool apart = at > 0 && in_opening_night(night, anchor_tz_, anchor_session_);
         const bool ahead = apart || (at > 0 && by_hours != night && floor_div_day(calendar_clock_ms(night, anchor_tz_))
             < session_day_index_nominal(night, anchor_tz_, anchor_session_) + trading_date_shift(anchor_session_));
         if (!ahead) return false;
+        // In a file of weeks or months each stamp begins one of them.
+        const auto place = static_cast<std::size_t>(at);
+        const auto begins = [&](std::size_t stamp) { return native_group_open_[stamp] == native_stamps_[stamp]; };
+        const bool of_days = !begins(place - 1) || (place + 1 < native_stamps_.size() && !begins(place + 1));
         // Bars of whole days can't tell it: one that opens on the evening before a day off can stand for a later date.
         const bool within_days = input_seconds_ > 0 && input_seconds_ < kSecPerDay;
-        const auto trades = within_days ? internal::trading_day_at(night, anchor_tz_, anchor_session_) : std::nullopt;
+        const auto trades = within_days && !of_days
+            ? internal::trading_day_at(night, anchor_tz_, anchor_session_) : std::nullopt;
         using By = internal::TradingDay::By;
         const bool told = trades && trades->by != By::rows && trades->by != By::hours;
         const NativeDayPartitionScope no_days(nullptr);
@@ -4252,7 +4259,7 @@ bool TimeframeAggregator::night_begins_period(int64_t ms, int64_t opens, std::op
         const auto first_date = [&](int64_t instant) {
             return first_of(internal::session_period_key(instant, anchor_tz_, anchor_session_, cal_period_));
         };
-        const auto before = first_date(native_stamps_[static_cast<std::size_t>(at) - 1]);
+        const auto before = first_date(native_stamps_[place - 1]);
         return session_period_open_ms(night, anchor_tz_, anchor_session_, CalendarPeriod::DAY) == night
             && first_date(night) == before && !(told && first_of(trades->date) == before);
     };
