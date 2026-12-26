@@ -46,6 +46,24 @@ double as_number(const Value& v) {
     return d;
 }
 
+bool read_trades_at_zero(Value& record, const string& whose) {
+    bool yes = false;
+    for (std::size_t i = 0; i < record.keys.size(); ++i) {
+        auto& said = record.items[i];
+        if (record.keys[i] == "syminfo_metadata") yes = read_trades_at_zero(said, whose) || yes;
+        const bool text = said.kind == Value::Kind::String;
+        if (record.keys[i] != "trades_at_zero" || said.null() || (text && said.value.empty())) continue;
+        double number = -1;
+        try { number = as_number(text ? Value(runner::number_of("trades_at_zero",said.value)) : said); }
+        catch (const std::runtime_error&) {}
+        if (number != 0 && number != 1)
+            bad_info(whose + "syminfo.trades_at_zero must be true or false, got " + said.dump().substr(0,80));
+        said = number;
+        yes = yes || number == 1;
+    }
+    return yes;
+}
+
 namespace {
 constexpr auto profile_folder = "share/pineforge/market-profiles";
 
@@ -76,21 +94,6 @@ bool read_closing_prints(Value& record) {
         }
     }
     return last;
-}
-// Whether this market can trade at 0 or below: true and false become 1 and 0, and any other word is refused by name.
-void read_trades_at_zero(Value& record) {
-    for (std::size_t i = 0; i < record.keys.size(); ++i) {
-        auto& said = record.items[i];
-        if (record.keys[i] == "syminfo_metadata") read_trades_at_zero(said);
-        const bool text = said.kind == Value::Kind::String;
-        if (record.keys[i] != "trades_at_zero" || said.null() || (text && said.value.empty())) continue;
-        double number = -1;
-        try { number = as_number(text ? Value(runner::number_of("trades_at_zero",said.value)) : said); }
-        catch (const std::runtime_error&) {}
-        if (number != 0 && number != 1)
-            bad_info("syminfo.trades_at_zero must be true or false, got " + said.dump().substr(0,80));
-        said = number;
-    }
 }
 Value record_in(const Value& doc, const string& from, bool* last_print = nullptr) {
     auto record = doc.has("syminfo") ? doc.at("syminfo") : doc;

@@ -2,6 +2,7 @@
 #include "native_startup.hpp"
 #include "capabilities.hpp"
 #include "transport.hpp"
+#include "../src/odd_rows.hpp"
 #include "../src/open_quote.hpp"
 #include "../src/row_cells.hpp"
 #include "../src/stamp_units.hpp"
@@ -502,8 +503,10 @@ class WarmupRows {
                                        : parse_json(cells[5]).real();
         // A price at or below 0 can say that nothing traded, and then the others say nothing. The run judges it.
         const bool judged = std::min({b.open, b.high, b.low, b.close}) <= 0;
-        if (b.volume < 0 || (!judged && (b.high < std::max(b.open, b.close) ||
-            b.low > std::min(b.open, b.close) || b.high < b.low)))
+        if (!judged && (b.high < std::max(b.open, b.close) || b.low > std::min(b.open, b.close)))
+            throw std::runtime_error("warmup line " + std::to_string(line_) + pineforge::odd_row_time(stamp) + ": "
+                + pineforge::odd_price_text(b) + (b.low > b.high ? "" : pineforge::kWidenRow));
+        if (b.volume < 0)
             throw std::runtime_error("invalid warmup bar");
         if (!bars_.empty() && stamp <= bars_.back().timestamp)
             throw std::runtime_error("native warmup timestamps must be strictly increasing");

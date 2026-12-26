@@ -277,7 +277,9 @@ or scientific notation is not converted to integer milliseconds
 The numeric checks do not enforce positive prices or OHLC relationships
 (`isfinite` docker/pf_bars.py:212); negative zero and the NaN bits produced
 by parsing are packed without normalization (`pack_into`
-docker/pf_bars.py:240).
+docker/pf_bars.py:240). A run judges prices of 0, and rows whose high and low
+don't hold the open and the close, when it loads the file, as CSV or as binary
+(`OddRows` docker/pf_bars.py:892).
 
 Derived closes add `n*60000` for minutes, `n*1000` for seconds,
 `n*86400000` for days or `n*604800000` for weeks (`open_ms`

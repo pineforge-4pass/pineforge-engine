@@ -59,6 +59,20 @@ opened: the day of a market with trading hours doesn't begin at midnight. So the
 file, too, and names its first line. Write the time at which each bar opens, in milliseconds. In
 TradingView's own file export the times as UNIX timestamps.
 
+Some price files write a time without a trade as a row of noughts, and a run would trade at that
+price. So the run refuses a chart with a price of 0 and names the line. If nothing traded then, leave
+the row out. If your market can really trade at 0, as a spread can, say so in `market.json` (below):
+`"trades_at_zero": true`. A file with a price below 0 is read as it is.
+
+The open and the close of a bar lie between its low and its high. TradingView's own files have a few
+rows where they don't. A chart with such a row is refused, because nobody knows how an order fills in
+it. The run names the line and the two numbers. Widen the high and the low so that they hold the open
+and the close, or take the row out.
+
+In another symbol's file neither of the two stops the run. The report notes how many such rows the
+file has, and the line of the first one. A low above the high is refused in every file, because no
+right file has one.
+
 If you have no prices at hand, the first block on
 [the image's page](https://github.com/pineforge-4pass/pineforge-release#see-a-backtest)
 fetches an example.

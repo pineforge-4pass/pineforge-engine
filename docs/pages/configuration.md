@@ -330,6 +330,13 @@ and say that number yourself: as `mincontract` in your file, or as
 A profile knows neither your symbol nor your feed. Say `tickerid`, `closing_prints` and the
 rates between currencies yourself.
 
+`trades_at_zero` says whether a market can trade at 0 or below, as a spread can. Some price files
+write a time without a trade as a row of noughts, and a run would trade at that price. So without
+the word a run refuses a chart with a price of 0 and names the line. If nothing traded then, leave
+the row out. If this market really trades at 0, say `"trades_at_zero": true`. A file with a price
+below 0 needs no such word. What `pineforge-live` does with a price of 0 in its feed stands in
+[the runner's guide](../../runner/README.md#a-price-of-0).
+
 A feed can pause where the hours go on, as many feeds for gold do from 17:00 to 18:00 each
 day. A live run stops on the first such evening then, because bars are missing. Put a
 `time` line in front of the next bar: it says that nothing traded up to that time, as

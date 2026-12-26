@@ -129,8 +129,9 @@ Value facts(const Value& doc) {
     Value::Places places;
     // The chart's record can list its trading days one by one. For another symbol these names set nothing, and
     // thousands of them would hold the strategy up. So they stay here, and note_ignored_names() tells of them.
+    // Whether a market trades at 0 is asked of its file alone.
     const auto add = [&](const string& key, const Value& v) {
-        if (key.rfind("symbol_calendar_", 0) != 0) out.insert(key, v, false, places);
+        if (key.rfind("symbol_calendar_", 0) != 0 && key != "trades_at_zero") out.insert(key, v, false, places);
     };
     other_fields(info, checked, add);
     other_fields(info.get("syminfo_metadata"), checked, add);
@@ -147,6 +148,16 @@ void load_info(const Options& o, Inputs& in) {
     add_facts(in.info, profile.facts);
     in.market = std::move(profile.told);
     in.sister = std::move(profile.sister);
+}
+void judge_chart(const Options& o, Inputs& in) {
+    if (in.chart.odd.zero.count && in.info.null()) load_info(o, in);
+    judge_rows(in.chart, Whose::Chart, o.chart, {}, read_trades_at_zero(in.info));
+}
+// The same for a file beside the chart, whose words go into the report.
+static void judge_feed(Inputs& in, const Feed& feed, Whose whose, const string& path, const string& name,
+                       bool at_zero) {
+    for (auto& words : judge_rows(feed.bars, whose, path, name + ' ' + feed.frame, at_zero))
+        in.notes.push_back(std::move(words));
 }
 
 static void load_feed(const Options& o, const Inputs& in, const string& frame, const fs::path& file,
@@ -181,8 +192,11 @@ static void load_own_feeds(const Options& o, const Value& table, Inputs& in) {
                 throw feed_error("own_feeds: two feeds at timeframe " + frame, "duplicate_timeframe");
             files.emplace_back(frame, relative_to_index(o, table.at(name)));
         }
-        for (const auto& [frame, file] : files)
+        const bool at_zero = read_trades_at_zero(in.info);
+        for (const auto& [frame, file] : files) {
             load_feed(o, in, frame, file, in.own_feeds, records);
+            judge_feed(in, in.own_feeds.back(), Whose::OwnDays, file.string(), "own_feeds", at_zero);
+        }
     } catch (const FeedInputError& error) {
         throw feed_error("own_feeds: " + string(error.what()), error.reason);
     }
@@ -300,7 +314,10 @@ void load_feeds(const Options& o, Inputs& in) {
             check(field == "feeds" || field == "syminfo" || field == "extras", "unknown feed field");
         auto& instrument = in.instruments.emplace_back();
         instrument.key = key;
-        instrument.facts = facts(entry.get("syminfo"));
+        auto record = entry.get("syminfo");
+        const bool at_zero = read_trades_at_zero(record.has("syminfo") ? record["syminfo"] : record,
+                                                 "--symbol-feeds: " + key + ": ");
+        instrument.facts = facts(record);
         const auto& feeds = entry.get("feeds");
         check(!entry.has("feeds") || feeds.kind == Value::Kind::Object, "invalid feed table");
         count_feeds(feeds);
@@ -320,6 +337,7 @@ void load_feeds(const Options& o, Inputs& in) {
                     for (const auto& column : names) extras->names.push_back(column.value);
                 }
                 load_feed(o, in, frame, file, instrument.feeds, rows, std::move(extras));
+                judge_feed(in, instrument.feeds.back(), Whose::Another, file.string(), key, at_zero);
             }
         } catch (const FeedInputError& error) {
             throw feed_error(key + ": " + error.what(), error.reason);
@@ -555,7 +573,7 @@ static Value metadata(const Library& lib, pf_strategy_t state, const Inputs& in)
     }
     other_fields(si, {"qty_step", "mincontract", "series_origin_ms", "variable_tick_size", "country",
                       "session_kind", "regular_hours", "extended_hours", canonical_key, "pro_name",
-                      "mintick", "pointvalue", "timezone", "session"},
+                      "mintick", "pointvalue", "timezone", "session", "trades_at_zero"},
                  [&](const string& key, const Value& v) {
         const bool text = v.kind == Value::Kind::String;
         if (text ? !strings : !meta) {
@@ -600,7 +618,7 @@ static Value metadata(const Library& lib, pf_strategy_t state, const Inputs& in)
     Value submitted = array();
     if (meta) for (std::size_t i = 0; i < numbers.keys.size(); ++i) {
         const auto& key = numbers.keys[i];
-        if (key == "qty_step" || key == "mincontract") continue;
+        if (key == "qty_step" || key == "mincontract" || key == "trades_at_zero") continue;
         double d;
         try { d = as_number(numbers.items[i]); }
         catch (const std::runtime_error&) { continue; }
@@ -687,7 +705,7 @@ void note_ignored_names(Inputs& in) {
     const auto look = [&](const Value& info, const string& symbol) {
         const auto& table = info.get("syminfo_metadata");
         // Texts are facts of another symbol, too, but not the fields that the record itself has to name.
-        std::set<string> facts;
+        std::set<string> facts{"trades_at_zero"};
         if (!symbol.empty())
             other_fields(table, checked_facts(), [&](const string& key, const Value&) { facts.insert(key); });
         const auto sets = [&](const string& key, const Value& v) {

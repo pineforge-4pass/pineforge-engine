@@ -700,8 +700,8 @@ the setter arguments before applying them. The fields with a rule of their own a
 metadata, `series_origin_ms`, `mintick`, `variable_tick_size`, `pointvalue`,
 `timezone`, `session`, `session_kind`, `regular_hours`, `extended_hours`,
 `session_holidays`, `session_corrections`, `currency_rates`, `country`, `tickerid`,
-`pro_name` and `closing_prints`; under any other name `null`, `true`, `false`, an empty text, a list
-and an object set nothing.
+`pro_name`, `closing_prints` and `trades_at_zero`; under any other name `null`, `true`, `false`, an
+empty text, a list and an object set nothing.
 
 `PINEFORGE_MARKET_PROFILE` (the harness's `--market-profile`) names a market profile of the
 image. It has the hours, the price step and the other facts of a kind of market, for all that
@@ -726,6 +726,13 @@ script reads `"crypto"`.
 reads it in `syminfo.tickerid`, what stands before the first colon in `syminfo.prefix`
 and what stands behind it in `syminfo.ticker`. A `ticker` in the file counts over
 that. Without either a script reads `"UNKNOWN"` in `syminfo.ticker`.
+
+`trades_at_zero`, `true` or `false`, says whether this market can trade at 0 or below, as a
+spread can. Some price files write a time without a trade as a row of noughts. So without
+`true` the run refuses the chart's file, and that of the exchange's own days (`own_feeds`), at
+their first price of 0 and names its line. Another symbol's file is read as it is:
+`diagnostics.notes` says how many such rows it has and where the first one stands, unless the
+word stands in that symbol's `syminfo`. A file with a price below 0 needs no such word.
 
 `session_holidays` lists the symbol's days off and `session_corrections` its days
 with other hours. For a US share over November and December 2025:
@@ -1238,7 +1245,7 @@ retained; no old failure was rewritten to add new keys.
 | Failure | `code` | `args` |
 | --- | --- | --- |
 | `--inputs` / `--overrides` not a JSON object or holding a boolean, `null`, array or object value, `--magnifier-dist` unknown, `--input-tf` / `--script-tf` / `--chart-tz` not UTF-8, a command line argparse refuses (exit 2) | `run_request_invalid` | `option`: the flag (`inputs`, `magnifier_samples`, ...) or `arguments` |
-| `--ohlcv` unreadable, a missing column, a value that is not a number, a row with fewer cells than the header has names or with more, a quotation mark that its own cell doesn't close, times in another unit than milliseconds (seconds, or one behind the year 2099), a date without a time (`2025-12-01` or `20251201`), a first or last timestamp ahead of the year 1, no bars | `chart_bars_unreadable` | `reason`: `io`, `columns`, `value`, `empty` |
+| `--ohlcv` unreadable, a missing column, a value that is not a number, a row with fewer cells than the header has names or with more, a quotation mark that its own cell doesn't close, times in another unit than milliseconds (seconds, or one behind the year 2099), a date without a time (`2025-12-01` or `20251201`), a price of 0 without `trades_at_zero`, an open or a close outside of the high and the low, a first or last timestamp ahead of the year 1, no bars | `chart_bars_unreadable` | `reason`: `io`, `columns`, `value`, `empty` |
 | `--syminfo` unreadable or unusable (above) | `syminfo_unreadable` | `reason`: `io`, `not_json`, `not_object`, `value_type` |
 | `syminfo.mincontract` not a positive finite number | `lot_grid_rejected` | |
 | `--symbol-feeds` index or feed refused (one reason per refusal) | `symbol_feeds_refused` | `reason`: `timeframe_invalid`, `feed_not_increasing`, ... |

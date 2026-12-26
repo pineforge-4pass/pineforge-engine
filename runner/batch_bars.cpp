@@ -581,6 +581,7 @@ Bars csv_bars(const string& path, std::size_t expected, const string& frame, Csv
     if (extras || by_time || !twins.empty() || (!aux && index[4] == string::npos)) piece.column[0] = -1;
     std::optional<bool> dated;  // whether a `time` column holds dates
     int64_t first_line = 0;     // that of the first row
+    Bars bars;
     for (;;) {
         piece.bars = rows.end();
         piece.time_close = piece.column[6] < 0 ? nullptr : closes.end();
@@ -593,6 +594,7 @@ Bars csv_bars(const string& path, std::size_t expected, const string& frame, Csv
         for (std::size_t i = 0; i < piece.rows; ++i) {
             const auto stamp = piece.bars[i].timestamp;
             if (StampUnits::no_time(stamp)) refuse_unit(label + path, "line", csv.line_of(piece, i), stamp, aux);
+            bars.odd.look(piece.bars[i], [&] { return csv.line_of(piece, i); });
             if (!aux) continue;
             *closes.end() = close_of(piece.bars[i], [&] {
                 return piece.time_close ? piece.time_close[i] : end_time(stamp, frame);
@@ -661,13 +663,13 @@ Bars csv_bars(const string& path, std::size_t expected, const string& frame, Csv
             bad_row(bad.why);
         }
         rows.push(b);
+        bars.odd.look(b, [&] { return csv.line; });
         if (extras) extras->add(row, csv.line);
         if (rows.size - hashed >= 4096) flush();
     }
     if (rows.size > INT_MAX) throw FeedInputError("too many bars", "count");
     if (!by_time && in_seconds(rows.data(), rows.size, width_of(aux ? frame : told)))
         refuse_unit(label + path, "line", first_line, rows.data()->timestamp, aux);
-    Bars bars;
     bars.count = static_cast<int>(rows.size);
     bars.rows = rows.keep();
     if (aux) {
@@ -710,6 +712,7 @@ std::shared_ptr<void> map_file(const string& path, int& count, bool close_file) 
 
 Bars binary_bars(const string& path, bool verify, bool aux) {
     Bars b;
+    b.binary = true;
     b.rows = map_file(path, b.count, false);
     Value meta;
     const auto* p = b.data();
@@ -750,6 +753,7 @@ Bars binary_bars(const string& path, bool verify, bool aux) {
                 throw Failure("binary bars: prices must be finite and volume nonnegative or NaN",
                               aux ? "symbol_feeds_refused" : "chart_bars_unreadable",
                               object({{"reason",aux ? "feed_value_invalid" : "value"}}));
+            b.odd.look(p[i], [&] { return static_cast<int64_t>(i) + 1; });
             if (aux) {
                 if (!within(p[i].timestamp) || !within(b.ends()[i]))
                     throw Failure("binary bars: time outside the safe integer range",
@@ -780,6 +784,38 @@ Bars load_bars(const string& path, bool binary, bool verify, std::size_t expecte
     if (*reinterpret_cast<const unsigned char*>(&one) != 1) throw Unsupported("big-endian bar layout");
     return binary ? binary_bars(path, verify, !frame.empty())
                   : csv_bars(path, expected, frame, raw_hash ? CsvMode::Snapshot : CsvMode::Values, told, extras);
+}
+
+vector<string> judge_rows(const Bars& bars, Whose whose, const string& path, const string& name, bool at_zero) {
+    const auto& odd = bars.odd;
+    const bool chart = whose == Whose::Chart, another = whose == Whose::Another;
+    const auto place = [&](const OddRows::Kind& kind) {
+        return (bars.binary ? "bar " : "line ") + std::to_string(kind.place) + odd_row_time(kind.first.timestamp);
+    };
+    const auto refuse = [&](const OddRows::Kind& kind, const string& why) {
+        throw Failure((bars.binary ? "binary bars: " : chart ? "--ohlcv: " : "--symbol-feeds: ") + path + ' '
+                          + place(kind) + why,
+                      chart ? "chart_bars_unreadable" : "symbol_feeds_refused",
+                      object({{"reason", chart ? "value" : "feed_value_invalid"}}));
+    };
+    const auto rows = [](const OddRows::Kind& kind) {
+        return std::to_string(kind.count) + (kind.count == 1 ? " row" : " rows") + " of its file";
+    };
+    vector<string> words;
+    if (odd.zero.count && !at_zero && !odd.below_zero) {
+        if (!another) refuse(odd.zero, string(" has a price of 0. ") + kLeaveZeroOut);
+        words.push_back(name + ": " + rows(odd.zero) + (odd.zero.count == 1 ? " has" : " have")
+                        + " a price of 0, the first on " + place(odd.zero) + ", and the run takes it for a price. "
+                        + kLeaveZeroOut + '.');
+    }
+    if (odd.crossed.count) refuse(odd.crossed, ": " + odd_price_text(odd.crossed.first));
+    if (odd.outside.count) {
+        const auto which = ": " + odd_price_text(odd.outside.first);
+        if (chart) refuse(odd.outside, which + kWidenRow);
+        words.push_back(name + ": in " + rows(odd.outside) + " the open or the close lies outside of the high and the "
+                        "low, first on " + place(odd.outside) + which + ". The run takes these prices as they are.");
+    }
+    return words;
 }
 
 bool lasts_as_its_frame(const Bars& bars, const string& frame) {

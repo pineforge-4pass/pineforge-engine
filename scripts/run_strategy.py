@@ -1707,7 +1707,7 @@ def inputs_run_kwargs(params, strategy_dir: Path, default_ohlcv: Path,
         magnifier_samples = int(runtime_overrides.get("magnifier_samples", 4) or 4)
     except (TypeError, ValueError):
         magnifier_samples = 4
-    texts, syminfo_metadata = _market_fields(runtime_overrides)
+    texts, syminfo_metadata = _market_fields(_with_at_zero(runtime_overrides))
 
     def _num(v):
         try:
@@ -3347,7 +3347,7 @@ class Strategy:
         else:
             bars, n, source_feed_sha256 = _load_bars(
                 bars_csv, ohlcv_start_ms=ohlcv_start_ms,
-                ohlcv_end_ms=ohlcv_end_ms, library=self.lib)
+                ohlcv_end_ms=ohlcv_end_ms, library=self.lib, facts=syminfo_metadata or {})
         if ohlcv_tail_bar is not None:
             bars, n = _with_tail_bar(bars, n, ohlcv_tail_bar)
         if account_currency_fx_day_begins is not None:
@@ -3517,7 +3517,7 @@ class Strategy:
                     self.lib.strategy_set_syminfo_string(
                         state, str(skey).encode(), str(sval).encode())
             if syminfo_metadata and hasattr(self.lib, "strategy_set_syminfo_metadata"):
-                for mkey, mval in syminfo_metadata.items():
+                for mkey, mval in ((key, syminfo_metadata[key]) for key in syminfo_metadata if key != "trades_at_zero"):
                     try:
                         self.lib.strategy_set_syminfo_metadata(
                             state, str(mkey).encode(), float(mval))
@@ -4049,8 +4049,8 @@ def _read_ohlcv(stream, path: Path, room: int, start_ms, end_ms, *,
 
 
 def _load_bars(csv_path: Path, *, ohlcv_start_ms: int | None = None,
-               ohlcv_end_ms: int | None = None, library=None) -> tuple[ctypes.Array, int, str]:
-    """Read OHLCV CSV (timestamp, open, high, low, close, volume) into BarC[].
+               ohlcv_end_ms: int | None = None, library=None, facts=None) -> tuple[ctypes.Array, int, str]:
+    """Read OHLCV CSV (timestamp, open, high, low, close, volume) into BarC[]. ``facts``: of a chart's market.
 
     When ``ohlcv_start_ms`` is given, drop bars whose timestamp is below
     that bound. Used by probes that pin warmup depth to the user's TV
@@ -4065,7 +4065,7 @@ def _load_bars(csv_path: Path, *, ohlcv_start_ms: int | None = None,
         read = _read_by_library(library, f, ohlcv_start_ms, ohlcv_end_ms) or _read_ohlcv(
             f, csv_path, _count_csv_rows(f.buffer), ohlcv_start_ms, ohlcv_end_ms,
             warn_empty=True)
-    return read[:3]
+    return read[:3] if facts is None else _judged_chart(read[:3], csv_path, ohlcv_start_ms, facts)
 
 
 def _load_aux_bars_snapshot(
@@ -6519,6 +6519,38 @@ def _each_line_a_row(pieces, stream, lines):
     if lines > 0 or (units and units.wrong()):
         stream.seek(0)
         yield None
+
+
+def _with_at_zero(runtime: dict) -> dict:
+    """``runtime_overrides`` with ``trades_at_zero`` as 1 or 0, if it says whether the chart's market can trade at 0 or
+    below (read_trades_at_zero in the harness folder's pf_bars.py)."""
+    table = runtime.get("syminfo_metadata")
+    table = dict(table) if isinstance(table, dict) else {}
+    if HARNESS_DIR is None or "trades_at_zero" not in runtime.keys() | table.keys():
+        return runtime
+    if str(HARNESS_DIR) not in sys.path:
+        sys.path.insert(0, str(HARNESS_DIR))
+    from pf_bars import read_trades_at_zero
+    runtime = {**runtime, "syminfo_metadata": table}
+    read_trades_at_zero(runtime, lambda why: ValueError(f"runtime_overrides: {why}"))
+    return runtime
+
+
+def _judged_chart(read, path: Path, start_ms: int | None, facts: dict):
+    """What _load_bars has read of a chart, unless it has a row that no chart can have: one with a price of 0 in a
+    market that doesn't trade there, or with an open or a close outside of its high and its low. The harness folder's
+    pf_bars.py has the rules and the words (OddRows). A folder that has no such class asks nothing."""
+    if HARNESS_DIR is not None and str(HARNESS_DIR) not in sys.path:
+        sys.path.insert(0, str(HARNESS_DIR))
+    try:
+        from pf_bars import OddRows
+    except ImportError:
+        return read
+    if odd := OddRows(read[0]):
+        odd.judge(path, lambda why: _OhlcvFileError(f"OHLCV CSV {path}{why}"), whose="chart",
+                  at_zero=lambda: facts.get("trades_at_zero") == 1,
+                  ahead=lambda: 0 if start_ms is None else len(_feed_timestamps(path, ohlcv_end_ms=start_ms - 1)))
+    return read
 
 
 def _trade_rows(trades, count):

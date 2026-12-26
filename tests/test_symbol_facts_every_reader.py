@@ -39,11 +39,14 @@ EXPECTED = {
     "text code": "5", "number code": None,
 }
 NAMES = ("mincontract,pricescale,minmove,margin_long,closing_prints,pro_name,sector,founded,share,code,nothing,empty,"
-         "odd,type")
+         "odd,type,trades_at_zero")
 SAME = [
     ("each kind of fact", FULL, EXPECTED),
     ("each closing print", {"closing_prints": "all"}, {"number closing_prints": 2}),
     ("the last closing print of a day", {"closing_prints": "last"}, {"number closing_prints": 1}),
+    # The programs go by this word themselves. A script gets no such number.
+    ("whether the market trades at 0", {"trades_at_zero": True, "syminfo_metadata": {"trades_at_zero": "yes"}},
+     {"number trades_at_zero": None}),
     ("inside the member syminfo", {"syminfo": {"type": "stock", "mintick": 0.25}, "profile": {"name": "Made up"}},
      {"type": "stock", "mintick": 0.25}),
     ("numbers in the table syminfo_metadata", {"mintick": 0.25, "syminfo_metadata": {
@@ -73,6 +76,8 @@ REFUSED = [
     # feeds").
     ("a word for closing prints", {"closing_prints": "sometimes"},
      'syminfo.closing_prints must be true, false, "last" or "all", got "sometimes"'),
+    ("a word for trades at 0", {"trades_at_zero": "often"},
+     'syminfo.trades_at_zero must be true or false, got "often"'),
     ("no object", [1], "the syminfo is not a JSON object"),
 ]
 

@@ -445,6 +445,7 @@ static std::optional<Report> prepare_inputs(Options& o, Inputs& inputs, Phases& 
         throw Failure("--ohlcv: " + string(error.what()), "chart_bars_unreadable",
                       object({{"reason", reason == "feed_unreadable" ? string("io") : reason}}));
     }
+    judge_chart(o, inputs);
 #ifdef PINEFORGE_TEST_PROGRAM
     if (env("PF_BATCH_TEST_LOAD") == "1") {
         // No strategy is admitted and no report is published in this test.

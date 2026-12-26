@@ -2420,7 +2420,7 @@ class _SyminfoRecord(dict):
 _SYMINFO_CHECKED = frozenset((
     "qty_step", "mincontract", "series_origin_ms", "variable_tick_size", "country",
     "session_kind", "regular_hours", "extended_hours", "tickerid", "pro_name", "mintick",
-    "pointvalue", "timezone", "session"))
+    "pointvalue", "timezone", "session", "trades_at_zero"))
 
 
 def _other_fields(record, checked):
@@ -2489,7 +2489,7 @@ def _read_record(path, source):
             raise _syminfo_unreadable('syminfo.closing_prints must be true, false, "last" or "all", got '
                                       + json.dumps(said)[:80], "value_type")
         place["closing_prints"] = number
-    return doc, record
+    return doc, _with_at_zero(record)
 
 
 def _symbol_record(syminfo):
@@ -2833,8 +2833,8 @@ def apply_syminfo(lib, strat, syminfo_path):
     if isinstance(raw, dict) and meta is not None:
         submitted = []
         for key, value in raw.items():
-            if key in ("qty_step", "mincontract"):
-                continue  # only the validated lot declarations above set the grid
+            if key in ("qty_step", "mincontract", "trades_at_zero"):
+                continue  # the grid comes from the lot declarations above, and the engine gets no trades_at_zero
             try:
                 name, number = key.encode(), float(value)
             except (TypeError, ValueError, OverflowError):
@@ -2998,7 +2998,7 @@ def _ignored_names_note(args):
         if not isinstance(table, dict):
             table = {}
         if symbol:  # texts are facts of another symbol, too, but not the fields that the record itself has to name
-            told = {key for key, _ in _other_fields(table, {key for key, _ in _SYMBOL_FACT_KEYS})}
+            told = {key for key, _ in _other_fields(table, {key for key, _ in _SYMBOL_FACT_KEYS})} | {"trades_at_zero"}
         else:  # these four count in the record itself alone
             told = {key for key, value in table.items() if number(value)
                     } - {"mintick", "pointvalue", "qty_step", "mincontract"}
@@ -3336,12 +3336,12 @@ def _symbol_facts(doc, symbol: str) -> list:
     except TypeError as error:
         raise SymbolFeedsError(f"--symbol-feeds: {symbol}: {error}", "session_date_invalid") from None
     checked = {key for key, _ in _SYMBOL_FACT_KEYS}
-    for table in (si, si.get("syminfo_metadata")):
+    for table in (_with_at_zero(si, f"--symbol-feeds: {symbol}: "), si.get("syminfo_metadata")):
         if isinstance(table, dict):
             # The chart's record can list its trading days one by one. For another symbol these names set nothing, and
             # thousands of them would hold the strategy up. So they stay here, and _ignored_names_note tells of them.
             facts.extend((key, value) for key, value in _other_fields(table, checked)
-                         if not key.startswith("symbol_calendar_"))
+                         if not key.startswith("symbol_calendar_") and key != "trades_at_zero")
     return facts
 
 
@@ -3471,7 +3471,7 @@ def _load_index_feeds(index_path, doc, verify_bin, pending, max_symbol_feeds, co
                 feed = (count or _load_symbol_feed)(path, symbol, tf)
             loaded.append(feed)
         if key is not None or loaded:
-            out.append({"symbol": key, "facts": facts, "feeds": loaded})
+            out.append({"symbol": key, "facts": facts, "feeds": loaded, "files": named, "syminfo": syminfo})
 
     for symbol, entry in symbols.items():
         _symbol_text(symbol, "a symbol")
@@ -3504,7 +3504,7 @@ def _run_symbol_feeds(args, binary_inputs):
         options["max_symbol_feeds"] = args.max_symbol_feeds
     symbols = load_symbol_feeds(args.symbol_feeds, **options)
     binary_inputs.callback(close_symbol_feeds, symbols)
-    return _tell_long_bars(symbols)
+    return _tell_long_bars(_judged_feeds(args, symbols))
 
 
 def _release_copied_feeds(symbols):
@@ -4798,7 +4798,7 @@ def _selected_run(args, inputs, overrides, input_tf, script_tf, bar_magnifier,
     _plan_memory(args, inputs, overrides, bar_magnifier, magnifier_samples)
     # 4. Preflight: the primary feed is read once and planned by the native planner.
     _advance(phases, "preflight")
-    chart, n, source_values_sha256 = _load_chart(args, binary_inputs)
+    chart, n, source_values_sha256 = _judged_chart(args, _load_chart(args, binary_inputs))
     source_bytes_sha256 = _sha256_file(_bars_at(args.ohlcv))
     if source_bytes_sha256 is None:
         raise _bars_unreadable(f"--ohlcv: {args.ohlcv}: the file cannot be read", "io")
@@ -5433,7 +5433,7 @@ def _main(argv, binary_inputs) -> int:
     # flush); the report and every other output are unchanged. None without the flag.
     phases = _open_phases(args.run_phase_fd, always=False)
     _advance(phases, "preflight")
-    chart, n, source_feed_sha256 = _load_chart(args, binary_inputs)
+    chart, n, source_feed_sha256 = _judged_chart(args, _load_chart(args, binary_inputs))
     if n == 0:
         raise _bars_unreadable(f"--ohlcv: {args.ohlcv}: no bars", "empty")
     first_ts, last_ts = chart["bars"][0].timestamp, chart["bars"][n - 1].timestamp
@@ -5933,7 +5933,7 @@ def _add_notes(diagnostics, bars, count, args, days):
     market = getattr(args, "_market", None)
     of_profile = (_days_off_missing(market, args.syminfo.get("session"), bars[count - 1].timestamp),
                   _sister_fits(args, days, diagnostics.get("warnings", ()))) if count and market else ()
-    for note in filter(None, of_profile):
+    for note in filter(None, (*getattr(args, "_feed_notes", ()), *of_profile)):
         notes.append(note)
         with suppress(OSError, ValueError):  # a closed screen does not end the run
             sys.stderr.write(f"warning: {note}\n")
@@ -12251,6 +12251,62 @@ def _tell_long_bars(symbols):
             print(f"run_json: {one['symbol']} {tf}: the file gives no earlier close, so each {name} counts "
                   f"as {length} long and can show a {name} late. Put the time at which each bar closes "
                   "into a column time_close, in Unix milliseconds.", file=sys.stderr)
+    return symbols
+
+
+def _with_at_zero(record, whose=""):
+    """A symbol's record with trades_at_zero as a number (pf_bars.read_trades_at_zero). The checks of price files go by
+    it, and the engine gets no such number. whose: what stands in front of a refusal."""
+    import pf_bars
+
+    pf_bars.read_trades_at_zero(record, lambda why: _syminfo_unreadable(whose + why, "value_type"))
+    return record
+
+
+def _says_at_zero(doc):
+    """Whether a symbol's record says that its market can trade at 0 or below."""
+    import pf_bars
+
+    record = doc.get("syminfo", doc) if isinstance(doc, dict) else None
+    return isinstance(record, dict) and pf_bars.read_trades_at_zero(record, ValueError)
+
+
+def _chart_at_zero(args):
+    """The same for the chart's market."""
+    syminfo = getattr(args, "syminfo", None)
+    return bool(syminfo) and _says_at_zero(_symbol_record(syminfo))
+
+
+def _judged_chart(args, loaded):
+    """What _load_chart has loaded, unless a row of it can't be right (pf_bars.OddRows)."""
+    import pf_bars
+
+    odd, binary = pf_bars.OddRows(loaded[0]["bars"]), args.ohlcv_bin is not None
+    if odd:
+        where = f"binary bars: {args.ohlcv_bin}" if binary else f"--ohlcv: {args.ohlcv}"
+        odd.judge(_bars_at(args.ohlcv), lambda why: _bars_unreadable(where + why, "value"), whose="chart",
+                  binary=binary, at_zero=lambda: _chart_at_zero(args))
+    return loaded
+
+
+def _judged_feeds(args, symbols):
+    """The same symbols, unless a row of a file can't be right (pf_bars.OddRows). What only stands out goes into the
+    report (_add_notes). The exchange's own days come first, and their market is the chart's."""
+    import pf_bars
+
+    args._feed_notes = []
+    for one in sorted(symbols or (), key=lambda one: one["symbol"] is not None):
+        own = one["symbol"] is None
+        name = "own_feeds" if own else one["symbol"]
+        for feed, path in zip(one["feeds"], one["files"].values()):
+            odd, binary, tf = pf_bars.OddRows(feed["bars"]), path.suffix == ".bin", feed["timeframe"]
+            if not odd:
+                continue
+            where = f"binary bars: {path}" if binary else f"--symbol-feeds: feed {name}@{tf} ({path})"
+            args._feed_notes += odd.judge(
+                path, lambda why: SymbolFeedsError(where + why, "feed_value_invalid"), whose="own" if own else "other",
+                name=f"{name} {tf}", binary=binary,
+                at_zero=lambda: _chart_at_zero(args) if own else _says_at_zero(one["syminfo"]))
     return symbols
 
 

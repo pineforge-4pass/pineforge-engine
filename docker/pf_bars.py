@@ -18,9 +18,9 @@ import re
 import stat
 import struct
 import sys
-from contextlib import ExitStack, closing
-from datetime import datetime, timezone
-from itertools import chain, filterfalse
+from contextlib import ExitStack, closing, suppress
+from datetime import datetime, timedelta, timezone
+from itertools import chain, filterfalse, islice
 from pathlib import Path
 
 
@@ -878,3 +878,134 @@ def _csv_unknown_rows(text, names, timestamp):
             raise ValueError("a row of another length than the header")  # price_rows judges it
         time = timestamp(row["timestamp"])
         yield BAR_RECORD.pack(*(float(row[name]) for name in _CSV_COLUMNS[:5]), time), time
+
+
+# --- Rows of a price file that stand out -------------------------------------
+
+_ODD_PIECE = 4096 * BAR_RECORD.size
+_LEAVE_ZERO_OUT = ("If nothing traded then, leave the row out; if this market really trades at 0, say "
+                   "`trades_at_zero`: true in its facts")
+_WIDEN_ROW = (". TradingView's own data has such rows: widen high and low so that they hold open and close, or take "
+              "the row out")
+
+
+class OddRows:
+    """The rows among some BAR_RECORDs that stand out. src/odd_rows.hpp has the same kinds and the same words for the
+    C++ programs.
+
+    zero: a price of exactly 0. Some price files write a time without a trade as a row of noughts, and a run would
+    trade at that price. A market that trades below 0, such as a spread, can stand at 0, too. So in its file it is a
+    price. crossed: a low above the high. No right file has such a row. outside: an open or a close that lies outside
+    of the high and the low. TradingView's own data has such rows. How an order fills inside of such a bar isn't known,
+    so a chart can't have one. A request only shows the four prices. A row with a price of 0 can be one of the other two
+    as well.
+
+    Each is None, or how many there are, the place of the first one from 0 on, its four prices and its time."""
+
+    def __init__(self, records):
+        self.zero = self.crossed = self.outside = None
+        self.below_zero = False
+        if not len(records):
+            return
+        with memoryview(records) as view, view.cast("B") as raw:
+            for begin in range(0, len(raw), _ODD_PIECE):
+                with raw[begin:begin + _ODD_PIECE] as piece:
+                    if not _in_order(piece):
+                        for place, row in enumerate(BAR_RECORD.iter_unpack(piece), begin // BAR_RECORD.size):
+                            self._look(place, row[:4], row[5])
+
+    def _look(self, place, prices, stamp):
+        opened, high, low, close = prices
+        self.below_zero = self.below_zero or min(prices) < 0
+        for kind, found in (("zero", 0 in prices), ("crossed", low > high),
+                            ("outside", low <= high and (low > min(opened, close) or max(opened, close) > high))):
+            if found:
+                count, *first = getattr(self, kind) or (0, place, prices, stamp)
+                setattr(self, kind, (count + 1, *first))
+
+    def __bool__(self):
+        return bool(self.zero or self.crossed or self.outside)
+
+    def judge(self, path, refusal, *, whose, name="", at_zero=bool, binary=False, ahead=int):
+        """What these rows mean: an error, or words for the report, one for each kind. whose: "chart", "own" for the
+        exchange's own days, or "other" for another symbol's file. refusal(why): the error, and `why` goes behind the
+        file's name. name: what the words call the file. at_zero(): whether the symbol's facts say that it trades at 0.
+        ahead(): how many rows of the file stand in front of these. path: the file, which is read again for the line of
+        such a row. The bars of a binary file are counted, and so are those of a pipe."""
+        def row(kind):
+            _, place, _, stamp = kind
+            place += ahead()
+            line = None if binary else _line_of_bar(path, place)
+            moment = datetime(1970, 1, 1) + timedelta(milliseconds=max(stamp, -10**13))
+            return ((f"bar {place + 1}" if line is None else f"line {line}")
+                    + (f" ({moment:%Y-%m-%d %H:%M} UTC)" if moment.year > 1900 else f" ({stamp})"))
+
+        def rows(kind):
+            return f"{kind[0]} row{'s' * (kind[0] != 1)} of its file"
+
+        words = []
+        if self.zero and not self.below_zero and not at_zero():
+            if whose != "other":
+                raise refusal(f" {row(self.zero)} has a price of 0. {_LEAVE_ZERO_OUT}")
+            words.append(f"{name}: {rows(self.zero)} {'has' if self.zero[0] == 1 else 'have'} a price of 0, the first "
+                         f"on {row(self.zero)}, and the run takes it for a price. {_LEAVE_ZERO_OUT}.")
+        if self.crossed:
+            raise refusal(f" {row(self.crossed)}: {_odd_price(*self.crossed[2])}")
+        if self.outside:
+            which = f"{row(self.outside)}: {_odd_price(*self.outside[2])}"
+            if whose == "chart":
+                raise refusal(f" {which}{_WIDEN_ROW}")
+            words.append(f"{name}: in {rows(self.outside)} the open or the close lies outside of the high and the low, "
+                         f"first on {which}. The run takes these prices as they are.")
+        return words
+
+
+def _in_order(piece):
+    """Whether 0 < low <= open, close <= high holds in each of these rows. The bits of prices above 0, read as whole
+    numbers, are in the order of the prices. So each column is one long number here, and one subtraction compares two
+    of them: a bit set ahead of each row's part is gone where the second price is the larger one. That takes a third
+    of the time of a look at every row, and a file can have ten million of them."""
+    ones = int.from_bytes(b"\1\0\0\0\0\0\0\0" * (len(piece) // BAR_RECORD.size), "little")
+    marks = ones << 63
+    with piece.cast("d") as numbers:
+        opened, high, low, close = (int.from_bytes(numbers[at::6].tobytes(), "little") for at in range(4))
+    return not (opened | high | low | close) & marks and all(
+        (more + marks - less) & marks == marks
+        for more, less in ((low, ones), (opened, low), (close, low), (high, opened), (high, close)))
+
+
+def _odd_price(opened, high, low, close):
+    """Which price of a crossed row, or of one of the kind `outside`, lies where."""
+    if low > high:
+        return f"the low {low!r} lies above the high {high!r}"
+    name, price = ("close", close) if low <= opened <= high else ("open", opened)
+    return f"the {name} {price!r} lies " + (f"below the low {low!r}" if price < low else f"above the high {high!r}")
+
+
+def _line_of_bar(path, place):
+    """On which line of a CSV file this bar stands. None for a pipe, which can be read only once."""
+    if Path(path).is_file():
+        with open(path, newline="", encoding="utf-8-sig") as stream, suppress(csv.Error, UnicodeDecodeError):
+            rows = csv.reader(stream)
+            return next(islice((rows.line_num for row in rows if row), place + 1, None), None)  # the names come first
+    return None
+
+
+def read_trades_at_zero(record, refusal):
+    """Whether a symbol's record says that its market can trade at 0 or below. trades_at_zero becomes 1 or 0 in it, and
+    in its table syminfo_metadata as well. refusal(why) makes the error for any other word. runner/symbol_file.cpp has
+    the same rule for the C++ programs."""
+    yes = False
+    for place in (record, record.get("syminfo_metadata")):
+        said = place.get("trades_at_zero") if isinstance(place, dict) else None
+        if said is None or said == "":
+            continue
+        try:
+            number = float({"true": 1, "yes": 1, "false": 0, "no": 0}.get(said, said))
+        except (TypeError, ValueError, OverflowError):  # a list, another word, a number that no double holds
+            number = -1
+        if number not in (0, 1):
+            raise refusal("syminfo.trades_at_zero must be true or false, got " + json.dumps(said)[:80])
+        place["trades_at_zero"] = number
+        yes = yes or number == 1
+    return yes

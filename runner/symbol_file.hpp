@@ -13,6 +13,11 @@ inline constexpr char canonical_key[] = "tick" "erid";
 [[noreturn]] void bad_info(const string& message);
 double as_number(const Value& v);
 
+// Whether this market can trade at 0 or below (trades_at_zero): true and false become 1 and 0 in its record, and any
+// other word is refused by name, with `whose` in front of the refusal. The answer is whether the record says yes.
+// read_trades_at_zero in docker/pf_bars.py has the same rule for the Python programs.
+bool read_trades_at_zero(Value& record, const string& whose = {});
+
 // The record in the file that --syminfo names, with its closing_prints as a number. `last_print` gets whether the file
 // says it with the word "last".
 Value read_symbol_file(const string& path, bool* last_print = nullptr);

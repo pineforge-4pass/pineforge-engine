@@ -2,6 +2,7 @@
 #pragma once
 #include "strategy_library.hpp"
 #include "market_facts.hpp"
+#include "odd_rows.hpp"
 #include "sha256.hpp"
 #include <pineforge/pineforge.h>
 #include <pineforge/report_sink.h>
@@ -230,6 +231,8 @@ struct Bars {
     string digest, raw_digest;
     int count = 0;
     std::size_t offset = 0;
+    OddRows odd;  // what stands out in its rows
+    bool binary = false;
     pf_bar_t* data() {
         auto* p = static_cast<pf_bar_t*>(rows.get());
         return offset ? p + offset : p;
@@ -282,6 +285,7 @@ struct Inputs {
     Bars magnifier_chart;
     // For the report: what note_ignored_names and note_price_step have said, the second one under its key. Else null.
     Value ignored_names, price_step;
+    vector<string> notes; // for the report and the screen: what stands out in the files beside the chart
     std::map<string, std::uint64_t> csv_rows; // of each CSV file, once they are counted
     std::size_t rows_of(const string& path) const {
         const auto at = csv_rows.find(path);
@@ -300,6 +304,11 @@ Bars load_bars(const string& path, bool binary, bool verify, std::size_t expecte
 bool lasts_as_its_frame(const Bars& bars, const string& frame);
 Bars load_aux_security_bars(const string& path, std::size_t expected, const string& told, bool finer = false);
 Bars load_magnifier_chart(const string& path, std::size_t expected);
+// Whose prices a file holds: the chart's, those of the exchange's own days, or another symbol's.
+enum class Whose { Chart, OwnDays, Another };
+// What the odd rows of a file mean: a refusal, or words for the report, one for each kind. `name` is what these words
+// call the file, and `at_zero` whether the symbol's facts say that it trades at 0.
+vector<string> judge_rows(const Bars& bars, Whose whose, const string& path, const string& name, bool at_zero);
 Recorded load_recorded(const string& key, const string& path, std::size_t expected);
 string bar_digest(const Bars& bars, bool auxiliary);
 string timeframe(string frame);
@@ -312,6 +321,7 @@ void diagnostic(const string& message);
 inline void handoff(const Bars&, bool) {}
 #endif
 void resolve_chart(Options&, Inputs&);
+void judge_chart(const Options&, Inputs&);  // refuses it for a row that no chart can have
 void load_feeds(const Options&, Inputs&);
 void load_info(const Options&, Inputs&);
 // What the symbol's record says about its days, for the plan of a range: each list as

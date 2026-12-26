@@ -346,16 +346,17 @@ Value diagnostics(const Options& o, const Inputs& inputs, const Run& run, const 
                                    [](const pf_bar_t& bar) { return std::isnan(bar.volume); }))
         d["notes"] = array({"the chart's file has no volume; volume is na on every bar. "
                             "TradingView writes it only when the volume is shown on the chart."});
+    // The screen has these, too.
+    const auto note = [&](const string& words) {
+        if (words.empty()) return;
+        if (!d.has("notes")) d["notes"] = array();
+        d["notes"].items.emplace_back(words);
+        try {
+            write_all(2, "warning: " + words + "\n");
+        } catch (const std::runtime_error&) {} // a closed screen does not end the run
+    };
+    for (const auto& words : inputs.notes) note(words);
     if (chart.count && !inputs.market.null()) {
-        // The screen has these, too.
-        const auto note = [&](const string& words) {
-            if (words.empty()) return;
-            if (!d.has("notes")) d["notes"] = array();
-            d["notes"].items.emplace_back(words);
-            try {
-                write_all(2, "warning: " + words + "\n");
-            } catch (const std::runtime_error&) {} // a closed screen does not end the run
-        };
         note(runner::days_off_missing(o.market, inputs.market.at("days_off").value,
             inputs.market.at("days_off_until").value, inputs.info.get("session").value,
             chart.data()[chart.count - 1].timestamp));
