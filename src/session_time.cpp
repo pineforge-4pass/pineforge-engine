@@ -8712,7 +8712,13 @@ internal::TradingCalendarScope::corrected_day(
     // Only the date moves: trading on a day off keeps its own time and the usual hours that hold it.
     const auto usual = recurring_day(day->date, tz, session);
     SessionPeriod bounds{day->opens, day->closes};
-    if (!own && usual.traded) bounds = {usual.open_ms, usual.close_ms};
+    if (!own && usual.traded) {
+        bounds = {usual.open_ms, usual.close_ms};
+    } else if (const auto* const calendar = own ? nullptr : native_calendar::kept_calendar(session, tz)) {
+        // A listed date that these leave out can begin with a day off in front of it. Its own hours come behind that.
+        const auto opens = session_start(calendar->on_day(day->date), day->date, bounds.open, tz);
+        if (opens && *opens < bounds.close) bounds.open = std::max(bounds.open, *opens);
+    }
     auto filed_at = bounds.open;
     if (own && carried && usual.traded) filed_at = std::max(filed_at, usual.open_ms);
     std::optional<int64_t> session_open;
