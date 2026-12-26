@@ -474,10 +474,13 @@ public:
         return input && input->open_ms < ms;
     }
     // When the next input opens behind the one that holds `ms`: `usual`, by the usual hours alone, or before
-    // that where a date with hours of its own comes first.
+    // that where a date with hours of its own comes first. The row of such a date can also hold `usual`, as
+    // that of a Monday does that begins with a Friday off. Then the next one opens behind it.
     std::int64_t next_opening(std::int64_t ms, std::int64_t usual) const {
         const auto input = native_calendar::interval_containing(calendar_, input_tf_, ms, calendar_memo_);
-        return input && input->next_input_open_ms > ms ? std::min(input->next_input_open_ms, usual) : usual;
+        if (!input || input->next_input_open_ms <= ms) return usual;
+        const bool inside = input->open_ms <= usual && usual < input->last_traded_close_ms;
+        return inside ? input->next_input_open_ms : std::min(input->next_input_open_ms, usual);
     }
     // `slot` is that of the row at `stamp`: the same, ended where the row itself ends.
     native_calendar::NativeInterval ended_with_row(const native_calendar::NativeInterval& slot,

@@ -8268,7 +8268,9 @@ bool note_holiday(int64_t ms, const SymInfo& symbol, internal::EarlyOpenings& op
     const internal::TradingCalendarScope dates(nullptr, openings.days, &symbol);
     const auto filed = internal::TradingCalendarScope::corrected_day(ms, tz, session);
     if (!filed || !filed->carried) return false;
-    auto open = window_open(ms, tz, session, openings.width_ms);
+    // Hours of its own can hold this trading. They say themselves when the date opens, and the usual ones don't.
+    const bool by_its_own = filed->held.value_or(false);
+    auto open = by_its_own ? std::optional(filed->bounds.open) : window_open(ms, tz, session, openings.width_ms);
     if (!open && openings.unit != CalendarPeriod::NONE) {
         const auto usual = recurring_day(recurring_date(ms, tz, session), tz, session);
         if (usual.traded && ms < usual.open_ms) open = usual.open_ms;
