@@ -68,16 +68,19 @@ RowOpening opening_of_row(std::int64_t stamp, RowStamps how, const std::string& 
                 || std::any_of(day->parts.begin(), day->parts.end(), opens_here)};
 }
 
-bool stands_for_no_day(std::int64_t stamp, RowStamps how, const std::string& tz, const std::string& session) {
-    const auto meant = [&]() -> std::optional<std::int64_t> {
-        const TradingCalendarScope hours_alone(nullptr, nullptr, nullptr);
-        const auto day = trading_day_of_row(stamp, how, tz, session);
-        if (how == RowStamps::plain && !(day && day->opens == stamp))
-            if (const auto named = by_clock(stamp, tz).named) return named;
-        return day ? std::optional(day->date) : std::nullopt;
-    }();
+std::optional<std::int64_t> date_named(std::int64_t stamp, RowStamps how, const std::string& tz,
+                                       const std::string& session) {
+    const TradingCalendarScope hours_alone(nullptr, nullptr, nullptr);
     const auto day = trading_day_of_row(stamp, how, tz, session);
-    return meant && (!day || (day->date != *meant && day->opens != stamp));
+    if (how == RowStamps::plain && !(day && day->opens == stamp))
+        if (const auto named = by_clock(stamp, tz).named) return named;
+    return day ? std::optional(day->date) : std::nullopt;
+}
+
+bool stands_for_no_day(std::int64_t stamp, RowStamps how, const std::string& tz, const std::string& session) {
+    const auto named = date_named(stamp, how, tz, session);
+    const auto day = trading_day_of_row(stamp, how, tz, session);
+    return named && (!day || (day->date != *named && day->opens != stamp));
 }
 
 std::vector<std::int64_t> dates_of_openings(const std::vector<Bar>& rows, CalendarPeriod unit, int count,

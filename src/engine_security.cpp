@@ -130,33 +130,40 @@ bool BacktestEngine::counts_for_request(const TimeframeAggregator& aggregator, i
 
 // A chart can lack a day between two of its rows, at `at` and at `next`, and the exchange's `days` on file have it. A
 // week or a month goes on with that day, so the row at `at` doesn't end it. Gives the place of the first such day that
-// trades. Each row holds so many days (`held`), or it is a part of one, with 0.
+// trades. Each row holds a day (`held`), or it is a part of one, with 0.
 //
-// The dates tell it, by the hours alone: the day lies behind that of the one row and ahead of that of the next, and the
-// file has a bar for the next one as well. A bar on file can name another date than its own. Where each has the date in
-// front, two name a Monday. And the evening in front of a day off that nobody has told opens the day behind it, but by
-// the hours it opens the day off. Then the file has no bar for that later date, and the chart lacks none.
+// By the hours alone each row and each bar on file has a date. The file has a bar for the first row and one for the
+// next, and only one more between them is a day that the chart lacks. But those two can have other dates than their
+// rows. The evening in front of a day off that nobody has told opens the day behind it, and by the hours the day off.
+// So does the evening of a Saturday that trades. And a file can give each day the date in front. So where no bar has
+// the first row's date, its own is the first one behind that, and the next row's is the last one up to its date.
 static std::optional<std::size_t> day_without_row(const std::vector<Bar>& days, RowStamps day_stamps, int64_t held,
                                                   int64_t at, int64_t next, RowStamps row_stamps,
                                                   const std::string& timezone, const std::string& session) {
     const TradingCalendarScope usual(nullptr, nullptr, nullptr);
     const NativeDayPartitionScope by_hours(nullptr);
-    const auto date_of = [&](int64_t stamp, RowStamps how) -> std::optional<int64_t> {
-        const auto day = trading_day_of_row(stamp, how, timezone, session);
+    const auto date_of = [&](int64_t stamp) -> std::optional<int64_t> {
+        if (held) return date_named(stamp, row_stamps, timezone, session);
+        const auto day = trading_day_of_row(stamp, RowStamps::plain, timezone, session);
         return day ? std::optional(day->date) : std::nullopt;
     };
-    const auto of_row = held ? row_stamps : RowStamps::plain;
-    const auto first = date_of(at, of_row), behind = date_of(next, of_row);
+    const auto first = date_of(at), behind = date_of(next);
     if (!first || !behind) return std::nullopt;
-    const auto dated = [&](const Bar& day) { return date_of(day.timestamp, day_stamps); };
+    const auto dated = [&](const Bar& day) { return date_named(day.timestamp, day_stamps, timezone, session); };
     auto day = std::lower_bound(days.begin(), days.end(), at,
                                 [](const Bar& one, int64_t stamp) { return one.timestamp < stamp; });
     while (day != days.begin() && dated(day[-1]) >= first) --day;
     while (day != days.end() && dated(*day) < first) ++day;
+    bool own = false;  // whether the first row's bar is behind us
     std::optional<std::size_t> found;
-    for (day += std::min<std::ptrdiff_t>(held, days.end() - day); day != days.end() && dated(*day) <= behind; ++day) {
-        if (dated(*day) == behind) return found;
-        if (!found && day->volume > 0 && dated(*day) > first) found = static_cast<std::size_t>(day - days.begin());
+    for (; day != days.end() && dated(*day) <= behind; ++day) {
+        if (dated(*day) == first) {
+            own = true;
+        } else if (day->volume > 0) {
+            if (found) return found;
+            if (own) found = static_cast<std::size_t>(day - days.begin());
+            own = true;
+        }
     }
     return std::nullopt;
 }

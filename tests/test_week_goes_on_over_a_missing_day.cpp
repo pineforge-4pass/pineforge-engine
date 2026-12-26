@@ -26,7 +26,9 @@
 // lies between the rows of the two. No day is missing there, and a month that ends on a Monday is over with it.
 //
 // Nor is one missing beside a day off that nobody has told, for the file has none either. The evening in front of it
-// opens the day behind it, and on a chart that gives each day its date this bar on file lies between the two rows.
+// opens the day behind it, and on a chart that gives each day its date this bar on file lies between the two rows. A
+// Saturday can trade in front of a Monday off, and the Tuesday opens on the Saturday's evening. By the hours that is
+// the Monday's, so the Tuesday's own bar on file lies behind the date of its row.
 
 namespace {
 using namespace pineforge;
@@ -197,10 +199,60 @@ bool check(const Market& market, Stamp lost, bool of_days, Stamps stamps, bool o
     }
     return ok;
 }
+
+// A chart of days at their openings, on hours round the clock. A Saturday trades, nobody has said so, and the Monday
+// behind it is off. The k-th day trades at k.
+bool behind_a_saturday(Stamps stamps, bool told) {
+    constexpr Stamp saturday = on(2, 2), monday = on(2, 4);
+    const auto week_of = [](Stamp date) { return date - weekday(date); };
+    std::vector<Bar> chart;
+    std::array<std::vector<Bar>, 2> files;  // days and weeks
+    std::vector<Stamp> dates;
+    for (Stamp date = on(1, 7); date <= on(3, 1); ++date) {
+        if ((weekday(date) > 4 && date != saturday) || date == monday) continue;
+        const Stamp opens = ((date == monday + 1 ? saturday : date - 1) * 1440 + 19 * 60) * minute;
+        const auto price = static_cast<double>(chart.size() + 1);
+        const Bar day{price, price, price, price, 1, opens};
+        for (auto& file : files) {
+            if (&file == &files[0] || dates.empty() || week_of(dates.back()) != week_of(date)) file.push_back(day);
+            if (file.back().open == price && stamps == Stamps::dates) file.back().timestamp = date * whole_day;
+            file.back().high = file.back().close = price;
+        }
+        chart.push_back(day);
+        dates.push_back(date);
+    }
+    Script script;
+    script.set_syminfo_type("futures");
+    script.set_syminfo_timezone("Etc/UTC");
+    script.set_syminfo_session("1900-1850:23456");
+    bool taken = !told || script.add_session_holiday(20300204);
+    for (std::size_t unit = 0; unit < files.size(); ++unit)
+        taken = taken && script.set_native_security_feed(unit ? "1W" : "1D", files[unit].data(),
+                                                         static_cast<int>(files[unit].size()));
+    if (taken) script.run(chart.data(), static_cast<int>(chart.size()), "1D", "1D");
+    const auto name = std::string("[a Saturday that trades, Monday off") + (told ? " and told, " : ", ")
+        + files_with[static_cast<std::size_t>(stamps)] + "] ";
+    if (!taken || !script.last_error().empty() || script.looks.size() != chart.size()) {
+        std::cerr << "NOT COMPARED " << name << script.last_error() << '\n';
+        return false;
+    }
+    double over = 0;
+    for (std::size_t bar = 0; bar + 1 < chart.size(); ++bar) {
+        if (week_of(dates[bar]) != week_of(dates[bar + 1])) over = chart[bar].close;
+        // The Saturday's own bar isn't asked. Its week comes with the next one, and no missing day does that.
+        if (dates[bar] == saturday || script.looks[bar][0] == over) continue;
+        std::cerr << "FAIL " << name << "1W on bar " << bar + 1 << ": expected the week that ends with bar " << over
+                  << ", got " << script.looks[bar][0] << '\n';
+        return false;
+    }
+    return true;
+}
 }  // namespace
 
 int main() {
     bool ok = true;
+    for (const Stamps stamps : {Stamps::openings, Stamps::dates})
+        for (const bool told : {false, true}) ok &= behind_a_saturday(stamps, told);
     for (const auto& market : markets)
         for (const Stamp lost : {on(1, 25), on(1, 31)})
             for (const bool of_days : {false, true})
