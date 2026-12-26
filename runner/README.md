@@ -1468,10 +1468,11 @@ these days. Repeat `--syminfo session_holidays=20261225` for each day off, and
 `--syminfo session_corrections=20261224=0930-1300` for each day with hours of its own.
 A native configuration has both lists in `instrument`, as
 `"session_holidays":[20261225]` and `"session_corrections":[[20261224,"0930-1300"]]`.
-A date in `session_holidays` names the trading day whose last part ends on it. On hours that
-begin with the day session and have the night behind it, such as `0845-1345,1500-0500`, that
-is the next date, and Monday's for a Friday. A market that was shut on Thursday, 10 October
-2024, needs `20241011` there, and `20241010` with the night first, as in `1500-0500,0845-1345`.
+A date in `session_holidays` names the trading day whose last part ends on it. With a night and
+a day session that is the date of the day session, whichever of them the hours write first: a
+market that was shut on Thursday, 10 October 2024, needs `20241010` with `1500-0500,0845-1345` and
+with `0845-1345,1500-0500`. Up to 2.0.2 the second form needed `20241011`, and Monday's date for a
+Friday. The warning `dates_named_by_day_session` says so once.
 The checks of the warmup and of the feed go by the list. A day that it leaves out
 stops the run at the next bar, because it can't be told from lost bars, and the
 refusal names the first missing bar. The check of the feed goes by the list of all trading

@@ -562,6 +562,16 @@ once: for the chart's hours at its start, else for the first such requested symb
 `args` holds `session` (string): the chart's hours as the run's settings show them,
 those of a requested symbol as written.
 
+`dates_named_by_day_session` appears once when dates are told in `session_holidays` or
+`session_corrections` and the text of the hours has the night behind the day session, for
+example `0845-1345,1500-0500`. Such a night opens the next trading day (@ref native_engine,
+"Session strings"), so a date is that of the day session. Up to 2.0.2 it was the one on which
+the night behind that session ends: a Thursday off had Friday's date, and a Friday off had
+Monday's. Check these dates once. With the night first in the text, `1500-0500,0845-1345`, the
+hours are the same and the warning doesn't come. It is about the chart's symbol, or else about
+the first such symbol that the script requests, and it changes no value. `args` holds `hint`
+(string), what to do, and `session` (string), the hours as above.
+
 `quantity_step_missing` appears once when a Pine strategy's default size after
 overrides is a percent of equity or a cash amount and the run has no quantity
 step. `args.default_qty_type` is `"percent_of_equity"` or `"cash"`. Without a
@@ -770,7 +780,7 @@ A bar that has ended by that opening doesn't give it, nor does a stamp that carr
 When a run has ended well, `pineforge-run` and `docker/run_json.py` also write those warnings to
 the screen (stderr) that tell of a wrong or untold day: `weekday_without_bars_counted`,
 `bars_outside_named_hours`, `bars_stamped_at_their_end`, `chart_bars_stamped_ahead`,
-`closing_print_before_day_off`,
+`closing_print_before_day_off`, `dates_named_by_day_session`,
 `days_cut_elsewhere`, `days_stamped_at_a_close`, `exchange_bars_stamped_at_a_close`,
 `listed_days_begin_late`, `bars_on_unlisted_day`, `bars_on_unnamed_day`,
 `no_bars_outside_regular_hours`, `other_symbol_beside_daily_bars`,

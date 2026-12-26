@@ -132,6 +132,11 @@ bool read_windows(std::string_view text, WindowText& result);
 std::string joined_windows(std::string hours);
 // Whether an entry of these hours is written with its night behind its day.
 bool night_written_last(std::string_view hours);
+// What a run says once where dates are told beside such hours, of the chart's symbol or of a requested one, and the
+// arguments of that warning. None without a date, or where the night is written first.
+inline constexpr char kDatesByDaySession[] = "dates_named_by_day_session";
+std::optional<std::string> dates_by_day_session(const std::string& hours, const SessionHolidays& off,
+                                                const SessionCorrections& own);
 // The first entry between the marks # and | that can't be read, as it is written, its date with it.
 // parse_session closes the days of such an entry without a word, and a script's own text keeps that.
 // A run refuses it in its hours.

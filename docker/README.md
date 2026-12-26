@@ -197,8 +197,8 @@ then. Hand in days, weeks and months that begin where the hours open.
 When a run has ended well, its warnings of a wrong or untold day
 (`bars_on_unlisted_day`, `bars_on_unnamed_day`, `bars_outside_named_hours`,
 `bars_stamped_at_their_end`, `chart_bars_stamped_ahead`, `closing_print_before_day_off`,
-`days_cut_elsewhere`, `days_stamped_at_a_close`, `exchange_bars_stamped_at_a_close`,
-`listed_days_begin_late`,
+`dates_named_by_day_session`, `days_cut_elsewhere`, `days_stamped_at_a_close`,
+`exchange_bars_stamped_at_a_close`, `listed_days_begin_late`,
 `no_bars_outside_regular_hours`, `other_symbol_beside_daily_bars`,
 `other_symbol_beside_unlisted_day`, `other_symbol_stamped_early`,
 `other_symbol_stamped_late`, `weekday_without_bars_counted` and
@@ -733,10 +733,10 @@ with other hours. For a US share over November and December 2025:
  "session_corrections": [[20251128, "0930-1300"], [20251224, "0930-1300"]]}
 ```
 
-A date in `session_holidays` names the trading day whose last part ends on it. On hours that
-begin with the day session and have the night behind it, such as `0845-1345,1500-0500`, that
-is the next date, and Monday's for a Friday. With the night first, as in `1500-0500,0845-1345`,
-it is the date of the day session.
+A date in `session_holidays` names the trading day whose last part ends on it. With a night and
+a day session that is the date of the day session, whichever of them the hours write first:
+`1500-0500,0845-1345` or `0845-1345,1500-0500`. Up to 2.0.2 the second form needed the next
+date, and Monday's for a Friday. The warning `dates_named_by_day_session` says so once.
 
 The word `DAYOFF` in the place of a date's hours, such as `[20250109, "DAYOFF"]`, makes it a day
 off, too. Give both lists for all of the run, or neither. Without a list a day ends with

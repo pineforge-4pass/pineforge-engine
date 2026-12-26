@@ -440,6 +440,12 @@ opening of the next trading day, of its week and its month, too (@ref report_sch
 are `first_day` (`yyyy-mm-dd`) and `first_time` (`hh:mm`), the first such close by the clock of the
 exchange, and `hint`.
 
+`dates_named_by_day_session` appears once per historical or live run, at site -1, when a day off or
+a date with hours of its own is told (#strategy_add_syminfo_session_holiday,
+#strategy_add_syminfo_session_correction) and the text of the hours has the night behind the day
+session, as in `0845-1345,1500-0500`. Such a date is that of the day session, and up to 2.0.2 it was
+the one on which that night ends (@ref report_schema). Its arguments are `hint` and `session`.
+
 `live_input_at_a_close` appears once per live run, at site -1, when a bar of the chart's own
 timeframe is stamped where trading ends, or a trade comes in the minute that begins there, and
 `closing_prints` is not set (#strategy_set_syminfo_metadata). The run takes it like any other one,

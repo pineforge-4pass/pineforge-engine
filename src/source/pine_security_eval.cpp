@@ -4956,11 +4956,16 @@ bool run_in_progress(const NativeStrategyHost& host) {
 }
 
 void warn_of_requested_hours(const BacktestEngine& host, const SymInfo& symbol) noexcept {
-    if (symbol.session.find(',') == std::string::npos) return;
     try {
+        // Share the chart's keys so the first such session speaks for the run.
+        const auto dates = native_calendar::dates_by_day_session(symbol.session, symbol.session_holidays,
+                                                                 symbol.session_corrections);
+        if (dates)
+            NativeExecutionConsumer::bound(host).record_live_run_warning(
+                -1, native_calendar::kDatesByDaySession, *dates);
+        if (symbol.session.find(',') == std::string::npos) return;
         const auto* hours = native_calendar::kept_calendar(symbol.session, symbol.timezone);
         if (!hours || !native_calendar::opens_both_evenings(*hours)) return;
-        // Share the chart's key so the first such session speaks for the run.
         NativeExecutionConsumer::bound(host).record_live_run_warning(
             0, "session_days_not_named", [&](const auto& write) {
                 std::string args = "{\"session\":";

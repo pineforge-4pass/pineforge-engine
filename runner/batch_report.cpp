@@ -253,6 +253,7 @@ void say_day_warnings(const Value& warnings) {
              && code != "bars_on_unlisted_day" && code != "bars_on_unnamed_day" && code != "bars_outside_named_hours"
              && code != "bars_stamped_at_their_end" && code != "chart_bars_stamped_ahead"
              && code != "closes_count_as_one" && code != "closing_print_before_day_off"
+             && code != "dates_named_by_day_session"
              && code != "days_cut_elsewhere" && code != "days_stamped_at_a_close"
              && code != "entry_served_by_earlier_close"
              && code != "exchange_bars_stamped_at_a_close" && code != "listed_days_begin_late"

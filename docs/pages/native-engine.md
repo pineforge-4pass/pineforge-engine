@@ -2992,12 +2992,28 @@ for its next input either way
 
 Session strings: empty or `"24x7"`; comma-separated `HHMM-HHMM` windows;
 `2400` as a legal end; overnight wrap; equal start/end as a full day from
-that clock; optional `:1234567` mask (`1` = Sunday … `7` = Saturday). The
-first declared window start is the civil-cycle origin. Windows joined by a
-comma lie on one grid: a day's bars count from that start, over the break,
+that clock; optional `:1234567` mask (`1` = Sunday … `7` = Saturday). A trading
+day begins with the first window, and that is the night's, if there is one:
+**A part over midnight ends on its trading date, wherever it stands in the text.**
+So `0845-1345,1500-0500` and `1500-0500,0845-1345` are the same hours. The night
+lies on the evening before the day part, Friday's night opens Monday's day, and
+a date in `session_holidays` or `session_corrections` is that of the day part.
+TradingView reads the hours in a script's `time()` and `time_close()` so, and
+the hours of a chart go by the same words here. Of several parts
+over midnight only the first one comes to the front. The order of the
+text counts in two cases. One is an `F` that names another day, on the night or
+on a part in front of it; a bare `F` on a night says what the night says without
+one. The other is a part behind the night that opens earlier than the first one,
+as in `2000-2200,2230-0100,0900-1130`: the trading day begins with the evening
+there. An evening that ends before midnight is no part over midnight. Behind the
+day part, as in `0845-1345,2100-2300`, it is the evening of the same date. To have
+it in front of the next one, write it first.
+
+Windows joined by a comma lie on one grid: a day's bars count from the start of the
+first one, over the break,
 and the run's settings show the comma as `U`, which a program may write
 itself. A night part, most of it before midnight, with a day part no shorter
-than the break between them (`0845-1345,1500-0500`) keeps the comma, and each
+than the break between them (`1500-0500,0845-1345`) keeps the comma, and each
 counts from its own start. Split by a comma and without named days, each window
 opens on its own days, Monday to Friday. An evening in front of a day part opens
 on Friday and on Sunday alike, and both belong to Monday. A program's day, week
@@ -3013,7 +3029,7 @@ run waits for the bar of 13:45 before it hands out the day. If your data never
 has that bar, write `0845-1345`: the day then comes with the bar of 13:30.
 Timezone names, offsets, and POSIX forms are accepted or refused by
 `native_calendar::timezone_accepted`; see that header rather than guessing
-IANA aliases. Where a break splits a night part and a day part, both make one trading day. It counts in the week and in the month of the date on which its last part closes: with `0845-1345,1500-0500` Friday's day and its night stay in Friday's week, and with `1500-0500,0845-1345` Friday's night opens Monday's day and so Monday's week.
+IANA aliases. Where a break splits a night part and a day part, both make one trading day. It counts in the week and in the month of the date on which its last part closes, so Friday's night opens Monday's week.
 
 **Batch** may be sparse (missing in-session slots are allowed; no synthetic
 prices). **Stream warmup** requires at least one input and every **provided**
@@ -3378,7 +3394,7 @@ requests do. Six things change:
 - A bar that a break cuts comes with the first input behind the break
   (`LazyComplete`): with `0900-1130U1230-1500` the `"60"` bucket of 11:00 comes on
   the bar of 12:30, not on its own. Where each part of the day counts from its own
-  start, as in `0845-1345,1500-0500`, the grid itself ends at the break, and the
+  start, as in `1500-0500,0845-1345`, the grid itself ends at the break, and the
   bucket comes with its last input all the same.
 - Under the word `"regular"` a night apart from the day counts on every date, also where
   the hours name their days: with `1500-0500,0845-1345:23456` the bars of a Saturday that

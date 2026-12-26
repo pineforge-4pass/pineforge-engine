@@ -21079,17 +21079,24 @@ std::int64_t NativeExecutionConsumer::fixed_clock_seat(
 
 // A new run has a new list. Hours that name no days and open both on Friday's
 // evening and on Sunday's do not say which one trades, so the list says so.
+// It also says by which date a day off counts where the hours have the day first.
 void NativeExecutionConsumer::begin_run_warnings() noexcept {
     // Cleared twice: early in begin_ready, so that a start that fails on its way
     // here does not show the mark of the run before, and here with the new list.
     run_warnings_unavailable_ = false;
-    if (!native_calendar::opens_both_evenings(calendar_)) return;
     try {
-        std::string args = "{\"session\":";
-        internal::canonical_json::append_json_string(args, calendar_.literal());
-        args.push_back('}');
-        record_run_warning(0, "session_days_not_named", std::move(args));
-        finish_run_warnings();
+        const bool evenings = native_calendar::opens_both_evenings(calendar_);
+        if (evenings) {
+            std::string args = "{\"session\":";
+            internal::canonical_json::append_json_string(args, calendar_.literal());
+            args.push_back('}');
+            record_run_warning(0, "session_days_not_named", std::move(args));
+        }
+        const auto* const spec = spec_ptr();
+        auto dates = spec ? native_calendar::dates_by_day_session(calendar_.literal(), spec->session_holidays,
+                                                                  spec->session_corrections) : std::nullopt;
+        if (dates) record_run_warning(-1, native_calendar::kDatesByDaySession, std::move(*dates));
+        if (evenings || dates) finish_run_warnings();
     } catch (...) {
         run_warnings_unavailable_ = true;
     }

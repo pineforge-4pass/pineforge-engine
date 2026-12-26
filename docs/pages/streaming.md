@@ -99,7 +99,7 @@ had. They are mended here. If you run one of those versions:
 history file, and don't set `closing_prints`.** With a feed of finished bars
 `pineforge-live` then makes the trades of its backtest on every market and every chart that
 we have played, charts of several days, of weeks and of months among them, but for the first
-two cases below, if a night is written in front of its day, with a comma
+two cases below, if a comma stands between a night and its day
 (`1500-0500,0845-1345:23456`; for corn, wheat and soybeans see below), if the hours name the
 weekdays, if the days off and the days with other hours are named one by one
 (`session_holidays`, `session_corrections`), not by a list of all trading days, and if each
@@ -169,11 +169,11 @@ This is left; every case that we know stands in
   can come early on hours that have a `U`: write the comma. `pineforge-live` refuses such
   scripts at their start.
 
-The order in which the hours name a day and a night says where the trading day begins.
-With `0845-1345,1500-0500` it begins at 8:45, and the night behind it belongs to the same
-trading day, Friday's night to Friday's week. With `1500-0500,0845-1345` it begins on the
-evening before, and Friday's night opens Monday's trading day. So the two forms can give
-different days and trades, in a backtest as well.
+The order in which the hours name a day and a night changes nothing. With
+`0845-1345,1500-0500` as with `1500-0500,0845-1345` the trading day begins on the evening
+before its day session, and Friday's night opens Monday's (@ref native_engine, "Session
+strings"). Up to 2.0.2 the first of the two began it at 8:45, with the night behind it. A run
+on such hours has other days now, and can have other trades, in a backtest as well.
 
 With a margin a live run on trades can sell at another price than a backtest over the
 same bars: it looks at every trade, the backtest at the four points of a bar.

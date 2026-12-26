@@ -2,6 +2,7 @@
 #include <pineforge/detail/diagnostic_input.hpp>
 #include <pineforge/run_failure.hpp>
 
+#include "canonical_json.hpp"
 #include "engine_internal.hpp"
 #include "memory_plan.hpp"
 #include "native_calendar_memo.hpp"
@@ -2582,6 +2583,19 @@ bool night_written_last(std::string_view hours) {
         if (read_windows(hours.substr(from, to - from), entry) && entry.night_behind) return true;
     }
     return false;
+}
+
+std::optional<std::string> dates_by_day_session(const std::string& hours, const SessionHolidays& off,
+                                                const SessionCorrections& own) {
+    if ((off.empty() && own.empty()) || !night_written_last(hours)) return std::nullopt;
+    std::string args =
+        "{\"hint\":\"A date in session_holidays or session_corrections is that of its day session, also"
+        " where the hours have the day first, as here. Until 2.0.2 it was the one on which the night behind that"
+        " session ends. Check these dates. Where the hours have the night first, this warning doesn't come.\","
+        "\"session\":";
+    internal::canonical_json::append_json_string(args, hours);
+    args.push_back('}');
+    return args;
 }
 
 std::optional<SessionCalendar> parse_session(std::string_view session, std::string_view timezone) {
