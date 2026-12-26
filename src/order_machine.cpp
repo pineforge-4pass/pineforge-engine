@@ -919,6 +919,7 @@ struct Machine::Round {
         bool insert(storage::Key key, const T& value = T{}) { return rows().insert(key, value); }
         void set(storage::Key key, const T& value) { rows().set(key, value); }
         bool erase(storage::Key key) { return rows_ && rows_->erase(key); }
+        bool empty() const { return !rows_ || rows_->empty(); }
         void clear() { if (rows_) rows_->clear(); }
     };
     Round(const storage::Shared& pool, double price, double chart,
@@ -7531,7 +7532,6 @@ std::size_t Machine::trade_batches(Round& round, Fills& fills, const AtTurn& rec
     };
     // The due markets and stops of the exits.
     const auto collect_exits = [&](std::size_t first) {
-        if (!exits_) return;
         for (std::size_t i = first; i < lots().size(); ++i) {
             for (const auto& x : lots()[i].exits) {
                 count_work(&order_action::TradeWork::exit_rows);
@@ -7566,10 +7566,10 @@ std::size_t Machine::trade_batches(Round& round, Fills& fills, const AtTurn& rec
         std::optional<std::pair<std::uint64_t, std::uint64_t>> walked;
     } limits;
     const auto behind = [](const auto& a, const auto& b) { return b < a; };
-    // Where the lots begin that have come since then.
-    const auto newer_lots = [&] {
+    // Where the lots begin that have come since the one with this arrival.
+    const auto newer_lots = [&](std::uint64_t last) {
         auto place = lots().size();
-        while (place && lots()[place - 1].arrival > limits.last) --place;
+        while (place && lots()[place - 1].arrival > last) --place;
         return place;
     };
     // Walks over the lots from this one on and puts the next limit into the list of this
@@ -7635,6 +7635,51 @@ std::size_t Machine::trade_batches(Round& round, Fills& fills, const AtTurn& rec
                     });
         return first ? expected && first->turn == expected->turn && first->exit == expected->exit
                      : !expected;
+    };
+    // The ticks that reach no exit of the lots. Mostly the price lies between them, and then no fill here has to ask
+    // each exit anew. They leave out the price of every exit, also of one that sleeps or has no units left, for it
+    // can come back while this price lasts. An exit that stood before gets another price only as the book gains
+    // (gains()): a call, also one in the notice of a fill, a look and a trail that goes along all count there. Then
+    // they are drawn anew. A lot that has come since joins them with its exits. Once this price reaches one, each is
+    // asked as before, and the next price, however near, draws its own.
+    struct {
+        std::optional<std::uint64_t> gained; // what the book had gained when they were drawn
+        std::uint64_t last = 0; // the arrival of the last lot in them
+        Band ticks;
+        bool reached = false;
+    } apart;
+    // Builds with assertions ask them all the same.
+    [[maybe_unused]] const auto one_is_due = [&] {
+        bool due = false;
+        for (const auto& lot : lots())
+            for (const auto& x : lot.exits)
+                due_prices(lot, x, round, std::nullopt, eligible, [&](const Working&, const Order&) { due = true; });
+        return due;
+    };
+    const auto none_in_reach = [&] {
+        // A stop that the way has met before has its turn wherever the price is now. Where two send, an exit can stand
+        // between two batches of the calculations (Round::batch_of). There each is asked.
+        if (apart.reached || !round.met.empty() || round.two_send) return false;
+        const bool drawn = apart.gained == gains();
+        if (!drawn) apart.ticks = {};
+        for (std::size_t i = drawn ? newer_lots(apart.last) : 0; i < lots().size(); ++i) {
+            const auto side = exit_side(lots()[i]);
+            for (const auto& x : lots()[i].exits) {
+                count_work(&order_action::TradeWork::exit_rows);
+                for (const auto& p : x.work) {
+                    if (!p.level) continue;
+                    const Price due{p.kind, *p.level};
+                    if (!has_level(due)) apart.reached = true; // by every price
+                    else apart.ticks.edge(due.reached_above(side), index_tick(due, side, x.terms.as_sent));
+                }
+            }
+        }
+        apart.gained = gains();
+        apart.last = lots().back().arrival;
+        const double tick = order_action::tick_index(round.price, market_.tick);
+        apart.reached |= !apart.ticks.holds(tick, tick);
+        assert(apart.reached || !one_is_due());
+        return !apart.reached;
     };
     // The limits of the queue that this batch can still trade here, in a heap by their turns. Each fill asks for the
     // next one, and a walk over all that wait costs as much as this heap. So once a walk has found many of them due,
@@ -7832,7 +7877,7 @@ std::size_t Machine::trade_batches(Round& round, Fills& fills, const AtTurn& rec
             const Next next{own, priced, round.number(o), o.place, slot};
             if ((!best || key(next) < key(*best)) && is_due(o)) best = next;
         }
-        if (markets || !exits_) return best;
+        if (markets || !exits_ || none_in_reach()) return best;
         for (const auto& lot : lots()) {
             for (const auto& x : lot.exits) {
                 const auto own = round.batch_of(x.terms);
@@ -7998,7 +8043,7 @@ std::size_t Machine::trade_batches(Round& round, Fills& fills, const AtTurn& rec
         const auto revision = book_revision_, gained = gains();
         // The last walk has seen every exit that can have a turn now, but for the newer lots.
         bool known = exits_ && limits.walked == std::pair{batch, gained};
-        collect_exits(known ? newer_lots() : first_exit);
+        if (exits_ && !none_in_reach()) collect_exits(known ? newer_lots(limits.last) : first_exit);
         assert(!known || walk_finds({}, false));
         if (later.size() > 1) std::stable_sort(later.begin(), later.end(), earlier);
         if (turn.empty()) turn.swap(later);
@@ -8031,8 +8076,8 @@ std::size_t Machine::trade_batches(Round& round, Fills& fills, const AtTurn& rec
                 first_exit = 0;
                 known = false;
             }
-            if (exits_) {
-                find_limits(known ? newer_lots() : first_exit, known);
+            if (exits_ && !none_in_reach()) {
+                find_limits(known ? newer_lots(limits.last) : first_exit, known);
                 limits.walked = std::pair{batch, gained};
                 collect_limit();
                 others |= limits.others;
