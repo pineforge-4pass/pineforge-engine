@@ -685,7 +685,7 @@ private:
             auto windows = windows_of(date, word);
             day.opens = word.listed->first;
             day.closes = word.listed->second;
-            open_with(windows, day.opens);
+            open_with(date, windows, day.opens);
             for (const auto& window : windows) add(day, window);
             fill(day);
         } else if (!word.own && !is_named(date)) {
@@ -712,6 +712,7 @@ private:
         }
         // The text can put a night ahead of the last day in front that trades. Such a night is no part of this day.
         for (const auto& parts : passed) take(day, own, parts_from(parts, over));
+        go_on_over_nights(day);
         return day;
     }
     static Parts parts_from(const Parts& parts, std::int64_t ms) {
@@ -759,13 +760,37 @@ private:
     }
     // The list can open a day on another evening than the text does: on a later one, or over a day off on an earlier
     // one. The night goes there. Of several windows with its clock those ahead of that evening go, or else the first.
-    void open_with(std::vector<Window>& windows, std::int64_t opens) const {
-        const auto date = local_date(opens);
+    // If the rows show that it has traded on its own evening, too, it is on both.
+    void open_with(std::int64_t date, std::vector<Window>& windows, std::int64_t opens) {
+        if (windows.empty() || ms_of(windows.front().from) == opens) return;
+        if (ms_of(windows.front().from) > opens && !native_calendar::first_day_part(entry_of(*text(), date)))
+            return add_dates_in_front(date, windows, opens);
+        const auto evening = local_date(opens);
         for (auto& window : windows) {
-            const auto by = (date - date_of_minute(window.from)) * 1440;
+            const auto by = (evening - date_of_minute(window.from)) * 1440;
             if (ms_of(window.from + by) != opens) continue;
+            const auto usual = window;
             window.move(by);
-            if (by <= 0) break;
+            if (by > 0) continue;
+            const auto& traded = rows_on(date).traded;
+            if (by < 0 && std::any_of(traded.begin(), traded.end(), [&](const Part& part) {
+                    return part.from < ms_of(usual.to) && ms_of(usual.from) < part.to;
+                }))
+                windows.push_back(usual);
+            break;
+        }
+        in_order(windows);
+    }
+    // A row of the list can hold several dates, such as a holiday and the day for which it trades. Unless a night
+    // stands apart from the day, each of them has the windows of its own hours there.
+    void add_dates_in_front(std::int64_t date, std::vector<Window>& windows, std::int64_t opens) {
+        for (auto one = date - 1; one > date - most_days_ahead && ms_of((one + 1) * 1440) > opens; --one) {
+            bool off = false;
+            const auto told = told_of(one, off);
+            if (told.listed) break;
+            if (!told.own && !is_named(one)) continue;
+            for (const auto& window : windows_of(one, told))
+                if (ms_of(window.to) > opens) windows.push_back(window);
         }
         in_order(windows);
     }
@@ -796,21 +821,28 @@ private:
             all.push_back(part);
         }
         std::stable_sort(all.begin(), all.end(), [](const Part& a, const Part& b) { return a.from < b.from; });
-        // But where a `U` joins each night to its day, the session goes on in the evening behind it, too.
-        const auto* const calendar = day.by == By::own_hours ? nullptr : text();
-        const bool goes_on = calendar && session_grid_policy::joined_over_night(entry_of(*calendar, day.date));
         Parts parts;
         for (auto part : all) {
             if (!parts.empty()) part.from = std::max(part.from, parts.back().to);
-            if (goes_on && !parts.empty()) {
-                if (part.begins == Part::Begins::anew) part.begins = Part::Begins::counting;
-                part.counted_from = parts.front().counted_from;
-            }
             if (part.from < part.to) parts.push_back(part);
         }
         day.parts = parts;
         day.opens = parts.front().from;
         day.closes = parts.back().to;
+    }
+    // Where a `U` joins each night to its day, the session also goes on in the evening behind another date.
+    void go_on_over_nights(TradingDay& day) const {
+        const auto* const calendar = day.by == By::own_hours ? nullptr : text();
+        if (!calendar || !session_grid_policy::joined_over_night(entry_of(*calendar, day.date))) return;
+        Parts parts;
+        for (auto part : day.parts) {
+            if (!parts.empty()) {
+                if (part.begins == Part::Begins::anew) part.begins = Part::Begins::counting;
+                part.counted_from = parts.front().counted_from;
+            }
+            parts.push_back(part);
+        }
+        day.parts = parts;
     }
     // The next day can open while this one still trades. Then it is over there.
     static void end_at(TradingDay& day, std::int64_t opens) {

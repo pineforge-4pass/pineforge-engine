@@ -120,6 +120,21 @@ const std::vector<Scene> scenes{
       {25, 18, By::list, {{23, 1500, 2900}, {25, 845, 1345}}},
       {26, 19, By::list, {{25, 1500, 2900}, {26, 845, 1345}}},
       {29, 20, By::hours, {{26, 1500, 2900}, {29, 845, 1345}}}}},
+    // The Wednesday trades for Thursday there, so the row has the hours of both dates.
+    {"a row of the list with two dates", "1700-1600:23456", {}, {}, {{at(23, 1700), at(25, 1600)}},
+     {{23, 17, By::hours, {{22, 1700, 4000}}},
+      {25, 18, By::list, {{23, 1700, 4000}, {24, 1700, 4000}}},
+      {26, 19, By::hours, {{25, 1700, 4000}}}}},
+    {"a row of the list with two dates, round the clock", "1700-1700:23456", wednesday, {},
+     {{at(22, 1700), at(23, 1700)}, {at(23, 1700), at(25, 1700)}},
+     {{23, 17, By::list, {{22, 1700, 4100}}},
+      {25, 18, By::list, {{23, 1700, 4100}, {24, 1700, 4100}}},
+      {26, 19, By::hours, {{25, 1700, 4100}}}}},
+    {"a row of the list with two dates, one with hours of its own", "0900-1200,1300-1500:23456", {},
+     {{20290124, "0900-1100"}}, {{at(23, 900), at(23, 1500)}, {at(24, 900), at(25, 1500)}},
+     {{23, 17, By::list, {{23, 900, 1200}, {23, 1300, 1500}}},
+      {25, 18, By::list, {{24, 900, 1100}, {25, 900, 1200}, {25, 1300, 1500}}},
+      {26, 19, By::hours, {{26, 900, 1200}, {26, 1300, 1500}}}}},
     {"a day that opens over a day off by its own hours", "1700-1600:23456", wednesday,
      {{20290125, "1700F2-1200F1,1700-1600"}}, {},
      {{23, 17, By::hours, {{22, 1700, 4000}}},
@@ -241,8 +256,8 @@ void has_the_days_written_down(const Scene& scene) {
     has_these_days(scene.name, scene.hours, scene.days);
 }
 
-// Nobody has told anything but the days off, and the rows show the rest. Each of them lasts an hour, from the first
-// clock of a piece up to the second one.
+// Nobody has told anything but the days off or the list, and the rows show the rest. Each of them lasts an hour, from
+// the first clock of a piece up to the second one.
 void reads_the_rows_of_the_run() {
     struct Shown {
         const char *name, *hours;
@@ -250,6 +265,7 @@ void reads_the_rows_of_the_run() {
         std::vector<Part> rows;
         std::vector<Day> days;
         std::vector<std::pair<std::int32_t, std::string>> own = {};
+        SessionDates list = {};
     };
     const std::vector<Shown> shown{
         // A week opens with such a date all the same, but it has no place among the days that count.
@@ -322,6 +338,19 @@ void reads_the_rows_of_the_run() {
           {27, 21, By::own_hours, {{27, 900, 1200}}},
           {30, 22, By::hours, {{29, 845, 1345}, {29, 1500, 2900}, {30, 845, 1345}}}},
          {{20290127, "0900-1200"}}},
+        // The list only says that Thursday opens on Tuesday's evening. The night has traded on Wednesday's, too.
+        {"a row of the list with two nights", "1500-0500,0845-1345:23456", {},
+         {{22, 1500, 2900}, {23, 845, 1345}, {23, 1500, 2900}, {24, 845, 1345}, {24, 1500, 2900}, {25, 845, 1345}},
+         {{23, 17, By::list, {{22, 1500, 2900}, {23, 845, 1345}}},
+          {25, 18, By::list, {{23, 1500, 2900}, {24, 845, 1345}, {24, 1500, 2900}, {25, 845, 1345}}}},
+         {}, {{at(22, 1500), at(23, 1345)}, {at(23, 1500), at(25, 1345)}}},
+        {"a row of the list with two nights joined to their days", "1800F-0200U0900-1100:23456", {},
+         {{22, 1800, 2600}, {23, 900, 1100}, {23, 1800, 2600}, {24, 1800, 2600}, {25, 900, 1100}},
+         {{23, 17, By::list, {{22, 1800, 2600}, {23, 900, 1100, 0, -600, Begins::counting}}},
+          {25, 18, By::list,
+           {{23, 1800, 2600}, {24, 1800, 2600, 0, -600, Begins::counting},
+            {25, 900, 1100, 0, -3000, Begins::counting}}}},
+         {}, {{at(22, 1800), at(23, 1100)}, {at(23, 1800), at(25, 1100)}}},
     };
     for (const auto& scene : shown) {
         SymInfo symbol;
@@ -333,7 +362,7 @@ void reads_the_rows_of_the_run() {
         const auto bars = hourly(scene.rows);
         internal::RowsOfRun rows;
         rows.take_history(bars.data(), bars.size(), 60 * minute);
-        const auto scope = scope_of(symbol, nullptr, rows);
+        const auto scope = scope_of(symbol, scene.list.empty() ? nullptr : &scene.list, rows);
         has_these_days(scene.name, scene.hours, scene.days);
     }
 }
