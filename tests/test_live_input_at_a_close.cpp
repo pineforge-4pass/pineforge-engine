@@ -19,6 +19,8 @@
 // and the run names none. It is silent where hours go on behind their close, where
 // nothing closes at that time, where such a bar is refused, and over history. The hours, the dates and the prices are
 // made up.
+// A chart of longer bars refuses such a bar, but not round the clock, as on 1700-1700. There it opens the chart's next
+// bar, or comes behind Friday's last one of the week, and the run names it, too. It isn't a bar of the weekend then.
 
 namespace {
 using namespace pineforge;
@@ -94,6 +96,7 @@ Bar flat_at(Stamp time) {
 }
 
 // Whether the run takes all of it, except for a print that a longer chart has to refuse if nobody has announced it.
+// Round the clock it takes that one, too.
 bool play(Script& script, const Row& row) {
     if (!script.taken) return false;
     std::vector<Bar> known;
@@ -116,7 +119,7 @@ bool play(Script& script, const Row& row) {
             const auto time = input.print ? input.time + row.behind : input.time;
             goes = script.stream_push_tick({time, ++number, bar.close, 1});
             if (!input.print) goes &= script.stream_push_tick({input.time + 420'000, ++number, bar.close + 1, 1});
-        } else if (input.print && row.chart != "15" && !row.announced) {
+        } else if (input.print && row.chart != "15" && !row.announced && row.hours != "1700-1700") {
             const std::string words = "set closing_prints in the run's settings";
             goes = !script.stream_push_bar(bar) && script.last_error().find(words) != std::string::npos;
         } else {
@@ -131,7 +134,9 @@ std::string named_by(Script& script) {
     std::string out;
     const auto told = live::parse_json(strategy_get_run_warnings(static_cast<BacktestEngine*>(&script)));
     for (const auto& warning : told.items) {
-        if (warning.at("code").text() != "live_input_at_a_close") continue;
+        const auto code = warning.at("code").text();
+        if (code == "bars_in_no_chart_bar") out += "a bar beside the chart: ";
+        if (code != "live_input_at_a_close" && code != "bars_in_no_chart_bar") continue;
         const auto& args = warning.at("args");
         out += args.at("first_day").text() + ' ' + args.at("first_time").text() + ", " + args.at("hint").text();
     }
@@ -155,6 +160,13 @@ constexpr const char* hint_with_the_setting =
 }  // namespace
 
 int main() {
+    // Each part is a week here, from Sunday's evening to Friday's close, and has a print of its own at that close.
+    const auto weeks_round_the_clock = [](Row& row, const char* chart) {
+        row.hours = "1700-1700";
+        row.parts = {{-420, 4 * 1440 + 1020}};
+        row.days = {0, 7, 14, 21};
+        row.chart = chart;
+    };
     struct Case {
         const char* name;
         std::function<void(Row&)> change;
@@ -179,6 +191,14 @@ int main() {
             row.told = Told::short_tuesday;
             row.on_tuesday = {{570, 780}};
         }, "2035-02-06 13:00"},
+        {"round the clock, a bar at Friday's close", [&](Row& row) { weeks_round_the_clock(row, "15"); },
+         "2035-02-16 17:00"},
+        {"round the clock, a bar at Friday's close on a chart of an hour",
+         [&](Row& row) { weeks_round_the_clock(row, "60"); }, "2035-02-16 17:00"},
+        {"round the clock, a bar at Friday's close on a chart of days",
+         [&](Row& row) { weeks_round_the_clock(row, "1D"); }, "2035-02-16 17:00"},
+        {"round the clock, a bar at Friday's close on a chart of weeks",
+         [&](Row& row) { weeks_round_the_clock(row, "1W"); }, "2035-02-16 17:00"},
 
         // With the setting, in front of a break inside the day.
         {"the run knows of the prints, a bar at noon", [](Row& row) {
