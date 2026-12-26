@@ -6012,7 +6012,8 @@ class PrivateFixtureFloors(unittest.TestCase):
         # 20 more live rows and arena-bound-formulas-and-runtime.cmake dropped the corpus row.
         # expectation corrected: 188 -> 189, because the row that counts what saving a live run costs is slow.
         # expectation corrected: 189 -> 192, because three more rows count a restart's work.
-        self.assertEqual(len(ci_verify.PINNED_SLOW_TEST_ROWS), 192)
+        # expectation corrected: 192 -> 243, because 51 markets of the calendar check are slow rows.
+        self.assertEqual(len(ci_verify.PINNED_SLOW_TEST_ROWS), 243)
         self.assertEqual(LIVE_SANITIZERS_MIN_TESTS, 21)
         for name, (full, pinned) in ci_verify.PRIVATE_FIXTURE_PROFILE_FLOORS.items():
             with self.subTest(profile=name):

@@ -993,7 +993,7 @@ PINNED_CI_SCRIPT_TEST_ROWS = frozenset((
     *(f'test_ci_preflight_slice_{index}' for index in range(1, 9)),
 ))
 
-# Static slow-label policy: 95 timing rows + 97 other names = 192.
+# Static slow-label policy: 95 timing rows + 148 other names = 243.
 # Never derive pins from the run's registry.
 # Conditional registration may omit pins; every discovered slow name must
 # belong to this set. A new slow row requires an explicit policy change.
@@ -1018,6 +1018,8 @@ PINNED_CI_SCRIPT_TEST_ROWS = frozenset((
 # batches of many orders join the direct names.
 # expectation corrected: 103/177 -> 95/169, because the eight rows of a reader without a
 # caller went with it.
+# expectation corrected: 97/192 -> 148/243, because 51 markets of the calendar check take
+# more than half a minute in Debug.
 PINNED_SLOW_TEST_ROWS = frozenset((
     # tests/CMakeLists.txt: the timing list, labelled by its slow loop.
     'test_adapter_live_state_equivalence',
@@ -1167,6 +1169,15 @@ PINNED_SLOW_TEST_ROWS = frozenset((
     'test_report_sink_trade_residency',
     'test_report_sink_trade_retirement',
     'test_sink_history_consumers',
+    # tests/lanes.d/calendar-answers-agree.cmake.
+    *(f'test_calendar_answers_agree_{market}{way}'
+      for market in ('ahead', 'behind', 'evening', 'moved', 'night', 'weekday_nights')
+      for way in ('', '_on_file', '_days_beside', '_all_beside', '_live')),
+    *(f'test_calendar_answers_agree_{market}' for market in (
+        'night_told_by_file', 'weekday_nights_told_by_file',
+        'one', 'one_on_file', 'one_days_beside', 'one_all_beside', 'one_told_by_file',
+        'joined', 'joined_on_file', 'joined_told_by_file', 'entries', 'entries_live', 'round', 'round_live',
+        'changed', 'friday', 'half', 'late_sunday', 'own_night', 'pause', 'unnamed_entries')),
 ))
 
 
