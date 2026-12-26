@@ -2,12 +2,14 @@
 #include <pineforge/source/pine_strategy_host.hpp>
 #include <pineforge/timeframe.hpp>
 
+#include "../src/bar_of_date.hpp"
 #include "../src/timezone.hpp"
 #include "../src/trading_day.hpp"
 
 #include <cstdint>
 #include <iostream>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -20,7 +22,8 @@
 // trading days gives every date its hours. What trades on the evening of a Saturday counts for Monday.
 //
 // The second part asks all four questions for a year of such days: they give the same days, and none of them opens
-// before the one in front of it is over. In the third part a test lends its own days to a whole run.
+// before the one in front of it is over. In the third part the run is told no more than its days off, and its rows and
+// the exchange's file say the rest. Then a test lends its own days to a whole run.
 
 namespace {
 using namespace pineforge;
@@ -126,6 +129,9 @@ const std::vector<Scene> scenes{
      {{22, 16, By::own_hours, {{22, 2000, 2400}}},
       {24, 17, By::hours, {{23, 2100, 2300}}},
       {25, 18, By::hours, {{24, 2100, 2300}}}}},
+    // They name Thursdays, and the 24th is a Wednesday.
+    {"hours of a date that name another weekday", "0930-1600:23456", {}, {{20290124, "0930-1400:5"}}, {},
+     {{23, 17, By::hours, {{23, 930, 1600}}}, {25, 18, By::hours, {{25, 930, 1600}}}}},
     {"a night in which the clocks go ahead", "2000-0400:1234567", {}, {}, {},
      {{69, 69, By::hours, {{68, 2000, 2800}}}, {70, 70, By::hours, {{69, 2000, 2800}}},
       {71, 71, By::hours, {{70, 2000, 2800}}}}},
@@ -173,35 +179,205 @@ SymInfo symbol_of(const Scene& scene) {
     return symbol;
 }
 
-void has_the_days_written_down(const Scene& scene) {
-    const auto symbol = symbol_of(scene);
-    const internal::TradingCalendarScope scope(nullptr, &scene.list, &symbol);
+// What a run knows of its symbol. It has shown its rows, also where there are none.
+internal::TradingCalendarScope scope_of(const SymInfo& symbol, const SessionDates* list,
+                                        const internal::RowsOfRun& rows,
+                                        const internal::EarlyOpenings* shown = nullptr) {
+    return {nullptr, list, &symbol, shown, nullptr, nullptr, nullptr, nullptr, nullptr, false, nullptr, &rows};
+}
+// Rows of an hour, from the first clock of each piece up to the second one.
+std::vector<Bar> hourly(const std::vector<Part>& pieces) {
+    std::vector<Bar> bars;
+    for (const auto& piece : pieces)
+        for (Stamp ms = at(piece.day, piece.from); ms < at(piece.day, piece.to); ms += 60 * minute)
+            bars.push_back({1, 1, 1, 1, 1, ms});
+    return bars;
+}
+
+void has_these_days(const std::string& scene, const std::string& hours, const std::vector<Day>& days) {
     const std::string clock = zone;
     // The number of a day doesn't hang on what was asked before it.
-    (void)internal::trading_day_of(before_january + 340, clock, scene.hours);
-    const auto& days = scene.days;
+    (void)internal::trading_day_of(before_january + 340, clock, hours);
     for (std::size_t place = 0; place < days.size(); ++place) {
         const auto right = made(days[place]);
-        const auto name = std::string(scene.name) + ", January " + std::to_string(days[place].date);
-        hold(name, internal::trading_day_of(right.date, clock, scene.hours), right);
+        const auto name = scene + ", January " + std::to_string(days[place].date);
+        hold(name, internal::trading_day_of(right.date, clock, hours), right);
         for (const auto& part : right.parts)
             for (const Stamp ms : {part.from, part.to - 1})
-                hold(name + ", at " + when(ms), internal::trading_day_at(ms, clock, scene.hours), right);
+                hold(name + ", at " + when(ms), internal::trading_day_at(ms, clock, hours), right);
         if (place + 1 == days.size()) continue;
         const auto next = made(days[place + 1]);
-        hold(name + ", up to the next one", internal::trading_day_at(next.opens - 1, clock, scene.hours), right);
-        hold(name + ", the next one", internal::trading_day_behind(right.date, clock, scene.hours), next);
-        hold(name + ", back from the next one", internal::trading_day_before(next.date, clock, scene.hours), right);
+        hold(name + ", up to the next one", internal::trading_day_at(next.opens - 1, clock, hours), right);
+        hold(name + ", the next one", internal::trading_day_behind(right.date, clock, hours), next);
+        hold(name + ", back from the next one", internal::trading_day_before(next.date, clock, hours), right);
         for (auto date = right.date + 1; date < next.date; ++date) {
-            hold(name + ", a day off behind it", internal::trading_day_of(date, clock, scene.hours), std::nullopt);
-            hold(name + ", behind a day off", internal::trading_day_behind(date, clock, scene.hours), next);
+            hold(name + ", a day off behind it", internal::trading_day_of(date, clock, hours), std::nullopt);
+            hold(name + ", behind a day off", internal::trading_day_behind(date, clock, hours), next);
         }
     }
 }
 
+void has_the_days_written_down(const Scene& scene) {
+    const auto symbol = symbol_of(scene);
+    const internal::RowsOfRun none;
+    const auto scope = scope_of(symbol, &scene.list, none);
+    has_these_days(scene.name, scene.hours, scene.days);
+}
+
+// Nobody has told anything but the days off, and the rows show the rest. Each of them lasts an hour, from the first
+// clock of a piece up to the second one.
+void reads_the_rows_of_the_run() {
+    struct Shown {
+        const char *name, *hours;
+        std::vector<std::int32_t> off;
+        std::vector<Part> rows;
+        std::vector<Day> days;
+        std::vector<std::pair<std::int32_t, std::string>> own = {};
+    };
+    const std::vector<Shown> shown{
+        // A week opens with such a date all the same, but it has no place among the days that count.
+        {"nobody has traded on the Wednesday", "0930-1600:23456", {},
+         {{19, 930, 1600}, {22, 930, 1600}, {23, 930, 1600}, {25, 930, 1600}, {26, 930, 1600}},
+         {{22, 16, By::hours, {{22, 930, 1600}}}, {23, 17, By::hours, {{23, 930, 1600}}},
+          {24, 0, By::hours, {{24, 930, 1600}}}, {25, 18, By::hours, {{25, 930, 1600}}},
+          {26, 19, By::hours, {{26, 930, 1600}}}}},
+        {"a Saturday that trades", "0930-1600:23456", {},
+         {{26, 930, 1600}, {27, 930, 1600}, {29, 930, 1600}},
+         {{26, 20, By::hours, {{26, 930, 1600}}}, {27, 21, By::rows, {{27, 930, 1600}}},
+          {29, 22, By::hours, {{29, 930, 1600}}}}},
+        // Friday ends early, and the Saturday trades as long as a Thursday.
+        {"a Saturday beside a short Friday", "0930-1600:2345|0930-1300:6", {},
+         {{26, 930, 1300}, {27, 930, 1600}, {29, 930, 1600}},
+         {{26, 20, By::hours, {{26, 930, 1300}}}, {27, 21, By::rows, {{27, 930, 1600}}},
+          {29, 22, By::hours, {{29, 930, 1600}}}}},
+        {"a Saturday beside a night", "1500-0500,0845-1345:23456", {},
+         {{25, 1500, 2900}, {26, 845, 1345}, {26, 1500, 2900}, {27, 845, 1345}, {29, 845, 1345}},
+         {{26, 20, By::hours, {{25, 1500, 2900}, {26, 845, 1345}}},
+          {29, 21, By::hours, {{26, 1500, 2900}, {27, 845, 1345}, {29, 845, 1345}}}}},
+        // Monday has no night in front of it there, so the Saturday is a day by itself.
+        {"a Saturday beside a Monday without a night", "2100F-2330F,1000-1800:3456|1000-1800:2", {},
+         {{25, 2100, 2330}, {26, 1000, 1800}, {26, 2100, 2330}, {27, 1000, 1800}, {29, 1000, 1800}},
+         {{26, 20, By::hours, {{25, 2100, 2330}, {26, 1000, 1800}}},
+          {27, 21, By::rows, {{26, 2100, 2330}, {27, 1000, 1800}}},
+          {29, 22, By::hours, {{29, 1000, 1800}}}}},
+        // Its own hours say when it trades on the Friday, and not the usual ones.
+        {"a Monday that names a Friday off", "0930-1600:23456", {20290126},
+         {{25, 930, 1600}, {26, 930, 1230}, {29, 930, 1600}},
+         {{25, 19, By::hours, {{25, 930, 1600}}},
+          {29, 20, By::own_hours, {{26, 930, 1230}, {29, 930, 1600}}}},
+         {{20290129, "0930F3-1230F3,0930-1600"}}},
+        {"a day off with trading in its evening alone", "0930-1600:23456", wednesday,
+         {{23, 930, 1600}, {24, 1600, 1800}, {25, 930, 1600}},
+         {{23, 17, By::hours, {{23, 930, 1600}}}, {24, 0, By::rows, {{24, 1600, 1800}}},
+          {25, 18, By::hours, {{25, 930, 1600}}}}},
+        {"trading on a day off", "1700-1700:23456", wednesday,
+         {{22, 1700, 4100}, {23, 1700, 4100}, {24, 1700, 4100}},
+         {{23, 17, By::hours, {{22, 1700, 4100}}}, {25, 18, By::hours, {{23, 1700, 4100}, {24, 1700, 4100}}}}},
+        // A `U` joins the night to the day, and so the evening behind the day off to its session.
+        {"trading on a day off, joined over the night", "1800F-0200U0900-1100:23456", wednesday,
+         {{22, 1800, 2600}, {23, 900, 1100}, {23, 1800, 2600}, {24, 900, 1100}, {24, 1800, 2600}, {25, 900, 1100}},
+         {{23, 17, By::hours, {{22, 1800, 2600}, {23, 900, 1100, 0, -600, Begins::counting}}},
+          {25, 18, By::hours,
+           {{23, 1800, 2600}, {24, 900, 1100, 0, -600, Begins::counting}, {24, 1800, 2600, 0, -600, Begins::counting},
+            {25, 900, 1100, 0, -3000, Begins::counting}}}}},
+        {"a print in front of a day off", "1700-1700:23456", wednesday,
+         {{22, 1700, 4200}, {24, 1700, 4100}},
+         {{23, 17, By::hours, {{22, 1700, 4100}}}, {25, 18, By::hours, {{24, 1700, 4100}}}}},
+        // The text puts Monday's night on Friday's evening in both.
+        {"a night on Sunday's evening", "1900-0745,0830-1320:23456", {},
+         {{25, 1900, 3145}, {26, 830, 1320}, {28, 1900, 3145}, {29, 830, 1320}},
+         {{26, 20, By::hours, {{25, 1900, 3145}, {26, 830, 1320}}},
+          {29, 21, By::hours, {{28, 1900, 3145}, {29, 830, 1320}}}}},
+        {"a night on Friday's evening", "1500-0500,0845-1345", {},
+         {{25, 1500, 2900}, {26, 845, 1345}, {26, 1500, 2900}, {29, 845, 1345}},
+         {{26, 20, By::hours, {{25, 1500, 2900}, {26, 845, 1345}}},
+          {29, 21, By::hours, {{26, 1500, 2900}, {29, 845, 1345}}}}},
+    };
+    for (const auto& scene : shown) {
+        SymInfo symbol;
+        symbol.timezone = zone;
+        symbol.session = scene.hours;
+        symbol.session_holidays = scene.off;
+        symbol.session_corrections = scene.own;
+        symbol.type = "stock";
+        const auto bars = hourly(scene.rows);
+        internal::RowsOfRun rows;
+        rows.take_history(bars.data(), bars.size(), 60 * minute);
+        const auto scope = scope_of(symbol, nullptr, rows);
+        has_these_days(scene.name, scene.hours, scene.days);
+    }
+}
+
+// A file with a bar for each day says which dates are one day, and gives a day to one that the hours or the user leave
+// out. Its bars are stamped where they open or have the date alone.
+void reads_the_file_of_days() {
+    struct Filed {
+        const char *name, *hours;
+        std::vector<std::int32_t> off;
+        bool dates;
+        std::vector<std::pair<int, int>> stamps;  // the day of January and the clock
+        std::vector<Part> rows;
+        std::vector<Day> days;
+    };
+    const std::vector<Filed> filed{
+        // Nobody has told that the exchange counts the Wednesday for Thursday.
+        {"two dates with one bar", "1800-1700:23456", {}, false,
+         {{21, 1800}, {22, 1800}, {23, 1800}, {25, 1800}, {28, 1800}},
+         {{21, 1800, 4100}, {22, 1800, 4100}, {23, 1800, 4100}, {24, 1800, 4100}, {25, 1800, 4100}, {28, 1800, 4100}},
+         {{22, 16, By::file, {{21, 1800, 4100}}}, {23, 17, By::file, {{22, 1800, 4100}}},
+          {25, 18, By::file, {{23, 1800, 4100}, {24, 1800, 4100}}}, {26, 19, By::file, {{25, 1800, 4100}}}}},
+        {"a date that the file leaves out", "0930-1600:23456", {}, true, {{22, 0}, {23, 0}, {25, 0}, {26, 0}},
+         {{22, 930, 1600}, {23, 930, 1600}, {25, 930, 1600}, {26, 930, 1600}},
+         {{22, 16, By::file, {{22, 930, 1600}}}, {23, 17, By::file, {{23, 930, 1600}}},
+          {25, 18, By::file, {{25, 930, 1600}}}, {26, 19, By::file, {{26, 930, 1600}}}}},
+        // It has no place in runs of days all the same.
+        {"a day off with a bar of its own", "0930-1600:23456", wednesday, true,
+         {{22, 0}, {23, 0}, {24, 0}, {25, 0}, {26, 0}},
+         {{22, 930, 1600}, {23, 930, 1600}, {24, 930, 1600}, {25, 930, 1600}, {26, 930, 1600}},
+         {{23, 17, By::file, {{23, 930, 1600}}}, {24, 0, By::file, {{24, 930, 1600}}},
+          {25, 18, By::file, {{25, 930, 1600}}}}},
+        // Without a bar of its own such a Saturday would be a part of Monday's day.
+        {"a Saturday with a bar of its own beside a night", "1500-0500,0845-1345:23456", {}, true,
+         {{25, 0}, {26, 0}, {27, 0}, {29, 0}, {30, 0}},
+         {{25, 1500, 2900}, {26, 845, 1345}, {26, 1500, 2900}, {27, 845, 1345}, {29, 845, 1345}, {30, 845, 1345}},
+         {{26, 20, By::file, {{25, 1500, 2900}, {26, 845, 1345}}},
+          {27, 21, By::file, {{26, 1500, 2900}, {27, 845, 1345}}},
+          {29, 22, By::file, {{27, 1500, 2900}, {29, 845, 1345}}}}},
+    };
+    for (const auto& scene : filed) {
+        SymInfo symbol;
+        symbol.timezone = zone;
+        symbol.session = scene.hours;
+        symbol.session_holidays = scene.off;
+        symbol.type = "stock";
+        std::vector<Stamp> stamps;
+        for (const auto& [day, clock] : scene.stamps)
+            stamps.push_back(scene.dates ? before_january + day : at(day, clock));
+        internal::DaysOnFile file;
+        file.stamps = std::make_shared<const internal::PeriodStamps>(std::move(stamps));
+        file.dates = scene.dates;
+        internal::EarlyOpenings shown;
+        shown.days_on_file.push_back(std::make_shared<const internal::DaysOnFile>(file));
+        const auto bars = hourly(scene.rows);
+        internal::RowsOfRun rows;
+        rows.take_history(bars.data(), bars.size(), 60 * minute);
+        const auto scope = scope_of(symbol, nullptr, rows, &shown);
+        has_these_days(scene.name, scene.hours, scene.days);
+    }
+    // Days of a file that somebody has put in force outside of any run say the same.
+    const auto& scene = filed.front();
+    NativeDayPartition alone;
+    alone.tz = zone;
+    alone.session = scene.hours;
+    for (const auto& [day, clock] : scene.stamps) alone.stamps.push_back(at(day, clock));
+    const NativeDayPartitionScope scope(&alone);
+    has_these_days("a file without a run", scene.hours, scene.days);
+}
+
 void gives_the_same_days_to_each_question(const Scene& scene) {
     const auto symbol = symbol_of(scene);
-    const internal::TradingCalendarScope scope(nullptr, &scene.list, &symbol);
+    const internal::RowsOfRun none;
+    const auto scope = scope_of(symbol, &scene.list, none);
     const tz_util::ZoneRestoreScope call;  // as in a run
     const std::string clock = zone;
     auto day = internal::trading_day_behind(before_january - 20, clock, scene.hours);
@@ -221,6 +397,40 @@ void gives_the_same_days_to_each_question(const Scene& scene) {
                       << next->number << ", expected not before " << when(day->closes) << " and " << number << '\n';
         }
         day = next;
+    }
+}
+
+// Where nobody has looked at any rows, whoever asks for a moment has one there. On a day off it counts for the next
+// day, and on a Saturday it makes a day of the date, or with a night in front of each day a part of Monday's.
+void counts_a_moment_on_a_date_without_a_day() {
+    struct Moment {
+        const char *name, *hours;
+        std::vector<std::int32_t> off;
+        Stamp ms;
+        Day day;
+    };
+    const std::vector<Moment> moments{
+        {"in the evening in front of a day off", "1700-1700:23456", wednesday, at(23, 1800),
+         {25, 18, By::hours, {{23, 1700, 4100}, {24, 1700, 4100}}}},
+        {"at the close in front of a day off", "1700-1700:23456", wednesday, at(23, 1700),
+         {23, 17, By::hours, {{22, 1700, 4100}}}},
+        {"in the afternoon of a day off", "0930-1200,1300-1600:23456", wednesday, at(24, 1400),
+         {25, 18, By::hours, {{24, 930, 1200}, {24, 1300, 1600}, {25, 930, 1200}, {25, 1300, 1600}}}},
+        {"behind the hours of a day off", "0930-1600:23456", wednesday, at(24, 1700),
+         {23, 17, By::hours, {{23, 930, 1600}}}},
+        {"on a Saturday", "0930-1600:23456", {}, at(27, 1000), {27, 21, By::rows, {{27, 930, 1600}}}},
+        {"on a Saturday beside a night", "1500-0500,0845-1345:23456", {}, at(27, 900),
+         {29, 21, By::hours, {{26, 1500, 2900}, {27, 845, 1345}, {29, 845, 1345}}}},
+        {"in the night of a Monday off", "1500-0500,0845-1345:23456", {20290129}, at(26, 1600),
+         {30, 21, By::hours, {{26, 1500, 2900}, {29, 1500, 2900}, {30, 845, 1345}}}},
+    };
+    for (const auto& moment : moments) {
+        SymInfo symbol;
+        symbol.timezone = zone;
+        symbol.session = moment.hours;
+        symbol.session_holidays = moment.off;
+        const internal::TradingCalendarScope scope(nullptr, nullptr, &symbol);
+        hold(moment.name, internal::trading_day_at(moment.ms, zone, moment.hours), made(moment.day));
     }
 }
 
@@ -317,6 +527,9 @@ int main() {
         has_the_days_written_down(scene);
         gives_the_same_days_to_each_question(scene);
     }
+    reads_the_rows_of_the_run();
+    reads_the_file_of_days();
+    counts_a_moment_on_a_date_without_a_day();
     sees_a_day_off_that_comes_later();
     ends_with_time_itself();
     takes_the_days_that_a_test_lends();

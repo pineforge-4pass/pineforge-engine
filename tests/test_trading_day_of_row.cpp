@@ -100,7 +100,10 @@ bool check(const Market& market, const Row& row) {
     symbol.session = market.hours;
     symbol.session_holidays = market.off;
     symbol.session_corrections = market.own;
-    const internal::TradingCalendarScope scope(nullptr, &market.list, &symbol);
+    // The run has shown its rows, and none of them lies on the day off.
+    const internal::RowsOfRun rows;
+    const internal::TradingCalendarScope scope(nullptr, &market.list, &symbol, nullptr, nullptr, nullptr, nullptr,
+                                               nullptr, nullptr, false, nullptr, &rows);
     const auto got = internal::trading_day_of_row(row.stamp, row.how, symbol.timezone, symbol.session);
     const auto right = row.day ? "January " + std::to_string(row.day) : std::string("no day");
     if (text(got) == right) return true;

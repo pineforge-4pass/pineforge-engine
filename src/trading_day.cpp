@@ -5,8 +5,11 @@
 #include <pineforge/session_time.hpp>
 #include <pineforge/timeframe.hpp>
 
+#include "bar_of_date.hpp"
+#include "engine_internal.hpp"
 #include "native_calendar_memo.hpp"
 #include "session_grid_policy.hpp"
+#include "shown_by_rows.hpp"
 #include "timezone.hpp"
 
 #include <atomic>
@@ -23,6 +26,7 @@ namespace {
 using native_calendar::SessionCalendar;
 using Scope = TradingCalendarScope;
 using Part = TradingDay::Part;
+using Parts = TradingDay::Parts;
 using By = TradingDay::By;
 
 constexpr int most_dates = 400;  // that the hours and the lists can leave out in a row
@@ -86,14 +90,21 @@ void each_window(const SessionCalendar& hours, std::int64_t date, std::int64_t e
     }
 }
 
+void in_order(std::vector<Window>& windows) {
+    std::stable_sort(windows.begin(), windows.end(), [](const Window& a, const Window& b) { return a.from < b.from; });
+}
+
 // The days of one symbol that were asked for last, each in the place of its date. What they rest on is told by `mark`.
 struct KeptDays {
     struct Place {
-        std::optional<std::int64_t> date;
+        std::optional<std::int64_t> date, usual_date, shown_date;  // of the day and of the two below it
         bool trades = false;
-        TradingDay day;  // as its own words have it: the next one can end it sooner
+        TradingDay day;                      // as its own words have it: the next one can end it sooner
+        std::optional<std::int64_t> behind;  // where that one opens, once somebody has asked
+        TradingDay usual;                    // by the hours alone
+        ShownByRows shown;
     };
-    // How many dates have traded by each date of a year, from its first of January on.
+    // How many dates have counted by each date of a year, from its first of January on.
     struct Year {
         std::optional<std::int64_t> january;
         std::vector<int> numbers;
@@ -102,8 +113,11 @@ struct KeptDays {
     std::string tz, session;
     std::array<Place, 64> places;
     std::array<Year, 2> years;
+    std::vector<std::int64_t> listed;  // the dates of the list of all trading days, once it was asked
     // The day that has opened last, up to where the next one opens.
     std::int64_t opened = 0, from = 0, until = 0;
+
+    Place& place_of(std::int64_t date) { return places[static_cast<std::uint64_t>(date) % places.size()]; }
 };
 
 KeptDays& kept_days(const std::string& tz, const std::string& session) {
@@ -126,69 +140,78 @@ KeptDays& kept_days(const std::string& tz, const std::string& session) {
     spare->tz = tz;
     spare->session = session;
     spare->from = spare->until = 0;
-    for (auto& place : spare->places) place.date.reset();
+    for (auto& place : spare->places) {
+        place.date.reset();
+        place.usual_date.reset();
+        place.shown_date.reset();
+    }
     for (auto& year : spare->years) year.january.reset();
+    spare->listed.clear();
     return *spare;
 }
 
 // All days of a symbol, out of what the run knows of it. The first one that speaks of a date is right: hours of the
-// date alone, a day off, the list of all trading days, the text of the hours. Trading on a day off opens the next day.
+// date alone, a day off, the list of all trading days, the exchange's bars on file, the rows of the run, the text of
+// the hours. What trades on a date without a day of its own counts for the next day, and is a part of it.
 //
 // Nothing here asks a function that gives a day itself, for those are to ask here.
 class DaysOfRun {
 public:
     DaysOfRun(const std::string& tz, const std::string& session)
         : tz_(tz), session_(session), symbol_(Scope::symbol_in_force(tz, session)),
-          list_(symbol_ ? Scope::days_in_force() : nullptr), shown_(symbol_ ? Scope::openings_in_force() : nullptr),
+          list_(symbol_ ? Scope::days_in_force() : nullptr), told_(Scope::run_lists_days(tz, session)),
+          has_rows_(symbol_ && Scope::rows_in_force()), has_file_(bar_of_date_mark(tz, session) != 0),
           kept_(kept_days(tz, session)) {
         if (list_ && list_->empty()) list_ = nullptr;
     }
 
     std::optional<TradingDay> at(std::int64_t ms) {
-        if (kept_.from <= ms && ms < kept_.until) return of(kept_.opened);
-        const auto today = local_date(ms);
-        auto date = next(today, 1);
-        while (date && own_day(*date)->opens > ms) date = next(*date - 1, -1);
-        if (!date) date = next(today, -1);
-        if (!date || own_day(*date)->opens > ms) return std::nullopt;
-        // A day can open several dates ahead of its own.
-        auto until = std::numeric_limits<std::int64_t>::max();
-        while (const auto behind = next(*date + 1, 1)) {
-            const auto opens = own_day(*behind)->opens;
-            if (opens > ms) {
-                until = opens;
-                break;
-            }
-            date = behind;
-        }
-        kept_.opened = *date;
-        kept_.from = own_day(*date)->opens;
-        kept_.until = until;
-        return of(*date);
+        if ((ms < kept_.from || kept_.until <= ms) && !find(ms)) return std::nullopt;
+        auto day = of(kept_.opened);
+        // Where nobody has shown any rows, whoever asks for a moment has one there. A single one right at the close is
+        // the print of this day.
+        if (symbol_ && !has_rows_ && day && !day->trades_at(ms) && ms != day->closes)
+            if (auto shown = day_shown_at(ms)) return shown;
+        return day;
     }
 
     std::optional<TradingDay> of(std::int64_t date) {
         const auto* const own = own_day(date);
         if (!own) return std::nullopt;
         auto day = *own;
-        if (const auto behind = next(date + 1, 1)) end_at(day, own_day(*behind)->opens);
-        day.number = number_of(date);
+        auto behind = kept_.place_of(date).behind;
+        if (!behind) {
+            const auto next_date = next(date + 1, 1);
+            behind = next_date ? own_day(*next_date)->opens : std::numeric_limits<std::int64_t>::max();
+            // A search over many dates can have taken the place.
+            if (auto& place = kept_.place_of(date); place.date == date) place.behind = behind;
+        }
+        end_at(day, *behind);
+        if (day.number) day.number = number_of(date);
         return day;
     }
 
-    // The first date from `date` on that trades, or back from it with a `step` of -1.
+    // The first date from `date` on that has a day, or back from it with a `step` of -1. Hours that change on a date
+    // can leave out years.
     std::optional<std::int64_t> next(std::int64_t date, int step) {
-        for (int dates = 0; dates < most_dates; ++dates, date += step)
+        for (int left = most_dates, without_hours = 100 * most_dates; left > 0 && without_hours > 0; date += step) {
             if (own_day(date)) return date;
+            const auto* const calendar = text();
+            --(calendar && calendar->dated() && !calendar->on_day(date).valid() ? without_hours : left);
+        }
         return std::nullopt;
     }
 
 private:
-    // Who says that a date trades, with the text of its own hours or its row on the list.
+    // What is said of a date, by the first one that speaks of it.
     struct Word {
-        By by;
-        const std::string* own = nullptr;
-        const SessionDates::value_type* listed = nullptr;
+        By by = By::hours;
+        bool trades = false;  // whether it is a day
+        bool counts = true;   // also in runs of days
+        const std::string* own = nullptr;                  // the text of its own hours
+        const SessionDates::value_type* listed = nullptr;  // its row on the list of all trading days
+        // Late trading that is all of the day, or on a date without a day what counts for the next one.
+        Parts parts;
     };
 
     std::int64_t ms_of(std::int64_t minute) const { return wall_minute_ms(minute, tz_); }
@@ -204,168 +227,451 @@ private:
     const SessionCalendar* own_text(const std::string& hours, std::int64_t date) const {
         return native_calendar::kept_calendar(native_calendar::hours_of_date(hours, date), tz_);
     }
+    bool is_named(std::int64_t date) const {
+        const auto* const hours = text();
+        return hours && names(hours->on_day(date), date);
+    }
+    // The entry of a date. A weekday that no entry names takes the one of the last date before it.
+    static const SessionCalendar& entry_of(const SessionCalendar& calendar, std::int64_t date) {
+        auto entry = date;
+        while (entry > date - 7 && !calendar.on_day(entry).valid()) --entry;
+        return calendar.on_day(entry);
+    }
 
-    std::optional<Word> word_on(std::int64_t date) const {
-        if (date < -last_date || date > last_date) return std::nullopt;
+    // What the user has told of a date, with the hours or the list, before anybody else is asked.
+    Word told_of(std::int64_t date, bool& off) const {
+        Word word;
+        off = false;
         if (symbol_) {
             const auto civil = native_calendar::native_civil_date(date);
             const auto key = static_cast<std::int32_t>(civil.year * 10000 + civil.month * 100 + civil.day);
             const auto has_key = [key](const auto& row) { return row.first == key; };
             const auto& rows = symbol_->session_corrections;
             const auto row = std::find_if(rows.begin(), rows.end(), has_key);
-            // A text that can't be read leaves the date to the others.
-            if (const auto* const own = row != rows.end() ? own_text(row->second, date) : nullptr) {
-                if (!own->on_day(date).day_mask()) return std::nullopt;
-                const bool by_rows = shown_ && std::any_of(shown_->bars_of.begin(), shown_->bars_of.end(), has_key);
-                return Word{by_rows ? By::rows : By::own_hours, &row->second};
+            // Some of them come from the run's own rows, and these speak for themselves further down. A text that
+            // can't be read leaves the date to the others.
+            const auto* const openings = Scope::openings_in_force();
+            const bool by_user = row != rows.end()
+                && !(openings && std::any_of(openings->bars_of.begin(), openings->bars_of.end(), has_key));
+            if (const auto* const own = by_user ? own_text(row->second, date) : nullptr) {
+                // Without any hours it is a day off, and so it is if they name weekdays and not the one of this date.
+                const auto& hours = own->on_day(date);
+                off = !hours.day_mask() || (hours.declared_days() && !names(hours, date));
+                if (off) return word;
+                word.by = By::own_hours;
+                word.own = &row->second;
+                word.trades = true;
+                return word;
             }
-            const auto& off = symbol_->session_holidays;
-            if (std::find(off.begin(), off.end(), key) != off.end()) return std::nullopt;
+            const auto& days_off = symbol_->session_holidays;
+            off = std::find(days_off.begin(), days_off.end(), key) != days_off.end();
         }
-        if (list_) {
+        if (list_ && !off) {
             const auto [listed, reached] = on_list(date);
-            if (listed) return Word{By::list, nullptr, listed};
-            if (reached) return std::nullopt;
+            if (listed) {
+                word.by = By::list;
+                word.listed = listed;
+                word.trades = true;
+                return word;
+            }
+            off = reached;
         }
-        const auto* const hours = text();
-        return hours && names(hours->on_day(date), date) ? std::optional(Word{By::hours}) : std::nullopt;
+        return word;
+    }
+
+    Word said_of(std::int64_t date) {
+        if (date < -last_date || date > last_date) return {};
+        bool off = false;
+        auto word = told_of(date, off);
+        if (word.own || word.listed) return word;
+        const auto rows = rows_on(date);
+        if (rows.late_alone) {
+            word.by = By::rows;
+            word.trades = true;
+            word.counts = told_ && !off;
+            word.parts.push_back(*rows.late_alone);
+        } else if (off) {
+            on_day_off(date, rows, word);
+        } else if (is_named(date)) {
+            on_weekday(date, rows, word);
+        } else {
+            on_free_date(date, rows, word);
+        }
+        return word;
+    }
+
+    // A date that the run was told is off, or that the list of all trading days passes over.
+    void on_day_off(std::int64_t date, const ShownByRows& rows, Word& word) {
+        if (rows.traded.empty()) return;
+        // With a bar of its own on file it is a day all the same, but not in runs of days.
+        if (has_own_bar(date)) {
+            word.by = By::file;
+            word.trades = true;
+            word.counts = false;
+            return;
+        }
+        word.parts = rows.traded;
+        const auto* const calendar = text();
+        if (!calendar || native_calendar::extends_past_midnight(entry_of(*calendar, date))) return;
+        // On hours within one date the next day opens with the first part of this one, also if nobody traded there.
+        Parts parts;
+        for (const auto& part : usual_day(date).parts)
+            if (part.from <= rows.traded.back().from) parts.push_back(part);
+        word.parts = parts;
+    }
+
+    // A date that the hours name, and of which the user has told nothing.
+    void on_weekday(std::int64_t date, const ShownByRows& rows, Word& word) {
+        word.trades = true;
+        // Where nothing tells a day off, a weekday on which nobody trades is a day like the others.
+        const bool counts = symbol_ && (told_ || !shows_days_off(date));
+        if (counts && rows.traded.empty()) return;
+        if (const auto bar = bar_of(date)) {
+            word.by = By::file;
+            if (!goes_on(date, bar->bar).value_or(false)) return;
+            // It is one day with a later date, and that one has its trading.
+            word.trades = false;
+            if (bar->opens_here) word.parts.push_back(day_of(date, windows_by_text(date)).parts.front());
+            for (const auto& part : rows.traded)
+                if (word.parts.empty() || word.parts.back().from < part.from) word.parts.push_back(part);
+            return;
+        }
+        // Nobody has traded, and nobody has said that it is off. A week opens with it all the same.
+        word.counts = counts || !rows.all_known || !rows.traded.empty() || trades_in_front(date);
+    }
+
+    // A date that the hours leave out, such as a Saturday.
+    void on_free_date(std::int64_t date, const ShownByRows& rows, Word& word) {
+        const auto bar = bar_of(date);
+        const auto joined = bar ? goes_on(date, bar->bar) : std::nullopt;
+        if (joined && !*joined) {
+            word.by = By::file;
+            word.trades = true;
+            return;
+        }
+        if (rows.traded.empty()) return;
+        // A Friday's evening is a part of the Saturday behind it by the clock, and the text counts it for Monday.
+        const auto next = next_named(date);
+        const auto traded = beside(day_of(next, windows_by_text(next)).parts, rows.traded);
+        if (traded.empty()) return;
+        // Where the next day has a night in front of it, it goes on into that day.
+        if (joined || native_calendar::has_split_night(entry_of(*text(), next))) {
+            word.parts = traded;
+        } else {
+            word.by = By::rows;
+            word.trades = true;
+        }
+    }
+
+    // Whether the bars tell the days off, so that a weekday without any is one. Of some kinds of symbols they don't,
+    // nor on hours that leave no close between two days.
+    bool shows_days_off(std::int64_t date) const {
+        const auto* const calendar = text();
+        if (!symbol_ || !calendar || !trades_in_listed_sessions(symbol_->type)) return false;
+        const auto& hours = entry_of(*calendar, date);
+        return !hours.all_day() && !native_calendar::fills_the_day(hours);
+    }
+    bool trades_in_front(std::int64_t date) {
+        for (auto before = date - 1; before > date - 7 && !is_named(before); --before)
+            if (const auto word = said_of(before); !word.trades && !word.parts.empty()) return true;
+        return false;
+    }
+    std::int64_t next_named(std::int64_t date) const {
+        auto next = date + 1;
+        while (next < date + 7 && !is_named(next)) ++next;
+        return next;
+    }
+    // Those of the parts that lie beside the ones that a day has already.
+    static Parts beside(const Parts& taken, const Parts& parts) {
+        Parts left;
+        for (const auto& part : parts)
+            if (std::none_of(taken.begin(), taken.end(),
+                             [&](const Part& one) { return one.from < part.to && part.from < one.to; }))
+                left.push_back(part);
+        return left;
     }
 
     // The row of a date on the list of all trading days, and whether the list says anything of it: it speaks for all
     // dates from its first one to its last one.
     std::pair<const SessionDates::value_type*, bool> on_list(std::int64_t date) const {
-        const auto* const end = list_->end();
-        const auto* row = std::upper_bound(list_->begin(), end, ms_of(date * 1440),
-                                           [](std::int64_t ms, const auto& day) { return ms < day.second; });
-        // Hours can count for a date that begins behind their close.
-        while (row != list_->begin() && date_of_listed(row[-1]) >= date) --row;
-        while (row != end && date_of_listed(*row) < date) ++row;
-        if (row == end) return {nullptr, false};
-        if (date_of_listed(*row) == date) return {row, true};
-        return {nullptr, row != list_->begin()};
+        auto& dates = kept_.listed;
+        if (dates.empty())
+            for (const auto& listed : *list_) dates.push_back(date_of_listed(listed));
+        const auto row = std::lower_bound(dates.begin(), dates.end(), date);
+        if (row == dates.end()) return {nullptr, false};
+        if (*row == date) return {list_->begin() + (row - dates.begin()), true};
+        return {nullptr, row != dates.begin()};
     }
     // The first date whose usual hours hold the last moment of a listed day, as Monday's do for a Friday's night, else
     // the date on which it closes.
     std::int64_t date_of_listed(const SessionDates::value_type& listed) const {
         const auto last = listed.second - 1, closes = local_date(last);
-        const auto* const hours = text();
-        if (!hours) return closes;
         for (auto date = closes; date < closes + 7; ++date) {
-            if (!names(hours->on_day(date), date)) continue;
-            for (const auto& window : usual_windows(*hours, date))
-                if (ms_of(window.from) <= last && last < ms_of(window.to)) return date;
+            if (!is_named(date)) continue;
+            for (const auto evening : {evening_of(date), date - 1})
+                for (const auto& window : windows_on(date, evening))
+                    if (ms_of(window.from) <= last && last < ms_of(window.to)) return date;
             if (date > closes) break;  // the nights of later dates open later still
         }
         return closes;
     }
 
-    // The windows that the usual hours have for a date, in order of time. A night opens on the evening of the last date
-    // before it that the hours name, as a Monday's does on Friday. It opens on the evening right before its date where
-    // nothing in the text tells which evenings trade, and where the text counts the days itself.
-    std::vector<Window> usual_windows(const SessionCalendar& calendar, std::int64_t date) const {
-        std::vector<Window> windows;
-        // Entries by weekday have none for a date that only a list names. It takes those of the last date before it.
-        auto entry = date;
-        while (entry > date - 7 && !calendar.on_day(entry).valid()) --entry;
-        const auto& hours = calendar.on_day(entry);
-        if (!hours.valid()) return windows;
-        auto evening = date - 1;
-        if (native_calendar::masks_window_opens(hours) && !count_days_back(hours))
-            while (evening > date - 7 && !names(calendar.on_day(evening), evening)) --evening;
-        const auto take = [&](const Window& window) { windows.push_back(window); };
-        if (evening < date - 1 && native_calendar::opens_both_evenings(hours)) {
-            // Friday's evening and Sunday's are both among them. The rows tell which one trades.
-            const auto sunday = trades_on_sunday(date, hours);
-            if (!sunday)
-                each_window(hours, date, date - 1, [&](const Window& window) {
-                    if (date_of_minute(window.from) < date) take(window);
-                });
-            else if (*sunday) evening = date - 1;
+    // What the rows show of a date.
+    const ShownByRows& rows_on(std::int64_t date) {
+        static const ShownByRows nothing;
+        if (!has_rows_) {
+            if (!moment_) return nothing;
+            by_moment_ = {};
+            const auto day = day_by_hours(date, {});
+            if (const auto* const part = day.part_at(*moment_)) by_moment_.traded.push_back(*part);
+            return by_moment_;
         }
-        each_window(hours, date, evening, take);
-        in_order(windows);
-        return windows;
+        auto& place = kept_.place_of(date);
+        if (place.shown_date == date) return place.shown;
+        const bool named = is_named(date);
+        if (!named) take_hours_with_rows(date);
+        // The day that ends in front of it. A single row at its close is the print there.
+        auto before = date - 1;
+        while (named && before > date - 7 && !is_named(before)) --before;
+        auto shown = shown_by_rows(usual_day(before), usual_day(date), usual_day(date + 1), tz_, session_);
+        const auto evening = named ? evening_of(date) : date - 1;
+        if (evening < date - 1 && !shown.night_right_before.value_or(false)) {
+            // Its night isn't the one right before it.
+            const auto right_before = shown.night_right_before;
+            const auto day = day_of(date, windows_on(date, evening));
+            shown = shown_by_rows(usual_day(before), day, usual_day(date + 1), tz_, session_);
+            shown.night_right_before = right_before;
+        }
+        place.shown = std::move(shown);
+        place.shown_date = date;
+        return place.shown;
     }
-    static void in_order(std::vector<Window>& windows) {
-        std::stable_sort(windows.begin(), windows.end(),
-                         [](const Window& a, const Window& b) { return a.from < b.from; });
-    }
-    // The last evening up to a date that the rows have shown answers for it, and the first one for the weekends before.
-    std::optional<bool> trades_on_sunday(std::int64_t monday, const SessionCalendar& hours) const {
-        if (!shown_ || shown_->weekends.empty()) return std::nullopt;
-        const auto& weekends = shown_->weekends;
-        const auto* const later = std::upper_bound(weekends.begin(), weekends.end(), monday,
-                                                   [](std::int64_t date, const auto& row) { return date < row.first; });
-        const auto& [date, opened] = later == weekends.begin() ? *later : later[-1];
-        return ms_of((date - 1) * 1440 + hours.origin_minutes()) <= opened;
+    // A date that no entry names, such as a Saturday, has the hours of the last date before it whose entry holds all
+    // that the rows show. So beside a short Friday it can trade as long as a Thursday. If none holds it, the date
+    // trades as long as its rows.
+    void take_hours_with_rows(std::int64_t date) {
+        if (const auto* const calendar = text(); !calendar || !calendar->dated()) return;
+        std::vector<TradingDay> days;
+        std::vector<std::int64_t> edges;
+        for (auto entry = date - 1; entry > date - 8; --entry) {
+            if (!is_named(entry) || count_days_back(text()->on_day(entry))) continue;
+            days.push_back(day_of(date, windows_on(date, date - 1, entry)));
+            for (const auto& part : days.back().parts) edges.insert(edges.end(), {part.from, part.to});
+        }
+        if (days.empty()) return;
+        std::sort(edges.begin(), edges.end());
+        const auto hold = [](const Parts& parts, const Part& piece) {
+            return std::any_of(parts.begin(), parts.end(),
+                               [&](const Part& part) { return part.from <= piece.from && piece.to <= part.to; });
+        };
+        // All that any of them has, cut wherever one of them opens or closes.
+        TradingDay all;
+        all.date = date;
+        for (std::size_t edge = 1; edge < edges.size(); ++edge) {
+            const auto from = edges[edge - 1], to = edges[edge];
+            const Part piece{from, to, to, from, Part::Begins::anew};
+            if (from < to && std::any_of(days.begin(), days.end(),
+                                         [&](const TradingDay& day) { return hold(day.parts, piece); }))
+                all.parts.push_back(piece);
+        }
+        all.opens = all.parts.front().from;
+        all.closes = all.parts.back().to;
+        const auto traded = shown_by_rows(usual_day(date - 1), all, usual_day(date + 1), tz_, session_).traded;
+        const auto holds_all = [&](const TradingDay& day) {
+            return std::all_of(traded.begin(), traded.end(), [&](const Part& piece) { return hold(day.parts, piece); });
+        };
+        auto& place = kept_.place_of(date);
+        place.usual_date = date;
+        const auto day = std::find_if(days.begin(), days.end(), holds_all);
+        if (day != days.end()) {
+            place.usual = *day;
+            return;
+        }
+        std::vector<Part> parts;
+        for (const auto& piece : traded) {
+            if (parts.empty() || parts.back().to < piece.from) parts.push_back(piece);
+            else parts.back().to = parts.back().late_until = piece.to;
+        }
+        place.usual = {};
+        place.usual.date = date;
+        place.usual.opens = parts.front().from;
+        place.usual.closes = parts.back().to;
+        for (const auto& part : parts) place.usual.parts.push_back(part);
     }
 
-    std::vector<Window> windows_of(std::int64_t date, const Word& word) const {
+    // The bar on file that holds a date.
+    std::optional<BarOfDate> bar_of(std::int64_t date) {
+        if (!has_file_) return std::nullopt;
+        bool off = false;
+        const auto day = day_by_hours(date, told_of(date, off));
+        if (day.parts.empty()) return std::nullopt;
+        auto front_closes = std::numeric_limits<std::int64_t>::min();
+        if (const auto before = neighbour(date, -1)) front_closes = close_of(*before, told_of(*before, off));
+        return bar_of_date(day, front_closes, rows_on(date).by_day, tz_, session_);
+    }
+    // The next date to which a bar can belong, or with a `step` of -1 the last one before: one that the user or the
+    // hours name, or that rows show by day.
+    std::optional<std::int64_t> neighbour(std::int64_t date, int step) {
+        for (auto one = date + step; one != date + 10 * step; one += step) {
+            bool off = false;
+            const auto told = told_of(one, off);
+            if (off) continue;
+            if (told.own || told.listed || is_named(one) || rows_on(one).by_day.value_or(false)) return one;
+        }
+        return std::nullopt;
+    }
+    // Whether the next date has this bar as well. None if that one has no bar, for then nobody knows it yet.
+    std::optional<bool> goes_on(std::int64_t date, std::size_t bar) {
+        const auto next = neighbour(date, 1);
+        const auto its = next ? bar_of(*next) : std::nullopt;
+        return its ? std::optional(its->bar == bar) : std::nullopt;
+    }
+    bool has_own_bar(std::int64_t date) {
+        const auto bar = bar_of(date);
+        if (!bar || goes_on(date, bar->bar).value_or(true)) return false;
+        const auto before = neighbour(date, -1);
+        const auto its = before ? bar_of(*before) : std::nullopt;
+        return !its || its->bar != bar->bar;
+    }
+
+    // The evening on which the text puts the night of a date: that of the last date before it that the hours name, as a
+    // Friday's for Monday. It is the evening right before the date where nothing in the text tells which evenings
+    // trade, and where the text counts the days itself.
+    std::int64_t evening_of(std::int64_t date) const {
+        const auto* const calendar = text();
+        auto evening = date - 1;
+        if (!calendar) return evening;
+        const auto& hours = entry_of(*calendar, date);
+        if (native_calendar::masks_window_opens(hours) && !count_days_back(hours))
+            while (evening > date - 7 && !names(calendar->on_day(evening), evening)) --evening;
+        return evening;
+    }
+    // The windows of the usual hours on a date, in order of time, with its night on the evening of the date `evening`.
+    std::vector<Window> windows_on(std::int64_t date, std::int64_t evening) const {
+        return windows_on(date, evening, date);
+    }
+    // The same by the entry of another date.
+    std::vector<Window> windows_on(std::int64_t date, std::int64_t evening, std::int64_t entry) const {
         std::vector<Window> windows;
-        const auto* const hours = word.own ? own_text(*word.own, date) : text();
-        if (!hours) return windows;
-        if (!word.own) return usual_windows(*hours, date);
-        // Hours of a date alone open each night on the evening before it, but for those with a number.
-        const auto take = [&](const Window& window) { windows.push_back(window); };
-        each_window(hours->on_day(date), date, date - 1, take);
+        const auto* const calendar = text();
+        if (!calendar) return windows;
+        const auto& hours = entry_of(*calendar, entry);
+        if (hours.valid()) each_window(hours, date, evening, [&](const Window& window) { windows.push_back(window); });
         in_order(windows);
         return windows;
     }
-    std::int64_t close_of(std::int64_t date, const Word& word) const {
-        if (word.listed) return word.listed->second;
-        std::int64_t last = date * 1440;
-        for (const auto& window : windows_of(date, word)) last = std::max(last, window.to);
-        return ms_of(last);
+    // The same with the night where the rows have shown it. If they haven't, and the text has both a Friday's evening
+    // and a Sunday's in front of a Monday, then both.
+    std::vector<Window> windows_by_text(std::int64_t date) {
+        const auto evening = evening_of(date);
+        if (evening == date - 1) return windows_on(date, evening);
+        const auto right_before = has_rows_ ? rows_on(date).night_right_before : std::nullopt;
+        auto windows = windows_on(date, right_before.value_or(false) ? date - 1 : evening);
+        const auto* const calendar = text();
+        if (right_before || !native_calendar::opens_both_evenings(entry_of(*calendar, date))) return windows;
+        for (const auto& window : windows_on(date, date - 1))
+            if (date_of_minute(window.from) < date) windows.push_back(window);
+        in_order(windows);
+        return windows;
+    }
+    std::vector<Window> windows_of(std::int64_t date, const Word& word) {
+        if (!word.own) return windows_by_text(date);
+        // Hours of a date alone open each night on the evening before it, but for those with a number.
+        std::vector<Window> windows;
+        if (const auto* const hours = own_text(*word.own, date))
+            each_window(hours->on_day(date), date, date - 1, [&](const Window& window) { windows.push_back(window); });
+        in_order(windows);
+        return windows;
+    }
+    // What the hours make of a date by itself, its own ones or the usual ones.
+    TradingDay day_by_hours(std::int64_t date, const Word& word) {
+        return word.own || is_named(date) ? day_of(date, windows_of(date, word)) : usual_day(date);
+    }
+    std::int64_t close_of(std::int64_t date, const Word& word) {
+        return word.listed ? word.listed->second : day_by_hours(date, word).closes;
     }
 
-    // The day of a date by its own words, without a look at the one behind it, or null if the date doesn't trade.
+    // The day that these windows make of a date.
+    TradingDay day_of(std::int64_t date, const std::vector<Window>& windows) const {
+        TradingDay day;
+        day.date = date;
+        if (windows.empty()) return day;
+        day.opens = day.closes = ms_of(windows.front().from);
+        for (const auto& window : windows) day.closes = std::max(day.closes, ms_of(window.to));
+        for (const auto& window : windows) add(day, window);
+        return day;
+    }
+    // What the hours alone make of a date, whatever weekday it is, with its night on the evening right before it.
+    const TradingDay& usual_day(std::int64_t date) {
+        auto& place = kept_.place_of(date);
+        if (place.usual_date != date) {
+            place.usual = day_of(date, windows_on(date, date - 1));
+            place.usual_date = date;
+        }
+        return place.usual;
+    }
+
+    // The day of a date by its own words, without a look at the one behind it, or null if the date has none.
     const TradingDay* own_day(std::int64_t date) {
-        auto& place = kept_.places[static_cast<std::uint64_t>(date) % kept_.places.size()];
+        auto& place = kept_.place_of(date);
         if (place.date != date) {
             auto made = make(date);
             place.date = date;
+            place.behind.reset();
             place.trades = made.has_value();
             if (made) place.day = std::move(*made);
         }
         return place.trades ? &place.day : nullptr;
     }
-    std::optional<TradingDay> make(std::int64_t date) const {
-        const auto word = word_on(date);
-        if (!word) return std::nullopt;
+    std::optional<TradingDay> make(std::int64_t date) {
+        const auto word = said_of(date);
+        if (!word.trades) return std::nullopt;
         TradingDay day;
-        day.date = date;
-        day.by = word->by;
-        auto windows = windows_left(date, *word);
-        if (word->listed) {
-            day.opens = word->listed->first;
-            day.closes = word->listed->second;
+        if (!word.parts.empty()) {
+            day.parts = word.parts;
+            day.opens = day.parts.front().from;
+            day.closes = day.parts.back().to;
+        } else if (word.listed) {
+            auto windows = windows_of(date, word);
+            day.opens = word.listed->first;
+            day.closes = word.listed->second;
             open_with(windows, day.opens);
+            for (const auto& window : windows) add(day, window);
+            fill(day);
+        } else if (!word.own && !is_named(date)) {
+            day = usual_day(date);
         } else {
+            const auto windows = windows_left(date, word);
             if (windows.empty()) return std::nullopt;
-            day.opens = ms_of(windows.front().from);
-            day.closes = day.opens;
-            for (const auto& window : windows) day.closes = std::max(day.closes, ms_of(window.to));
+            day = day_of(date, windows);
         }
-        for (const auto& window : windows) add(day, window);
-        if (word->listed) fill(day);
+        day.date = date;
+        day.by = word.by;
+        day.number = word.counts;  // of() counts the others
+        const auto own = day.parts;
+        for (auto before = date - 1; before > date - most_dates; --before) {
+            const auto front = said_of(before);
+            if (front.trades) break;
+            take(day, own, front.parts);
+        }
         return day;
     }
     // The windows of a date next to the dates in front of it. If nothing is left of them, it has no day.
-    std::vector<Window> windows_left(std::int64_t date, const Word& word) const {
+    std::vector<Window> windows_left(std::int64_t date, const Word& word) {
         auto windows = windows_of(date, word);
-        if (word.listed) return windows;
-        if (word.by == By::hours) yield_to_date_before(date, windows);
-        open_with_day_off(date, windows);
+        if (!word.own) yield_to_date_before(date, windows);
         return windows;
     }
-    // Whether make() gives a day for this date.
-    bool trades(std::int64_t date) const {
-        const auto word = word_on(date);
-        return word && (word->listed || !windows_left(date, *word).empty());
+    // Whether a date has a day that counts, as make() gives it.
+    bool counts(std::int64_t date) {
+        const auto word = said_of(date);
+        if (!word.trades || !word.counts) return false;
+        if (word.listed || !word.parts.empty() || (!word.own && !is_named(date))) return true;
+        return !windows_left(date, word).empty();
     }
     // The list gives a date all of its hours, also where the text has other ones.
     static void fill(TradingDay& day) {
-        TradingDay::Parts parts;
+        Parts parts;
         if (day.parts.empty()) parts.push_back({day.opens, day.closes, day.closes, day.opens, Part::Begins::anew});
         for (std::size_t place = 0; place < day.parts.size(); ++place) {
             auto part = day.parts[place];
@@ -377,13 +683,16 @@ private:
     }
 
     // A date in front with hours of its own can have taken a window that the text counts for this one, as a Saturday
-    // has taken Friday's evening. A night goes to the evening of that date then, and any other window is gone.
-    void yield_to_date_before(std::int64_t date, std::vector<Window>& windows) const {
+    // has taken Friday's evening. What trades in the evening goes to that of this date then, for it has one like any
+    // other trading date. A window that trades by day is gone.
+    void yield_to_date_before(std::int64_t date, std::vector<Window>& windows) {
         auto before = date - 1;
-        std::optional<Word> word;
-        while (before > date - 7 && !(word = word_on(before))) --before;
-        if (!word || word->by == By::hours) return;
-        const auto closes = close_of(before, *word);
+        Word word;
+        while (before > date - 7 && !(word = said_of(before)).trades) --before;
+        // By the hours alone no two dates have the same window. Only a date with a word of its own, or one that the
+        // hours leave out, can take one.
+        if (!word.trades || word.by == By::rows || (!word.own && !word.listed && is_named(before))) return;
+        const auto closes = close_of(before, word);
         const auto taken = [&](const Window& window) {
             return date_of_minute(window.from) <= before && ms_of(window.from) < closes;
         };
@@ -409,24 +718,6 @@ private:
         }
         in_order(windows);
     }
-    // A day that the rows have shown to open with trading on a day off has the window of this one, too.
-    void open_with_day_off(std::int64_t date, std::vector<Window>& windows) const {
-        if (!shown_) return;
-        const auto& days = shown_->holidays;
-        const auto* const row = std::lower_bound(days.begin(), days.end(), date,
-                                                 [](const auto& day, std::int64_t of) { return day.first < of; });
-        if (row == days.end() || row->first != date) return;
-        const auto opens = row->second;
-        const auto* const hours = text();
-        if (!hours || (!windows.empty() && ms_of(windows.front().from) <= opens)) return;
-        for (auto off = local_date(opens); off < date; ++off)
-            for (auto window : usual_windows(*hours, off))
-                if (ms_of(window.from) == opens) {
-                    window.separator = ',';
-                    windows.insert(windows.begin(), window);
-                    return;
-                }
-    }
 
     void add(TradingDay& day, const Window& window) const {
         const auto usual_end = ms_of(window.to), to = std::min(usual_end, day.closes);
@@ -442,10 +733,38 @@ private:
         }
         day.parts.push_back(part);
     }
+    // Puts what a date in front of a day passes on into the day, each part in its place. `own` are the parts that the
+    // day has by its own words. Where they lie on that date, too, they say when it trades there.
+    void take(TradingDay& day, const Parts& own, const Parts& passed) const {
+        const auto more = beside(own, passed);
+        if (more.empty() || more.back().from != passed.back().from) return;
+        std::vector<Part> all(day.parts.begin(), day.parts.end());
+        for (auto part : more) {
+            // Trading on another date is a session of its own.
+            if (all.size() == day.parts.size()) part.begins = Part::Begins::anew;
+            all.push_back(part);
+        }
+        std::stable_sort(all.begin(), all.end(), [](const Part& a, const Part& b) { return a.from < b.from; });
+        // But where a `U` joins each night to its day, the session goes on in the evening behind it, too.
+        const auto* const calendar = day.by == By::own_hours ? nullptr : text();
+        const bool goes_on = calendar && session_grid_policy::joined_over_night(entry_of(*calendar, day.date));
+        Parts parts;
+        for (auto part : all) {
+            if (!parts.empty()) part.from = std::max(part.from, parts.back().to);
+            if (goes_on && !parts.empty()) {
+                if (part.begins == Part::Begins::anew) part.begins = Part::Begins::counting;
+                part.counted_from = parts.front().counted_from;
+            }
+            if (part.from < part.to) parts.push_back(part);
+        }
+        day.parts = parts;
+        day.opens = parts.front().from;
+        day.closes = parts.back().to;
+    }
     // The next day can open while this one still trades. Then it is over there.
     static void end_at(TradingDay& day, std::int64_t opens) {
         if (day.closes <= opens) return;
-        TradingDay::Parts parts;
+        Parts parts;
         for (auto part : day.parts) {
             if (part.from >= opens) break;
             if (part.to > opens) part.to = part.late_until = opens;
@@ -455,7 +774,56 @@ private:
         day.closes = opens;
     }
 
-    // The trading dates of its year up to this one. Each year is counted once, as far as somebody has asked.
+    // Looks for the day that has opened last by this moment.
+    bool find(std::int64_t ms) {
+        const auto today = local_date(ms);
+        auto date = next(today, 1);
+        while (date && own_day(*date)->opens > ms) date = next(*date - 1, -1);
+        if (!date) date = next(today, -1);
+        if (!date || own_day(*date)->opens > ms) return false;
+        // A day can open several dates ahead of its own.
+        auto until = std::numeric_limits<std::int64_t>::max();
+        while (const auto behind = next(*date + 1, 1)) {
+            const auto opens = own_day(*behind)->opens;
+            if (opens > ms) {
+                until = opens;
+                break;
+            }
+            date = behind;
+        }
+        kept_.opened = *date;
+        kept_.from = own_day(*date)->opens;
+        kept_.until = until;
+        return true;
+    }
+    // The day for which a moment on a date without a day counts, as if a row had shown it: the next one with that part,
+    // or one of its own. None outside of all hours.
+    std::optional<TradingDay> day_shown_at(std::int64_t ms) {
+        const auto today = local_date(ms);
+        for (auto date = today; date < today + 7; ++date) {  // a night counts for a later date
+            if (own_day(date)) {
+                if (date > today) break;
+                continue;
+            }
+            moment_ = ms;
+            const auto word = said_of(date);
+            moment_.reset();
+            if (word.trades) {
+                auto day = usual_day(date);
+                day.by = word.by;
+                day.number = word.counts ? number_of(date) + 1 : 0;
+                return day;
+            }
+            const auto behind = word.parts.empty() ? std::nullopt : next(date + 1, 1);
+            if (!behind) continue;
+            auto day = *of(*behind);
+            take(day, Parts(day.parts), word.parts);
+            return day;
+        }
+        return std::nullopt;
+    }
+
+    // The days of its year that count, up to this date. Each year is counted once, as far as somebody has asked.
     int number_of(std::int64_t date) {
         const auto civil = native_calendar::native_civil_date(date).year;
         const auto january = native_calendar::native_civil_days(civil, 1, 1);
@@ -466,15 +834,19 @@ private:
         }
         auto& numbers = year.numbers;
         for (auto one = january + static_cast<std::int64_t>(numbers.size()); one <= date; ++one)
-            numbers.push_back((numbers.empty() ? 0 : numbers.back()) + trades(one));
+            numbers.push_back((numbers.empty() ? 0 : numbers.back()) + counts(one));
         return numbers[static_cast<std::size_t>(date - january)];
     }
 
     const std::string &tz_, &session_;
     const SymInfo* const symbol_;
     const SessionDates* list_;
-    const EarlyOpenings* const shown_;
+    const bool told_;      // whether the user has named any date
+    const bool has_rows_;  // whether anybody has shown the rows of the run
+    const bool has_file_;  // whether there is a file with a bar for each day
     KeptDays& kept_;
+    std::optional<std::int64_t> moment_;  // asked for, where nobody has
+    ShownByRows by_moment_;
 };
 }  // namespace
 
@@ -522,6 +894,8 @@ std::uint64_t trading_days_mark(const std::string& tz, const std::string& sessio
         mark = (mark ^ value) * 0x9e3779b97f4a7c15u;
         mark ^= mark >> 32;
     };
+    mix(shown_by_rows_mark(tz, session));
+    mix(bar_of_date_mark(tz, session));
     // Within a run a list only grows, or another one takes its place.
     const auto now = Scope::mark(*days);
     if (now.generation) {
@@ -539,16 +913,15 @@ std::uint64_t trading_days_mark(const std::string& tz, const std::string& sessio
         }
     };
     mix(std::hash<std::string_view>{}(tz_util::ZoneRestoreScope::database_root()));
+    if (const auto* const file = active_native_day_partition())
+        for (std::size_t bar = 0; bar < file->stamps.size(); ++bar) mix(static_cast<std::uint64_t>(file->stamps[bar]));
     mix_all(*days);
     if (!symbol) return mark;
+    mix(std::hash<std::string>{}(symbol->type));
     mix(symbol->session_holidays.size());
     for (const auto date : symbol->session_holidays) mix(static_cast<std::uint64_t>(date));
     mix_all(symbol->session_corrections);
-    if (const auto* const shown = Scope::openings_in_force()) {
-        mix_all(shown->holidays);
-        mix_all(shown->weekends);
-        mix_all(shown->bars_of);
-    }
+    if (const auto* const shown = Scope::openings_in_force()) mix_all(shown->bars_of);
     return mark;
 }
 
