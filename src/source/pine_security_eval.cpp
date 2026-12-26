@@ -3247,6 +3247,14 @@ void source::PineStrategyHost::take_official_prices(const PineRuntimeSecurityCur
         }
         // Where the rows go on in this week or month behind the exchange's last day, they make all of it.
         if (of_days && end == behind && !file.behind.empty() && same_period(last, label(file.behind.front()))) return;
+        // A bar on file in which the run has no row comes by its own opening. What trades there by the hours can count
+        // for a later one, and nobody knows the prices of that one yet.
+        const Bar* const own = of_days || bar.timestamp >= its.open ? behind
+            : std::lower_bound(begin, behind, bar.timestamp, opens_before);
+        if (own != behind && own->timestamp == bar.timestamp) {
+            first = own;
+            end = own + 1;
+        }
     }
     // By the list a day can open later than its bar on file does. It can also open behind the usual opening, and still
     // ahead of the row with which the chart bar opens. Then its date finds the bar, on either side of this opening.
