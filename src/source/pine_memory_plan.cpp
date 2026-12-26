@@ -571,9 +571,9 @@ void PineMemoryPlan::feeds(const PineStrategyHost& host, MemoryParts& parts) {
                     calendar && native_calendar::opens_both_evenings(*calendar) ? changes : 0);
     };
     // The trading days that are kept have copies beside them of what they were told (internal::kept_days_bytes): of so
-    // many symbols at most, so the longest lists stand for each. A row on the list has its date there, too, in a list
-    // that has grown. The kernel counts the single dates of the chart's own symbol.
-    constexpr std::uint64_t row_beside = sizeof(SessionDates::value_type) + 2 * sizeof(std::int64_t);
+    // many symbols at most, so the longest lists stand for each. The kernel counts the single dates of the chart's own
+    // symbol.
+    constexpr std::uint64_t row_beside = sizeof(SessionDates::value_type);
     std::uint64_t beside = 0;
     using Facts = decltype(host.symbol_facts_);
     for (const auto& [key, facts] : host.symbol_facts_) {

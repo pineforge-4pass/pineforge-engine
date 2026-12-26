@@ -211,6 +211,11 @@ struct KeptDays {
         std::optional<std::int64_t> january;
         std::vector<int> numbers;
     };
+    // The date of a row on the list of all trading days.
+    struct Listed {
+        std::size_t number = 0;  // of the row, from 1 on
+        std::int64_t date = 0;
+    };
     // What they rest on: all that the run is told, its files with a bar for each day, and its rows.
     std::uint64_t told = 0, on_file = 0, shown = 0;
     const RowsOfRun* rows = nullptr;
@@ -219,8 +224,8 @@ struct KeptDays {
     AskedFor what = AskedFor::trading;
     std::array<Place, 64> places;
     std::array<Year, 2> years;
-    std::vector<std::int64_t> listed;  // the dates of the list of all trading days, once it was asked
-    int days_ahead = 0;                // how many days ahead of its date any of them can open, once somebody has asked
+    std::array<Listed, 16> listed;  // the rows that were asked for last, each in the place of its number
+    int days_ahead = 0;             // how many days ahead of its date any of them can open, once somebody has asked
     // The day that has opened last, up to where the next one opens.
     std::int64_t opened = 0, from = 0, until = 0;
 
@@ -262,7 +267,7 @@ KeptDays& kept_days(const std::string& tz, const std::string& session, AskedFor 
         days->tz = tz;
         days->session = session;
         days->what = what;
-        days->listed.clear();
+        days->listed = {};
         days->days_ahead = 0;
     }
     // A row that has come can only change the days themselves. What is told of them stays as it was read.
@@ -396,8 +401,9 @@ private:
             for (const auto& [key, hours] : symbol_->session_corrections)
                 take(native_calendar::native_civil_days(key / 10000, key / 100 % 100, key % 100));
         if (list_) {
-            (void)on_list(date);  // dates its rows
-            for (const auto one : kept_.listed) take(one);
+            const auto* const row = listed_from(step > 0 ? date + 1 : date);
+            if (step > 0 && row != list_->end()) take(date_of_listed(*row));
+            if (step < 0 && row != list_->begin()) take(date_of_listed(row[-1]));
         }
         return found;
     }
@@ -606,17 +612,31 @@ private:
     // The row of a date on the list of all trading days, and whether the list says anything of it: it speaks for all
     // dates from its first one to its last one.
     std::pair<const SessionDates::value_type*, bool> on_list(std::int64_t date) const {
-        auto& dates = kept_.listed;
-        if (dates.empty())
-            for (const auto& listed : *list_) dates.push_back(date_of_listed(listed));
-        const auto row = std::lower_bound(dates.begin(), dates.end(), date);
-        if (row == dates.end()) return {nullptr, false};
-        if (*row == date) return {list_->begin() + (row - dates.begin()), true};
-        return {nullptr, row != dates.begin()};
+        const auto* const row = listed_from(date);
+        if (row == list_->end()) return {nullptr, false};
+        if (date_of_listed(*row) == date) return {row, true};
+        return {nullptr, row != list_->begin()};
+    }
+    // Its first row that has this date or a later one. A day closes on its own date or, as a Friday's night that counts
+    // for Monday, in the week before it. So few rows have to be asked for their dates, and those of a long list aren't
+    // kept.
+    const SessionDates::value_type* listed_from(std::int64_t date) const {
+        const auto midnight = ms_of(date * 1440);
+        const auto* row = std::partition_point(list_->begin(), list_->end(),
+                                               [midnight](const auto& day) { return day.second <= midnight; });
+        while (row != list_->begin() && date <= date_of_listed(row[-1])) --row;
+        while (row != list_->end() && date_of_listed(*row) < date) ++row;
+        return row;
+    }
+    std::int64_t date_of_listed(const SessionDates::value_type& listed) const {
+        const auto number = static_cast<std::size_t>(&listed - list_->begin()) + 1;
+        auto& place = kept_.listed[number % kept_.listed.size()];
+        if (place.number != number) place = {number, date_from_hours(listed)};
+        return place.date;
     }
     // The first date whose usual hours hold the last moment of a listed day, as Monday's do for a Friday's night, else
     // the date on which it closes.
-    std::int64_t date_of_listed(const SessionDates::value_type& listed) const {
+    std::int64_t date_from_hours(const SessionDates::value_type& listed) const {
         const auto last = listed.second - 1, closes = local_date(last);
         for (auto date = closes; date < closes + 7; ++date) {
             if (!is_named(date)) continue;
