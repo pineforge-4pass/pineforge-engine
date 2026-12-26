@@ -293,13 +293,14 @@ NativeConfigValues parse_native_config(const std::string& text) {
         n.optional_mask |= 8u;
     });
     // A file without the word is one of a feed that sends no closing prints. The facts of a script's symbol
-    // say false, true and "all" with 0, 1 and 2, and these are taken here, too.
+    // say false, true and "all" with 0, 1 and 2, and these are taken here, too. "last" is true, said in full.
     if (const auto* prints = execution.find("closing_prints")) {
+        const std::string word = prints->kind == Json::Kind::String ? prints->text() : "";
+        n.last_print = word == "last";
         const double said = prints->kind == Json::Kind::Bool ? prints->value == "true"
-            : prints->kind == Json::Kind::Number ? prints->real()
-            : prints->kind == Json::Kind::String && prints->text() == "all" ? 2 : -1;
+            : prints->kind == Json::Kind::Number ? prints->real() : word == "all" ? 2 : n.last_print ? 1 : -1;
         if (said != 0 && said != 1 && said != 2)
-            throw std::runtime_error("native spec closing_prints must be true, false or \"all\"");
+            throw std::runtime_error("native spec closing_prints must be true, false, \"last\" or \"all\"");
         if (said > 0)
             n.optional_mask |= PF_NATIVE_SPEC_OPTIONAL_CLOSING_PRINTS;
         if (said == 2)
@@ -598,7 +599,7 @@ std::vector<pf_bar_t> history(const std::string& csv) {
 
 std::string closing_prints_advice(bool in_native_config) {
     return std::string(". If the feed sends closing prints, set ") +
-           (in_native_config ? "closing_prints in the native config, true" : "--syminfo closing_prints=1") +
+           (in_native_config ? "closing_prints in the native config, \"last\"" : "--syminfo closing_prints=last") +
            " for one at the last close of each trading day, " + (in_native_config ? "\"all\"" : "closing_prints=all") +
            " if it sends one in front of each break inside that day as well, such as noon or the end of a night";
 }

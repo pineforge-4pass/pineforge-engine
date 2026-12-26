@@ -5741,8 +5741,9 @@ Timestamps in the spec, warmup CSV, and JSONL are Unix milliseconds.
 The file with every required key (optional numeric payloads are JSON `null`, not omitted keys).
 Five more keys may be left out: `country`, `session_corrections` and `session_holidays` in
 `instrument`, `limit_fill_penetration_ticks` and `closing_prints` in `execution`.
-`closing_prints` is `false` (default), `true` or `"all"`, which sets `prints_at_breaks` as
-well. `0`, `1` and `2` say the same.
+`closing_prints` is `false` (default), `"last"` or `"all"`, which sets `prints_at_breaks` as
+well. `true` is `"last"` where the hours have no break; on others the run doesn't start with it
+and asks for one of the two words. `0`, `1` and `2` say `false`, `true` and `"all"`.
 `fee_kind` and `close_execution` are the C++ enumerator **names**.
 `allowed_open_directions` is the numeric mask (`3` = `Both`; see
 `NativeOpenDirections`).

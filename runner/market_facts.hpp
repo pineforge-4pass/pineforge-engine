@@ -40,6 +40,7 @@ struct MarketFacts {
     std::string days_off;            // whose count: "profile", "own" or "none"
     std::string days_off_until;      // the last day that the profile's cover
     SisterProfile sister;
+    bool last_print = false;         // the user's file says closing_prints with the word "last"
 };
 // What a ledger keeps of the facts of its run (MarketFacts::noted), and the time that its inputs have come to.
 struct LedgerNote {

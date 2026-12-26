@@ -30,6 +30,7 @@ struct NativeConfigValues {
     std::uint32_t slippage_ticks = 0, fee_kind = 0, close_execution = 0, allowed_open_directions = 3,
         optional_mask = 0;
     bool present = false;
+    bool last_print = false;  // closing_prints was said with the word "last"
 };
 
 struct NativeClockBindings {

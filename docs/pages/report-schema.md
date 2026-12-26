@@ -902,7 +902,7 @@ a moment later. The run takes the bar or the trade like any other one. A run ove
 closing print otherwise in its requests, so these, and with them trades, can differ
 (@ref streaming). If the feed sends closing prints, say so before the run with
 `strategy_set_syminfo_metadata(s, "closing_prints", 1)`, or in `pineforge-live` with
-`--syminfo closing_prints=1`. If it sends one in front of each break inside the trading day as
+`--syminfo closing_prints=last`. If it sends one in front of each break inside the trading day as
 well, such as noon or the end of a night, the value is 2, or `all`. If it stamps each bar at its
 end, stamp the bars at their openings. If it goes on behind the close, leave out what comes then or
 give the run the longer hours. A chart of a larger timeframe refuses such a bar, and so does

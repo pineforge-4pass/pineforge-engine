@@ -1122,13 +1122,18 @@ refused in the warmup and in the feed, and the refusal names its timestamp.
 One such bar can be right: some feeds send a closing print, one more trade or bar, stamped
 at the close itself, such as 16:00. Say what the feed sends, not more and not less:
 
-- `--syminfo closing_prints=1` if it sends one at the last close of each trading day.
+- `--syminfo closing_prints=last` if it sends one at the last close of each trading day alone.
 - `--syminfo closing_prints=all` if it sends one in front of each break inside that day as
   well, such as noon or the end of a night.
 
+`1` and `true` mean `last`, and `2` means `all`. On hours with a break `1` and `true` leave open
+what the feed sends there, so the run doesn't start with them: it names the times at which
+trading ends and asks for one of the two words.
+
 The runner then takes these prints in the warmup and in the feed, each as a bar of its own on
-the chart. With `1` nothing waits for a print in front of a break: leave it out of the feed. If
-one comes all the same, the first is named on the screen. Without the setting the refusal of
+the chart. With `last` nothing waits for a print in front of a break: leave it out of the feed. If
+one comes all the same, the first is named on the screen. If the history has one, the run doesn't
+start, because a feed that sends them needs `all`. Without the setting the refusal of
 a bar at a close names it. With `--mode ticks`, and on hours such as `1700-1700`, no refusal
 comes: the run takes what is stamped at the close, and the warning `live_input_at_a_close`
 names the first one.
@@ -1286,7 +1291,7 @@ Native strategies use `--native-config FILE` instead of `--input` /
 must equal the file; omitted CLI clock values take the file. `input_tf` is the
 timeframe of the warmup and of the `bar` events, and `script_tf` may be a longer
 one, for example `"5"` and `"15"`. The calendar checks above hold for these bars
-as for a Pine chart. An optional `"closing_prints": true` in `execution` says that
+as for a Pine chart. An optional `"closing_prints": "last"` in `execution` says that
 the feed sends a closing print at the last close of each trading day, and `"all"` that it
 sends one in front of each break inside that day as well. The module's chart bar then
 waits there for the print. The native examples are
@@ -1330,13 +1335,13 @@ over bars of the chart's own timeframe, then every trade is the same; or request
   month, as in a backtest. Bars of a weekend day behind such a day off go on in that next
   one. A backtest that joins its chart from finer bars counts both into the week or month
   before.
-- With `--syminfo closing_prints=1` the last chart bar of a day waits for the closing
+- With `--syminfo closing_prints=last` the last chart bar of a day waits for the closing
   print, one more finer bar stamped at the close itself, and holds it. A later bar or a
   `time` behind the close hands it over without one. A print that comes behind such a
   `time` is refused, and the run stops: send no `time` behind the close before the print
   has come. If the setting is missing, such a
   finer bar is refused at the usual close. With `closing_prints=all` a chart bar that a
-  break inside the day cuts short waits for its print in the same way. With `1` it waits
+  break inside the day cuts short waits for its print in the same way. With `last` it waits
   for nothing and goes to the strategy with its last finer bar. A print in front of the
   break that would lie in it is taken then and is in no chart bar. A notice on standard
   error names the first one.
@@ -1425,10 +1430,10 @@ their own: `--symbol`, `--session` and `--timezone`. Give the days one by one,
 Days off on the line take the place of the list in your file. Hours of single dates join those
 in the file: what the line says of a date counts, and the file's other dates stay.
 For `type` use [the words of a backtest's file](../docker/README.md#instrument-metadata-pineforge_syminfo).
-`closing_prints` describes the feed and not the symbol. It is `0` or `false` for a feed without
-such prints, `1` or `true` for one that sends a print at the last close of each trading day, `2`
-or `all` for one that sends it in front of each break inside that day as well: on the line, in
-the file and in a native config alike.
+`closing_prints` describes the feed and not the symbol. It is `false` or `0` for a feed without
+such prints, `last` for one that sends a print at the last close of each trading day alone, `all`
+or `2` for one that sends it in front of each break inside that day as well: on the line, in
+the file and in a native config alike. `true` and `1` are `last` where the hours have no break.
 A name that the runner doesn't know, such as `sector`, goes to the strategy as you write it,
 and a notice on stderr says so.
 `qty_step` and `mincontract` must be finite positive numbers. The runner forwards

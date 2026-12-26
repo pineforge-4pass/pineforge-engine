@@ -2461,8 +2461,8 @@ def _syminfo_unreadable(text, reason):
 
 def _read_record(path, source):
     """The document in the JSON file at `path`, and the symbol's record in it. A refusal begins with
-    `source`. closing_prints comes as the number that the engine takes, also from true, from false
-    and from "all", which is 2. Any other word is refused by name there: it would set nothing."""
+    `source`. closing_prints comes as the number that the engine takes: true and "last" are 1, and
+    "all" is 2. Any other word is refused by name there: it would set nothing."""
     try:
         with open(path) as f:
             text = f.read()
@@ -2482,11 +2482,11 @@ def _read_record(path, source):
         if said is None or said == "" or type(said) in (int, float):
             continue
         try:
-            number = 2.0 if said == "all" else float(said)
+            number = 2.0 if said == "all" else 1.0 if said == "last" else float(said)
         except (TypeError, ValueError):
             number = math.nan
         if not math.isfinite(number):
-            raise _syminfo_unreadable('syminfo.closing_prints must be true, false or "all", got '
+            raise _syminfo_unreadable('syminfo.closing_prints must be true, false, "last" or "all", got '
                                       + json.dumps(said)[:80], "value_type")
         place["closing_prints"] = number
     return doc, record

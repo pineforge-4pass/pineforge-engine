@@ -168,6 +168,7 @@ struct Config {
     pineforge::SessionDates trading_days;  // the run's list of all of them, or none
     bool closing_prints = false;     // the feed sends one more bar, or trades, stamped at the close itself
     bool prints_at_breaks = false;   // and in front of each break inside the trading day as well
+    bool last_print = false;         // the word "last" was said: it sends none there
     std::uint64_t from_input = 0, max_events = 0, max_attempts = 8;
     std::uint64_t checkpoint_interval = kDefaultReportCheckpointInterval;
     std::uint64_t status_interval = 1, max_ledger_bytes = 0, feed_idle_timeout = 15, feed_message_timeout = 15;
@@ -345,6 +346,7 @@ void take_market_facts(Config& c) {
             const bool counts = symbol_number(name).has_value(), words = symbol_words(name);
             if (number ? !counts : !words) c.as_in_file[name] = number;
             if (number ? words : counts) found.unused.push_back(name);
+            if (name == "closing_prints") c.last_print = found.last_print;
             c.syminfo.emplace_back(name, value);
         }
     }
@@ -489,9 +491,12 @@ Config args(int argc, char **argv) {
                                                 {"timezone", "--timezone"}, {"tickerid", "--symbol"}})
                 if (c.syminfo.back().first == field)
                     throw std::runtime_error(std::string("--syminfo ") + field + ": use " + option);
-            // The words that a file with a symbol's facts and a native config have for its numbers.
-            if (auto& [name, said] = c.syminfo.back(); name == "closing_prints")
-                said = said == "false" ? "0" : said == "true" ? "1" : said == "all" ? "2" : said;
+            // The words that a file with a symbol's facts and a native config have for its numbers. The identity of the
+            // ledger holds the number.
+            if (auto& [name, said] = c.syminfo.back(); name == "closing_prints") {
+                c.last_print = said == "last";
+                said = said == "false" ? "0" : said == "true" || c.last_print ? "1" : said == "all" ? "2" : said;
+            }
         }
         else if (a == "--subscribe")
             c.subscribe_path = v;
@@ -1382,8 +1387,8 @@ bool ends_at_a_break(const Config& config, std::int64_t timestamp) {
                                                        config.input_calendar_memo)
         && !pineforge::native_calendar::closes_trading_day(config.input_symbol, config.trading_days, timestamp);
 }
-// The refusal of a history with a print there, for which its chart bar has not waited. A backtest has it in that
-// bar. With such a feed a live run would have each later one in none.
+// The refusal of a history with a print there. It shows that the feed sends them, and a live run that hasn't been told
+// waits for none: a chart bar or a request that ends there would go without it, and a backtest has it.
 std::string print_at_a_break_text(const Config& config, std::int64_t opens) {
     std::tm local{};
     pineforge::decompose_ms_local(opens, config.input_symbol.timezone, local);
@@ -1394,6 +1399,61 @@ std::string print_at_a_break_text(const Config& config, std::int64_t opens) {
          << (config.native.present ? "closing_prints in the native config to \"all\"" : "--syminfo closing_prints=all")
          << ", else leave such bars out of the history";
     return text.str();
+}
+// Hours with a break leave open what closing_prints=1 says of it. So the start asks for one of the two words and names
+// the times at which such a day ends its trading. Empty for hours without a break. `at` is the time of a bar.
+std::string prints_question(const Config& config, std::int64_t at) {
+    namespace calendar = pineforge::native_calendar;
+    pineforge::SymInfo usual; // without the dates that the run lists
+    usual.timezone = config.input_symbol.timezone;
+    usual.session = config.input_symbol.session;
+    calendar::SessionDayMemo memo;
+    const auto clock = [&usual](std::int64_t ms) {
+        std::tm local{};
+        pineforge::decompose_ms_local(ms, usual.timezone, local);
+        std::ostringstream text;
+        text << std::put_time(&local, "%H:%M");
+        return text.str();
+    };
+    // Not each day of the week has to have the break.
+    for (std::int64_t ahead = 0; ahead < 7; ++ahead) {
+        const auto day = calendar::session_day_at(*config.input_calendar, at + ahead * 86'400'000, memo);
+        std::vector<std::int64_t> ends;
+        for (std::size_t part = 0; day && part < day->spans.size(); ++part)
+            if (const auto end = day->spans[part].second; part + 1 == day->spans.size()
+                || calendar::trading_ends_at(*config.input_calendar, usual, end, memo)) ends.push_back(end);
+        if (ends.size() < 2) continue;
+        auto last = ends.back();
+        std::string times;
+        for (const auto end : ends) {
+            times += (times.empty() ? "" : end == ends.back() ? " and at " : ", at ") + clock(end);
+            if (calendar::closes_trading_day(usual, {}, end)) last = end;
+        }
+        const auto close = clock(last);
+        const bool native = config.native.present;
+        return std::string(native ? "closing_prints true in the native config" : "closing_prints=1")
+            + " doesn't say enough on these hours: trading ends at " + times + " (" + usual.timezone + "), and " + close
+            + " is the day's last close. " + (native ? "Set it to \"last\"" : "Set --syminfo closing_prints=last")
+            + " if the feed sends a print at " + close + " alone, or " + (native ? "to \"all\"" : "closing_prints=all")
+            + " if it sends one at each of these times";
+    }
+    return {};
+}
+// What a run has to know of its feed's closing prints before it starts, unless they come at each end of trading. With a
+// wrong answer it makes other trades than its backtest.
+void require_told_prints(const Config& config, const std::vector<pf_bar_t>& history) {
+    namespace calendar = pineforge::native_calendar;
+    if (!config.closing_prints || config.prints_at_breaks) return;
+    const auto& hours = *config.input_calendar;
+    auto& memo = config.input_calendar_memo;
+    if (config.input_clock->is_fixed())
+        for (const auto& bar : history)
+            if (!calendar::in_session(hours, bar.timestamp, memo) && !calendar::in_extension(hours, bar.timestamp, memo)
+                && ends_at_a_break(config, bar.timestamp))
+                throw std::runtime_error(print_at_a_break_text(config, bar.timestamp));
+    if (config.last_print) return;
+    if (const auto question = prints_question(config, history.back().timestamp); !question.empty())
+        throw std::runtime_error(question);
 }
 // The strategy doesn't see an input bar that came too late for its chart bar, and a backtest has it in
 // that one. So the runner names the first, and the first print in front of a break.
@@ -1408,7 +1468,7 @@ void name_late_bar(const Config& config, std::int64_t opens, bool at_break) {
               << config.input_symbol.timezone << ") came when its chart bar had gone to the strategy, at the ";
     if (!at_break)
         std::cerr << "end of the hours that session_corrections gives this date, so it is in none. If it is the "
-                     "closing print, set " << setting << (config.native.present ? "" : "1");
+                     "closing print, set " << setting << (config.native.present ? " to \"last\"" : "last");
     else if (config.prints_at_breaks)
         std::cerr << "time that was told behind a break inside the trading day, so it is in none";
     else
@@ -2161,6 +2221,7 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
     c.input_calendar_memo.own_hours(*c.input_calendar, c.input_symbol.session_corrections);
     c.closing_prints = (c.native.optional_mask & PF_NATIVE_SPEC_OPTIONAL_CLOSING_PRINTS) != 0;
     c.prints_at_breaks = (c.native.optional_mask & PF_NATIVE_SPEC_OPTIONAL_PRINTS_AT_BREAKS) != 0;
+    if (c.native.present) c.last_print = c.native.last_print;
     for (const auto& [key, value] : c.syminfo)
         if (key == "closing_prints") {
             const double prints = parse_json(value).real();
@@ -2229,6 +2290,7 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
     if (c.closing_prints) clock.optional_mask |= PF_NATIVE_SPEC_OPTIONAL_CLOSING_PRINTS;
     if (c.prints_at_breaks) clock.optional_mask |= PF_NATIVE_SPEC_OPTIONAL_PRINTS_AT_BREAKS;
     require_native_warmup(clock, warmup, !c.native.present && c.market_profile.empty());
+    require_told_prints(c, warmup);
     std::string deployment, parts;
     {
         const auto given = run_identity(c, artifacts, warmup.back().timestamp);
@@ -2265,10 +2327,6 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
         auto before = warmup.front().timestamp;
         for (std::size_t i = 0; i < warmup.size(); ++i) {
             const auto bar = warmup[i];
-            // The chart bar that holds this print is whole already, and the strategy takes no second one of its opening.
-            if (whole && !cursor.chart_bar && c.closing_prints && ends_at_a_break(c, bar.timestamp)
-                && chart_open(c, before) == chart_open(c, bar.timestamp))
-                throw std::runtime_error(print_at_a_break_text(c, bar.timestamp));
             // The next row can belong to a chart bar that is over by the usual hours, as the print of a listed day that
             // closes at noon does.
             const auto goes_on = [&] {

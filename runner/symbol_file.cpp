@@ -56,26 +56,33 @@ Value parsed(const string& text, const string& from) {
         throw Failure(from + " is not JSON: " + e.what(), "syminfo_unreadable", object({{"reason","not_json"}}));
     }
 }
-// Which closing prints the feed sends: true, false and "all" become the number that the engine takes. Any other word is
-// refused by name, because it would set nothing.
-void read_closing_prints(Value& record) {
+// Which closing prints the feed sends: true, false, "last" and "all" become the number that the engine takes. Any other
+// word is refused by name, because it would set nothing. The answer is whether one was "last", which has the number of
+// true and says more.
+bool read_closing_prints(Value& record) {
+    bool last = false;
     for (std::size_t i = 0; i < record.keys.size(); ++i) {
         auto& said = record.items[i];
-        if (record.keys[i] == "syminfo_metadata") read_closing_prints(said);
+        if (record.keys[i] == "syminfo_metadata") last = read_closing_prints(said) || last;
         if (record.keys[i] != "closing_prints" || said.null() || said.kind == Value::Kind::Number
             || (said.kind == Value::Kind::String && said.value.empty())) continue;
-        try { said = said.value == "all" ? 2.0 : as_number(said); }
+        const bool named = said.kind == Value::Kind::String && said.value == "last";
+        last = last || named;
+        try { said = said.value == "all" ? 2.0 : named ? 1.0 : as_number(said); }
         catch (const std::runtime_error&) {
-            bad_info("syminfo.closing_prints must be true, false or \"all\", got " + said.dump().substr(0,80));
+            bad_info("syminfo.closing_prints must be true, false, \"last\" or \"all\", got "
+                     + said.dump().substr(0,80));
         }
     }
+    return last;
 }
-Value record_in(const Value& doc, const string& from) {
+Value record_in(const Value& doc, const string& from, bool* last_print = nullptr) {
     auto record = doc.has("syminfo") ? doc.at("syminfo") : doc;
     if (record.kind != Value::Kind::Object)
         throw Failure(from + ": the syminfo is not a JSON object", "syminfo_unreadable",
                       object({{"reason","not_object"}}));
-    read_closing_prints(record);
+    const bool last = read_closing_prints(record);
+    if (last_print) *last_print = last;
     return record;
 }
 
@@ -239,7 +246,7 @@ MarketProfile beside(const ProfileFile& file, const Value& said) {
 }
 } // namespace
 
-Value read_symbol_file(const string& path) {
+Value read_symbol_file(const string& path, bool* last_print) {
     const string from = "--syminfo: " + path;
     string text;
     try { text = read_file(path); }
@@ -247,7 +254,7 @@ Value read_symbol_file(const string& path) {
         const auto number = errno;
         throw Failure(from + ": " + std::strerror(number), "syminfo_unreadable", object({{"reason","io"}}));
     }
-    return record_in(parsed(text,from),from);
+    return record_in(parsed(text,from),from,last_print);
 }
 
 MarketProfile market_profile(const string& name, const Value& said) { return beside(profile_file(name),said); }
@@ -451,7 +458,7 @@ Value read_note(const LedgerNote& ledger) {
 MarketFacts market_facts(const string& file, const string& profile, const FactPairs& line, const LedgerNote& ledger) {
     MarketFacts result;
     auto said = record_of(line);
-    const auto own = file.empty() ? object() : under(read_symbol_file(file),said,false);
+    const auto own = file.empty() ? object() : under(read_symbol_file(file,&result.last_print),said,false);
     add_facts(said,own);
     auto record = own, note = object();
     if (!profile.empty()) {
@@ -485,6 +492,8 @@ MarketFacts market_facts(const string& file, const string& profile, const FactPa
     for (const auto& fact : result.facts) all.emplace_back(fact.name,fact.value);
     auto whole = note;
     whole["syminfo"] = record;
+    // The number 1 says less than the word, and a start that has the note as its file would ask for it.
+    if (result.last_print) whole["syminfo"]["closing_prints"] = "last";
     whole["run"] = record_of(all);
     result.noted = whole.dump();
     if (result.noted.size() > 1024 * 1024) result.noted = profile.empty() ? "" : note.dump();

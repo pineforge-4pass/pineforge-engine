@@ -13,8 +13,9 @@ inline constexpr char canonical_key[] = "tick" "erid";
 [[noreturn]] void bad_info(const string& message);
 double as_number(const Value& v);
 
-// The record in the file that --syminfo names, with its closing_prints as a number.
-Value read_symbol_file(const string& path);
+// The record in the file that --syminfo names, with its closing_prints as a number. `last_print` gets whether the file
+// says it with the word "last".
+Value read_symbol_file(const string& path, bool* last_print = nullptr);
 
 // A market profile: a file of the same form with a head of its own, from the folder of this installation. It has the
 // facts that the user leaves open.
