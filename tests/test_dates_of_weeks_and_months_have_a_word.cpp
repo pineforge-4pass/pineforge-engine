@@ -32,8 +32,6 @@ struct Market {
     const char *name, *zone, *hours, *type;
     int ahead;           // of UTC, in minutes
     int day, from, to;   // the date on which a trading day opens, counted from its own, and minutes of that date
-    int week = 0;        // the weekday of its first trading day, and how many there are up to its last one
-    int days = 5;
 };
 const Market markets[]{{"a share", "Etc/GMT+5", "0930-1600", "stock", -300, 0, 570, 960},
                        {"a future that opens in the evening", "Etc/GMT+6", "1700-1600", "futures", -360, -1, 1020, 2400}};
@@ -70,8 +68,7 @@ Tape tape_of(const Market& market, bool months, Stamp first, Stamp last, int cut
     };
     double price = 200;
     for (Stamp date = first; date <= last; ++date) {
-        if ((weekday(date) - market.week + 7) % 7 >= market.days
-            || (market.days < 7 && std::count(std::begin(off), std::end(off), date))) continue;
+        if (weekday(date) > 4 || std::count(std::begin(off), std::end(off), date)) continue;
         const auto begin = tape.rows.size();
         for (int at = market.from; at < market.to; at += 60) {
             const double open = price + dice() * 0.1;
@@ -109,9 +106,8 @@ private:
     double now_ = 0;
 };
 
-enum Kind { first_day, first_trading_date, last_trading_date, last_day, opening_date, behind_close, ahead_of_opening };
-constexpr const char* kinds[]{"first days",        "first trading dates", "last trading dates",      "last days",
-                              "dates of openings", "half an hour behind the close", "half an hour ahead of the opening"};
+enum Kind { first_day, first_trading_date, last_trading_date, last_day };
+constexpr const char* kinds[]{"first days", "first trading dates", "last trading dates", "last days"};
 
 struct Answer {
     int late = 0, early = 0;
@@ -127,18 +123,14 @@ Answer play(const Market& market, const Tape& tape, bool months, Kind kind, bool
         return static_cast<double>(seed >> 40) / static_cast<double>(1 << 24) * 0.1;
     };
     for (const auto& period : tape.periods) {
-        const Stamp dates[]{period.from, period.first, period.last, period.until, period.first + market.day};
-        // The last row of an hour can end behind the close.
-        const Stamp stamp = kind == behind_close ? tape.rows[period.end - 1].timestamp + 60 * minute
-            : kind == ahead_of_opening           ? tape.rows[period.begin].timestamp - 30 * minute
-                                                 : dates[kind] * whole_day;
+        const Stamp dates[]{period.from, period.first, period.last, period.until};
         Bar bar = joined(tape.rows, period.begin, period.end);
         if (other_seller) {
             for (double* const one : {&bar.open, &bar.high, &bar.low, &bar.close}) *one *= 1.03;
             bar.open += tick();
             bar.close += tick();
         }
-        bar.timestamp = stamp;
+        bar.timestamp = dates[kind] * whole_day;
         place_of[bar.close] = static_cast<int>(file.size());
         file.push_back(bar);
     }
@@ -154,8 +146,7 @@ Answer play(const Market& market, const Tape& tape, bool months, Kind kind, bool
     script.run(chart.data(), static_cast<int>(chart.size()), timeframe, timeframe);
     out.played = script.last_error().empty() && script.looks.size() == chart.size();
     std::size_t over = 0;
-    // The last chart bar isn't asked: the data can end inside a week or a month, and this one isn't over there.
-    for (std::size_t bar = 0; out.played && bar + 1 < chart.size(); ++bar) {
+    for (std::size_t bar = 0; out.played && bar < chart.size(); ++bar) {
         while (over < tape.periods.size() && tape.periods[over].end <= (of_days ? tape.days[bar].end : bar + 1)) ++over;
         const auto shown = place_of.find(script.looks[bar]);
         const int right = static_cast<int>(over) - 1, got = shown == place_of.end() ? -1 : shown->second;
@@ -207,57 +198,6 @@ bool check_few_weeks() {
     return false;
 }
 
-void tell(const Market& market, bool months, Kind kind, bool other_seller, bool of_days, const Answer& its) {
-    std::cerr << "FAIL [" << market.name << (months ? ", months, " : ", weeks, ") << kinds[kind]
-              << (other_seller ? ", another seller" : "") << ", a chart of " << (of_days ? "days" : "an hour") << "] "
-              << (its.played ? "" : "NOT PLAYED ") << its.late << " late, " << its.early << " early, the run says '"
-              << its.words << "'\n";
-}
-
-// Files that the run reads rightly, although by the calendar most of their dates are no first days: nine weeks of a
-// market that trades from Sunday to Thursday, dated by their Sundays, and seven of a future by the Sundays on which it
-// opens, both too few for an answer. Weeks that are stamped on a Sunday ahead of the opening. And round the clock weeks
-// and months that are dated by their last days: beside rows of an hour with the same prices the run takes these dates
-// for ends. Beside days or another seller's prices it doesn't, and each bar comes late. It says nothing of either.
-bool check_right_files() {
-    const Market from_sunday{"from Sunday to Thursday", "Etc/GMT-3", "1000-1500:12345", "stock", 180, 0, 600, 900, 6};
-    const Market all_day{"round the clock", "UTC", "24x7", "crypto", 0, 0, 0, 1440, 0, 7};
-    bool ok = true;
-    const auto check = [&](const Market& market, bool months, Kind kind, Stamp first, Stamp last) {
-        const auto tape = tape_of(market, months, first, last, market.week);
-        for (const bool other_seller : {false, true})
-            for (const bool of_days : {false, true}) {
-                const auto its = play(market, tape, months, kind, other_seller, of_days);
-                const bool can_be_late = market.days == 7 && (other_seller || of_days);
-                if (its.played && (!its.late || can_be_late) && !its.early && its.words.empty()) continue;
-                tell(market, months, kind, other_seller, of_days, its);
-                ok = false;
-            }
-    };
-    check(from_sunday, false, first_day, on(2030, 1, 6), on(2030, 3, 11));
-    check(markets[1], false, opening_date, on(2030, 1, 7), on(2030, 2, 22));
-    check(markets[1], false, ahead_of_opening, on(2030, 1, 7), on(2030, 6, 28));
-    check(all_day, false, last_day, on(2030, 1, 7), on(2030, 6, 30));
-    check(all_day, true, last_day, on(2028, 7, 1), on(2030, 6, 30));
-    return ok;
-}
-
-// A share's last bar of an hour ends half an hour behind the close. A week or a month that is stamped there has a time,
-// but one outside the hours, and the run begins it with the next day.
-bool check_stamps_behind_closes() {
-    bool ok = true;
-    for (const bool months : {false, true}) {
-        const auto tape = tape_of(markets[0], months, months ? on(2028, 7, 1) : on(2030, 1, 7), on(2030, 6, 30));
-        for (const bool of_days : {false, true}) {
-            const auto its = play(markets[0], tape, months, behind_close, false, of_days);
-            if (its.played && its.late && !its.early && has(its, "are stamped outside the trading hours")) continue;
-            tell(markets[0], months, behind_close, false, of_days, its);
-            ok = false;
-        }
-    }
-    return ok;
-}
-
 // A share's weeks from Wednesday to Tuesday, as where a download began on a Wednesday, each with its own first date.
 bool check_weeks_cut_elsewhere() {
     const auto tape = tape_of(markets[0], false, on(2029, 11, 1), on(2030, 6, 30), 2);
@@ -271,8 +211,6 @@ bool check_weeks_cut_elsewhere() {
 int main() {
     bool ok = check_kinds();
     ok &= check_few_weeks();
-    ok &= check_right_files();
-    ok &= check_stamps_behind_closes();
     ok &= check_weeks_cut_elsewhere();
     return ok ? 0 : 1;
 }

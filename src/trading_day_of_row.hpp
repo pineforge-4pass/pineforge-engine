@@ -124,12 +124,11 @@ std::vector<std::int64_t> days_without_bar(const std::vector<std::int64_t>& give
 // A file of single weeks or months can bear dates and no times. The run reads each date as the first day of what its bar
 // holds. But many files date a week by its last day or by the Sunday behind it, and a month by its last day. Others
 // have the date of the evening on which the period opens, and that can lie in the one before. No date tells these kinds
-// apart. The prices of the run's `finer` rows do (period_by_prices), within the day or a day each. A stamp outside the
-// hours, as some minutes behind the close, says no more than its date.
+// apart. The prices of the run's `finer` rows do (period_by_prices), within the day or a day each.
 //
 // `file`: its bars with the stamps that they came with, `laid`: the same where the run opens them, and `at_ends`:
 // whether it takes each of them to end at its stamp. None where the run reads the file rightly, where its dates are
-// those of first days, where a stamp lies in the hours, and where the weeks begin on another day and bear its date.
+// those of first days, where a stamp has a time, and where the weeks begin on another day and bear its date.
 struct DatedElsewhere {
     std::size_t bar;  // the first one that the run doesn't open with the first day of what it holds
     // Whether the prices say so of most bars, or of one that opens too soon. If they say nothing, it is the first bar

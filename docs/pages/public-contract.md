@@ -388,11 +388,10 @@ stamp then. Its arguments are `first_day` (`yyyy-mm-dd`), the trading day of the
 `hint`, what to do.
 
 `bars_carry_dates_alone` appears once per historical or live run, at site -1, when a file of the
-exchange's weeks or months (#strategy_set_native_security_feed) carries dates and no times, or stamps
-that all lie outside the trading hours, and by the prices of the chart's bars most of its bars hold
-another week or month than the one that begins at their date. It also appears where most dates aren't
-first days and these prices don't tell which week or month each bar holds. The run reads each date as
-the first day all the same. Where the hours are `24x7` it never appears. A second such file has its
+exchange's weeks or months (#strategy_set_native_security_feed) carries dates and no times, and by the
+prices of the chart's bars most of its bars hold another week or month than the one that begins at
+their date. It also appears where most dates aren't first days and these prices don't tell which week or
+month each bar holds. The run reads each date as the first day all the same. A second such file has its
 word at the site of the first request for its bars. Its arguments are `bar` (`yyyy-mm-dd`), the date
 that the first such bar carries, `trading_day` (`yyyy-mm-dd`), the day with which it begins in the run,
 `opens` (`yyyy-mm-dd hh:mm`), where that day opens, `hint`, what to do, and `timeframe`, that of the

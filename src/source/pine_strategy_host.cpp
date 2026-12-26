@@ -6526,9 +6526,8 @@ void source::PineStrategyHost::warn_of_dated_periods(const NativeSecurityFeed& f
         const auto day = internal::trading_day_of_row(its.came, internal::RowStamps::plain, tz, session);
         if (!day) return;
         const std::string unit = calendar_period_for(feed.tf) == CalendarPeriod::WEEK ? "week" : "month";
-        const bool dated = internal::TradingPeriod::only_a_date(its.came, tz);  // else outside the hours
         std::string args = "{\"bar\":\"" + date_text(internal::date_of_stamp(its.came, tz)) + "\",\"hint\":\"The " + unit
-            + "ly bars " + (dated ? "carry a date and no time" : "are stamped outside the trading hours") + ", and "
+            + "ly bars carry a date and no time, and "
             + (its.told ? "by the prices of the shorter bars most of them hold another " + unit
                     + " than the one that begins at their date."
                         : "most of these dates aren't the first day of a " + unit + ". The prices of the shorter bars"

@@ -3,12 +3,10 @@
 #include <pineforge/native_calendar.hpp>
 
 #include "engine_internal.hpp"
-#include "native_calendar_memo.hpp"
 #include "period_by_prices.hpp"
 #include "timezone.hpp"
 
 #include <algorithm>
-#include <cmath>
 #include <cstdio>
 #include <ctime>
 #include <iterator>
@@ -217,16 +215,11 @@ std::vector<std::int64_t> days_without_bar(const std::vector<std::int64_t>& give
 std::optional<DatedElsewhere> dated_elsewhere(const std::vector<Bar>& file, const std::vector<Bar>& laid, bool at_ends,
                                               CalendarPeriod unit, const FinerBars& finer, const std::string& tz,
                                               const std::string& session) {
-    // Round the clock the run takes such dates for ends where the prices tell it, and reads the file rightly then.
-    const auto* const hours = native_calendar::kept_calendar(session, tz);
-    if (hours && hours->all_day()) return std::nullopt;
-    const auto all = [&](const auto& is_one) { return std::all_of(file.begin(), file.end(), is_one); };
-    const bool by_utc = all([](const Bar& bar) { return bar.timestamp % whole_day == 0; });
-    const auto midnight = [&](const Bar& bar) { return by_clock(bar.timestamp, tz).time == 0; };
-    const auto outside = [&](const Bar& bar) {
-        return session_covered_instant_ms(bar.timestamp, tz, session) != bar.timestamp;
-    };
-    if (file.empty() || !finer.count || (!by_utc && !all(midnight) && (at_ends || !all(outside)))) return std::nullopt;
+    const auto midnights = [&](const auto& is_one) { return std::all_of(file.begin(), file.end(), is_one); };
+    const bool by_utc = midnights([](const Bar& bar) { return bar.timestamp % whole_day == 0; });
+    if (file.empty() || !finer.count
+        || (!by_utc && !midnights([&](const Bar& bar) { return by_clock(bar.timestamp, tz).time == 0; })))
+        return std::nullopt;
     std::vector<std::int64_t> dates;
     dates.reserve(file.size());
     for (const Bar& bar : file) dates.push_back(by_utc ? bar.timestamp / whole_day : by_clock(bar.timestamp, tz).date);
@@ -328,33 +321,19 @@ std::optional<DatedElsewhere> dated_elsewhere(const std::vector<Bar>& file, cons
         if (first && last && first->date <= last->date) kept->second = PeriodSpan{first->opens, last->closes};
         return kept->second;
     };
-    // The bars can also begin on another day of the week and be right as they stand, or be too few for an answer. The
-    // closes show it then, and three bars are enough: from one to the next they move as those of the rows do at the
-    // ends that the run gives them.
-    const auto opens_with = [&](std::size_t bar) {
-        const auto stamp = laid[bar].timestamp;
-        const auto day = of_days ? trading_day_of_row(stamp, RowStamps::plain, tz, session) : std::nullopt;
-        return day ? from_date(day->date) : from_stamp(stamp);
-    };
-    const auto read_rightly = [&] {
-        double apart = 0, moved = 0;
-        int asked = 0;
-        for (auto bar = std::max<std::size_t>(place, 1); bar + 1 < file.size(); ++bar) {
-            const Bar *const from = opens_with(bar), *const until = opens_with(bar + 1);
-            if (until == rows_end) break;
-            if (from == rows) continue;
-            const double own = until[-1].close / from[-1].close;
-            apart += std::abs(file[bar].close / file[bar - 1].close - own);
-            moved += std::abs(own - 1);
-            ++asked;
-        }
-        return asked > 1 && 4 * apart < moved;
-    };
+    // The weeks of a file can also begin on another day. If its bars hold what trades from one date up to the next, and
+    // not what does a day sooner or later, these are right as they stand.
     const auto untold = [&]() -> std::optional<DatedElsewhere> {
         steps = 0;
         opened.clear();
+        spans.clear();
         const auto other = first_other(by_date);
-        return other && !read_rightly() ? std::optional(DatedElsewhere{*other, false}) : std::nullopt;
+        const auto by_own_dates = [&](std::size_t bar, int days) -> std::optional<PeriodSpan> {
+            if (bar + 1 == count) return std::nullopt;
+            return span({dates[place + bar] + days, dates[place + bar + 1] + days - 1});
+        };
+        if (!other || (unit == CalendarPeriod::WEEK && ask(by_own_dates) == 0)) return std::nullopt;
+        return DatedElsewhere{*other, false};
     };
     if (!count) return untold();
 

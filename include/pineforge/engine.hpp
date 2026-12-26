@@ -2515,9 +2515,9 @@ protected:
         // All bars as they came, where this run reads the file without some of them: flat ones for dates that are no
         // days (open_native_feeds). Else empty. A later run begins with them again, too.
         std::vector<Bar> all;
-        // In a file of weeks or months that bears dates and no times, or stamps outside the hours: the first bar whose
-        // date isn't the first day of what it holds, the stamp with which it came, and whether the prices tell it
-        // (internal::dated_elsewhere). The run says so and reads each date as that day all the same.
+        // In a file of weeks or months that bears dates and no times: the first bar whose date isn't the first day of
+        // what it holds, the stamp with which it came, and whether the prices tell it (internal::dated_elsewhere). The
+        // run says so and reads each date as that day all the same.
         struct DatedElsewhere {
             std::size_t bar;
             int64_t came;
