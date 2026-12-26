@@ -215,7 +215,7 @@ if(PINEFORGE_BUILD_BATCH_RUNNER)
                 target_link_options(batch_price_step_strategy PRIVATE
                     "-Wl,--whole-archive" "$<TARGET_FILE:pineforge>" "-Wl,--no-whole-archive")
                 target_compile_options(batch_price_step_strategy PRIVATE -ffp-contract=off)
-                foreach(case odd small later named two default)
+                foreach(case odd small later named coarse two default)
                     add_test(NAME test_batch_price_step_${case}
                         COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_batch_price_step.py
                             ${case} $<TARGET_FILE:pineforge-run> $<TARGET_FILE:batch_price_step_strategy>)

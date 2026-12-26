@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
-"""A run that no file gave a price step says so when its chart has prices between steps of 0.01."""
+"""A run says so when its chart has prices between two price steps: between steps of 0.01 where no file gave one, and
+between those that a file gave where such a step is more than a thousandth of the price."""
 import json
 import os
 from pathlib import Path
@@ -18,14 +19,19 @@ FIVE_DECIMALS = [ON_A_STEP, ("1.08", "1.08435", "1.07", "1.08"), ("1.08123", "1.
                  ON_A_STEP, ON_A_STEP, ON_A_STEP]
 
 
+def flat(*prices):
+    """A bar for each of these prices, which it keeps from its opening to its close."""
+    return [(price,) * 4 for price in prices]
+
+
 def sentence(price, step):
     return (f"No price step was given, so this run counts in steps of 0.01. The price {price} lies "
             "between two steps, and fills are rounded. Name the step in the file for "
             f'PINEFORGE_SYMINFO, for example {{"mintick": {step}}}.\n')
 
 
-def note(price, bar):
-    return {"price_step": 0.01, "price": price, "time_ms": START + bar * MINUTE}
+def note(price, bar, step=0.01):
+    return {"price_step": step, "price": price, "time_ms": START + bar * MINUTE}
 
 
 def both(runner, module, work, rows, info=None, extra=()):
@@ -50,10 +56,11 @@ def both(runner, module, work, rows, info=None, extra=()):
     return answers
 
 
-def said(answers, expected_sentence, expected_note):
+def said(answers, expected_sentence, expected_note, key="price_step_not_given"):
     for screen, report in answers:
         assert screen.count(expected_sentence) == 1, screen
-        assert json.loads(report)["diagnostics"].get("price_step_not_given") == expected_note, report[:2000]
+        told = json.loads(report)["diagnostics"]
+        assert {name: told[name] for name in told if "price_step" in name} == {key: expected_note}, report[:2000]
 
 
 def silent(answers):
@@ -82,9 +89,45 @@ def later(runner, module, work):
 
 
 def named(runner, module, work):
-    """A step from the file, right or wrong, or a table of steps."""
-    for info in ({"mintick": 0.00001}, {"mintick": 0.5}, {"variable_tick_size": "0.00001 10 0.0001"}):
-        silent(both(runner, module, work, FIVE_DECIMALS, info))
+    """A step from the file, or a table of steps, on which the prices lie or which is fine enough for them."""
+    for rows, info in (
+            (FIVE_DECIMALS, {"mintick": 0.00001}),
+            (FIVE_DECIMALS, {"variable_tick_size": "0.00001 10 0.0001"}),
+            (flat("0.000010013", "0.000010024"), {"mintick": 0.000000001}),
+            # The prices of a share that are adjusted for dividends. The second one is just above a thousand steps.
+            (flat("153.2371", "10.0001"), {"mintick": 0.01}),
+            # A file of four-byte numbers has this for 5.31.
+            (flat("5.309999942779541", "5.31"), {"mintick": 0.01})):
+        silent(both(runner, module, work, rows, info))
+
+
+def coarse(runner, module, work):
+    """A step from the file that is more than a thousandth of a price between two steps, however the file names it."""
+    one = "one in the file for PINEFORGE_SYMINFO, for example "
+    table = "ones in the file for PINEFORGE_SYMINFO, in variable_tick_size"
+    for info, rows, step, price, bar, advice in (
+            # expectation corrected: silent -> this sentence, because a step from the file can be too coarse for the
+            # prices as well (docs/pages/report-schema.md, "/diagnostics/price_step_too_coarse").
+            ({"mintick": 0.5}, FIVE_DECIMALS, "0.5", "1.08", 0, one + '{"mintick": 0.01}'),
+            # The step of a coin of a hundred dollars, for coins of 0.02 and of 0.00001.
+            ({"mintick": 0.01}, flat("0.02", "0.020026"), "0.01", "0.020026", 1, one + '{"mintick": 0.000001}'),
+            ({"mintick": 0.01}, flat("0.000010013", "0.000010024"), "0.01", "0.000010013", 0,
+             one + '{"mintick": 0.000000001}'),
+            # Just below a thousand steps, and in whole numbers.
+            ({"mintick": 0.01}, flat("10.0001", "9.9999"), "0.01", "9.9999", 1, one + '{"mintick": 0.0001}'),
+            ({"mintick": 5}, flat("5", "7"), "5", "7", 1, one + '{"mintick": 1}'),
+            # The two counts go before the step, and they count in the table of further numbers, too.
+            ({"mintick": 0.000001, "pricescale": 100, "minmove": 5}, flat("0.05", "0.020026"), "0.05", "0.020026", 1,
+             one + '{"pricescale": 1000000, "minmove": 1}'),
+            ({"syminfo_metadata": {"pricescale": 100, "minmove": 1}}, flat("1.08", "1.085"), "0.01", "1.085", 1,
+             one + '{"pricescale": 1000, "minmove": 1}'),
+            # A table of steps, with a coarse one for low prices. A price at a limit has the step above it.
+            ({"variable_tick_size": "0.01 10 0.05"}, flat("0.02", "0.020026"), "0.01", "0.020026", 1, table),
+            ({"variable_tick_size": "0.01 10 0.05"}, flat("9.99", "10", "12.03"), "0.05", "12.03", 2, table)):
+        said(both(runner, module, work, rows, info),
+             f"The price step was given as {step}. The price {price} lies between two steps, and fills are rounded. "
+             f"If that is not the market's own step, name the right {advice}.\n",
+             note(float(price), bar, float(step)), "price_step_too_coarse")
 
 
 def two(runner, module, work):
@@ -114,5 +157,5 @@ def default(runner, module, work):
 if __name__ == "__main__":
     case, runner, module = sys.argv[1], *map(Path, sys.argv[2:])
     with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
-        {"odd": odd, "small": small, "later": later, "named": named, "two": two,
+        {"odd": odd, "small": small, "later": later, "named": named, "coarse": coarse, "two": two,
          "native": native, "default": default}[case](runner, module, Path(directory))
