@@ -928,6 +928,24 @@ void time_format_pattern(std::string_view format, const TimeFields& time,
     throw coded<std::length_error>(time_format_storage_failure);
 }
 
+// A day before 15 October 1582 counts by the calendar of that time, in which every fourth year
+// is a leap year (recorded on TradingView). The years from 1901 to 2099 have the same rule, with
+// each day thirteen days later. So the date is read there, a number of times four years on. The
+// weekday is the same in both calendars.
+void read_by_the_old_calendar(std::tm& local, std::int64_t secs) {
+    constexpr std::int64_t day = 86400, four_years = 1461 * day;
+    secs += local.tm_gmtoff;
+    if (secs >= -141427 * day) return;
+    const std::int64_t times = 1 - secs / four_years;
+    const time_t later = static_cast<time_t>(secs + times * four_years - 13 * day);
+    std::tm date{};
+    gmtime_r(&later, &date);
+    local.tm_year = static_cast<int>(date.tm_year - 4 * times);
+    local.tm_mon = date.tm_mon;
+    local.tm_mday = date.tm_mday;
+    local.tm_yday = date.tm_yday;
+}
+
 void format_time_to(long long timestamp_ms, std::string_view format,
                     const std::string& timezone_in, const TextOutput& output) {
     const std::string& timezone = tz_util::resolve_script_timezone(timezone_in, "format_time");
@@ -945,6 +963,7 @@ void format_time_to(long long timestamp_ms, std::string_view format,
         time.local.tm_gmtoff = 0;
         time.zone_name = zone_name_at(names, time.local);
     }
+    read_by_the_old_calendar(time.local, secs);
     time_format_pattern(format, time, output);
 }
 

@@ -36,6 +36,18 @@ int main() {
         // October 26, 1969: New York went from EDT to EST at 06:00 UTC.
         {"offset transition", -67 * day + 6 * hour - 1, "HH:mm:ss Z z", "America/New_York",
          "01:59:59 -0400 EDT"},
+        // A day before 15 October 1582 counts by the calendar of that time, in which every
+        // fourth year is a leap year (recorded on TradingView). These days are worked out by
+        // that rule. 17 May 1200 is the 138th day of a leap year there, and a Wednesday in
+        // both calendars.
+        {"a day of the old calendar", -281'093 * day, "yyyy-MM-dd EEE D", "UTC",
+         "1200-05-17 Wed 138"},
+        {"the same in a zone", -281'093 * day - 9 * hour, "yyyy-MM-dd", "Asia/Tokyo", "1200-05-17"},
+        {"its leap day in a hundredth year", -244'646 * day, civil, "UTC", "1300-02-29 00:00:00"},
+        {"the year before the first", -719'393 * day, "yyyy-MM-dd G", "UTC", "0001-05-17 BC"},
+        {"the last day of the old calendar", -141'427 * day - 1, "yyyy-MM-dd EEE", "UTC",
+         "1582-10-04 Thu"},
+        {"the first day of the new one", -141'427 * day, "yyyy-MM-dd EEE", "UTC", "1582-10-15 Fri"},
     };
     int failures = 0;
     for (const auto& c : cases) {
