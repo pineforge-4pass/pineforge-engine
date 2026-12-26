@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """What the batch runner reads from a CSV of bars: its rows, sums and refusals."""
+from datetime import datetime, timezone
 import hashlib
 import json
 import math
@@ -139,6 +140,17 @@ def rows(runner, work):
         path.write_bytes(text.encode())
         got = read(runner, work, path, path)
         assert got == ours, (name, got)
+    # Long files, whose rows are read many at a time, and among them two rows that are read one by one.
+    many = [(*FIRST[:5], 1710053940000 + k * MINUTE) for k in range(5000)]
+    for name, spelt in (
+            ("seconds", lambda time: str(time // 1000)),
+            ("dates", lambda time: datetime.fromtimestamp(time // 1000, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))):
+        times = [spelt(row[5]) for row in many]
+        times[1234], times[4321] = f" {times[1234]}", f'"{times[4321]}" '
+        path.write_text("time,open,high,low,close,Volume\n" + "".join(
+            f"{time},1,2,0.5,1.5,3\n" for time in times), encoding="ascii")
+        got = read(runner, work, path, path)
+        assert got["chart"] == packed(many) and got["feed"] == with_close(many), f"a long file, its times are {name}"
 
 
 def border(runner, work):
@@ -172,6 +184,8 @@ def border(runner, work):
 def refusals(runner, work):
     path, plain, absent = work / "odd.csv", work / "plain.csv", work / "absent.csv"
     plain.write_text(HEADER + GOOD, encoding="utf-8")
+    many = "time,open,high,low,close,Volume\n" + "".join(  # these are read many at a time
+        f"{1710053940 + 60 * k},1,2,0.5,1.5,3\n" for k in range(5000))
     chart = {
         "a missing column": (
             "timestamp,open,high,low,volume\n1000,1,2,0.5,3\n", ": no column close", "columns"),
@@ -202,6 +216,19 @@ def refusals(runner, work):
             "time,open,high,low,close,Volume\n1710053940,1,2,0.5,1.5,3\n"
             "2024-03-10T03:00:00-04:00,1,2,0.5,1.5,3\n",
             " line 3: time is not whole seconds, as in the first row", "value"),
+        "a date behind many seconds": (
+            many + "2024-03-14T03:00:00-04:00,1,2,0.5,1.5,3\n",
+            " line 5002: time is not whole seconds, as in the first row", "value"),
+        "milliseconds behind many seconds": (
+            many + "1710399540000,1,2,0.5,1.5,3\n",
+            " line 5002: a column named time holds seconds; milliseconds belong in a column named timestamp", "value"),
+        "a day alone behind many seconds": (
+            many + "20240314,1,2,0.5,1.5,3\n",
+            " line 5002: time is a date without a time, which does not say when the bar opened; export the file with "
+            "UNIX timestamp", "value"),
+        "eight digits that are no day behind many seconds": (
+            many + "20241314,1,2,0.5,1.5,3\n",
+            " line 5002: time is no date, and no whole minute either; export the file with UNIX timestamp", "value"),
     }
     for name, (text, error, reason) in chart.items():
         path.write_bytes(text.encode())
