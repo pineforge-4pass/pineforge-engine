@@ -231,7 +231,9 @@ void record_tokenization_controls() {
     for (const auto cap : {unclosed.size(), unclosed.size() - 1, std::size_t{64}}) {
         m = Memory{header + unclosed};
         const auto result = parse(m, "", cap, false);
-        if (cap == unclosed.size()) assert(result.status == sc::CsvStatus::End);
+        // Expectation corrected: End -> FormatError, because selected_capacity_csv_reader.hpp says that a mark which is
+        // opened and never closed "is a Syntax refusal [...] if a further row [...] stands behind it".
+        if (cap == unclosed.size()) assert(result.status == sc::CsvStatus::FormatError);
         else {
             assert(result.custody == sa::CustodyReason::RecordTooLong && result.row == 1);
             assert(result.delivered == header.size() + cap && !result.complete);

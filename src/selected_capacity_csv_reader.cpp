@@ -1,4 +1,5 @@
 #include "selected_capacity_csv_reader.hpp"
+#include "open_quote.hpp"
 
 #include <pineforge/run_failure.hpp>
 
@@ -265,6 +266,7 @@ int CsvReader::read_byte(CsvRead& result, bool peek) {
             return kInvalid;
         }
         --utf8_remaining_;
+        ++ahead_;
         utf8_min_ = 0x80;
         utf8_max_ = 0xbf;
     } else if (byte >= 128) {
@@ -288,15 +290,24 @@ int CsvReader::read_byte(CsvRead& result, bool peek) {
     return static_cast<int>(byte);
 }
 
-bool CsvReader::read_field(int& value, CsvRead& result) {
+bool CsvReader::read_field(int& value, std::uint64_t column, CsvRead& result) {
     field_.clear();
     bool quoted = value == '"';
+    // The place of that mark, and whether rows or cells of the file stand behind it.
+    const auto line = line_, character = result.csv_bytes - ahead_;
+    bool rows = false, cells = false;
     if (quoted) value = read_byte(result);
     for (;;) {
         if (value == kIo || value == kInvalid) return false;
-        // DictReader's default dialect is non-strict: EOF also ends an
-        // unclosed quoted field. Numeric validation still applies afterwards.
-        if (value == kEnd) return true;
+        if (value == kEnd) {
+            // DictReader's default dialect is non-strict: EOF also ends an unclosed
+            // quoted field. It is taken where nothing is lost in it, and numeric
+            // validation still applies afterwards.
+            if (!quoted || !(rows || (cells && column + 1 < names_))) return true;
+            refusal_ = "CSV" + open_quote_text(line, character);
+            format_error(result, CsvReason::Syntax, refusal_.c_str());
+            return false;
+        }
         if (quoted) {
             if (value == '"') {
                 value = read_byte(result);
@@ -305,6 +316,14 @@ bool CsvReader::read_field(int& value, CsvRead& result) {
                     quoted = false;
                     continue;
                 }
+            }
+            if (value == '\n' || value == '\r') {
+                // A line feed, a carriage return or both end a line.
+                line_ += value == '\r' || field_.empty() || field_[field_.size() - 1] != '\r';
+                ahead_ = result.csv_bytes;
+            } else {
+                rows = rows || (line_ != line && !numeric_space(static_cast<char>(value)));
+                cells = cells || value == ',';
             }
         } else if (value == ',' || value == '\n' || value == '\r') {
             return true;
@@ -340,13 +359,19 @@ CsvRead CsvReader::read_header() {
     }
     int value = read_byte(result);
     for (std::uint64_t column = 0;; ++column) {
-        if (!read_field(value, result)) return result;
+        if (!read_field(value, column, result)) return result;
         for (std::size_t i = 0; i < columns_.size(); ++i) {
             const std::string_view name(kColumns[i]);
             if (field_.size() == name.size() && std::equal(field_.begin(), field_.end(), name.begin()))
                 columns_[i] = column;
         }
-        if (value != ',') break;
+        // No editor shows a BOM as a character of the line.
+        if (column == 0 && field_.size() > 2 && field_[0] == '\xef' && field_[1] == '\xbb' && field_[2] == '\xbf')
+            ++ahead_;
+        if (value != ',') {
+            names_ = column + 1;
+            break;
+        }
         value = read_byte(result);
     }
     if (!finish_line(value, result)) return result;
@@ -372,6 +397,8 @@ CsvRead CsvReader::next() {
         result.status = CsvStatus::End;
         return result;
     }
+    ++line_;
+    ahead_ = 0;
     int value = read_byte(result);
     if (value == kIo || value == kInvalid) return result;
     if (value == kEnd) {
@@ -386,7 +413,7 @@ CsvRead CsvReader::next() {
     }
     unsigned seen = 0;
     for (std::uint64_t column = 0;; ++column) {
-        if (!read_field(value, result)) return result;
+        if (!read_field(value, column, result)) return result;
         for (std::size_t i = 0; i < columns_.size(); ++i) {
             if (columns_[i] != column) continue;
             if (!number_text(field_, result)) return result;
