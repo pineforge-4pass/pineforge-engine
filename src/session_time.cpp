@@ -7823,6 +7823,38 @@ int64_t session_trading_day_open_ms(int64_t bar_ms,
 namespace {
 thread_local const internal::TradingCalendarScope* trading_calendar = nullptr;
 
+// The last answers for dates of which the run is told something, and for the time close to them (corrected_day). Every
+// bar there asks many times. An answer holds for the date that was asked for, or else through `time`. It is good for
+// its owner and its symbol alone, whose texts it borrows, and as long as that owner keeps its other answers
+// (kept_answers).
+struct ToldDay {
+    const internal::KeptAnswers* owner = nullptr;
+    const SymInfo* symbol = nullptr;
+    std::optional<int64_t> asked;
+    internal::KeptAnswers::Stretch time;
+    const std::string* hours = nullptr;  // null where nothing is told
+    SessionPeriod bounds{};
+    int64_t date = 0, filed_at = 0;
+    bool carried = false;
+    std::optional<int64_t> session_open;
+    // The days that others show, by which the answer for a day off that trades goes, too.
+    const NativeDayPartition* shown = nullptr;
+    std::size_t rows = 0;  // of them
+};
+// Where a night opens in front of which a date with hours of its own can lie (behind_own_dates).
+struct ToldNight {
+    const internal::KeptAnswers* owner = nullptr;
+    const SymInfo* symbol = nullptr;
+    std::optional<int64_t> asked;
+    int64_t usual = 0, opens = 0;
+};
+struct ToldDays {
+    ToldDay days[16]{};
+    ToldNight nights[4]{};
+    unsigned next = 0, next_night = 0;
+};
+thread_local ToldDays told_days;
+
 // Read listed days before the daily feed, the days covered by the feed,
 // then listed days after it. Borrow both ranges without copying either.
 struct TradingDays {
@@ -7944,6 +7976,10 @@ internal::KeptAnswers* internal::TradingCalendarScope::kept_answers() const {
         answers.generation = generation;
         std::copy(lists, lists + 3, answers.lists);
         std::copy(sizes, sizes + 3, answers.sizes);
+        for (auto& one : told_days.days)
+            if (one.owner == &answers) one = ToldDay{};
+        for (auto& one : told_days.nights)
+            if (one.owner == &answers) one = ToldNight{};
     }
     return &answers;
 }
@@ -8265,7 +8301,11 @@ bool began_on_sunday(const SessionDates::value_type& row, const native_calendar:
 bool note_holiday(int64_t ms, const SymInfo& symbol, internal::EarlyOpenings& openings) {
     const auto& tz = symbol.timezone;
     const auto& session = symbol.session;
-    const internal::TradingCalendarScope dates(nullptr, openings.days, &symbol);
+    // Whoever keeps the answers of these days can ask beside another list of all trading days: then they stay with it.
+    const auto& kept = openings.answers;
+    const auto* const list = openings.days && !openings.days->empty() ? openings.days->begin() : nullptr;
+    const internal::TradingCalendarScope dates(nullptr, openings.days, &symbol, nullptr,
+                                               !kept.generation || kept.lists[2] == list ? &openings : nullptr);
     const auto filed = internal::TradingCalendarScope::corrected_day(ms, tz, session);
     if (!filed || !filed->carried) return false;
     // Hours of its own can hold this trading. They say themselves when the date opens, and the usual ones don't.
@@ -8567,8 +8607,28 @@ internal::TradingCalendarScope::corrected_day(
         std::optional<int64_t> trading_date) {
     if (!corrects_days(tz, session)) return std::nullopt;
     auto* const answers = trading_calendar->kept_answers();
-    if (answers && !trading_date && quiet_at(*answers, ms)) return std::nullopt;
+    if (answers && quiet_at(*answers, ms, trading_date)) return std::nullopt;
     const auto& symbol = *trading_calendar->symbol_;
+    const auto* const days = trading_calendar->days_;
+    // The days that others show: the exchange's daily bars, or else the chart's own. Only a day off goes by them, too.
+    const auto shown_days = [&] {
+        const auto* const served = days && !days->empty() ? nullptr : trading_calendar->daily_;
+        return served && !served->empty() ? served : TradingPeriod::charted_days(tz, session);
+    };
+    const auto answers_it = [&](const ToldDay& one) {
+        if (one.owner != answers || one.symbol != &symbol || one.asked != trading_date) return false;
+        if (trading_date) return one.time.from == ms;
+        if (!one.time.holds(ms)) return false;
+        const auto* const shown = one.carried ? shown_days() : nullptr;
+        return one.shown == shown && (!shown || one.rows == shown->stamps.size());
+    };
+    if (answers)
+        for (const auto& one : told_days.days) {
+            if (!answers_it(one)) continue;
+            if (!one.hours) return std::nullopt;
+            return CorrectedDay{*one.hours, one.bounds, one.date, one.carried, one.filed_at, std::nullopt,
+                                one.session_open};
+        }
 #ifndef NDEBUG
     // A question for a day costs as much as a lookup.
     ++tz_util::ZoneRestoreScope::calendar_lookups_for_test;
@@ -8576,15 +8636,13 @@ internal::TradingCalendarScope::corrected_day(
     const auto date = trading_date ? *trading_date : recurring_date(ms, tz, session);
     const auto listed = listed_date(symbol, date);
     // Another day can have this instant all the same, such as a Saturday in front of a day off. The list of all
-    // trading days shows it, or else the exchange's daily bars, or else the chart's own bars.
-    const auto* const days = trading_calendar->days_;
+    // trading days shows it, or else those others do.
     const bool ask_others = !trading_date && listed != ListedDate::None;
     const auto* const its_row = ask_others && days ? dated_session(*days, ms) : nullptr;
     const auto its_date = its_row ? listed_trading_date(*its_row, tz, session) : date;
     const bool apart = ask_others && [&] {
         if (its_row) return its_date < date;
-        const auto* const served = days && !days->empty() ? nullptr : trading_calendar->daily_;
-        const auto* const shown = served && !served->empty() ? served : TradingPeriod::charted_days(tz, session);
+        const auto* const shown = shown_days();
         const int held = shown ? native_day_partition_index(*shown, ms) : -1;
         if (held < 0) return false;
         const auto its = shown->trade_day[static_cast<std::size_t>(held)] + session_trading_date_shift_days(session);
@@ -8596,14 +8654,38 @@ internal::TradingCalendarScope::corrected_day(
     const auto told = told_alone(symbol, days);
     // A date with hours of its own has each instant in them, whatever date the usual ones give it. Where these put a
     // night in front of the day, a date that they leave out lasts up to the next evening.
-    auto day = trading_date ? std::nullopt : trading_day_at(ms, tz, session);
+    const auto opened = trading_date ? std::nullopt : trading_day_at(ms, tz, session);
+    auto day = opened;
     const bool another = day && day->by == TradingDay::By::own_hours && day->date != date;
     const bool left_out = another && evening_date(ms, tz, session) == day->date
         && !recurring_day(day->date, tz, session).traded;
     const bool named = another && (left_out || day->trades_at(ms));
+    // The time through which an answer for an instant holds, for a walk goes forth or back. One that goes by the shown
+    // days as well ends with the row of theirs that has it.
+    const auto holds_for = [&](const NativeDayPartition* shown) {
+        const auto same = trading_day_unchanged(ms, tz, session);
+        KeptAnswers::Stretch time{same.from, same.until};
+        if (!shown || !time.holds(ms)) return time;
+        const int row = native_day_partition_index(*shown, ms);
+        const auto begins = shown->stamps[static_cast<std::size_t>(std::max(row, 0))];
+        const auto ends = native_day_partition_until(*shown, ms);  // `ms` itself where none has it
+        time.from = std::max(time.from, row < 0 ? ms : begins);
+        time.until = std::min(time.until, ms < ends ? ends : ms < begins ? begins : time.until);
+        return time;
+    };
     if (!named) {
         if (listed == ListedDate::None) {
-            if (answers) note_quiet(*answers, date, symbol);
+            if (!answers) return std::nullopt;
+            note_quiet(*answers, date, symbol);
+            // Such a stretch can end days ahead of the next listed date.
+            if (!trading_date && !another && !quiet_at(*answers, ms))
+                if (const auto time = holds_for(nullptr); time.holds(ms)) {
+                    auto& kept = told_days.days[told_days.next++ % std::size(told_days.days)];
+                    kept = ToldDay{};
+                    kept.owner = answers;
+                    kept.symbol = &symbol;
+                    kept.time = time;
+                }
             return std::nullopt;
         }
         if (its_row && apart) return std::nullopt;
@@ -8644,6 +8726,16 @@ internal::TradingCalendarScope::corrected_day(
     // Trading on a day off ahead of that opening is a session of its own.
     if (carried && session_open && *session_open > ms) session_open.reset();
     const auto& holding = own && (!carried || held.value_or(false)) ? *own : symbol.session;
+    // A list of all trading days is asked for each instant.
+    if (!answers || held || another || (days && !days->empty()))
+        return CorrectedDay{holding, bounds, day->date, carried, filed_at, held, session_open};
+    const auto* const shown = carried && !trading_date ? shown_days() : nullptr;
+    // An answer for a date is good for the same instant alone.
+    const auto time = trading_date ? KeptAnswers::Stretch{ms, ms} : holds_for(shown);
+    if (trading_date || time.holds(ms))
+        told_days.days[told_days.next++ % std::size(told_days.days)]
+            = {answers, &symbol, trading_date, time, &holding, bounds, day->date, filed_at, carried,
+               session_open, shown, shown ? shown->stamps.size() : 0};
     return CorrectedDay{holding, bounds, day->date, carried, filed_at, held, session_open};
 }
 
@@ -9004,8 +9096,19 @@ int64_t internal::TradingCalendarScope::behind_own_dates(
         std::optional<int64_t> date) {
     const auto* symbol = symbol_in_force(tz, session);
     if (!symbol || symbol->session_corrections.empty()) return open;
-    const auto behind = open_behind_own_dates(open, date ? *date : recurring_date(open, tz, session), tz, session,
-                                              *symbol);
+    // Every bar of a day asks for the same night.
+    const auto* const answers = trading_calendar->kept_answers();
+    const auto behind = [&] {
+        if (answers)
+            for (const auto& one : told_days.nights)
+                if (one.owner == answers && one.symbol == symbol && one.usual == open && one.asked == date)
+                    return one.opens;
+        const auto night = open_behind_own_dates(open, date ? *date : recurring_date(open, tz, session), tz, session,
+                                                 *symbol);
+        auto& place = told_days.nights[told_days.next_night++ % std::size(told_days.nights)];
+        if (answers) place = {answers, symbol, date, open, night};
+        return night;
+    }();
     return behind <= ms ? behind : open;
 }
 

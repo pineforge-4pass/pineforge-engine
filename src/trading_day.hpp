@@ -111,6 +111,16 @@ int trading_day_number(const TradingDay& day, const std::string& tz, const std::
 // when a row of a live run shows that a Saturday trades. As long as it stays the same, every kept day is right.
 std::uint64_t trading_days_mark(const std::string& tz, const std::string& session);
 
+// For whoever keeps an answer for a moment: the time around it in which nothing changes that has to do with its day, as
+// long as the mark stays the same. On each side it goes up to the next moment at which a day, a part of one or any
+// window of the hours begins or ends, or the clock has another date. No time at all on a date on which the clock is
+// changed, and none where the moment itself is taken for a row, in a scope whose symbol has shown no rows.
+struct Unchanged {
+    std::int64_t from = 0, until = 0;
+    bool holds(std::int64_t ms) const noexcept { return from <= ms && ms < until; }
+};
+Unchanged trading_day_unchanged(std::int64_t ms, const std::string& tz, const std::string& session);
+
 // Somebody who knows all days of a symbol and answers these five questions, the same at any time.
 class TradingDaySource {
 public:

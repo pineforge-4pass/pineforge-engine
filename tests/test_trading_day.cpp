@@ -615,8 +615,54 @@ void gives_the_same_days_to_each_question(const Scene& scene) {
     }
 }
 
+// The time in which nothing changes: each quarter of an hour in it has the same day in the same part, by all that the
+// symbol knows and by its hours alone, and has the same time around it. The busiest day of these scenes has four parts.
+void tells_how_long_nothing_changes(const Scene& scene) {
+    const auto symbol = symbol_of(scene);
+    const internal::RowsOfRun none;
+    const auto scope = scope_of(symbol, &scene.list, none);
+    const tz_util::ZoneRestoreScope call;  // as in a run
+    const std::string clock = zone;
+    constexpr Stamp quarter = 15 * minute;
+    const int first = scene.days.front().date - 3, last = scene.days.back().date + 3;
+    const auto said_of = [&](Stamp ms) {
+        const auto day = internal::trading_day_at(ms, clock, scene.hours);
+        const auto* const part = day ? day->part_at(ms) : nullptr;
+        return text(day) + (part ? "; in the part from " + when(part->from) : "; in no part");
+    };
+    internal::Unchanged before;
+    std::string said_before;
+    int times = 0;
+    for (Stamp ms = at(first, 0); ms < at(last, 0); ms += quarter) {
+        const auto date = when(ms).substr(0, when(ms).find(' '));
+        auto said = date + ": " + said_of(ms);
+        {
+            const internal::TradingCalendarScope usual(nullptr, nullptr, nullptr);
+            said += "; by the hours alone " + said_of(ms);
+        }
+        const auto time = internal::trading_day_unchanged(ms, clock, scene.hours);
+        const bool goes_on = before.holds(ms);
+        const bool right = goes_on ? time.from == before.from && time.until == before.until && said == said_before
+                                   : !time.holds(ms - quarter);
+        const bool clock_changes = date == "70";
+        if (!right || time.holds(ms) == clock_changes) {
+            ok = false;
+            std::cerr << "FAIL " << scene.name << ", at " << when(ms) << ": nothing changes from " << when(time.from)
+                      << " to " << when(time.until) << ", and right before it from " << when(before.from) << " to "
+                      << when(before.until) << ". It has " << said << ", and before it " << said_before << '\n';
+        }
+        times += !goes_on && !clock_changes;
+        before = time;
+        said_before = said;
+    }
+    if (times <= 9 * (last - first)) return;
+    ok = false;
+    std::cerr << "FAIL " << scene.name << ": something changes " << times << " times in " << last - first << " days\n";
+}
+
 // Where nobody has looked at any rows, whoever asks for a moment has one there. On a day off it counts for the next
-// day, and on a Saturday it makes a day of the date, or with a night in front of each day a part of Monday's.
+// day, and on a Saturday it makes a day of the date, or with a night in front of each day a part of Monday's. So the
+// answer is good for this moment alone.
 void counts_a_moment_on_a_date_without_a_day() {
     struct Moment {
         const char *name, *hours;
@@ -646,6 +692,9 @@ void counts_a_moment_on_a_date_without_a_day() {
         symbol.session_holidays = moment.off;
         const internal::TradingCalendarScope scope(nullptr, nullptr, &symbol);
         hold(moment.name, internal::trading_day_at(moment.ms, zone, moment.hours), moment.day, moment.hours);
+        if (!internal::trading_day_unchanged(moment.ms, zone, moment.hours).holds(moment.ms)) continue;
+        ok = false;
+        std::cerr << "FAIL " << moment.name << ": the answer is good for more than this moment\n";
     }
 }
 
@@ -801,6 +850,7 @@ class Script final : public source::PineStrategyHost {
 public:
     std::vector<std::optional<TradingDay>> by_run, by_hours;
     std::vector<int> numbers;  // of the first ones
+    std::vector<bool> hold_on;  // whether they are good for more than their moment
     std::vector<std::uint64_t> marks;
 
     Script() {
@@ -813,6 +863,7 @@ private:
         const auto &clock = syminfo_.timezone, &hours = syminfo_.session;
         by_run.push_back(internal::trading_day_at(bar.timestamp, clock, hours));
         numbers.push_back(by_run.back() ? internal::trading_day_number(*by_run.back(), clock, hours) : 0);
+        hold_on.push_back(internal::trading_day_unchanged(bar.timestamp, clock, hours).holds(bar.timestamp));
         marks.push_back(internal::trading_days_mark(clock, hours));
         const internal::TradingCalendarScope usual(nullptr, nullptr, nullptr);
         by_hours.push_back(internal::trading_day_at(bar.timestamp, clock, hours));
@@ -842,6 +893,10 @@ void takes_the_days_that_a_test_lends() {
         for (std::size_t bar = 0; bar < bars.size(); ++bar) {
             hold(name, script.by_run[bar], lends ? OneDay::day() : usual(bar));
             hold(name + ", by the hours alone", script.by_hours[bar], usual(bar));
+            if (script.hold_on[bar] != lends) continue;
+            ok = false;
+            std::cerr << "FAIL " << name << ": an answer is good for " << (lends ? "more than" : "no more than")
+                      << " its moment\n";
         }
         if (script.numbers == (lends ? std::vector<int>{77, 77} : std::vector<int>{16, 17})) continue;
         ok = false;
@@ -855,6 +910,7 @@ int main() {
     for (const auto& scene : scenes) {
         has_the_days_written_down(scene);
         gives_the_same_days_to_each_question(scene);
+        tells_how_long_nothing_changes(scene);
     }
     reads_the_rows_of_the_run();
     keeps_what_rows_have_shown();

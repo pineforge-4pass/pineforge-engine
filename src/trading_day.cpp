@@ -314,6 +314,38 @@ public:
         return day.counts ? number_of(day.date) + !own_day(day.date) : 0;
     }
 
+    Unchanged unchanged(std::int64_t ms) {
+        const auto today = local_date(ms);
+        Unchanged time{ms_of(today * 1440), ms_of((today + 1) * 1440)};
+        const bool by_moment = symbol_ && !has_rows_;
+        if (by_moment || time.until - time.from != 86'400'000 || !time.holds(ms)) return {ms, ms};
+        const auto edge = [&](std::int64_t at) {
+            if (at > ms) time.until = std::min(time.until, at);
+            else time.from = std::max(time.from, at);
+        };
+        const auto day = at(ms);
+        if (day)
+            for (const auto& part : day->parts) {
+                edge(part.from);
+                edge(part.to);
+            }
+        if (const auto behind = next(day ? day->date + 1 : today, 1)) edge(own_day(*behind)->opens);
+        // By the hours alone each moment has a date as well, whatever is told: by their windows on every date, for a
+        // date that they leave out has those of the last one in front of it. A night can lie on an evening up to a week
+        // ahead of its date, or as many days as the hours say.
+        const auto* const calendar = text();
+        const bool nights = calendar && !calendar->every_schedule([](const SessionCalendar& hours) {
+            return !native_calendar::extends_past_midnight(hours);
+        });
+        const auto last = today + (nights ? std::max(7, days_written(session_)) : 0);
+        for (auto date = today; date <= last; ++date)
+            for (const auto evening : {evening_of(date), date - 1})
+                for (const auto& window : windows_on(date, evening))
+                    for (const auto minute : {window.from, window.to})
+                        if (date_of_minute(minute) == today) edge(ms_of(minute));
+        return time;
+    }
+
     // The first date from `date` on that has a day, or back from it with a `step` of -1. The hours repeat each week, so
     // beyond a week without a day it can only be a date that somebody names.
     std::optional<std::int64_t> next(std::int64_t date, int step) {
@@ -806,17 +838,16 @@ private:
     int days_ahead() const {
         auto& most = kept_.days_ahead;
         if (most) return most;
-        most = list_ ? most_days_ahead : 1;
-        const auto look_at = [&most](const std::string& hours) {
-            for (auto at = hours.find('F'); at != hours.npos; at = hours.find('F', at + 1)) {
-                const auto days = std::strtol(hours.c_str() + at + 1, nullptr, 10);
-                most = std::max(most, static_cast<int>(std::min<long>(days, most_days_ahead)));
-            }
-        };
-        look_at(session_);
+        most = std::max(list_ ? most_days_ahead : 1, days_written(session_));
         if (symbol_)
-            for (const auto& row : symbol_->session_corrections) look_at(row.second);
+            for (const auto& row : symbol_->session_corrections) most = std::max(most, days_written(row.second));
         return most;
+    }
+    static int days_written(const std::string& hours) {
+        long most = 0;
+        for (auto at = hours.find('F'); at != hours.npos; at = hours.find('F', at + 1))
+            most = std::max(most, std::strtol(hours.c_str() + at + 1, nullptr, 10));
+        return static_cast<int>(std::min<long>(most, most_days_ahead));
     }
     // The same without a look at any later date.
     const TradingDay* day_alone(std::int64_t date) {
@@ -1135,6 +1166,12 @@ std::optional<TradingDay> trading_day_before(std::int64_t date, const std::strin
 int trading_day_number(const TradingDay& day, const std::string& tz, const std::string& session) {
     if (const auto* const other = TradingDayScope::in_force(tz, session)) return other->source().number(day);
     return DaysOfRun(tz, session).number(day);
+}
+
+Unchanged trading_day_unchanged(std::int64_t ms, const std::string& tz, const std::string& session) {
+    // Days that somebody lends say nothing of it.
+    if (TradingDayScope::in_force(tz, session)) return {ms, ms};
+    return DaysOfRun(tz, session).unchanged(ms);
 }
 
 std::uint64_t trading_days_mark(const std::string& tz, const std::string& session) {
