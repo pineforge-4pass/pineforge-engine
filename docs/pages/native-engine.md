@@ -3944,7 +3944,7 @@ over, so this recipe has no lookahead. In `on_native_bar_open` or in
 `on_native_applied`, `last_daily_` can already hold the close of the bar that is
 being walked. It is the same class the kernel's own subscription evaluator
 aggregates with, and the one that the Pine scheduler walks its input span with
-(`ScriptBucketCursor::next` `native_execution_consumer.cpp:20983-21028`). What it does
+(`ScriptBucketCursor::next` `native_execution_consumer.cpp:21005-21050`). What it does
 **not** give you is what a
 declared subscription does: an `authoritative_bars` feed, the `gaps` and
 `lookahead` delivery rules, the lazy-seal chronology, a C spelling, and the

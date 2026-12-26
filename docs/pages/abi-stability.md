@@ -222,7 +222,7 @@ name.
 
 The source host's `strategy_convert_to_account`, `strategy_convert_to_symbol`,
 `request_currency_rate` and `request_bar_in_currency` share the
-`currency_conversion` lookup (`src/source/pine_strategy_host.cpp:8108`). For two
+`currency_conversion` lookup (`src/source/pine_strategy_host.cpp:8112`). For two
 different currencies it reads the pair as the call names it, else the pair
 turned round, whose rate it divides by, at the chart bar's open, and inside
 `request.security` at the open of the requested bar. For the close of a week or a

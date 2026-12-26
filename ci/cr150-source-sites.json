@@ -48473,10 +48473,43 @@
   },
   {
    "file": "src/session_time.cpp",
+   "symbol": "tz",
+   "scope": [
+    "namespace pineforge #1",
+    "bool internal :: TradingCalendarScope :: trades_outside ( int64_t before , int64_t row , int64_t width , const SymInfo & symbol ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "tz = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/session_time.cpp",
+   "symbol": "session",
+   "scope": [
+    "namespace pineforge #1",
+    "bool internal :: TradingCalendarScope :: trades_outside ( int64_t before , int64_t row , int64_t width , const SymInfo & symbol ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "session = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/session_time.cpp",
+   "symbol": "dated",
+   "scope": [
+    "namespace pineforge #1",
+    "bool internal :: TradingCalendarScope :: trades_outside ( int64_t before , int64_t row , int64_t width , const SymInfo & symbol ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "dated = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/session_time.cpp",
    "symbol": "none",
    "scope": [
     "namespace pineforge #1",
-    "int64_t internal :: TradingCalendarScope :: first_outside ( const Bar * rows , std :: size_t count , const SymInfo & symbol ) #1"
+    "int64_t internal :: TradingCalendarScope :: first_outside ( const Bar * rows , std :: size_t count , int64_t width , const SymInfo & symbol ) #1"
    ],
    "cls": "assign",
    "spelling": "none = . . .",
@@ -48487,7 +48520,7 @@
    "symbol": "found",
    "scope": [
     "namespace pineforge #1",
-    "int64_t internal :: TradingCalendarScope :: first_outside ( const Bar * rows , std :: size_t count , const SymInfo & symbol ) #1"
+    "int64_t internal :: TradingCalendarScope :: first_outside ( const Bar * rows , std :: size_t count , int64_t width , const SymInfo & symbol ) #1"
    ],
    "cls": "assign",
    "spelling": "found = . . .",
@@ -48498,7 +48531,7 @@
    "symbol": "found",
    "scope": [
     "namespace pineforge #1",
-    "int64_t internal :: TradingCalendarScope :: first_outside ( const Bar * rows , std :: size_t count , const SymInfo & symbol ) #1",
+    "int64_t internal :: TradingCalendarScope :: first_outside ( const Bar * rows , std :: size_t count , int64_t width , const SymInfo & symbol ) #1",
     ") #1",
     "if ( day && next [ - 1 ] . timestamp > day -> close ) #1"
    ],
@@ -63339,11 +63372,35 @@
   },
   {
    "file": "src/source/pine_strategy_host.cpp",
+   "symbol": "row",
+   "scope": [
+    "namespace pineforge #2",
+    "namespace #2",
+    "bool has_row ( source :: PineScheduler :: InputView rows , std :: int64_t ms ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "row = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_strategy_host.cpp",
    "symbol": "day",
    "scope": [
     "namespace pineforge #2",
     "namespace #2",
-    "LiveCloses * live_closes ( const source :: PineStrategyHost & host , source :: PineScheduler :: InputView rows , const SymInfo & symbol ) #1"
+    "bool ended_with_print ( const LiveCloses & live , source :: PineScheduler :: InputView rows , const SymInfo & symbol ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "day = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_strategy_host.cpp",
+   "symbol": "day",
+   "scope": [
+    "namespace pineforge #2",
+    "namespace #2",
+    "LiveCloses * live_closes ( const source :: PineStrategyHost & host , source :: PineScheduler :: InputView rows , std :: int64_t width , const SymInfo & symbol ) #1"
    ],
    "cls": "assign",
    "spelling": "day = . . .",
@@ -63355,7 +63412,7 @@
    "scope": [
     "namespace pineforge #2",
     "namespace #2",
-    "LiveCloses * live_closes ( const source :: PineStrategyHost & host , source :: PineScheduler :: InputView rows , const SymInfo & symbol ) #1",
+    "LiveCloses * live_closes ( const source :: PineStrategyHost & host , source :: PineScheduler :: InputView rows , std :: int64_t width , const SymInfo & symbol ) #1",
     "if ( live . newest = = live . close && closes_early ( live . close , symbol ) ) #1"
    ],
    "cls": "grow",
@@ -63368,7 +63425,7 @@
    "scope": [
     "namespace pineforge #2",
     "namespace #2",
-    "LiveCloses * live_closes ( const source :: PineStrategyHost & host , source :: PineScheduler :: InputView rows , const SymInfo & symbol ) #1",
+    "LiveCloses * live_closes ( const source :: PineStrategyHost & host , source :: PineScheduler :: InputView rows , std :: int64_t width , const SymInfo & symbol ) #1",
     "else if ( print_at_break ( host , live . newest , symbol ) ) #1"
    ],
    "cls": "grow",
@@ -63385,6 +63442,29 @@
    ],
    "cls": "assign",
    "spelling": "own = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_strategy_host.cpp",
+   "symbol": "timeframe",
+   "scope": [
+    "namespace pineforge #2",
+    "std :: int64_t source :: PineScheduler :: row_width ( const PineStrategyHost & host ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "timeframe = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_strategy_host.cpp",
+   "symbol": "<temp:string>",
+   "scope": [
+    "namespace pineforge #2",
+    "void source :: PineStrategyHost :: name_unseen_bar ( const Bar & chart ) noexcept #1",
+    "try #1"
+   ],
+   "cls": "temp",
+   "spelling": "std :: string",
    "ordinal": 1
   },
   {
@@ -63408,19 +63488,6 @@
    ],
    "cls": "grow",
    "spelling": "prints . push_back ( . . . )",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "row",
-   "scope": [
-    "namespace pineforge #2",
-    "bool source :: PineStrategyHost :: print_at ( const void * host , std :: int64_t close , std :: int64_t ms ) #1",
-    "if ( ! live || ( ! rows . empty ( ) && ( early ? close < rows . back ( ) . timestamp : close < = rows . back ( ) . timestamp ) ) ) #1",
-    "const auto has_row = [ & ] #1"
-   ],
-   "cls": "assign",
-   "spelling": "row = . . .",
    "ordinal": 1
   },
   {
