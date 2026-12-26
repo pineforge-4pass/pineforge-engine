@@ -1487,6 +1487,12 @@ std::vector<Place> places_of_the_text(const Zone& its_zone, const std::string& t
         {Place::next_week, "interval_containing()", bar(week_long, &Interval::next_period_open_ms)},
         {Place::next_month, "interval_containing()", bar(month_long, &Interval::next_period_open_ms)},
     };
+    // By one entry whose night stands apart from its day session_day_at() promises the session, "the cycle [origin_ms,
+    // next_origin_ms) that holds it" (include/pineforge/native_calendar.hpp), and of the trading day only the date.
+    if (!hours.dated() && native_calendar::splits_overnight(hours))
+        places.erase(std::remove_if(places.begin(), places.end(), [](const Place& place) {
+            return place.name == "session_day_at()" && place.question != Place::its_date;
+        }), places.end());
     // Only a text of several entries lists its dates.
     if (hours.dated()) {
         const auto by_clock = [its_zone](Stamp minutes) {
@@ -1623,8 +1629,12 @@ public:
                   << wrong.of << from_the_future(wrong.ahead) << ", " << wrong.first << by << '\n';
     }
 
-    // A run that ends too soon is a difference of its own.
-    void stops(const Where& where, const std::string& why) { tell(where, "the whole run", {1, 1, why, 0, {}}); }
+    // A run that stops too soon has no values to count, and that is worse than a wrong one. No row takes it.
+    void stops(const Where& where, const std::string& why) {
+        ok_ = false;
+        std::cerr << "FAIL " << where.market << ", " << where.fact << ", " << where.chart << ": STOPPED: " << why
+                  << '\n';
+    }
 
     void not_compared(const Where& where, const std::string& why) {
         ok_ = false;
