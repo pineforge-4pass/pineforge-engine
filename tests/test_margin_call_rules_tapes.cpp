@@ -2,10 +2,10 @@
  * test_margin_call_rules_tapes.cpp -- margin-call, admission and sizing rules
  * on TradingView's own tapes.
  *
- * tests/fixtures/margin_call_rules holds 265 `lab tv` tapes of synthetic
- * probes (README.md there names the families): one market entry -- or a
- * same-bar batch of entries "A", "B", "C" for the two counter controls --
- * placed at a fixed bar and closed with strategy.close_all() at another,
+ * tests/fixtures/margin_call_rules holds tapes of synthetic probes (README.md
+ * there names the families): one market entry -- or a same-bar batch of
+ * entries "A", "B", "C" for the counter controls -- placed at a fixed bar and
+ * closed with strategy.close_all() at another,
  * optionally behind a ledger of earlier closed trades or reversing an
  * explicit prior long, under a chosen capital, quantity (explicit, 100 % of
  * equity, or the script's floored equity / close), slippage, commission,
@@ -14,15 +14,15 @@
  * one per row. A chart range that ends before the scheduled close_all leaves
  * the position open at the range end.
  *
- * Every one of the 266 tapes is asserted (asserted=1), the 67
- * short-cutoff-gate tapes (a short's margin-call cut-off and slippage gate)
- * included. A tape the fixture marks asserted=0 would
- * be replayed and printed as GAP-MATCH or GAP-DIFF; none is.
+ * Every tape is asserted (asserted=1), the short-cutoff-gate tapes (a short's
+ * margin-call cut-off and slippage gate) included. A tape the fixture marks
+ * asserted=0 would be replayed and printed as GAP-MATCH or GAP-DIFF; none is.
  *
- * The ten order-controls/ tapes (timed stop entries, strategy.cancel, an
+ * The order-controls/ tapes (timed stop entries, strategy.cancel, an
  * SMA-readiness gate, a dynamic strategy.exit stop, a re-entry cooldown) are
- * not in cases.tsv: handwritten hosts make their scripts' strategy.* calls,
- * and each must match like an asserted tape.
+ * not in cases.tsv: handwritten hosts make their scripts' strategy.* calls
+ * (order_controls.inc has their times, sizes and levels), and each must match
+ * like an asserted tape.
  *
  * Each row is replayed through the Pine adapter on every bar of its chart's
  * exported window (bars/, from 00:00 UTC through to 00:00 UTC inclusive) and
@@ -90,12 +90,6 @@ constexpr std::int64_t kMinute = 60'000;
 // and "source_raw" (the script's floor(equity / close / step) * step).
 constexpr double kPercentQty = -1.0;
 constexpr double kSourceRawQty = -2.0;
-// Asserted tapes and their TradingView rows; the recorded-only short-cutoff-gate
-// tapes and their rows.
-constexpr std::size_t kTapes = 266;
-constexpr std::size_t kTvRows = 602;
-constexpr std::size_t kRecordedTapes = 0;
-constexpr std::size_t kRecordedTvRows = 0;
 
 // Tapes the engine does not reproduce yet: fixture path and a one-line reason.
 // A listed tape that starts matching fails the test until its entry is
@@ -431,7 +425,7 @@ std::string first_difference(const std::vector<Row>& tv, const Outcome& engine) 
 }
 
 // ---------------------------------------------------------------- order controls
-// order-controls/ holds ten order-control tapes: timed stop entries,
+// order-controls/ holds the order-control tapes: timed stop entries,
 // strategy.cancel, an SMA-readiness gate, a dynamic strategy.exit stop and a
 // re-entry cooldown observed through strategy.position_size[1] and bar_index.
 // Each script is replayed by a handwritten host below that makes the same
@@ -444,6 +438,18 @@ std::string first_difference(const std::vector<Row>& tv, const Outcome& engine) 
 std::int64_t utc_ms(int y, unsigned mo, unsigned d, int h, int mi) {
     return ((days_from_civil(y, mo, d) * 24 + h) * 60 + mi) * kMinute;
 }
+
+struct OrderControl {
+    const char* path;
+    const char* bars;
+    double tick;
+    double step;
+};
+
+// kOrderControls, the times, sizes and levels of their calls, and how many
+// tapes and rows there are: the asserted ones (kTapes, kTvRows), the ones that
+// are recorded only (kRecordedTapes, kRecordedTvRows) and kOrderControlTvRows.
+#include "fixtures/margin_call_rules/order_controls.inc"
 
 class ControlHost : public source::PineStrategyHost {
 public:
@@ -512,17 +518,17 @@ private:
 // warmup-btc-*: an SMA-readiness gate, a timed stop, a next-bar cancel.
 class WarmupBtcHost final : public ControlHost {
 public:
-    WarmupBtcHost(double tick, double step) : ControlHost(99600.36216, false, false, tick, step) {}
+    WarmupBtcHost(double tick, double step) : ControlHost(kBtcCapital, false, false, tick, step) {}
     void on_source_bar(const Bar& bar) override {
         closes_.push_back(bar.close);
         fast_.push(closes_);
         middle_.push(closes_);
         slow_.push(closes_);
         const int up = int(fast_.rising()) + int(middle_.rising()) + int(slow_.rising());
-        if (bar.timestamp == utc_ms(2025, 4, 2, 8, 0) && up >= 2)
-            strategy_entry("probe", true, kNaN, 84462.16, 1.17923);
-        if (bar.timestamp == utc_ms(2025, 4, 2, 8, 15)) strategy_cancel("probe");
-        if (bar.timestamp == utc_ms(2025, 4, 2, 9, 0)) strategy_close_all();
+        if (bar.timestamp == kBtcEntry && up >= 2)
+            strategy_entry("probe", true, kNaN, kBtcStop, kBtcUnits);
+        if (bar.timestamp == kBtcCancel) strategy_cancel("probe");
+        if (bar.timestamp == kBtcClose) strategy_close_all();
     }
 
 private:
@@ -540,16 +546,16 @@ public:
         middle_.push(closes_);
         slow_.push(closes_);
         const int up = int(fast_.rising()) + int(middle_.rising()) + int(slow_.rising());
-        if (bar.timestamp == utc_ms(2025, 4, 2, 3, 0) && up >= 2) {
+        if (bar.timestamp == kEurFirst && up >= 2) {
             consumed_ = true;
-            strategy_entry("probe", true, kNaN, 1.08018, 92577.16);
+            strategy_entry("probe", true, kNaN, kEurStop, kEurUnits);
         }
-        if (bar.timestamp == utc_ms(2025, 4, 2, 3, 15)) strategy_cancel("probe");
-        if (bar.timestamp == utc_ms(2025, 4, 2, 8, 45) && !consumed_ && up >= 2)
-            strategy_entry("probe", true, kNaN, 1.08018, 92577.16);
-        if (bar.timestamp == utc_ms(2025, 4, 2, 9, 15) && consumed_)
-            strategy_entry("probe", true, kNaN, 1.08031, 92566.02);
-        if (bar.timestamp == utc_ms(2025, 4, 2, 9, 45)) strategy_close_all();
+        if (bar.timestamp == kEurCancel) strategy_cancel("probe");
+        if (bar.timestamp == kEurSecond && !consumed_ && up >= 2)
+            strategy_entry("probe", true, kNaN, kEurStop, kEurUnits);
+        if (bar.timestamp == kEurThird && consumed_)
+            strategy_entry("probe", true, kNaN, kEurLaterStop, kEurLaterUnits);
+        if (bar.timestamp == kEurClose) strategy_close_all();
     }
 
 private:
@@ -566,20 +572,20 @@ class CooldownStopHost final : public ControlHost {
 public:
     CooldownStopHost(double tick, double step, const char* exit_id, std::int64_t exit_ms,
                      double exit_stop, bool early_observer)
-        : ControlHost(69001.53831500027, true, true, tick, step), exit_id_(exit_id),
+        : ControlHost(kCooldownCapital, true, true, tick, step), exit_id_(exit_id),
           exit_ms_(exit_ms), exit_stop_(exit_stop), early_observer_(early_observer) {}
     void on_source_bar(const Bar& bar) override {
         const double position = signed_position_size();
         const int index = pine_bar_index();
-        if (bar.timestamp == utc_ms(2026, 1, 8, 19, 45))
-            strategy_entry("seed", false, kNaN, kNaN, 22.186);
+        if (bar.timestamp == kSeedTime)
+            strategy_entry("seed", false, kNaN, kNaN, kSeedUnits);
         if (bar.timestamp == exit_ms_) strategy_exit(exit_id_, "seed", kNaN, exit_stop_);
         if (early_observer_) observe(position, index);
-        if (bar.timestamp == utc_ms(2026, 1, 8, 23, 30) && position >= 0.0 &&
+        if (bar.timestamp == kCandidateTime && position >= 0.0 &&
             (!observed_ || index - observed_exit_ > 4))
             strategy_entry("candidate", false);
         if (!early_observer_) observe(position, index);
-        if (bar.timestamp == utc_ms(2026, 1, 9, 1, 0)) strategy_close_all();
+        if (bar.timestamp == kCooldownClose) strategy_close_all();
         previous_position_ = position;
     }
 
@@ -604,14 +610,13 @@ private:
 class CooldownAtrHost final : public ControlHost {
 public:
     CooldownAtrHost(double tick, double step)
-        : ControlHost(69001.53831500027, true, true, tick, step) {}
+        : ControlHost(kCooldownCapital, true, true, tick, step) {}
     void on_source_bar(const Bar& bar) override {
         const double position = signed_position_size();
         const int index = pine_bar_index();
-        const std::int64_t seed_ms = utc_ms(2026, 1, 8, 19, 45);
-        if (bar.timestamp == seed_ms) strategy_entry("seed", false, kNaN, kNaN, 22.186);
+        if (bar.timestamp == kSeedTime) strategy_entry("seed", false, kNaN, kNaN, kSeedUnits);
         const double volatility = atr(bar);
-        if (bar.timestamp == seed_ms) {
+        if (bar.timestamp == kSeedTime) {
             captured_ = volatility;
             trough_ = bar.low;
         }
@@ -624,7 +629,7 @@ public:
                                     : reference + 2.2 * working;
             strategy_exit("dynamic", "seed", kNaN, stop);
         }
-        if (bar.timestamp == utc_ms(2026, 1, 8, 23, 30) && position >= 0.0 &&
+        if (bar.timestamp == kCandidateTime && position >= 0.0 &&
             (!observed_ || index - observed_exit_ > 4))
             strategy_entry("candidate", false);
         if (previous_position_ < 0.0 && position == 0.0) {
@@ -635,7 +640,7 @@ public:
             captured_ = kNaN;
             trough_ = kNaN;
         }
-        if (bar.timestamp == utc_ms(2026, 1, 9, 1, 0)) strategy_close_all();
+        if (bar.timestamp == kCooldownClose) strategy_close_all();
         previous_position_ = position;
     }
 
@@ -674,46 +679,25 @@ private:
     int observed_exit_ = 0;
 };
 
-struct OrderControl {
-    const char* path;
-    const char* bars;
-    double tick;
-    double step;
-};
-
-const OrderControl kOrderControls[] = {
-    {"order-controls/cooldown-atr-entry-clear", "eth-own-2026-01-08-2026-01-10.csv", 0.01, 0.0001},
-    {"order-controls/cooldown-closepoint-early-observer", "eth-own-2026-01-08-2026-01-10.csv", 0.01, 0.0001},
-    {"order-controls/cooldown-closepoint-late-observer", "eth-own-2026-01-08-2026-01-10.csv", 0.01, 0.0001},
-    {"order-controls/cooldown-resting-late-observer", "eth-own-2026-01-08-2026-01-10.csv", 0.01, 0.0001},
-    {"order-controls/order-11-unconditional", "btc-own-2025-04-01-2025-04-03.csv", 0.01, 1e-05},
-    {"order-controls/order-38-unconditional", "eur-own-2025-04-01-2025-04-03.csv", 1e-05, 0.01},
-    {"order-controls/warmup-btc-preload", "btc-own-2025-03-29-2025-04-03.csv", 0.01, 1e-05},
-    {"order-controls/warmup-btc-range", "btc-own-2025-04-01-2025-04-03.csv", 0.01, 1e-05},
-    {"order-controls/warmup-eur-preload-deep", "eur-own-2025-03-27-2025-04-03.csv", 1e-05, 0.01},
-    {"order-controls/warmup-eur-range", "eur-own-2025-04-01-2025-04-03.csv", 1e-05, 0.01},
-};
-constexpr std::size_t kOrderControlTvRows = 21;
-
 std::unique_ptr<source::PineStrategyHost> order_control_host(const std::string& path, double tick,
                                                              double step) {
     const std::string name = path.substr(path.find('/') + 1);
     if (name == "cooldown-atr-entry-clear") return std::make_unique<CooldownAtrHost>(tick, step);
     if (name == "cooldown-closepoint-early-observer")
-        return std::make_unique<CooldownStopHost>(tick, step, "closepoint", utc_ms(2026, 1, 8, 23, 15),
-                                                  3109.0, true);
+        return std::make_unique<CooldownStopHost>(tick, step, "closepoint", kClosepointTime,
+                                                  kClosepointStop, true);
     if (name == "cooldown-closepoint-late-observer")
-        return std::make_unique<CooldownStopHost>(tick, step, "closepoint", utc_ms(2026, 1, 8, 23, 15),
-                                                  3109.0, false);
+        return std::make_unique<CooldownStopHost>(tick, step, "closepoint", kClosepointTime,
+                                                  kClosepointStop, false);
     if (name == "cooldown-resting-late-observer")
-        return std::make_unique<CooldownStopHost>(tick, step, "resting", utc_ms(2026, 1, 8, 23, 0),
-                                                  3120.49, false);
+        return std::make_unique<CooldownStopHost>(tick, step, "resting", kRestingTime,
+                                                  kRestingStop, false);
     if (name == "order-11-unconditional")
-        return std::make_unique<UnconditionalStopHost>(99600.36216, tick, step, utc_ms(2025, 4, 2, 8, 0),
-                                                       1.17923, 84462.16, utc_ms(2025, 4, 2, 9, 45));
+        return std::make_unique<UnconditionalStopHost>(kBtcCapital, tick, step, kBtcEntry,
+                                                       kBtcUnits, kBtcStop, kUnconditionalClose);
     if (name == "order-38-unconditional")
-        return std::make_unique<UnconditionalStopHost>(100000.0, tick, step, utc_ms(2025, 4, 2, 8, 45),
-                                                       92577.16, 1.08018, utc_ms(2025, 4, 2, 9, 45));
+        return std::make_unique<UnconditionalStopHost>(100000.0, tick, step, kEurSecond,
+                                                       kEurUnits, kEurStop, kUnconditionalClose);
     if (name == "warmup-btc-preload" || name == "warmup-btc-range")
         return std::make_unique<WarmupBtcHost>(tick, step);
     if (name == "warmup-eur-preload-deep" || name == "warmup-eur-range")

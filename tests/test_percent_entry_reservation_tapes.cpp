@@ -24,10 +24,6 @@ using namespace pineforge;
 namespace {
 
 constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
-constexpr std::int64_t kEntry = 1743775200000LL;
-constexpr std::int64_t kAbsent = 1743811200000LL;
-constexpr std::int64_t kResume = 1743836400000LL;
-constexpr std::int64_t kCleanup = 1743897600000LL;
 
 struct FeedBar {
     std::int64_t timestamp;
@@ -39,6 +35,9 @@ struct FeedBar {
 };
 
 #include "fixtures/percent_entry_reservation/bars.inc"
+// The times of the calls (kEntry, kAbsent, kResume, kCleanup), the capital of
+// the case with margin, and the levels of the exits.
+#include "fixtures/percent_entry_reservation/levels.inc"
 
 enum class Shape { ResetFixed, ResetMargin, NewPercent, RearmDefault, NaStanding };
 using Row = std::tuple<std::int64_t, bool, long long, long long,
@@ -105,7 +104,7 @@ public:
         set_syminfo_metadata("qty_step", 0.0001);
         syminfo_mintick_ = 0.01;
         source::PineStrategyConfig config;
-        config.initial_capital = shape == Shape::ResetMargin ? 100805.0 : 1000000.0;
+        config.initial_capital = shape == Shape::ResetMargin ? kMarginCapital : 1000000.0;
         config.margin_long = shape == Shape::ResetMargin ? 100.0 : 0.0;
         config.margin_short = config.margin_long;
         config.default_qty_type = shape == Shape::ResetMargin
@@ -125,25 +124,25 @@ public:
         if (signed_position_size() < 0.0) {
             if (shape_ == Shape::ResetFixed || shape_ == Shape::ResetMargin) {
                 const bool absent = timestamp >= kAbsent && timestamp < kResume;
-                const double stop = absent ? kNaN : timestamp < kResume ? 1813.82 : 1810.36;
-                strategy_exit("take", "seed", absent ? kNaN : 1771.14, kNaN,
+                const double stop = absent ? kNaN : timestamp < kResume ? kStop : kLaterStop;
+                strategy_exit("take", "seed", absent ? kNaN : kTake, kNaN,
                     kNaN, kNaN, kNaN, 50.0);
                 strategy_exit("runner", "seed", kNaN, stop, absent ? kNaN : 20.0);
             } else if (shape_ == Shape::NewPercent) {
                 if (timestamp < kAbsent)
-                    strategy_exit("partial", "seed", kNaN, 1813.82, 20.0,
+                    strategy_exit("partial", "seed", kNaN, kStop, 20.0,
                         kNaN, kNaN, 50.0);
                 if (timestamp >= kResume)
-                    strategy_exit("new", "seed", 1771.14, kNaN,
+                    strategy_exit("new", "seed", kTake, kNaN,
                         kNaN, kNaN, kNaN, 50.0);
             } else if (shape_ == Shape::RearmDefault) {
                 if (timestamp < kAbsent)
-                    strategy_exit("take", "seed", 1771.14, kNaN,
+                    strategy_exit("take", "seed", kTake, kNaN,
                         kNaN, kNaN, kNaN, 50.0);
                 strategy_exit("runner", "seed", kNaN,
-                    timestamp < kResume ? 1813.82 : 1810.36, 20.0);
+                    timestamp < kResume ? kStop : kLaterStop, 20.0);
             } else {
-                strategy_exit("target", "seed", timestamp < kAbsent ? 1771.14 : kNaN, kNaN);
+                strategy_exit("target", "seed", timestamp < kAbsent ? kTake : kNaN, kNaN);
             }
         }
         if (timestamp == kCleanup && shape_ != Shape::ResetFixed && shape_ != Shape::ResetMargin)

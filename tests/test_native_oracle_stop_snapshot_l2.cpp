@@ -1,6 +1,6 @@
 // Native-route literal twin for the L0 stop-snapshot placement rule:
 // percentage sizing freezes at the directionally snapped stop, not the close
-// or a later gap-through quote.  The 858 quantity is from the L0 US_EQ_B@15 cells.
+// or a later gap-through quote: 10,000 / 11.65 cut to whole lots is 858.
 #include <pineforge/source/pine_native_host.hpp>
 
 #include "oracle_fixture_config_shim.hpp"

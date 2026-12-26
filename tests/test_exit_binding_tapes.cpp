@@ -21,22 +21,20 @@
  * shrinks or goes flat. Every tape runs with margin requirements off, and
  * the engine applies the rule only there (README.md, "Scope").
  *
- * The tapes (tests/fixtures/exit_binding, README.md) are the pin's 36
- * synthetic controls, each exported twice byte-identical with
- * `lab tv --no-note`; schedules.inc is the schedule each strategy.pine
- * renders, which the host below replays through the Pine adapter over the
- * tape's bars. Every row must be the engine's: ids, times, side, prices in
- * ticks, quantity, net profit at the report's precision and commission at
- * TradingView's ten significant digits.
+ * The tapes (tests/fixtures/exit_binding, README.md) are synthetic controls;
+ * schedules.inc is the schedule each strategy.pine renders, which the host
+ * below replays through the Pine adapter over the tapes' bars. Every row must
+ * be the engine's: ids, times, side, prices in ticks, quantity, net profit at
+ * the report's precision and commission at TradingView's ten significant
+ * digits.
  *
  * Every tape also runs as a forward stream (stream_begin() over the first
  * bar, stream_push_bar() for every later bar) and must close the same trades
  * as the backtest, bit for bit.
  *
- * One mechanism case pins the engine's own rows (not TradingView's) on the
- * tapes' bars, for a branch no tape reaches: the cap part judges an add once,
- * at the opening after its call. An add kept there beside a close of its bar
- * still rests when a later entry refills the cap, and fills.
+ * One more schedule on the same bars is no tape (cap_add_once.inc): with one
+ * entry allowed and held, a priced add called before the close in the same
+ * calculation is refused, and a market entry on a later bar fills.
  */
 
 #include <pineforge/bar.hpp>
@@ -80,7 +78,6 @@ namespace {
 constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
 constexpr double kTick = 0.01;
 constexpr double kStep = 0.0001;
-constexpr const char* kBars = "ethusdtp-2025-10-30-2025-11-05";
 
 enum class Kind { Entry, Exit, Close, CloseAll, Cancel };
 
@@ -115,7 +112,16 @@ struct Tape {
     std::vector<Block> blocks;
 };
 
+struct Row {
+    std::string entry_id, exit_id;
+    std::int64_t entry_time = 0, exit_time = 0;
+    bool is_long = true;
+    double entry_price = kNaN, exit_price = kNaN, qty = kNaN, pnl = kNaN, commission = kNaN;
+};
+
 #include "fixtures/exit_binding/schedules.inc"
+// kBars, and the one schedule more with its rows.
+#include "fixtures/exit_binding/cap_add_once.inc"
 
 class ScheduleHost : public source::PineStrategyHost {
 public:
@@ -236,13 +242,6 @@ std::int64_t tape_ms(const std::string& stamp) {
     const std::int64_t days = days_from_civil(y, static_cast<unsigned>(mo), static_cast<unsigned>(d));
     return ((days * 24 + h - 8) * 60 + mi) * 60'000;
 }
-
-struct Row {
-    std::string entry_id, exit_id;
-    std::int64_t entry_time = 0, exit_time = 0;
-    bool is_long = true;
-    double entry_price = kNaN, exit_price = kNaN, qty = kNaN, pnl = kNaN, commission = kNaN;
-};
 
 std::vector<Row> tape_rows(const std::string& name) {
     std::ifstream in(fixture(name, "tv_trades.csv"));
@@ -423,31 +422,10 @@ void backtest_equals_forward(const char* label) {
                 sizeof(kTapes) / sizeof(kTapes[0]));
 }
 
-// Mechanism case on the tapes' bars. At pyramiding 1, with L1 held, the priced
-// add L2 is called at the cap and then L1 is closed, on the 17:15 bar. A priced
-// add called at the cap before the close is refused, so L2 never rests or fills;
-// a market L3 refills the cap at 18:00 and the first close-all flattens it.
-const Tape kCapAddJudgedOnce = {
-    "cap-add-judged-once", 100000.0, 1, 0.0, true, 0, 0.0, {
-        {1761871500000LL, {{Kind::Entry, "L1", "", true, 1.5217, kNaN, kNaN, "", 0ULL}}},
-        {1761930900000LL, {{Kind::Entry, "L2", "", true, 1.5213, 3804.3448485, kNaN, "", 0ULL},
-                           {Kind::Close, "L1", "", true, kNaN, kNaN, kNaN, "", 38654705683ULL}}},
-        {1761933600000LL, {{Kind::Entry, "L3", "", true, 1.0, kNaN, kNaN, "", 0ULL}}},
-        {1761940800000LL, {{Kind::CloseAll, "", "", true, kNaN, kNaN, kNaN, "", 0ULL}}},
-        {1762200000000LL, {{Kind::CloseAll, "", "", true, kNaN, kNaN, kNaN, "", 0ULL}}}}};
-
-const std::vector<Row> kCapAddJudgedOnceRows = {
-    {"L1", "Close entry(s) order L1", 1761871500000LL, 1761930900000LL, true, 3829.9, 3820.74,
-     1.5217, -13.938772, 0.0},
-    {"L3", "Close position order", 1761933600000LL, 1761940800000LL, true, 3827.08, 3886.86, 1.0,
-     59.78, 0.0},
-    // No L2 row: recorded (probe s19c, round 8, 6.txt :2-5: a priced add at cap 1
-    // called before the close never fills) and rule 4 (Units; tapes pyr1 and
-    // pyr1-close-sibling). The old L2 row was engine output with no TradingView reading.
-};
-
-// The engine books the pinned rows, and the forward stream closes the
-// backtest's trades.
+// The engine books the rows of the one schedule more, and the forward stream
+// closes the backtest's trades. L1 is held at pyramiding 1, a priced add L2 is
+// called and then L1 is closed: L2 is refused, so it never rests or fills. A
+// market L3 fills on a later bar, and the close-all behind it flattens that.
 void expect_cap_add_judged_once(const char* label) {
     const std::vector<Trade> got = run(kCapAddJudgedOnce);
     std::printf("-- %s, %s: %zu rows (engine rows, not a tape)\n", kCapAddJudgedOnce.name, label,
