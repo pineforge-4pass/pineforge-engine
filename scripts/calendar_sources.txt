@@ -128,7 +128,7 @@ src/native_calendar.cpp symbol_told 2
 src/native_calendar.cpp take_own_hours 6
 src/native_calendar.cpp trading_ends_with 2
 src/native_calendar.cpp trading_over 2
-src/native_calendar_memo.hpp ListedDay::open_of 2
+src/native_calendar_memo.hpp ListedDay::open_of 3
 src/native_calendar_memo.hpp extends_past_midnight 5
 src/native_calendar_memo.hpp named_date_ahead 5
 src/native_calendar_memo.hpp never_closes 1
@@ -177,13 +177,15 @@ src/session_time.cpp day_part_date 3
 src/session_time.cpp day_settled_until 1
 src/session_time.cpp each_named_window 3
 src/session_time.cpp ends_on_fridays 2
+src/session_time.cpp evening_date 2
 src/session_time.cpp first_traded_day_stamp_ms 1
 src/session_time.cpp has_night 1
+src/session_time.cpp hours_of_its_own 1
 src/session_time.cpp hours_on_date 2
 src/session_time.cpp internal::TradingCalendarScope::CorrectedDay::stops_before 3
 src/session_time.cpp internal::TradingCalendarScope::behind_own_dates 1
 src/session_time.cpp internal::TradingCalendarScope::closing_day 1
-src/session_time.cpp internal::TradingCalendarScope::corrected_day 12
+src/session_time.cpp internal::TradingCalendarScope::corrected_day 2
 src/session_time.cpp internal::TradingCalendarScope::corrects_days 2
 src/session_time.cpp internal::TradingCalendarScope::dating_instant 2
 src/session_time.cpp internal::TradingCalendarScope::day_off_by_bar 1
@@ -238,7 +240,6 @@ src/session_time.cpp internal::periods_on_file 1
 src/session_time.cpp internal::periods_over_listed 4
 src/session_time.cpp internal::stamped_at_the_close_before 1
 src/session_time.cpp last_moment 7
-src/session_time.cpp last_to_search 2
 src/session_time.cpp left_out_date 3
 src/session_time.cpp listed_date 2
 src/session_time.cpp minutes_by_clock 1
@@ -246,7 +247,7 @@ src/session_time.cpp name_date 2
 src/session_time.cpp names_date 2
 src/session_time.cpp night_before_days_off 1
 src/session_time.cpp note_quiet 6
-src/session_time.cpp open_behind_own_dates 3
+src/session_time.cpp open_behind_own_dates 4
 src/session_time.cpp opening_on_list 1
 src/session_time.cpp opens_again 3
 src/session_time.cpp passes_session_filter 1
@@ -272,7 +273,7 @@ src/source/multi_day_periods.hpp PeriodWalk::begin_year 1
 src/source/multi_day_periods.hpp PeriodWalk::evening_alone 3
 src/source/multi_day_periods.hpp PeriodWalk::scheduled 2
 src/source/multi_day_periods.hpp PeriodWalk::with_evening 1
-src/source/multi_day_periods.hpp SessionReader::read 2
+src/source/multi_day_periods.hpp SessionReader::read 4
 src/source/multi_day_periods.hpp begun_by_then 1
 src/source/multi_day_periods.hpp covers_every_day 2
 src/source/multi_day_periods.hpp covers_full_week 1
