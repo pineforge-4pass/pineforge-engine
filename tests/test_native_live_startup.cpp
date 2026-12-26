@@ -717,14 +717,17 @@ void warmup_takes_each_stamp_of_a_day() {
                          *day_first = "0845-1345,1500-0500:23456";
     using Stamps = std::vector<const char*>;
     // From Thursday, 9 January 2025, to Tuesday, and the weeks from 6 January on. Monday's night is Friday's evening, and
-    // in the second file it hasn't traded, so that Monday's bar opens by day.
+    // in the second file it hasn't traded, so that Monday's bar opens by day. In the third one, and in the second one of
+    // weeks, the market has it on Sunday's evening, whatever the hours say.
     const std::vector<Stamps> days{{"2025-01-08 15:00", "2025-01-09 15:00", "2025-01-10 15:00", "2025-01-13 15:00"},
                                    {"2025-01-08 15:00", "2025-01-09 15:00", "2025-01-13 08:45", "2025-01-13 15:00"},
+                                   {"2025-01-08 15:00", "2025-01-09 15:00", "2025-01-12 15:00", "2025-01-13 15:00"},
                                    {"2025-01-09 08:45", "2025-01-10 08:45", "2025-01-13 08:45", "2025-01-14 08:45"},
                                    {"2025-01-09 00:00", "2025-01-10 00:00", "2025-01-13 00:00", "2025-01-14 00:00"},
                                    {"2025-01-09 08:00", "2025-01-10 08:00", "2025-01-13 08:00", "2025-01-14 08:00"},
                                    {"2025-01-09 13:45", "2025-01-10 13:45", "2025-01-13 13:45", "2025-01-14 13:45"}},
         weeks{{"2025-01-03 15:00", "2025-01-10 15:00", "2025-01-17 15:00"},
+              {"2025-01-05 15:00", "2025-01-12 15:00", "2025-01-19 15:00"},
               {"2025-01-06 08:45", "2025-01-13 08:45", "2025-01-20 08:45"},
               {"2025-01-06 00:00", "2025-01-13 00:00", "2025-01-20 00:00"},
               {"2025-01-06 08:00", "2025-01-13 08:00", "2025-01-20 08:00"},
@@ -735,7 +738,12 @@ void warmup_takes_each_stamp_of_a_day() {
         {"D", "America/New_York", "0930-1600", {"2024-11-01 00:00", "2024-11-04 00:00", "2024-11-05 00:00"}, true},
         {"D", "America/New_York", "0400-2000", {"2024-10-31 20:00", "2024-11-03 19:00", "2024-11-04 19:00"}, true},
         // 1 February and 1 March 2025 are Saturdays.
-        {"M", zone, night_first, {"2025-01-01 00:00", "2025-02-01 00:00", "2025-03-01 00:00"}, true}};
+        {"M", zone, night_first, {"2025-01-01 00:00", "2025-02-01 00:00", "2025-03-01 00:00"}, true},
+        // Sunday's evening in winter. In summer it is midnight in UTC.
+        {"D", "America/Chicago", "1900-0745,0830-1320:23456",
+         {"2024-01-03 19:00", "2024-01-04 19:00", "2024-01-07 19:00", "2024-01-08 19:00"}, true},
+        {"D", "America/Chicago", "1900-0745U0830-1320:23456",
+         {"2024-01-03 19:00", "2024-01-04 19:00", "2024-01-07 19:00", "2024-01-08 19:00"}, true}};
     for (const char* hours : {night_first, day_first}) {
         for (const auto& stamps : days) charts.push_back({"D", zone, hours, stamps, true});
         for (const auto& stamps : weeks) charts.push_back({"W", zone, hours, stamps, true});

@@ -630,9 +630,9 @@ def prove_first_days(root, runner, library):
 
 def prove_days_stamped_elsewhere(root, runner, oracle, library):
     # A feed stamps its days and weeks as its source does: where the night in front of the day opens, at the opening by
-    # day, at midnight by the exchange's clock or by UTC, or at the close. The program takes each kind that a backtest
-    # takes, also where the clocks change, and gives its report. A bar that doesn't come is named by the opening of its
-    # trading, wherever the feed stamps it.
+    # day, at midnight by the exchange's clock or by UTC, or at the close. The night of a Monday can also be on Sunday's
+    # evening, whatever the hours say. The program takes each kind that a backtest takes, also where the clocks change,
+    # and gives its report. A bar that doesn't come is named by the opening of its trading, wherever the feed stamps it.
     chicago = ZoneInfo("America/Chicago")
 
     def at(day, hour, minute=0, zone=chicago):
@@ -641,7 +641,8 @@ def prove_days_stamped_elsewhere(root, runner, oracle, library):
     def night(first, last):  # Monday's opens on Friday's evening
         return at(first - timedelta(days=1 if first.weekday() else 3), 19)
 
-    stamps = {"night": night, "day": lambda first, last: at(first, 8, 30), "midnight": lambda first, last: at(first, 0),
+    stamps = {"night": night, "evening-before": lambda first, last: at(first - timedelta(days=1), 19),
+              "day": lambda first, last: at(first, 8, 30), "midnight": lambda first, last: at(first, 0),
               "midnight-utc": lambda first, last: at(first, 0, zone=ZoneInfo("UTC")),
               "close": lambda first, last: at(last, 13, 20)}
     weekdays = [day for day in (datetime(2024, 1, 8) + timedelta(days=count) for count in range(96 * 7))
