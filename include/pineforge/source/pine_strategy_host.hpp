@@ -1701,6 +1701,7 @@ private:
     void scheduler_configure_security_evaluators();
     bool scheduler_uses_aux_security_feed() const noexcept;
     void prepare_chart_days(PineScheduler::InputView);
+    void lend_days_on_file();
     void scheduler_prepare_security_sequence(PineScheduler::InputView);
     // The source/kernel separation: the plain request.security sites of a batch run whose
     // input and script timeframes coincide are declared to the kernel as
@@ -3268,6 +3269,8 @@ protected:
         enum class LateRows : std::uint8_t { not_asked, none, some } late_rows = LateRows::not_asked;
         // The chart's hours and dates have no use for early_openings().
         bool no_openings = false;
+        // The run's files of days and nothing else (lend_days_on_file). A scope lends these where it has no others.
+        internal::EarlyOpenings files;
         // Whether the rows show a market that is shut at night, where nobody gave its hours (midnight_is_late).
         std::optional<bool> shut_at_night;
         // Where no early close is passed: around the row of the history that asked last (passed_early_close).

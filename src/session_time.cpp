@@ -1,4 +1,5 @@
 #include <pineforge/session_time.hpp>
+#include "bar_of_date.hpp"
 #include "engine_internal.hpp"
 #include <pineforge/native_calendar.hpp>
 #include <pineforge/na.hpp>
@@ -5037,6 +5038,67 @@ std::shared_ptr<const SessionDates> internal::ends_of_joined_days(
         ends.emplace_back(opens, traded ? std::min(until[-1].timestamp + rows.ms, its->close) : its->close);
     }
     return ends.empty() ? nullptr : std::make_shared<const SessionDates>(std::move(ends));
+}
+
+std::shared_ptr<const internal::DaysOnFile> internal::days_on_file(
+        const Bar* bars, std::size_t count, const Bar* opened, RowStamps how, FileCut cut, const FinerBars& rows,
+        const std::string& tz, const std::string& session) {
+    const bool next_date = cut == FileCut::next_date;
+    if (!count || (cut != FileCut::none && !next_date) || !native_calendar::kept_calendar(session, tz)) return nullptr;
+    auto file = std::make_shared<DaysOnFile>();
+    file->how = how;
+    file->dates = how == RowStamps::plain && (next_date || stamps_are_dates(bars, count, tz, session));
+    std::vector<int64_t> stamps;
+    stamps.reserve(count);
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto stamp = bars[i].timestamp, opens = std::max(stamp, opened[i].timestamp);
+        const auto named = file->dates && !next_date ? date_by_label(stamp, tz) : std::nullopt;
+        stamps.push_back(named ? *named : file->dates ? recurring_date(opens, tz, session)
+                             : how == RowStamps::plain ? opens : last_day_close(stamp, tz, session, how));
+    }
+    auto own = std::make_shared<const PeriodStamps>(std::move(stamps));
+    if (!own->ordered()) return nullptr;
+    file->stamps = std::move(own);
+    if (rows.ms <= 0 || !rows.count) return file;
+    file->rows_from = rows.bars->timestamp;
+    if (file->dates || how != RowStamps::plain) return file;
+
+    // Here no stamp speaks of a date behind the one on which a bar opens, so the prices do, if rows trade on it by day.
+    const TradingCalendarScope usual(nullptr, nullptr, nullptr);
+    const NativeDayPartitionScope by_hours(nullptr);
+    const auto* const end = rows.bars + rows.count;
+    const auto row_from = [&](int64_t ms) { return std::lower_bound(rows.bars, end, ms, stamped_before); };
+    const auto inside = [&](int64_t ms) { return session_covered_instant_ms(ms, tz, session); };
+    for (std::size_t i = 0; i + 1 < count; ++i) {
+        const auto opens = (*file->stamps)[i], next = inside((*file->stamps)[i + 1]);
+        // Nearly every bar has that of the next date behind it.
+        if (next - opens <= longest_day_ms) continue;
+        const Bar &front = bars[i], &behind = bars[i + 1];
+        const auto *const first = row_from(opens), *const own_rows = row_from(next);
+        const bool opens_later = own_rows == end || own_rows->open == behind.open;
+        const auto own_date = recurring_date(inside(opens), tz, session);
+        auto date = own_date;
+        const Bar* second = first;  // where the rows of that date begin
+        bool with_next = false, lost = false;
+        auto day = TradingCalendarScope::usual_day(inside(opens), tz, session);
+        for (const auto* row = day ? row_from(day->until) : own_rows; row < own_rows; row = row_from(day->until)) {
+            day = TradingCalendarScope::usual_day(row->timestamp, tz, session);
+            if (!day || next < day->until) break;  // the next bar opens in this session
+            const auto its = recurring_date(row->timestamp, tz, session);
+            if (its == own_date) continue;  // a night apart and its day are one date
+            if (its != date) {
+                date = its;
+                second = row;
+            }
+            const auto* const until = row_from(day->until);
+            if (session_close_date(until[-1].timestamp + 1, tz) < its) continue;  // it trades in the evening alone
+            with_next = with_next
+                || (!opens_later && second->open == behind.open && holds_prices(behind, second, own_rows));
+            lost = !with_next && (lost || (first < second && !holds_second_session(front, first, second, until)));
+            if (with_next || lost) file->not_in_front.emplace_back(its, with_next);
+        }
+    }
+    return file;
 }
 
 // Whether a file of weeks or months stamps each bar at the close of its first day. Then most of the first twenty are

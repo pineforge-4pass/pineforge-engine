@@ -10,7 +10,8 @@
 
 #include "trading_day.hpp"
 
-#include <pineforge/timeframe.hpp>  // PeriodStamps, RowStamps
+#include <pineforge/bar.hpp>
+#include <pineforge/timeframe.hpp>  // FileCut, FinerBars, PeriodStamps, RowStamps
 
 #include <cstddef>
 #include <cstdint>
@@ -38,6 +39,14 @@ struct DaysOnFile {
     // prices: whether the next one does. If it doesn't either, the file has lost their bar.
     std::vector<std::pair<std::int64_t, bool>> not_in_front;
 };
+// `bars` are the days as they are on file, `opened` the same ones at the openings that the run has given them, and
+// `rows` its own rows, if there are shorter ones. `how` and `cut` say what row_stamps() and file_cut() have found. A
+// bar can be stamped ahead of its opening, as on the evening before, and then it is asked by the opening. The dates are
+// those that the bars stand for, also where the midnights of another place name the ones before. Null for a file that a
+// clock has cut, and where two bars have one date.
+std::shared_ptr<const DaysOnFile> days_on_file(const Bar* bars, std::size_t count, const Bar* opened, RowStamps how,
+                                               FileCut cut, const FinerBars& rows, const std::string& tz,
+                                               const std::string& session);
 
 struct BarOfDate {
     std::size_t bar = 0;  // its place in the file. The bars of a second file are counted on behind those of the first

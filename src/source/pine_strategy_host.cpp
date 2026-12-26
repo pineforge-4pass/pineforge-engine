@@ -11,6 +11,7 @@
 #include "counted_dates.hpp"
 #include "multi_day_periods.hpp"
 #include "order_link_run.hpp"
+#include "../bar_of_date.hpp"
 #include "../engine_internal.hpp"
 #include "../native_feed_period.hpp"
 #include "../report_replay.hpp"
@@ -4792,6 +4793,29 @@ void source::PineStrategyHost::prepare_chart_days(PineScheduler::InputView bars)
         prepare_chart_day_partition(
             bars.empty() ? nullptr : bars.data(), static_cast<int>(bars.size()));
     }
+    lend_days_on_file();
+}
+
+// The files in which a date finds its bar, for each scope of this run: the exchange's daily bars, and the chart's own
+// ones if each of these is a day. A date and a close say more surely than an opening which dates a bar holds, so a file
+// with such stamps is asked first.
+void source::PineStrategyHost::lend_days_on_file() {
+    auto& files = chart_clock_.files.days_on_file;
+    files.clear();
+    for (const auto& feed : native_security_feeds_)
+        if (feed.on_file) files.push_back(feed.on_file);
+    const auto rows = scheduler_.retained_input();
+    if (calendar_period_for(input_tf_) == CalendarPeriod::DAY && tf_multiplier(input_tf_) == 1) {
+        const auto how = NativeExecutionConsumer::bound(*this).read_row_stamps(rows.data());
+        if (auto own = internal::days_on_file(rows.data(), rows.size(), rows.data(),
+                                              how.value_or(internal::RowStamps::plain), internal::FileCut::none, {},
+                                              syminfo_.timezone, syminfo_.session)) files.push_back(std::move(own));
+    }
+    std::stable_partition(files.begin(), files.end(), [](const auto& file) {
+        return file->dates || file->how != internal::RowStamps::plain;
+    });
+    // Whoever keeps answers from one bar to the next asks for these openings later, and finds the files with them.
+    if (auto* const openings = files.empty() ? nullptr : early_openings(true)) openings->days_on_file = files;
 }
 
 std::string source::PineStrategyHost::hint_of_fills_in_own_bar() const {
@@ -9593,7 +9617,9 @@ internal::TradingCalendarScope source::PineStrategyHost::scoped_trading_days(boo
         return {nullptr, foreign_context_->dates.get(), &dated_symbol(openings), openings, nullptr, &print_at, this,
                 nullptr, &PineScheduler::row_before, of_days, nullptr, &rows};
     const bool daily = !native_security_feeds_.empty() && has_native_daily_feed();
-    return {daily ? &chart_day_partition_ : nullptr, &symbol_calendar_, &dated_symbol(openings), openings, nullptr,
+    const bool files_alone = !openings && !chart_clock_.files.days_on_file.empty();
+    return {daily ? &chart_day_partition_ : nullptr, &symbol_calendar_, &dated_symbol(openings),
+            files_alone ? &chart_clock_.files : openings, nullptr,
             &print_at, this, &stands_for, &PineScheduler::row_before, of_days, days_of_weeks(), &rows};
 }
 

@@ -3,6 +3,7 @@
  * routing into the evaluators' buckets
  */
 
+#include "bar_of_date.hpp"
 #include "engine_internal.hpp"
 #include "native_calendar_memo.hpp"
 #include "native_execution_consumer.hpp"
@@ -1041,6 +1042,7 @@ void BacktestEngine::open_native_feeds(const Bar* rows, int n, bool carry_on, bo
         feed.with_next_row.clear();
         feed.cut = internal::FileCut::none;
         feed.cut_stamp = 0;
+        feed.on_file.reset();
         feed.own_periods.reset();
         feed.first_rows.clear();
         feed.rows_from = rows && n > 0 ? rows->timestamp : std::numeric_limits<int64_t>::max();
@@ -1309,6 +1311,12 @@ void BacktestEngine::open_native_feeds(const Bar* rows, int n, bool carry_on, bo
         if (row_unit == CalendarPeriod::NONE && !feed.own_periods && daily_stamp_calendar_.empty())
             feed.behind_days_off = internal::bars_behind_days_off(feed.bars, feed.rows(), syminfo_.timezone,
                                                                   syminfo_.session, rows, n);
+        // Rows of a day or longer give the bars the stamps of their own. So beside these each is asked by that on file.
+        if (unit == CalendarPeriod::DAY && frame && frame->count() == 1 && !feed.own_periods && !feed.cut_days)
+            feed.on_file = internal::days_on_file(
+                feed.bars.data(), feed.bars.size(),
+                row_unit == CalendarPeriod::NONE ? feed.rows().data() : feed.bars.data(), told, feed.cut, prices,
+                syminfo_.timezone, syminfo_.session);
     };
     // Where a file has whole trading days and the run counts them from elsewhere, its stamps are midnights of another
     // place and only name dates. So it is read as one that is stamped at the exchange's own midnights, and its weeks

@@ -2554,6 +2554,9 @@ protected:
         // (internal::file_cut). Only rows shorter than a day tell it.
         internal::FileCut cut = internal::FileCut::none;
         int64_t cut_stamp = 0;
+        // Which of them holds what trades on a date (internal::bar_of_date). Null for all but single days, and for days
+        // that a clock has cut.
+        std::shared_ptr<const internal::DaysOnFile> on_file;
         // Where each of them lasts from its stamp up to the next one (FileCut::at_stamps), these bars themselves as the
         // days, weeks or months of a request, up to their last prices (internal::periods_on_file, and among rows of a
         // day periods_beside_days). Else null.
