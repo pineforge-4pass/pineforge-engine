@@ -8695,7 +8695,13 @@ internal::TradingCalendarScope::corrected_day(
     const auto usually_off = [&] { return !recurring_day(day->date, tz, session).traded; };
     const bool another = day && day->by == TradingDay::By::own_hours
         && (day->date > date || (day->date < date && usually_off()));
-    const bool left_out = another && evening_date(ms, tz, session) == day->date && usually_off();
+    // The usual hours can hold all of it in one piece of a later day, as 1900F3-1850:2 does a Saturday in the Monday's.
+    // The break between its own hours, in which its midnight lies, is its own there, too.
+    const auto in_its_break = [&] {
+        return day->date < date && ms < day->closes && recurring_day(date, tz, session).open_ms <= ms;
+    };
+    const bool left_out = another && usually_off()
+        && (evening_date(ms, tz, session) == day->date || in_its_break());
     const bool named = another && (left_out || day->trades_at(ms));
     // The time through which an answer for an instant holds, for a walk goes forth or back. One that goes by the shown
     // days as well ends with the row of theirs that has it.
