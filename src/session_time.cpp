@@ -8340,10 +8340,10 @@ internal::TradingCalendarScope::TradingCalendarScope(
         const NativeDayPartition* daily, const TradingSessions* days, const SymInfo* symbol,
         const EarlyOpenings* openings, const EarlyOpenings* keeper, AskPrint print_at, const void* run,
         AskInstant stands_for, AskRow row_before, bool of_days, const NativeDayPartition* weeks,
-        const RowsOfRun* rows)
+        const RowsOfRun* rows, DaysMeet* days_meet)
     : previous_(trading_calendar), daily_(daily), weeks_(daily && weeks ? weeks : daily), days_(days),
       symbol_(symbol), openings_(openings), keeper_(keeper ? keeper : openings), print_at_(print_at), run_(run),
-      stands_for_(stands_for), row_before_(row_before), rows_(rows), of_days_(of_days) {
+      stands_for_(stands_for), row_before_(row_before), rows_(rows), of_days_(of_days), days_meet_(days_meet) {
     trading_calendar = this;
 }
 
@@ -10051,8 +10051,22 @@ int64_t internal::TradingCalendarScope::instant_in_day(
 
 int64_t internal::TradingCalendarScope::within_ended_day(
         int64_t ms, const std::string& tz, const std::string& session) {
-    const auto* const hours = native_calendar::kept_calendar(session, tz);
-    return hours && native_calendar::fills_the_day(*hours) ? instant_in_day(ms, tz, session) : ms;
+    // Nobody tells of a print outside a run, nor for other hours than the symbol's (ended_by_print).
+    const auto* const clock = trading_calendar;
+    if (!clock || !clock->print_at_) return ms;
+    auto* const known = clock->days_meet_;
+    const auto can_be_one = [&] {
+        if (known) return known->meet && !known->inside.holds(ms);
+        const auto* const hours = native_calendar::kept_calendar(session, tz);
+        return hours && native_calendar::fills_the_day(*hours);
+    };
+    if (!can_be_one()) return ms;
+    const auto at = instant_in_day(ms, tz, session);
+    // Where nothing is listed, no bar inside a trading day of the hours ends another one (ended_trading).
+    if (known && at == ms && clock->matches(tz, session) && !lists_days(tz, session))
+        if (const auto day = usual_day(ms, tz, session); day && day->trades && ms < day->close)
+            known->inside = {day->from, day->close};
+    return at;
 }
 
 int64_t internal::TradingCalendarScope::counted_at(
