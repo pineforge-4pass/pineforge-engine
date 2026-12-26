@@ -1278,12 +1278,12 @@ void PineScheduler::bar(const Bar& value, const NativeDecisionContext& context, 
     language_.is_last_tick_ = context.is_terminal_sub_bar;
     language_.history_slot_is_new_ = context.is_terminal_sub_bar;
     if (!context.is_terminal_sub_bar) return;
-    // A carried slot can precede the last warm-up bar. Compare with the
-    // last close so the running bar can still be read again and closed.
+    // A carried slot can precede the last warm-up bar. Compare with the last close so the running bar can still be read
+    // again and closed. One with trades that opens ahead of it lies in the hours of two dates.
     if (retained_.is_stream && current_script_bar_valid_
         && context.script_bar_open_ms <= last_published_script_open_ms_) {
-        host.scheduler_record_broker_hash();
-        return;
+        if (context.script_bar_open_ms < last_published_script_open_ms_) host.name_unseen_bar(script_bar);
+        return host.scheduler_record_broker_hash();
     }
     const bool evaluate_chart = evaluates_chart_at(context.script_bar_open_ms);
     const bool coof = host.scheduler_coof_enabled();

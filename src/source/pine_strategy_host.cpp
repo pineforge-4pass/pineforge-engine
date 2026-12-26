@@ -9733,6 +9733,24 @@ std::int64_t source::PineScheduler::row_width(const PineStrategyHost& host) {
     return std::int64_t{1000} * internal::tf_to_clock_seconds(timeframe);
 }
 
+void source::PineStrategyHost::name_unseen_bar(const Bar& chart) noexcept {
+    // A carried slot has no trades, and nobody misses it.
+    if (scheduler_.input_is_observed_ticks() && !(chart.volume > 0) && chart.high == chart.low) return;
+    try {
+        std::tm local{};
+        decompose_ms_local(chart.timestamp, syminfo_.timezone, local);
+        char opens[96];
+        std::snprintf(opens, sizeof opens, "{\"first_day\":\"%04d-%02d-%02d\",\"first_time\":\"%02d:%02d\"",
+                      local.tm_year + 1900, local.tm_mon + 1, local.tm_mday, local.tm_hour, local.tm_min);
+        detail::run_consumer(*this).record_live_run_warning(-1, "bars_in_no_chart_bar", std::string(opens)
+            + ",\"hint\":\"this chart bar opens ahead of one that the script has had, so the script doesn't get it; a"
+              " run over history shows it; session_corrections gives two dates the same hours, so give each hour to"
+              " one date\"}");
+    } catch (...) {
+        NativeExecutionConsumer::mark_run_warnings_unavailable(*this);
+    }
+}
+
 void source::PineStrategyHost::note_live_close(std::int64_t ms) const {
     const auto rows = scheduler_.retained_input();
     if (foreign_context_ || row_unit() != CalendarPeriod::NONE

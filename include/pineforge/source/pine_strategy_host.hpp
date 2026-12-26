@@ -3737,6 +3737,9 @@ private:
     // The instant that the bar of `host` with this stamp stands for (TradingCalendarScope::AskInstant).
     // It can open behind the stamp, but not ahead of it.
     static std::int64_t stands_for(const void* host, std::int64_t stamp);
+    // A chart bar of a live run that opens ahead of one which the script has had, so the script doesn't get it. A run
+    // over history shows it. The run names the first of them.
+    void name_unseen_bar(const Bar& chart) noexcept;
     // A live row that opens at `ms` has begun.
     void note_live_close(std::int64_t ms) const;
     // Whether the print at `close` has come to a live run, or can still come, and has a chart bar

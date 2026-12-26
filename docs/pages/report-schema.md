@@ -987,7 +987,11 @@ doesn't give this warning. Name a date of a weekend with its hours in `session_c
 its week or month is over. `args` holds `first_day` (string, `yyyy-mm-dd`) and `first_time`
 (string, `hh:mm`), the opening of the first such bar or the time of the first such trade by the
 clock of the exchange, and `hint` (string), what became of it and what to do. In the third case it
-has `first_close` (number or null) as well, the closing price of that bar.
+has `first_close` (number or null) as well, the closing price of that bar. The fourth case is a list
+that gives two dates the same hours, such as a Friday from 08:00 to 18:00 and the Monday behind it
+from that Friday's 07:00 on. The chart's bar of the later date then opens ahead of bars that the
+script has had, so the script doesn't get it, and `first_day` and `first_time` are the opening of
+that chart bar. A run over history shows it. Give each hour to one date.
 
 `live_input_at_a_close` appears once in a live run when a trade, or a bar of the chart's own
 timeframe, is stamped where trading ends, by the hours and by the dates that the run lists, and

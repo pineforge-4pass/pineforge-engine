@@ -448,10 +448,10 @@ are `first_bar` and `first_day` (`yyyy-mm-dd`), where the bars and the list begi
 bar of the chart that has been calculated at the end of its date's own hours
 (#strategy_add_syminfo_session_correction), or when a bar of a Saturday or a Sunday comes for a
 week or a month that was over with its last weekday, because the hours name no days, or when the
-feed's first bar comes behind a close where the hours go on for a while (@ref mtf). It is in no
-bar of the chart then (@ref streaming), while a run over history has it in that one. Its arguments are `first_day` (`yyyy-mm-dd`) and
-`first_time` (`hh:mm`), the first of them by the clock of the exchange, and `hint`. In the last case
-`first_close` is there as well, that bar's closing price.
+feed's first bar comes behind a close where the hours go on for a while (@ref mtf). It is in no bar of the chart then
+(@ref streaming), while a run over history has it in that one. It also names a chart bar that opens ahead of one which the
+script has had, because two dates were told the same hours: the script doesn't get it. Its arguments are `first_day`
+(`yyyy-mm-dd`) and `first_time` (`hh:mm`) by the clock of the exchange, `hint`, and behind such a close `first_close`, that bar's price.
 
 `closing_print_missing` appears once per live run, at site -1, when a closing print that the feed has
 announced with `closing_prints` didn't come (#strategy_set_syminfo_metadata). The next bar or trade
