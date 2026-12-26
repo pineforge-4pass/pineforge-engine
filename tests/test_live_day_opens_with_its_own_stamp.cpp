@@ -14,8 +14,8 @@
 // writes these hours for everything that trades round the clock. "Each bar is the one of the trading day that its stamp
 // names, as in a backtest" (docs/pages/streaming.md), and a chart bar or a requested bar of several days opens with the
 // stamp of its first row. The hours alone would open it an hour or more beside that. So a live run has the bars of its
-// backtest: the same rows, and the same time. The dates and the prices are made up, and so are the hours: each row
-// trades at its number.
+// backtest: the same rows, and the same time, also in a bar that begins right behind a day off which the run was told.
+// The dates and the prices are made up, and so are the hours: each row trades at its number.
 
 namespace {
 using namespace pineforge;
@@ -24,6 +24,7 @@ using Stamp = std::int64_t;
 constexpr Stamp hour = 3'600'000, day_ms = 24 * hour;
 constexpr Stamp first = native_calendar::native_civil_days(2035, 1, 1);  // a Monday
 constexpr int weeks = 12, known = 32;
+constexpr Stamp wednesday = first + 58;  // 28 February. Bars of two and of three days begin with the day behind it
 
 // `stamp`: when each row is stamped, in hours from the midnight in UTC that begins its date. `closed`: whether nothing
 // trades there, so that the day opens behind it.
@@ -47,9 +48,10 @@ struct Script final : source::PineStrategyHost {
     std::vector<Bar> bars;
     std::array<std::vector<Bar>, std::size(asked)> requested;
 
-    explicit Script(const char* hours) {
+    Script(const char* hours, bool day_off) {
         set_syminfo_timezone("UTC");
         set_syminfo_session(hours);
+        if (day_off) add_session_holiday(20350228);
     }
     void configure_security_evaluators() override {
         security_eval_states_.clear();
@@ -86,18 +88,19 @@ bool same(const std::vector<Bar>& finished, const std::vector<Bar>& live, const 
     return ok;
 }
 
-bool play(const Scene& scene, const std::string& chart) {
+bool play(const Scene& scene, const std::string& chart, bool day_off) {
     std::vector<Bar> rows;
     for (Stamp date = first; date < first + 7 * weeks; ++date) {
-        if ((date - first) % 7 > 4) continue;
+        if ((date - first) % 7 > 4 || (day_off && date == wednesday)) continue;
         const auto price = static_cast<double>(rows.size() + 1);
         rows.push_back({price, price, price, price, 1, date * day_ms + scene.stamp * hour});
     }
-    Script finished(scene.hours), live(scene.hours);
+    Script finished(scene.hours, day_off), live(scene.hours, day_off);
     finished.run(rows.data(), static_cast<int>(rows.size()), "1D", chart);
     bool goes = live.stream_begin(rows.data(), known, "1D", chart);
     for (std::size_t row = known; goes && row < rows.size(); ++row) goes = live.stream_push_bar(rows[row]);
-    const auto name = std::string(scene.hours) + ", rows at " + std::to_string(scene.stamp) + " h, chart " + chart;
+    const auto name = std::string(scene.hours) + ", rows at " + std::to_string(scene.stamp) + " h, chart " + chart
+        + (day_off ? ", a day off" : "");
     if (!goes || !finished.last_error().empty()) {
         std::cerr << "FAIL " << name << ": " << (goes ? finished.last_error() : live.last_error()) << '\n';
         return false;
@@ -113,6 +116,7 @@ bool play(const Scene& scene, const std::string& chart) {
 int main() {
     bool ok = true;
     for (const Scene& scene : scenes)
-        for (const char* const chart : {"1D", "2D", "3D", "5D"}) ok = play(scene, chart) && ok;
+        for (const char* const chart : {"1D", "2D", "3D", "5D"})
+            for (const bool day_off : {false, true}) ok = play(scene, chart, day_off) && ok;
     return ok ? 0 : 1;
 }
