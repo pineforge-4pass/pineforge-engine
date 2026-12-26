@@ -105,8 +105,33 @@ int measure(std::size_t window) {
     if (!matches(accepted.child(moved), child, 13)) return 1;
     return 0;
 }
+
+// Ten open trades with two prices each for their exits. So few rows are looked through, and the pool has no index
+// beside them that every bar would have to write over.
+int twenty_prices() {
+    auto pool = om::storage::make_pool(4 * 1024 * 1024);
+    Accepted accepted(pool);
+    constexpr om::Ticket prices = 20;
+    for (om::Ticket place = 1; place <= prices; ++place) {
+        Accepted::Record row;
+        row.place = row.incarnation = place;
+        row.parent = prices + place;
+        accepted.set(row);
+    }
+    for (om::Ticket place = 1; place <= prices; ++place)
+        if (!accepted.count(place) || !accepted.contains(place)) {
+            std::cerr << "NOT COMPARED: price " << place << " isn't there\n";
+            return 1;
+        }
+    const auto used = pool->allocate(0);
+    constexpr auto rows = 32 * sizeof(Accepted::Record); // a list doubles, so one of 20 has room for 32
+    if (used == rows) return 0;
+    std::cerr << "FAIL: 20 accepted prices take " << used << " bytes of the pool, their rows alone take " << rows
+              << '\n';
+    return 1;
+}
 } // namespace
 
 int main() {
-    return measure(4 * 1024 * 1024) || measure(0);
+    return measure(4 * 1024 * 1024) || measure(0) || twenty_prices();
 }
