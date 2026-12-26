@@ -25,8 +25,9 @@
 // - The print is the first thing that the live run gets, or the feed sends single trades. Or the run begins with a
 //   single row.
 // - Days that are other than most: Monday's night on a Friday; the night in front of a day off, and a day off that
-//   trades; a date with a night alone or with a day part alone; an early close; a holiday that halts at noon and goes
-//   on in the evening; hours with the day part first in the text; the list of all trading days with a short one in it.
+//   trades; a date with a night alone or with a day part alone; an early close, a late one, and an evening alone; a
+//   holiday that halts at noon and goes on in the evening; hours with the day part first in the text; the list of all
+//   trading days with a short one in it.
 // - On such a holiday requests of 300 minutes, which don't divide a day: each evening begins its own count.
 // - Beside that list the chart's last bar holds the print, as one of 45 minutes does. A request in the chart's own
 //   timeframe has this very bar, also if nothing trades right in front of the print.
@@ -364,6 +365,9 @@ int main() {
         {"a night alone", {{8, {{525, 825}, {900, 1740}}}, {9, {{900, 1740, false}}}}, {{9, "1500-0500"}}});
     odd(evening_by_days, {"15", "60"}, {"a day part alone", {{8, {{525, 825}}}}, {{9, "0845-1345"}}});
     odd(two_parts, {"15", "30", "60"}, {"an early close", {{10, {{570, noon}}}}, {{10, "0930-1200"}}});
+    const std::vector<OddDay> late{{10, {{570, 1140}}}}, evening_alone{{10, {{1080, 1140}}}};
+    odd(share, {"15", "30", "60"}, {"a late close", late, {{10, "0930-1900"}}});
+    odd(share, {"15", "30", "60"}, {"an evening alone", evening_alone, {{10, "1800-1900"}}});
     // The holiday's trading belongs to the next day. Where the run knows no close at noon, a row there is like any
     // other.
     odd(night, {"15", "30", "60"}, {"a holiday that is off halts at noon", {{10, {{-420, noon}}}}, {{10, "off"}}});
