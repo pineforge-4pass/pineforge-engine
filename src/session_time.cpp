@@ -1892,14 +1892,49 @@ int64_t open_behind_own_dates(int64_t open, int64_t day, const std::string& tz, 
                               const SymInfo& symbol);
 internal::TradingCalendarScope told_alone(const SymInfo& symbol, const internal::TradingSessions* days);
 
+// A part written ahead of an earlier one lies on the date before, as the night of 1900-0745,0830-1320 does. Such a day
+// has nothing early or late. But where no part crosses midnight, as in 1300-1600,0930-1200, both go by the clock, in
+// whatever order the parts are written. This gives such a text with the parts of each entry in order, and nothing for
+// any other text.
+std::string parts_by_clock(const std::string& session) {
+    std::string by_clock = session;
+    for (std::size_t from = 0, to = 0; from < session.size(); from = to + 1) {
+        to = std::min(session.find_first_of("|#/", from), session.size());
+        if (session.find('-', from) >= to) continue;  // the date of an entry, or one without hours
+        const auto end = std::min(session.find(':', from), to);
+        std::vector<std::string> parts;
+        for (auto at = from; at < end; at += 10) {
+            const auto part = session.substr(at, 9);
+            const bool within_a_date = part.size() == 9 && part[4] == '-'
+                && part.find_first_not_of("0123456789-") == std::string::npos
+                && (part.compare(0, 4, part, 5, 4) < 0 || part.compare(5, 4, "0000") == 0);
+            if (!within_a_date || (at + 9 != end && session[at + 9] != ',' && session[at + 9] != 'U')) return {};
+            parts.push_back(part);
+        }
+        std::sort(parts.begin(), parts.end());
+        for (std::size_t i = 0; i < parts.size(); ++i) by_clock.replace(from + 10 * i, 9, parts[i]);
+    }
+    return by_clock == session ? std::string() : by_clock;
+}
+
 // A bar of a day or longer is a regular one, and only a date with a market has something beside it. A text of one
 // window that names no days has one on every date.
 std::optional<internal::TradingOnDate> beside_hours(const std::string& session, const std::string& tz, int64_t bar_ms,
                                                     const std::string& chart_tf, const std::string& extended_hours) {
     const std::string& zone = tz_util::resolve_script_timezone(tz, "time");
     if (tf_is_daily_or_higher(chart_tf)) return std::nullopt;
-    auto date = internal::trading_on_date(bar_ms, zone, session,
-                                          extended_hours.empty() ? internal::usual_extended_hours : extended_hours);
+    const std::string& extended = extended_hours.empty() ? internal::usual_extended_hours : extended_hours;
+    auto date = internal::trading_on_date(bar_ms, zone, session, extended);
+    if (!date) {
+        // Every bar asks, and mostly for the same text. So its order is worked out once.
+        thread_local std::string asked, ordered;
+        if (asked != session) {
+            asked.clear();
+            ordered = parts_by_clock(session);
+            asked = session;
+        }
+        if (!ordered.empty()) date = internal::trading_on_date(bar_ms, zone, ordered, extended);
+    }
     if (date && !date->trades && !session_in_market(session, zone, date->day.opens)) date.reset();
     return date;
 }

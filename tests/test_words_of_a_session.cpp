@@ -30,6 +30,7 @@
 //   with its hours. No live run could foresee it.
 // - A print at the close with a bar of its own is the last bar of the day, and the bar in front of it isn't.
 // - On a chart of the regular hours alone the last row ends a day that was cut short, as long as no day was named.
+// - The parts of a day can be written in any order. Early and late go by the clock where no part crosses midnight.
 //
 // Every bar with a first or a last flag stands in its scene, and each other bar must have none. A live run has to say
 // the same as its own finished run. The test makes the trading days itself and lends them to the run. The dates are
@@ -328,6 +329,50 @@ void reads(const Scene& scene, bool live) {
     if (wrong > 6) std::cerr << "FAIL " << name << ": wrong on " << wrong << " of " << rows.size() << " bars\n";
     ok = ok && !wrong;
 }
+
+// Which bars are early, regular and late if a week from Monday to Friday has one at every quarter of an hour, with
+// early and late trading from 04:00 to 20:00. Its days are the ones that the run makes of the hours.
+std::vector<std::string> week_by(const char* hours, bool live) {
+    std::vector<Bar> bars;
+    for (auto ms = at(1, 0); ms < at(6, 0); ms += 15 * minute) bars.push_back({1, 1, 1, 1, 1, ms});
+    Script script({"", hours, 15, day_off, {}, {}, {}, "regular", "0400-2000"});
+    const auto count = static_cast<int>(bars.size());
+    bool told = script.told;
+    if (live) {
+        told = told && script.stream_begin(bars.data(), 96, "15", "15");
+        for (int next = 96; told && next < count; ++next) told = script.stream_push_bar(bars[next]);
+        told = told && script.stream_end(false);
+    } else if (told) {
+        script.run(bars.data(), count, "15", "15");
+    }
+    if (!told || !script.last_error().empty() || script.said.size() != bars.size()) return {};
+    for (auto& words : script.said) words.erase(0, 4);  // the flags of first and last bars
+    return script.said;
+}
+
+void reads_parts_in_any_order() {
+    // Up to each clock of a day.
+    std::vector<std::string> week;
+    for (int date = 1; date < 6; ++date)
+        for (const auto& [clock, word] : {std::pair{400, ""}, {930, " early"}, {1200, " regular"}, {1300, ""},
+                                          {1600, " regular"}, {2000, " late"}, {2400, ""}})
+            while (at(1, 0) + static_cast<Stamp>(week.size()) * 15 * minute < at(date, clock)) week.push_back(word);
+    for (const bool live : {false, true}) {
+        for (const char* hours : {"0930-1200,1300-1600", "1300-1600,0930-1200", "1300-1600,0930-1200:23456",
+                                  "1300-1600,0930-1200:2345|1300-1600,0930-1200:6", "1300-1600U0930-1200"}) {
+            if (week_by(hours, live) == week) continue;
+            ok = false;
+            std::cerr << "FAIL " << hours << (live ? ", live" : "") << ": other early or late bars\n";
+        }
+        for (const char* night : {"1900-0745,0830-1320", "0830-1320,1900-0745"}) {
+            const auto words = week_by(night, live);
+            const auto apart = [](const auto& word) { return word == " early" || word == " late"; };
+            if (!words.empty() && std::none_of(words.begin(), words.end(), apart)) continue;
+            ok = false;
+            std::cerr << "FAIL " << night << (live ? ", live" : "") << ": a night with early or late bars\n";
+        }
+    }
+}
 }  // namespace
 
 int main() {
@@ -335,5 +380,6 @@ int main() {
         reads(scene, false);
         if (scene.comes_live) reads(scene, true);
     }
+    reads_parts_in_any_order();
     return ok ? 0 : 1;
 }

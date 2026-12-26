@@ -1,5 +1,6 @@
 #include "session_words.hpp"
 
+#include <pineforge/session_time.hpp>
 #include <pineforge/timeframe.hpp>
 
 #include "multi_day_periods.hpp"
@@ -37,6 +38,19 @@ std::int64_t end_of(const SessionWords::Asked& bar, const TradingDay::Parts& par
     for (++part; part != parts.end() && part->begins == Begins::paused && part[-1].to < ends; ++part)
         ends += part->from - part[-1].to;
     return ends;
+}
+
+// Hours within one date have no date here if their parts are written in another order than the clock's. What is early
+// and what is late goes by the clock for them, too, and nothing else does.
+void by_clock(SessionWords::Flags& flags, std::int64_t open, const SymInfo& symbol) {
+    const auto &tz = symbol.timezone, &session = symbol.session;
+    if (session.find_first_of(",U") == std::string::npos) return;
+    const auto& hours = symbol.extended_hours.empty() ? internal::usual_extended_hours : symbol.extended_hours;
+    const bool early = session_in_premarket(session, tz, open, {}, hours);
+    const bool late = !early && session_in_postmarket(session, tz, open, {}, hours);
+    if ((!early && !late) || internal::trading_on_date(open, tz, session, hours)) return;
+    flags.early = early;
+    flags.late = late;
 }
 }  // namespace
 
@@ -167,6 +181,7 @@ SessionWords::Flags SessionWords::of(const Asked& bar, const SymInfo& symbol, bo
     const bool trades = part != parts.end() && (part->from <= bar.open || reaches(look, part, bar.open));
     if (trades) in_hours(flags, look, part);
     else beside(flags, look);
+    if (!trades && !flags.market && !here.one_date) by_clock(flags, bar.open, symbol);
     const auto& hours = day_with_hours().parts;
     if (!hours.empty() && bar.open == hours.back().to && has_print(look)) {
         const auto* session = hours.end() - 1;

@@ -671,7 +671,62 @@ static void test_evening_of_the_next_date() {
     }
 }
 
+// The parts of a day can be written in any order. What is early and what is late goes by the clock where no part
+// crosses midnight, and a day with a night of its own has neither. Every quarter of an hour of a week from a Monday on.
+// The hours of Hong Kong are its own, the others are made up.
+static void test_parts_written_in_any_order() {
+    constexpr int64_t quarter = 900000;
+    constexpr int64_t monday = 1578240000000LL;  // 2020-01-06, midnight in Hong Kong
+    constexpr char zone[] = "Asia/Hong_Kong";
+    // P and Q as above, - for neither. With `market` also M.
+    const auto week = [&](const char* hours, const char* extended, bool market = false) {
+        std::string told;
+        for (int at = 0; at < 7 * 96; ++at) {
+            const auto ms = monday + at * quarter;
+            const bool early = session_in_premarket(hours, zone, ms, "15", extended);
+            const bool late = session_in_postmarket(hours, zone, ms, "15", extended);
+            CHECK(!(early && late));
+            told += early ? 'P' : late ? 'Q' : market && session_in_market(hours, zone, ms, "15") ? 'M' : '-';
+        }
+        return told;
+    };
+    // One word up to each time of a weekday, in quarters from midnight on.
+    const auto weekdays = [](const std::vector<std::pair<char, int>>& words) {
+        std::string day;
+        for (const auto& [word, until] : words) day.append(until - day.size(), word);
+        std::string told;
+        for (int date = 0; date < 7; ++date) told += date < 5 ? day : std::string(96, '-');
+        return told;
+    };
+    const auto hong_kong = weekdays({{'-', 16}, {'P', 38}, {'M', 48}, {'-', 52}, {'M', 64}, {'Q', 80}, {'-', 96}});
+    for (const char* extended : {"", "0400-2000"}) {
+        CHECK(week("0930-1200,1300-1600:23456", extended, true) == hong_kong);
+        CHECK(week("1300-1600,0930-1200:23456", extended, true) == hong_kong);
+    }
+    // The same without the days, for three parts, for weekdays and dates with hours of their own, beside a part up to
+    // midnight and one that is joined.
+    for (const auto& [mixed, ordered] : {
+             std::pair{"1300-1600,0930-1200", "0930-1200,1300-1600"},
+             std::pair{"1330-1500,0900-1015,1030-1130", "0900-1015,1030-1130,1330-1500"},
+             std::pair{"1300-1600,0930-1200:2345|0930-1200:6", "0930-1200,1300-1600:2345|0930-1200:6"},
+             std::pair{"0930-1200:6|1300-1600,0930-1200:2345", "0930-1200:6|0930-1200,1300-1600:2345"},
+             std::pair{"0930-1200#20200108/1300-1500,0930-1130", "0930-1200#20200108/0930-1130,1300-1500"},
+             std::pair{"2000-0000,0900-1600", "0900-1600,2000-0000"},
+             std::pair{"1230-1500U1000-1130", "1000-1130U1230-1500"},
+         }) {
+        const auto told = week(ordered, "0400-2000");
+        CHECK(told.find('P') != std::string::npos);
+        CHECK(week(mixed, "0400-2000") == told);
+    }
+    CHECK(week("2100-2300,0900-1500", "0600-2330")
+          == weekdays({{'-', 24}, {'P', 36}, {'-', 92}, {'Q', 94}, {'-', 96}}));
+    for (const char* night : {"1900-0745,0830-1320", "0830-1320,1900-0745"})
+        for (const char* extended : {"", "0400-2000"})
+            CHECK(week(night, extended).find_first_not_of('-') == std::string::npos);
+}
+
 int main() {
+    test_parts_written_in_any_order();
     test_evening_of_the_next_date();
     test_marked_session_clocks();
     test_time_hourly_bucket_utc();
