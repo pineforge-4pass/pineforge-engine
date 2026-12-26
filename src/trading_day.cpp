@@ -791,8 +791,11 @@ private:
     // one. The night goes there. Of several windows with its clock those ahead of that evening go, or else the first.
     // If the rows show that it has traded on its own evening, too, it is on both.
     void open_with(std::int64_t date, std::vector<Window>& windows, std::int64_t opens) {
-        if (windows.empty() || ms_of(windows.front().from) == opens) return;
-        if (ms_of(windows.front().from) > opens && !native_calendar::first_day_part(entry_of(*text(), date)))
+        const auto* const calendar = text();
+        if (!calendar || windows.empty() || ms_of(windows.front().from) == opens) return;
+        const auto& hours = entry_of(*calendar, date);
+        if (hours.all_day()) return;  // such a text says nothing of the dates in a row
+        if (ms_of(windows.front().from) > opens && !native_calendar::first_day_part(hours))
             return add_dates_in_front(date, windows, opens);
         const auto evening = local_date(opens);
         for (auto& window : windows) {
@@ -811,15 +814,18 @@ private:
         in_order(windows);
     }
     // A row of the list can hold several dates, such as a holiday and the day for which it trades. Unless a night
-    // stands apart from the day, each of them has the windows of its own hours there.
+    // stands apart from the day, each of them has the windows of its own hours there. It holds those that open on the
+    // date of its opening or later.
     void add_dates_in_front(std::int64_t date, std::vector<Window>& windows, std::int64_t opens) {
-        for (auto one = date - 1; one > date - most_days_ahead && ms_of((one + 1) * 1440) > opens; --one) {
+        const auto first = local_date(opens);
+        for (auto one = date - 1; one > date - most_days_ahead; --one) {
             bool off = false;
             const auto told = told_of(one, off);
             if (told.listed) break;
             if (!told.own && !is_named(one)) continue;
-            for (const auto& window : windows_of(one, told))
-                if (ms_of(window.to) > opens) windows.push_back(window);
+            const auto its = windows_of(one, told);
+            if (its.empty() || date_of_minute(its.front().from) < first) break;
+            windows.insert(windows.end(), its.begin(), its.end());
         }
         in_order(windows);
     }
