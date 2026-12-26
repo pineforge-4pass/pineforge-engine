@@ -29,7 +29,8 @@
 // A night on Friday's evening that is Monday's by the text stays that, also if nobody trades on the Monday and nobody
 // has told of the day off: it opens the new week, whether the exchange has a bar for that night alone or one for it
 // and the Tuesday. And a month can begin with a Saturday or a Sunday that trades. It opens there, and the one before is
-// over by then, also where the bars come from another seller, with the same times and other prices.
+// over by then, also where the bars come from another seller, with the same times and other prices. So it is with a
+// week or a month whose first date trades in its evening alone. The exchange's bar has the stamp of that evening.
 //
 // On a chart of days a request for a day without lookahead "gives the chart's own bars" (the same page), one for
 // each of them. A run that nobody told has the Saturday in Monday's bar, and the file's two bars are one there,
@@ -353,7 +354,7 @@ bool check_files(const char* hours, const std::string& name, const std::vector<T
 }
 
 // One date trades out of turn, and a weekday can be off beside it. Nobody has told of either. Three months of days
-// begin with a Monday, the first of its month.
+// begin with a Monday, the first day of its month that trades.
 bool check_weekends() {
     const struct {
         const char* name;
@@ -363,7 +364,9 @@ bool check_weekends() {
     } scenes[]{{"a month begins with a Saturday that trades", 217, {278, {{278, 9, 15}}}, 0},
                {"a month begins with a Sunday that trades", 308, {370, {{370, 9, 15}}}, 0},
                {"a Saturday trades in front of a Monday off", 217, {229, {{229, 9, 15}}}, 231},
-               {"a Friday trades in its evening alone", 217, {228, {{228, 18, 20}}}, 0}};
+               {"a Friday trades in its evening alone", 217, {228, {{228, 18, 20}}}, 0},
+               {"a Monday trades in its evening alone", 217, {231, {{231, 18, 20}}}, 0},
+               {"a month begins with a Friday that trades in its evening alone", 126, {186, {{186, 18, 20}}}, 0}};
     bool ok = true;
     for (const auto& scene : scenes) {
         std::vector<Trading> exchange;

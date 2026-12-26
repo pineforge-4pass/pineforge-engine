@@ -1033,7 +1033,10 @@ void BacktestEngine::open_native_feeds(const Bar* rows, int n, bool carry_on, bo
             if (day < stamped.size()) {
                 const auto with_day = (*daily)[day].timestamp;
                 const bool holiday = holds_holiday(day);
-                const bool with_it = with_day > opens ? same && below_weeks : !by_stamp || (same && holiday);
+                // A day that trades in its evening alone opens at its stamp, behind the close of the hours. By these a
+                // week or a month with the same stamp would open with the next day.
+                const bool there = with_day == stamp;
+                const bool with_it = with_day > opens ? same && below_weeks : !by_stamp || (same && (holiday || there));
                 if (with_it && ((!meet && below_weeks) || holiday)) first = with_day;
             }
             // The list can open the first day of this bar behind the session of a holiday that it leaves out. The
