@@ -64,7 +64,7 @@ need to know the script host's layout.
 
 | Scenario | Outcome |
 | --- | --- |
-| A consumer uses only the C ABI of a strategy library, including one built with older headers. | If `pf_abi_version()` matches the consumer's `PF_ABI_VERSION`, use the functions the library provides. The C loader checks the version before binding those functions (`docker/run_json.py:1825`); probe a newer symbol with `dlsym` first. |
+| A consumer uses only the C ABI of a strategy library, including one built with older headers. | If `pf_abi_version()` matches the consumer's `PF_ABI_VERSION`, use the functions the library provides. The C loader checks the version before binding those functions (`docker/run_json.py:1826`); probe a newer symbol with `dlsym` first. |
 | A 2.0.0 consumer loads a strategy library stamped 7, the stamp of 1.16.0. | Refused at the ABI mismatch check; rebuild the library against matching headers and archive. |
 | A 1.15.0 consumer loads a strategy library stamped 5. | Refused at the ABI mismatch check; rebuild the library against matching headers and archive. |
 | A 1.8.0 consumer loads a strategy library stamped 4. | Refused at the ABI mismatch check; rebuild the library against matching headers and archive. |
@@ -216,7 +216,7 @@ name.
 
 The source host's `strategy_convert_to_account`, `strategy_convert_to_symbol`,
 `request_currency_rate` and `request_bar_in_currency` share the
-`currency_conversion` lookup (`src/source/pine_strategy_host.cpp:8147`). For two
+`currency_conversion` lookup (`src/source/pine_strategy_host.cpp:8037`). For two
 different currencies it reads the pair as the call names it, else the pair
 turned round, whose rate it divides by, at the chart bar's open, and inside
 `request.security` at the open of the requested bar. For the close of a week or a

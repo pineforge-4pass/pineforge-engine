@@ -553,7 +553,7 @@ spec fields.
 The rich `run(bars, n, input_tf, script_tf, inputs, syminfo, overrides, …)`
 overload (`native_host.hpp:2287-2299`) is **not** refused as a source mutation: it
 reaches `NativeExecutionConsumer::run_rich`
-(`src/native_execution_consumer.hpp:526`), which admits the begin, checks the
+(`src/native_execution_consumer.hpp:524`), which admits the begin, checks the
 timeframe arguments against the spec, preflights and pumps the batch exactly
 like the plain overload. `inputs` / `syminfo` / `overrides` are carried only as
 `NativeBeginArgs` fields to `prepare_native_begin` — the overrides as the
@@ -838,7 +838,7 @@ the `ordinal` of its `PF_NATIVE_EVENT_ACCEPTED` event. With one number in every
 order, for example 1, all orders of the run are one batch.
 
 `on_native_bar_open` fires at the modeled opening, before that point's matching
-pass (`native_execution_consumer.cpp:11809`). A market order sent from it takes
+pass (`native_execution_consumer.cpp:11813`). A market order sent from it takes
 part in that pass. An order at a price has its first turn behind it, where the
 bar's way begins, at the same price. In a run fed by prints both take part in the
 pass of the print that opens the bar: a limit or a stop that the print has reached
@@ -846,7 +846,7 @@ trades there, and a close at a price comes behind all market orders of that prin
 With sub-bars it is the first sub-bar's open, also if the chart
 gives another one (see *Sub-bars* below). **Lookahead warning:** the
 `Bar` it receives is the *complete* script bar — the consumer has already set
-`engine.current_bar_ = open_view` (`native_execution_consumer.cpp:11800-11801`), the
+`engine.current_bar_ = open_view` (`native_execution_consumer.cpp:11804-11805`), the
 complete bar unless the spec asks for `NativeOpenBarView::OpenOnly` — so its
 high, low and close are the finished bar's, not what is known at the open. A
 host that must decide on open-only information reads
@@ -1428,12 +1428,12 @@ the lot's opening price before counting the working level.
 
 Under one exit ID a script takes units from a lot once (`terms`,
 `include/orders/call.hpp:66-71`). The machine keeps the ID of a partial exit
-with its lot (`spend`, `src/order_machine.cpp:5428-5433`). Changing the
+with its lot (`spend`, `src/order_machine.cpp:5524-5529`). Changing the
 percentage or cancelling the remaining legs does not give that ID a fresh
 bracket on the same lot. When the caller repeats the exit, the machine looks
-up the ID before it reserves units (`own_exit`, `src/order_machine.cpp:5444-5460`).
+up the ID before it reserves units (`own_exit`, `src/order_machine.cpp:5540-5556`).
 An exit cancelled before it fills can still be replaced.
-The ID leaves with its lot (`forget`, `src/order_machine.cpp:5435-5440`).
+The ID leaves with its lot (`forget`, `src/order_machine.cpp:5531-5536`).
 Native hosts choose their own bracket policy.
 
 ### From strategy.exit to submit_bracket
@@ -2356,7 +2356,7 @@ traded at once by itself, and the script isn't calculated for it.
 
 One walk along the bar's way matches a script's orders and a program's requests.
 The order machine
-finds the next crossing in `next` (`src/order_machine.cpp:6259-6261`). How a
+finds the next crossing in `next` (`src/order_machine.cpp:6356-6358`). How a
 script's trail starts, rides its best price and trades is rule 12 of
 `docs/order-machine.md`. A touch reaches a `Stop`, and a touch reaches the stop of
 a trail. That holds for a script's trail without a distance, too: TradingView books
@@ -2666,7 +2666,7 @@ default, set while no run is active — because each row is a full
 the live state, not the run's length: the closed rows enter through a running
 digest). With the switch on,
 one row follows each point, after the extremes that point just folded
-(`record_script_report_point`, `native_execution_consumer.cpp:12883-12911`), so
+(`record_script_report_point`, `native_execution_consumer.cpp:12887-12915`), so
 
 ```text
 broker_state_hash_len == equity_curve_len == script_bars_processed
@@ -3914,7 +3914,7 @@ over, so this recipe has no lookahead. In `on_native_bar_open` or in
 `on_native_applied`, `last_daily_` can already hold the close of the bar that is
 being walked. It is the same class the kernel's own subscription evaluator
 aggregates with, and the one that the Pine scheduler walks its input span with
-(`ScriptBucketCursor::next` `native_execution_consumer.cpp:20930-20975`). What it does
+(`ScriptBucketCursor::next` `native_execution_consumer.cpp:20936-20981`). What it does
 **not** give you is what a
 declared subscription does: an `authoritative_bars` feed, the `gaps` and
 `lookahead` delivery rules, the lazy-seal chronology, a C spelling, and the
