@@ -67,9 +67,10 @@ def main():
         turns({"warmup"}, "warmup", rows=BARS[:-1])
         turns({"facts"}, "fact", "--syminfo", "sector=water")
         turns({"facts"}, "zone", config={**NEW_YORK, "timezone": "America/Detroit"})  # the clock of New York
-        for number, option in enumerate((("--name", "other"), ("--input", "Below=0"), ("--override", "slippage=2"),
-                                         ("--order-events",), ("--ratio-interval", "2"))):
+        for number, option in enumerate((("--name", "other"), ("--input", "Below=0"), ("--order-events",),
+                                         ("--ratio-interval", "2"))):
             turns({"settings"}, f"setting-{number}", *option)
+        turns({"settings"}, "override", config={**NEW_YORK, "overrides": [["slippage", "2"]]})
         turns({"webhook"}, "webhook", "--webhook-url", "http://127.0.0.1:1/unused", "--allow-insecure-http")
         # Friday's own hours are the usual ones. A day that lies ahead of the run is no part of its identity.
         turns({"listed_days"}, "day", "--syminfo", "session_corrections=20250307=0930-1600")
