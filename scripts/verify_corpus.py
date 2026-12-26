@@ -753,10 +753,10 @@ def pair_range_end_marks(
 
     A date-only TradingView tape prints a position still open at the range's end as a
     trade whose exit row is Signal "Open", priced at the range end's last
-    close and netted of commission on both legs, to the cent (synthetic XLM qty 0.1,
-    entry 102.61, mark 166.39, 0.1% per leg: 6.378 - 0.0269 = 6.3511 -> 6.35). The
+    close and netted of commission on both legs, to the cent (a made-up lot: qty 0.1,
+    entry 50, mark 61.25, 0.1% per leg: 1.125 - 0.0111 = 1.1139 -> 1.11). The
     engine, fed to TradingView's range end, books the same lot as its
-    range-end close (open_at_end) — 6.3511 in that illustration — and marks the
+    range-end close (open_at_end) — 1.1139 in that illustration — and marks the
     exit row in ENGINE_RANGE_END_COLUMN. The two rows are one lot marked
     twice, so they are paired here, lot for lot, by the alignment every
     other trade gets (:func:`align_by_time`: same entry time and direction,
@@ -1645,7 +1645,7 @@ EXCELLENT_MEANS = (
     "whole cents; above about 130,000 it no longer keeps every cent, and there it is the same number as\n"
     "TradingView keeps."
 )
-# 3085.7400000000002 is 3085.74: less than a millionth of the market's step, or
+# 2500.7000000000003 is 2500.7: less than a millionth of the market's step, or
 # less than 1e-12 of the number itself, is the noise of a floating-point number.
 SAME_NUMBER_STEPS = Fraction(1, 10**6)
 SAME_NUMBER_SHARE = Fraction(1, 10**12)

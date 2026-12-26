@@ -4348,9 +4348,9 @@ def _tv_tape_marks_open_rows(strategy_dir: Path, meta: dict) -> bool:
     grid-bot probes among them, with open lots at the range end;
     metrics.json without ``tapeChannel``) writes the
     same row with Signal "Open". TV nets commission on BOTH legs of that row
-    exactly as it does on a close (synthetic XLM book: qty 0.1,
-    entry 102.61, mark 166.39, 0.1% per leg: 6.378 - 0.0269 = 6.3511
-    -> 6.35 at cents), so per-lot P&L is not the difference; the difference is
+    exactly as it does on a close (a made-up book: qty 0.1,
+    entry 50, mark 61.25, 0.1% per leg: 1.125 - 0.0111 = 1.1139
+    -> 1.11 at cents), so per-lot P&L is not the difference; the difference is
     only how the tape spells the row. Both shapes are measured the same
     way (_apply_range_end_regime); the marker is read for the run's log
     line, because the grader's pairing of the engine's marked rows
