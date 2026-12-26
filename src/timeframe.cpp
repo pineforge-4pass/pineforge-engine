@@ -510,12 +510,24 @@ IntradayBucket bucket_by_hours(int64_t ms, int64_t bucket_sec, IntradayClock& an
         into = 0;
     }
     const int64_t stamp = day * 1440 + stamp_minutes;
+    const auto since_stamp = [&](int64_t at) { return calendar_clock_ms(at, tz, true) - stamp * int64_t{60000}; };
     // The hours of a listed date can open on several days. Count them from its opening.
-    const auto days_open = listed && !entry && window_grid
-        ? floor_div_day(stamp * int64_t{60000} - calendar_clock_ms(listed->first, tz, true)) : int64_t{-1};
-    const auto group = window_grid ? session_grid_policy::grid_at(*cal, static_cast<int>(into / 60000), bucket_ms,
-                                                                  static_cast<int>(days_open))
-                                   : session_grid_policy::Grid{};
+    const auto days_open = listed && !entry && window_grid ? floor_div_day(-since_stamp(listed->first)) : int64_t{-1};
+    // Where the clock can't tell the parts of a day apart, each counts its bars from its own opening. A date
+    // with hours of its own goes by `days_open`.
+    const auto piece = window_grid && entry && !own_day ? native_calendar::piece_at(*schedule, *entry, ms)
+                                                        : std::nullopt;
+    auto group = window_grid && !piece ? session_grid_policy::grid_at(*cal, static_cast<int>(into / 60000), bucket_ms,
+                                                                      static_cast<int>(days_open))
+                                       : session_grid_policy::Grid{};
+    if (piece) {
+        const auto minute = [&](int64_t at) { return static_cast<int>(since_stamp(at) / 60000); };
+        group.open = minute(piece->opens);
+        group.anchor = minute(piece->counted_from);
+        group.close = minute(piece->closes);
+        group.extended = minute(piece->late_until);
+        group.later_day = !piece->first;
+    }
     int close_minute = window_grid ? group.close
         : cal ? session_grid_policy::regular_end(*cal) : 1440;
     int extended_minute = window_grid ? group.extended : close_minute;
@@ -558,7 +570,7 @@ IntradayBucket bucket_by_hours(int64_t ms, int64_t bucket_sec, IntradayClock& an
     }
     // The hours' cell, by the rule that the native calendar takes too: a time in their
     // extension counts in front of their close, and no cell opens before the group.
-    const auto hours = session_grid_policy::hours_cell(window_grid ? cal : nullptr, group, origin, grid_start,
+    const auto hours = session_grid_policy::hours_cell(window_grid && !piece ? cal : nullptr, group, origin, grid_start,
         regular_end, group.extended > group.close ? grid_end : regular_end, ms, bucket_ms, at_minute).value();
     const int64_t ordinal = hours.ordinal, grid_open = hours.open, cell_end = hours.end;
     // Validate the caller's prefix-open context; do not infer a first input. A query outside the
@@ -569,7 +581,7 @@ IntradayBucket bucket_by_hours(int64_t ms, int64_t bucket_sec, IntradayClock& an
     // outlasts the cell. With hours that end their bars the cell is cut there,
     // and what is left of it is a bar of its own.
     std::optional<int64_t> stop;
-    if (anchor.hours_end_bars && window_grid) {
+    if (anchor.hours_end_bars && window_grid && !piece) {
         const auto trades = [&](int64_t at) {
             return native_calendar::in_session(*schedule, at, native_calendar::window_calendar_memo(*schedule));
         };
@@ -595,7 +607,8 @@ IntradayBucket bucket_by_hours(int64_t ms, int64_t bucket_sec, IntradayClock& an
     const int64_t actual_open = behind ? *stop : observed_prefix ? prefix_open_ms : std::min(ms, grid_open);
     // A cell inside the session ends by its close. Only a later input needs
     // the next restart, which can be beyond the timestamp range.
-    const int64_t limit = ms < grid_end ? grid_end : std::max(grid_end, at_minute(group.next));
+    const int64_t limit = ms < grid_end ? grid_end
+        : std::max(grid_end, piece ? std::min(piece->next, entry->until_ms) : at_minute(group.next));
     const int64_t end = window_grid && hours.closes(regular_end)
         ? grid_end : std::min(stop && !behind ? *stop : cell_end, limit);
     const int64_t completion_end = clip_intraday_end(ms, end, regular_end);
@@ -627,7 +640,7 @@ IntradayBucket bucket_by_hours(int64_t ms, int64_t bucket_sec, IntradayClock& an
                 local_offset_until(ms, tz), native_calendar::offset_until(*schedule, ms)));
         }
         // A count that stops for a pause is known for this cell only.
-        const bool pauses = window_grid && cal->windows().size() > 1
+        const bool pauses = window_grid && !piece && cal->windows().size() > 1
             && cal->literal().find('S') != std::string::npos;
         const int64_t close = std::max(actual_open, std::min(end, grid_end));
         if (pauses) *grid = {ms, std::min(until, close), 0, 0, actual_open, 0, close};
@@ -2190,9 +2203,11 @@ static int64_t session_window_close_ms(int64_t ms, const std::string& tz, const 
         if (listed && ms >= listed->bounds.open && group.extended == group.close
             && session_grid_policy::joined_over_night(*cal)
             && listed->bounds.close > session_wall_minute_ms(stamp + 1440, tz)) return bucket_end_ms;
-        const auto plain = session_wall_minute_ms(stamp + group.close, tz);
-        if (group.extended != group.close && bucket_end_ms >= plain) {
-            const auto end = session_wall_minute_ms(stamp + group.extended, tz);
+        const auto piece = !own && calendar->dated()
+            ? native_calendar::piece_at(*calendar, native_calendar::opened_day(*calendar, ms), ms) : std::nullopt;
+        const auto plain = piece ? piece->closes : session_wall_minute_ms(stamp + group.close, tz);
+        if ((piece ? piece->late_until != plain : group.extended != group.close) && bucket_end_ms >= plain) {
+            const auto end = piece ? piece->late_until : session_wall_minute_ms(stamp + group.extended, tz);
             return next_input_ms && *next_input_ms >= plain && *next_input_ms < end ? plain : end;
         }
         return plain;

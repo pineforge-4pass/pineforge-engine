@@ -76,6 +76,8 @@ struct SessionDay {
     // that such a date sets an edge of this day.
     const SessionCalendar* own = nullptr;
     bool moved = false;
+    // The day as the list has it, where its parts meet (ListedDay) and it has no hours of its own, else null.
+    std::shared_ptr<const internal::TradingDay> meets;
 };
 
 struct PeriodCore {
@@ -675,12 +677,44 @@ int64_t local_minute(const SessionCalendar& calendar, int64_t ms) {
         + local.tm_hour * 60 + local.tm_min;
 }
 
+// Whether two parts of the day trade at one time of the clock.
+bool parts_meet(const internal::TradingDay& day) {
+    const auto holds = [](const auto& part, const auto& other) {
+        const int64_t ahead = other.from - part.from, whole_day = 24 * kMsPerHour;
+        return ahead - floor_div(ahead, whole_day) * whole_day < part.late_until - part.from;
+    };
+    for (auto part = day.parts.begin(); part != day.parts.end(); ++part)
+        for (auto behind = part + 1; behind != day.parts.end(); ++behind)
+            if (holds(*part, *behind) || holds(*behind, *part)) return true;
+    return false;
+}
+
+// The piece of such a day that has opened last by `ms`.
+std::optional<DayPiece> piece_of(const internal::TradingDay& day, int64_t ms) {
+    const auto* part = day.parts.begin();
+    const auto* const end = day.parts.end();
+    while (part + 1 != end && part[1].from <= ms) ++part;
+    const auto alone = [end](const auto* at) {
+        return at == end || at->begins == internal::TradingDay::Part::Begins::anew;
+    };
+    if (!alone(part) || !alone(part + 1)) return std::nullopt;
+    return DayPiece{part->from, part->counted_from, part->to, part->late_until,
+                    part + 1 != end ? part[1].from : kInt64Max, part == day.parts.begin()};
+}
+
 ListedDay listed_day(const SessionCalendar& calendar, const internal::TradingDay& day) {
     return {&calendar.on_day(day.date), day.date, local_minute(calendar, day.opens),
-            local_minute(calendar, day.closes)};
+            local_minute(calendar, day.closes), parts_meet(day)};
 }
 
 }  // namespace
+
+std::optional<DayPiece> piece_at(const SessionCalendar& calendar, const ListedDay& day, int64_t ms) {
+    if (!day.parts_meet) return std::nullopt;
+    const auto by_text = told_by(nullptr);
+    const auto found = internal::trading_day_of(day.date, calendar.timezone(), ListedDates::text(calendar));
+    return found ? piece_of(*found, ms) : std::nullopt;
+}
 
 std::optional<ListedDay> listed_from(const SessionCalendar& calendar, int64_t date) {
     const auto day = trading_day_from(calendar, date, nullptr);
@@ -788,6 +822,7 @@ bool resolve_listed_day(const SessionCalendar& calendar, int64_t date, const Own
     const auto* const row = own ? own->within(date, date) : nullptr;
     day.own = row ? &row->hours() : nullptr;
     day.moved = row || (next && own && own->lists(next->date));
+    day.meets = !row && parts_meet(*found) ? std::make_shared<const internal::TradingDay>(*found) : nullptr;
     if (own && own->beside && day.moved) add_usual_hours(calendar, own->text, day);
     return true;
 }
@@ -1455,9 +1490,20 @@ std::optional<PeriodCore> fixed_day_core(const SessionCalendar& cal, const Sessi
     // Dates that are listed one by one, in the text or beside it, can be longer
     // than a civil day, and their hours count the cells as marked ones do.
     const bool listed = cal.dated() || day.moved;
-    const bool marked = bucket <= 24 * kMsPerHour && (day.own || cal.has_grid_marks());
+    const auto piece = day.meets && bucket <= 24 * kMsPerHour ? piece_of(*day.meets, ms) : std::nullopt;
+    const bool marked = piece || (bucket <= 24 * kMsPerHour && (day.own || cal.has_grid_marks()));
     session_grid_policy::HoursCell cell;
-    if (marked) {
+    if (piece) {
+        // The clock can't tell the parts of this day apart. Each counts its bars from its own opening.
+        start = piece->opens;
+        close = piece->closes;
+        extended = piece->late_until;
+        restart = std::min(restart, piece->next);
+        const auto unasked = [](int) { return std::optional<int64_t>(); };
+        cell = *session_grid_policy::hours_cell(nullptr, {}, piece->counted_from, start, close, extended, ms, bucket,
+                                                unasked);
+        if (until) *until = std::min(*until, ms < close ? close : ms < extended ? extended : restart);
+    } else if (marked) {
         // A date that a list alone names, such as a Saturday, has the hours of the last date before it.
         const auto date = day_number(day.trading_date);
         auto entry = date;

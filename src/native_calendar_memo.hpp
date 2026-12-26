@@ -148,14 +148,27 @@ std::optional<std::string_view> unreadable_entry(std::string_view hours);
 struct ListedDay {
     const SessionCalendar* hours = nullptr;
     int64_t date = 0, opens = 0, closes = 0;
+    // Two of its parts trade at one time of the clock, as those of a Monday that trades on Saturday, too. So
+    // the time of the day alone doesn't say which of them it is: piece_at does.
+    bool parts_meet = false;
 
     // The first window can open on an earlier date. A window that starts
-    // before it on the clock opens on the trading date itself.
+    // before it on the clock opens on the trading date itself. Where parts
+    // meet, each opens on the day that it names.
     int64_t open_of(const SessionWindow& window) const noexcept {
         const int start = window.start_minutes(), origin = hours->origin_minutes();
+        if (parts_meet) return (date + window.start_day_offset()) * 1440 + start;
         return (start < origin ? date * 1440 : opens - origin) + start;
     }
 };
+// What trades between two commas on a day whose parts meet, as the list of trading days (trading_day.hpp)
+// has it. Its bars are counted from `counted_from`, and `next` is where the piece behind it opens. In ms.
+struct DayPiece {
+    int64_t opens, counted_from, closes, late_until, next;
+    bool first;  // the day opens with it
+};
+// The piece that has opened last by `ms`. None on any other day, and none where a U or an S joins it to another one.
+std::optional<DayPiece> piece_at(const SessionCalendar& calendar, const ListedDay& day, int64_t ms);
 // The first listed date from `date` on, and the last one before it.
 std::optional<ListedDay> listed_from(const SessionCalendar& calendar, int64_t date);
 std::optional<ListedDay> listed_before(const SessionCalendar& calendar, int64_t date);

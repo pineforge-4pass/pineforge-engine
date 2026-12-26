@@ -1515,10 +1515,12 @@ bool session_argument_intraday_bar(int64_t bar_ms, const std::string& session,
     if (!found && !in_break) return false;
     if (marked) {
         // By this text alone, also where it is the symbol's: a script's own
-        // hours don't follow the dates that the run lists.
+        // hours don't follow the dates that the run lists. The hours of one
+        // entry don't say its date, which a day whose parts meet needs.
+        const auto& hours = entry && entry->parts_meet ? session : cache.session;
         const internal::TradingCalendarScope text(nullptr, nullptr, nullptr);
-        open_ms = session_intraday_bucket_open_ms(bar_ms, tf_ms / 1000, tz, cache.session);
-        close_ms = session_intraday_bucket_end_ms(bar_ms, tf_ms / 1000, tz, cache.session);
+        open_ms = session_intraday_bucket_open_ms(bar_ms, tf_ms / 1000, tz, hours);
+        close_ms = session_intraday_bucket_end_ms(bar_ms, tf_ms / 1000, tz, hours);
         steady.none();  // the feed's late opens count here too
         // Ahead of the day's first open the grid is still the one that has ended.
         if (in_break && close_ms <= bar_ms) return false;
@@ -8972,6 +8974,9 @@ static DayPart day_part(int64_t ms, const std::string& tz, const std::string& se
         if (one.open <= ms && ms < one.close) part = one;
         else (one.open < ms ? before : behind) = true;
     };
+    const auto* const usual = native_calendar::kept_calendar(session, tz);
+    const auto entry = entry_day(usual, ms);
+    const auto piece = entry ? native_calendar::piece_at(*usual, *entry, ms) : std::nullopt;
     if (filed && (!filed->carried || filed->held.value_or(false))) {
         // Hours of the date's own. Two parts of them can open at one time of different days.
         const auto* own = native_calendar::kept_calendar(filed->hours, tz);
@@ -8993,6 +8998,10 @@ static DayPart day_part(int64_t ms, const std::string& tz, const std::string& se
             joined = window;
         }
         if (joined) look_at(*joined);
+    } else if (piece) {
+        look_at({piece->opens, piece->late_until});
+        before = before || !piece->first;
+        behind = piece->next != std::numeric_limits<int64_t>::max() || filed.has_value();
     } else if (const auto* hours = session_at(session, tz, ms)) {
         struct tm local {};
         decompose_ms_local(ms, tz, local);
