@@ -19,6 +19,7 @@
 #include "../native_feed_period.hpp"
 #include "../session_grid_policy.hpp"
 #include "../timezone.hpp"
+#include "../trading_day_of_row.hpp"
 #include "pine_host_reads.hpp"
 #include "pine_run_failure.hpp"
 #include "pine_value_admission.hpp"
@@ -4872,37 +4873,46 @@ internal::TradingSessions trading_sessions(const internal::TradingSessions& list
     return days;
 }
 
-// A file of days can give no closes, and its days last 24 hours then. One that is stamped exactly at the opening of its
-// date closes with the hours of that date, a listed short day with its own. Every other bar keeps the close with which
-// it came. Empty if they all do.
+// A file of days can give no closes, and its days last 24 hours then. One that is stamped exactly at an opening closes
+// with its date, a listed short day by its own hours. What opens on the evening before can go on over a date that has
+// no bar: the night in front of a day off counts for the date behind it, and the exchange joins trading on a day off
+// with that one. Nobody has rows of that symbol to see it. So such a bar closes with the last date ahead of the next
+// one, rather a day too late than before its last price was there. Every other bar keeps the close with which it came.
+// Empty if they all do.
 std::vector<std::int64_t> closes_by_hours(const NativeInstrumentFeedReadView& feed, const SymInfo& symbol,
                                           const internal::TradingSessions* listed) {
     std::vector<std::int64_t> closes;
     const bool regular = symbol.session_kind == "extended" && !symbol.regular_hours.empty();
     const auto &tz = symbol.timezone, &hours = regular ? symbol.regular_hours : symbol.session;
-    const auto* const calendar = tz.empty() || hours.empty() ? nullptr : native_calendar::kept_calendar(hours, tz);
-    if (!calendar) return closes;
-    static const auto one_day = *native_calendar::parse_timeframe("1D");
+    if (tz.empty() || hours.empty()) return closes;
     constexpr std::int64_t whole_day = 86'400'000;
     const NativeDayPartitionScope no_days(nullptr);
     const internal::TradingCalendarScope dates(nullptr, listed, &symbol);
-    auto& memo = native_calendar::window_calendar_memo(*calendar);
-    const auto hours_of_date = [&](std::int64_t opens) -> std::optional<SessionPeriod> {
-        if (const auto* const day = listed ? dated_session(*listed, opens) : nullptr)
-            return SessionPeriod{day->first, day->second};
-        if (const auto day = internal::TradingCalendarScope::corrected_day(opens, tz, hours)) return day->bounds;
-        const auto day = native_calendar::interval_containing(*calendar, one_day, opens, memo);
-        return day ? std::optional(SessionPeriod{day->eligible_open_ms, day->last_traded_close_ms}) : std::nullopt;
-    };
     const auto* const bars = feed.bars.data;
+    const auto day_of = [&](std::size_t at) {
+        return internal::trading_day_of_row(bars[at].timestamp, internal::RowStamps::plain, tz, hours);
+    };
+    // The night of a day off that the run was told is that of the next date, and this one can have an opening of its
+    // own by the hours.
+    const auto at_usual_opening = [&](std::int64_t stamp) {
+        const internal::TradingCalendarScope usual(nullptr, nullptr, nullptr);
+        const auto day = internal::trading_day_at(stamp, tz, hours);
+        return day && day->opens == stamp;
+    };
     for (std::size_t at = 0; at < feed.bars.size; ++at) {
         const auto opens = bars[at].timestamp, given = feed.close_ms[at];
         if (given - opens != whole_day) continue;
-        const auto day = hours_of_date(opens);
-        if (!day || day->open != opens || day->close <= opens || day->close == given
-            || (at + 1 < feed.bars.size && day->close > bars[at + 1].timestamp)) continue;
+        auto day = day_of(at);
+        if (!day || day->closes == given || (day->opens != opens && !at_usual_opening(opens))) continue;
+        const bool followed = at + 1 < feed.bars.size;
+        if (followed && opens < wall_minute_ms(day->date * 1440, tz)) {
+            const auto next = day_of(at + 1);
+            const auto last = next ? internal::trading_day_before(next->date, tz, hours) : std::nullopt;
+            if (last && last->date > day->date) day = last;
+        }
+        if (day->closes <= opens || (followed && day->closes > bars[at + 1].timestamp)) continue;
         if (closes.empty()) closes.assign(feed.close_ms, feed.close_ms + feed.bars.size);
-        closes[at] = day->close;
+        closes[at] = day->closes;
     }
     return closes;
 }

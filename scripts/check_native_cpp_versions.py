@@ -266,7 +266,7 @@ BAR_VIEW_READS = {
         'const auto* const bars = feed.bars.data;',
         'for (std::size_t at = 0; at < feed.bars.size; ++at) {',
         'const auto opens = bars[at].timestamp, given = feed.close_ms[at];',
-        '|| (at + 1 < feed.bars.size && day->close > bars[at + 1].timestamp)) continue;',
+        'const bool followed = at + 1 < feed.bars.size;',
         'if (closes.empty()) closes.assign(feed.close_ms, feed.close_ms + feed.bars.size);',
         # untraded_session: whether a bar that a file cuts begins with a date without trading. The
         # stamps and the ends of the bars in front tell it; no price.
