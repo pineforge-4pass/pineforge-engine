@@ -416,7 +416,9 @@ days that is stamped so has its Mondays on Sundays, and by that the run knows it
 for the date behind its stamp then, as if it were stamped at its opening. In a file of a few days
 without a Monday nothing tells it: stamp them at their openings or at midnight. A market that trades
 from Sunday to Thursday has bars on Sundays as well. Name its days in the hours (`0400-2000:12345`)
-or hand in the list of all its trading days, and each of them keeps its date. A live run goes by its
+or hand in the list of all its trading days, and each of them keeps its date. By either the run knows
+its weeks on file, too: each lasts from its Sunday up to the next one, and is over with Thursday's
+last bar. A live run goes by its
 history. In winter London's midnight is 00:00 UTC, and such stamps carry the date itself. So a run
 that began then stops at the first bar behind the change of London's clocks.
 

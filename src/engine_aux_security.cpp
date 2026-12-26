@@ -933,6 +933,25 @@ static void open_left_out_dates(const std::vector<Bar>& bars, std::vector<Bar>& 
     }
 }
 
+// Whether the exchange's weeks begin inside those of the calendar, right behind the weekend that the hours have there:
+// on a Sunday, where a market trades from then to Thursday. No week of the calendar ends one of them. Hours that leave
+// out Saturday and Sunday have no such weekend, and hardly anything is asked of them.
+static bool begin_inside_weeks(const std::vector<Bar>& weeks, const std::string& tz, const std::string& session) {
+    const internal::TradingCalendarScope usual(nullptr, nullptr, nullptr);
+    const NativeDayPartitionScope by_hours(nullptr);
+    const auto week_of = [](int64_t date) { return internal::joined_period(date, CalendarPeriod::WEEK, 1); };
+    const auto trades_at_weekends = [&](const Bar& week) {
+        const auto sunday = week_of(week.timestamp / kMsPerDay).last;  // some weekend beside it
+        return internal::named_by_hours(sunday, tz, session) || internal::named_by_hours(sunday - 1, tz, session);
+    };
+    if (weeks.empty() || (!trades_at_weekends(weeks.front()) && !trades_at_weekends(weeks.back()))) return false;
+    return std::any_of(weeks.begin(), weeks.end(), [&](const Bar& week) {
+        const auto day = internal::trading_day_of_row(week.timestamp, internal::RowStamps::plain, tz, session);
+        const auto before = day ? internal::trading_day_before(day->date, tz, session) : std::nullopt;
+        return before && before->date + 1 < day->date && week_of(day->date).first <= before->date;
+    });
+}
+
 void BacktestEngine::open_native_feeds(const Bar* rows, int n, bool carry_on, bool at_openings) {
     const auto row_unit = calendar_period_for(input_tf_);
     for (auto& feed : native_security_feeds_) feed.take_given_stamps();
@@ -1119,6 +1138,10 @@ void BacktestEngine::open_native_feeds(const Bar* rows, int n, bool carry_on, bo
             feed.cut_days = internal::days_cut_by_file(days(), feed.bars, unit, prices, syminfo_.timezone,
                                                        syminfo_.session);
         bool by_stamps = false;  // whether each bar lasts to the next stamp, whatever date the hours give its own one
+        const auto own_weeks = [&] {  // so do weeks that the calendar doesn't end
+            return unit == CalendarPeriod::WEEK && prices.bars && how != internal::RowStamps::own_close && !days_meet()
+                && begin_inside_weeks(feed.bars, syminfo_.timezone, syminfo_.session);
+        };
         bool own_prices = false;  // whether such weeks or months have the highs and the lows of the run's days
         std::shared_ptr<const SessionDates> nights;  // the bars of a week or a month beside a night alone
         if (row_unit == CalendarPeriod::NONE) {
@@ -1195,6 +1218,7 @@ void BacktestEngine::open_native_feeds(const Bar* rows, int n, bool carry_on, bo
                 open_with_cuts(feed.opened, feed.bars, *feed.cut_days, rows, static_cast<std::size_t>(std::max(n, 0)));
             }
             feed.days_by_hours = by_stamps && (!days_meet() || at_midnight);
+            by_stamps = by_stamps || (feed.cut == internal::FileCut::none && own_weeks());
             // The list of all trading days knows each date that trades. Without it the rows and the file show those
             // that have no bar. The bars of a file with such a cut hold other rows than those of the dates that they
             // name.
@@ -1273,8 +1297,8 @@ void BacktestEngine::open_native_feeds(const Bar* rows, int n, bool carry_on, bo
             // Weeks and months of other days than those of the list last by their stamps, too. Others can begin inside
             // the last session of the one before, and several of them are made of these (periods_among_days).
             if (!by_stamps && !of_chart && prices.bars
-                && internal::holds_other_days(feed.rows(), unit, daily_stamp_calendar_, rows, count, ended,
-                                              syminfo_.timezone, syminfo_.session)
+                && (own_weeks() || internal::holds_other_days(feed.rows(), unit, daily_stamp_calendar_, rows, count,
+                                                              ended, syminfo_.timezone, syminfo_.session))
                 && !internal::periods_among_days(feed.bars, feed.rows(), unit, rows, count, syminfo_.timezone,
                                                  syminfo_.session)) {
                 feed.opened.clear();
