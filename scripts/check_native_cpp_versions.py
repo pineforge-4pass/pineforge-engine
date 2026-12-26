@@ -268,11 +268,17 @@ BAR_VIEW_READS = {
         'const auto opens = bars[at].timestamp, given = feed.close_ms[at];',
         'const bool followed = at + 1 < feed.bars.size;',
         'if (closes.empty()) closes.assign(feed.close_ms, feed.close_ms + feed.bars.size);',
+        # So does a bar within the day, in front of a gap in the stamps.
+        'const auto* const bars = feed.bars.data;',
+        'for (std::size_t at = 0; at < feed.bars.size; ++at) {',
+        'const auto opens = bars[at].timestamp, given = feed.close_ms[at];',
+        'const auto next = at + 1 < feed.bars.size ? bars[at + 1].timestamp : std::numeric_limits<std::int64_t>::max();',
+        'if (closes.empty()) closes.assign(feed.close_ms, feed.close_ms + feed.bars.size);',
         # untraded_session: whether a bar that a file cuts begins with a date without trading. The
         # stamps and the ends of the bars in front tell it; no price.
         'const auto* const bars = file.bars.data;',
         'const auto* const ends = file.close_ms;',
-        'if (!days.closes.empty() && days.feed == static_cast<std::int64_t>(at)) feed.close_ms = days.closes.data();',
+        'if (!closes.empty() && file == static_cast<std::int64_t>(at)) feed.close_ms = closes.data();',
         # T4 test_lent_symbol_digest and T5 test_restored_symbol_feeds:
         # the complete feed directory moves; restore copies the vector.
         'site.close_ms = 0;',

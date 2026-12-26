@@ -1651,7 +1651,9 @@ private:
                 NativeDayPartition partition;
             };
             std::int64_t feed = -1;  // these daily bars, -1 without any
-            std::vector<std::int64_t> closes;  // of them, if the hours give one to a day that came without
+            // The closes of each file that a site reads, by its place, if the hours give one to a bar that came without.
+            // Else empty.
+            std::vector<std::pair<std::int64_t, std::vector<std::int64_t>>> closes;
             Day kept[5];             // as many as a long weekend with a day on either side
             std::size_t next = 0;
             // The last two stamps that a site asked about (session_at), with the answer and the engine call. All sites

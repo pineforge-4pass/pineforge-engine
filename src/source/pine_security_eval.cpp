@@ -4917,6 +4917,33 @@ std::vector<std::int64_t> closes_by_hours(const NativeInstrumentFeedReadView& fe
     return closes;
 }
 
+// A bar within the day that came without a close lasts its whole length, too. But the hours end the last one of a day or
+// of a session with that, as on the symbol's own chart. They are asked only where the next bar doesn't open at such a
+// close, and only for a bar that opens where they begin one. So a print at the close keeps its end, and so does each bar
+// of a file that counts from another time. Empty if all of them do.
+std::vector<std::int64_t> closes_within_day(const NativeInstrumentFeedReadView& feed, const std::string& tf,
+                                            const SymInfo& symbol, const internal::TradingSessions* listed) {
+    std::vector<std::int64_t> closes;
+    static const std::string none;
+    const auto &tz = symbol.timezone, &hours = symbol.session;
+    const auto length = std::int64_t{1000} * internal::tf_to_clock_seconds(tf);
+    if (tz.empty() || hours.empty() || length <= 0) return closes;
+    const NativeDayPartitionScope no_days(nullptr);
+    const internal::TradingCalendarScope dates(nullptr, listed, &symbol);
+    const auto* const bars = feed.bars.data;
+    for (std::size_t at = 0; at < feed.bars.size; ++at) {
+        const auto opens = bars[at].timestamp, given = feed.close_ms[at];
+        const auto next = at + 1 < feed.bars.size ? bars[at + 1].timestamp : std::numeric_limits<std::int64_t>::max();
+        if (given - opens != length || next == given) continue;
+        if (timeframe_time(opens, tf, none, none, tf, tz, hours) != opens) continue;
+        const auto close = timeframe_time_close(opens, tf, none, none, tf, tz, hours);
+        if (is_na(close) || close <= opens || close == given || close > next) continue;
+        if (closes.empty()) closes.assign(feed.close_ms, feed.close_ms + feed.bars.size);
+        closes[at] = close;
+    }
+    return closes;
+}
+
 // The session in which the day at `at` is stamped, if it had no trade ahead of that stamp. The bars of a file that is
 // cut touch wherever the market trades across the cut. So where the bar in front is over when that session opens, the
 // date is off, as at Christmas, whether anybody has told it or not. But in a file of dates each bar looks like that,
@@ -5054,7 +5081,8 @@ NativeInstrumentFeedReadView source::PineStrategyHost::feed_for_sites(
     const auto views = NativeExecutionConsumer::bound(*this).bar_views();
     auto feed = native_instrument_feed_view(
         installed_symbol_feed(at), views.instrument_feed_count ? views.instrument_feeds[at] : nullptr);
-    if (!days.closes.empty() && days.feed == static_cast<std::int64_t>(at)) feed.close_ms = days.closes.data();
+    for (const auto& [file, closes] : days.closes)
+        if (!closes.empty() && file == static_cast<std::int64_t>(at)) feed.close_ms = closes.data();
     return feed;
 }
 
@@ -5208,12 +5236,18 @@ void source::PineStrategyHost::open_foreign_security_site(
         shared.dates = site.dates;
         if (auto& days = *shared.days; days.feed >= 0) {
             const auto pos = static_cast<std::size_t>(days.feed);
-            days.closes = closes_by_hours(feed_for_sites(days, pos), site.syminfo, site.dates.get());
+            days.closes.emplace_back(days.feed,
+                                     closes_by_hours(feed_for_sites(days, pos), site.syminfo, site.dates.get()));
             if (site.dates)
                 shared.dates = std::make_shared<const internal::TradingSessions>(
                     trading_sessions(*site.dates, feed_for_sites(days, pos)));
         }
     }
+    auto& ends = shared.days->closes;
+    if (calendar_period_for(site.tf) == CalendarPeriod::NONE
+        && std::none_of(ends.begin(), ends.end(), [feed](const auto& one) { return one.first == feed; }))
+        ends.emplace_back(feed, closes_within_day(feed_for_sites(*shared.days, site.feed), site.tf, site.syminfo,
+                                                  known ? known->calendar.get() : nullptr));
     site.days = shared.days;
     site.dates = shared.dates;
     warn_beside_untold_days(site);
