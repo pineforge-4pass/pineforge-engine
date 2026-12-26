@@ -9811,6 +9811,39 @@ void source::PineStrategyHost::name_partings() noexcept {
     }
 }
 
+void source::PineStrategyHost::name_traded_day_off(std::int64_t ms) const noexcept {
+    // A list of all trading days says ahead which bars a day has.
+    const auto& off = syminfo_.session_holidays;
+    if (off.empty() || !symbol_calendar_.empty()) return;
+    try {
+        const auto &tz = syminfo_.timezone, &session = syminfo_.session;
+        const auto filed = Days::corrected_day(ms, tz, session);
+        if (!filed || !filed->carried) return;
+        const Days usual(nullptr, nullptr, nullptr);  // the date that the hours alone give it
+        const auto* const hours = native_calendar::kept_calendar(session, tz);
+        const auto day = hours ? native_calendar::session_day_at(*hours, ms) : std::nullopt;
+        if (!day) return;
+        const auto date = native_calendar::native_civil_date(day->ordinal);
+        if (std::find(off.begin(), off.end(), date.year * 10000 + date.month * 100 + date.day) == off.end()) return;
+        std::tm local{};
+        decompose_ms_local(ms, tz, local);
+        char facts[160];
+        std::snprintf(facts, sizeof facts,
+                      "{\"day_off\":\"%04lld-%02d-%02d\",\"first_day\":\"%04d-%02d-%02d\",\"first_time\":\"%02d:%02d\"",
+                      static_cast<long long>(date.year), date.month, date.day, local.tm_year + 1900, local.tm_mon + 1,
+                      local.tm_mday, local.tm_hour, local.tm_min);
+        NativeExecutionConsumer::bound(*this).record_live_run_warning(
+            -1, "bars_on_named_day_off", std::string(facts)
+                + ",\"hint\":\"this date is named as a day off, and the feed has bars on it; they count for the next"
+                  " trading day, as in a backtest; until they came the run took the day for closed, so a time_close()"
+                  " of several days, a week or a month that ends in front of it was a later one than in a backtest; if"
+                  " the date trades for itself, take it off session_holidays; if it trades for the next trading day,"
+                  " the list of all trading days (symbol_calendar_days) tells the run so ahead\"}");
+    } catch (...) {
+        NativeExecutionConsumer::mark_run_warnings_unavailable(const_cast<PineStrategyHost&>(*this));
+    }
+}
+
 void source::PineStrategyHost::note_live_close(std::int64_t ms) const {
     const auto rows = scheduler_.retained_input();
     if (foreign_context_ || row_unit() != CalendarPeriod::NONE
@@ -9819,6 +9852,7 @@ void source::PineStrategyHost::note_live_close(std::int64_t ms) const {
     const auto width = PineScheduler::row_width(*this);
     auto* const live = live_closes(*this, rows, width, syminfo_);
     if (!live || ms <= live->newest) return;
+    if (ms > live->close) name_traded_day_off(ms);
     if (ms > live->close && !live->outside) live->outside = Days::trades_outside(live->newest, ms, width, syminfo_);
     if (ms > live->close && Days::traded_early(ms, syminfo_)) return;
     bool trades = true;  // the hours or an earlier row show that its date does

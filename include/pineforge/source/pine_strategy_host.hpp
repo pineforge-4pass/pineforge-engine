@@ -3742,6 +3742,8 @@ private:
     void name_unseen_bar(const Bar& chart) noexcept;
     // Once, when a live run begins: where it can part from a backtest over the same bars, as far as its start shows it.
     void name_partings() noexcept;
+    // A live row opens at `ms`, behind the last day's close: the run says it if a day off holds it that it was told.
+    void name_traded_day_off(std::int64_t ms) const noexcept;
     // A live row that opens at `ms` has begun.
     void note_live_close(std::int64_t ms) const;
     // Whether the print at `close` has come to a live run, or can still come, and has a chart bar
