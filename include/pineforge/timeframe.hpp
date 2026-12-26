@@ -2533,13 +2533,7 @@ struct LongerBars {
     std::size_t count = 0;
     CalendarPeriod unit = CalendarPeriod::NONE;
     RowStamps stamps = RowStamps::plain;
-    // Whether the closes of an exchange's weeks or months say nothing of the run's days round the clock, for most of
-    // these bear other dates than the first one of each (bear_other_dates).
-    bool other_dates = false;
 };
-// Whether most of these weeks or months bear a date and no time, and not the first date of the week or the month. One
-// with its last date, such as a Sunday, closes with the day that has its stamp, also where this day only opens there.
-bool bear_other_dates(const LongerBars& bars, const std::string& tz);
 // What their opening prices tell of a file, each of its bars of `unit`, that has the stamps of own closes. A longer bar
 // opens with its first shorter one. Read as own closes, that is the first one with the date of the longer bar or a
 // later one. For a month it is the first one in it, also a Saturday's that nobody told. In a file of last closes it is
