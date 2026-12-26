@@ -1032,6 +1032,13 @@ struct Machine::Round {
         tickets.erase(old);
         tickets.insert(place, first);
     }
+    // Other units change the turn, not where the price was met.
+    void still_met(Ticket old, Ticket place) {
+        const auto before = met.find(old);
+        if (!before) return;
+        met.erase(old);
+        met.insert(place, *before);
+    }
     Table<> collected; // still the order that was collected?
     Table<> made; // remade in this pass of the trails
     Table<> reduced; // until a fill: {exit, kind} cut
@@ -4899,11 +4906,7 @@ bool Machine::act(const Group& group, Ticket team, const Turn* filled, Round* ro
             old = std::exchange(work.edit()[member.leg].place, place);
             if (old <= told_) told_ = place;
         }
-        // A reduction changes the turn, not where the price was met.
-        if (const auto met = round->met.find(old)) {
-            round->met.erase(old);
-            round->met.insert(place, *met);
-        }
+        round->still_met(old, place);
         requeued(old, place);
     }
     members.clear();
@@ -5358,8 +5361,14 @@ What Machine::make(Lot& lot, Exit& x, Round& round, double at, Steps wanted, Ste
         } else {
             const bool cut = round.keeps_turns && p.kind != Price::Market && units && prev && prev->steps;
             const bool retain = same && Grant{prev->level, cut ? units : prev->steps} == Grant{p.level, units};
+            // How long a limit has waited and where its price was met belong to the order and its level,
+            // not to its units. Whoever cuts the lot changes its turn alone. Another level begins anew,
+            // and so does a call, or an exit that had no units for a time.
+            const bool mark_stays = retain
+                || (same && (!called || better) && units && prev->steps && prev->level == p.level);
             p.place = retain ? prev->place : ++state_.tail;
-            if (p.kind == Price::Limit) p.first_leg = retain ? prev->first_leg : round.passage();
+            if (p.kind == Price::Limit) p.first_leg = mark_stays ? prev->first_leg : round.passage();
+            if (mark_stays && !retain) round.still_met(prev->place, p.place);
             // An emptied exit that has units again stands beside its old record, also where its
             // trail has moved the stop since.
             if (same && empty && prev->reservation && p.reservation) p.reservation = prev->reservation;
