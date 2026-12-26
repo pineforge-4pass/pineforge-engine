@@ -776,6 +776,22 @@ bool closes_usual_day(const SymInfo& symbol, const SessionDates* trading_days, i
 // date, by hours of its own or by the list of all `trading_days`. A day with rows has one, also on a date that the run
 // was told to be off. A feed that has announced closing prints sends one there.
 bool closes_trading_day(const SymInfo& symbol, const SessionDates& trading_days, int64_t ms);
+// Whether a named day off would open at `ms`, the very close of the trading day in front of it, as round the clock. A
+// closing print there has the time of both. The list of all `trading_days` says itself when the next one opens.
+bool closes_into_day_off(const SessionCalendar& calendar, const SymInfo& symbol, const SessionDates& trading_days,
+                         int64_t ms, SessionDayMemo& memo);
+// The first closing print of a history at such a close: a row there, and no other one while the day off would trade.
+std::optional<int64_t> print_before_day_off(const SessionCalendar& calendar, const SymInfo& symbol,
+                                            const SessionDates& trading_days, const Bar* rows, std::size_t count,
+                                            SessionDayMemo& memo);
+// What a run says once of the first of these prints, in its history or live. The next trading day opens with it so far.
+// When that day opens with its own first row, these two questions and the words go.
+inline constexpr char kPrintBeforeDayOff[] = "closing_print_before_day_off";
+inline constexpr char kPrintBeforeDayOffHint[] =
+    "This closing print lies in front of a day off that would open at the same moment. So the run takes it for the"
+    " opening of the next trading day, of its week and its month, and shows its time there. A chart of days or longer"
+    " that is made of shorter bars can begin a bar with it, and a live run stops there. Leave all closing prints out,"
+    " of the feed and of the history file, and don't set closing_prints.";
 // The close at which a feed that has announced closing prints owes the next one behind its newest input: the last one
 // of that trading day, or with `at_breaks` the end of the part of the hours that holds the input. `last` is the time of
 // this trade or the opening of this bar, which lasts `until` then. None where the feed owes none, such as behind the

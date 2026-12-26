@@ -427,6 +427,13 @@ announced with `closing_prints` didn't come (#strategy_set_syminfo_metadata). Th
 shows it, or a time behind that close (@ref streaming). Its arguments are `first_day` (`yyyy-mm-dd`)
 and `first_time` (`hh:mm`), the first such close by the clock of the exchange, and `hint`.
 
+`closing_print_before_day_off` appears once per historical or live run, at site -1, when a closing
+print lies in front of a day off that the run lists (#strategy_add_syminfo_session_holiday) and the
+hours would open that day at the same moment, as round the clock. The run takes the print for the
+opening of the next trading day, of its week and its month, too (@ref report_schema). Its arguments
+are `first_day` (`yyyy-mm-dd`) and `first_time` (`hh:mm`), the first such close by the clock of the
+exchange, and `hint`.
+
 `live_input_at_a_close` appears once per live run, at site -1, when a bar of the chart's own
 timeframe is stamped where trading ends, or a trade comes in the minute that begins there, and
 `closing_prints` is not set (#strategy_set_syminfo_metadata). The run takes it like any other one,

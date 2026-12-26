@@ -6427,6 +6427,10 @@ bool NativeExecutionConsumer::begin_ready(NativeStrategyHost& engine, NativeRunP
     // Every feed this run reads is installed by now, the host's and the
     // declared series' alike: the daily feed's stamps label the D bars.
     if (!weeks) prepare_day_labels(engine, begin_bars, begin_n);
+    const auto print = input_tf_.is_fixed() && begin_n > 0
+        ? native_calendar::print_before_day_off(calendar_, engine.syminfo_, engine.daily_stamp_calendar_, begin_bars,
+                                                static_cast<std::size_t>(begin_n), calendar_memo_) : std::nullopt;
+    if (print) name_live_input(native_calendar::kPrintBeforeDayOff, native_calendar::kPrintBeforeDayOffHint, *print);
     return true;
 }
 
@@ -13564,6 +13568,8 @@ void NativeExecutionConsumer::name_input_at_a_close(const NativeStrategyHost& en
     if (!native_calendar::trading_ends_at(calendar_, symbol, at, calendar_memo_)
         || native_calendar::in_extension(calendar_, at, calendar_memo_)) return;
     if (spec_ptr()->closing_prints) {
+        if (native_calendar::closes_into_day_off(calendar_, symbol, days, at, calendar_memo_))
+            name_live_input(native_calendar::kPrintBeforeDayOff, native_calendar::kPrintBeforeDayOffHint, at);
         if (spec_ptr()->prints_at_breaks || native_calendar::closes_trading_day(symbol, days, at)) return;
         name_live_input("live_input_at_a_close",
                         "This print lies in front of a break inside the trading day. If the feed sends one there each"

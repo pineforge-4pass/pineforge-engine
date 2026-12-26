@@ -746,6 +746,7 @@ A bar that has ended by that opening doesn't give it, nor does a stamp that carr
 When a run has ended well, `pineforge-run` and `docker/run_json.py` also write those warnings to
 the screen (stderr) that tell of a wrong or untold day: `weekday_without_bars_counted`,
 `bars_outside_named_hours`, `bars_stamped_at_their_end`, `chart_bars_stamped_ahead`,
+`closing_print_before_day_off`,
 `days_cut_elsewhere`, `days_stamped_at_a_close`, `exchange_bars_stamped_at_a_close`,
 `listed_days_begin_late`, `bars_on_unlisted_day`, `bars_on_unnamed_day`,
 `no_bars_outside_regular_hours`, `other_symbol_beside_daily_bars`,
@@ -914,7 +915,7 @@ close: at noon ahead of a break, or at the end of a night that opens the day, as
 Friday where the hours put it there. Nothing waits for a print there: a chart bar that the break
 cuts short ends with its last input, and a print behind it is in none. The warning names the first
 such bar or trade, on every chart. If the feed sends one there each time, set 2, else leave this
-one out of the feed. A print at the last close of a day raises no warning, nor does one at an early
+one out of the feed. A print at the last close of a day doesn't raise it, nor does one at an early
 close that the run was told. With 2 none does. In both cases `args` holds `first_day` (string,
 `yyyy-mm-dd`) and `first_time` (string, `hh:mm`), the first such time by the clock of the exchange,
 and `hint` (string), what to do.
@@ -931,6 +932,21 @@ warning of this list, for a closing auction can take ten minutes and more. A run
 never has the warning, and it changes no value. `args` holds `first_day` (string, `yyyy-mm-dd`) and
 `first_time` (string, `hh:mm`), that close by the clock of the exchange, and `hint` (string), what to
 do.
+
+`closing_print_before_day_off` appears once when a closing print lies in front of a day off of
+`session_holidays` that would open at the same moment by the hours, as round the clock: at 17:00 on
+a Thursday on `1700-1700` with the Friday off. The print is the last price of that Thursday. But the
+run also takes it for the opening of the next trading day, of its week and its month: their times,
+such as `time("D")` behind the day off, show Thursday's 17:00 in place of Sunday's. A chart of days,
+weeks or months that the run joins from shorter bars can begin a bar with the print, and a live run
+stops there. Where one weekday opens at another time than the day before it closes, such as Monday
+on `1700-1700:3456|1715F-1700:2`, the trading day in front of the day off lacks the print as well. A
+run over history names the first such print as it begins: a bar at that close with no other one on
+the day off. A live run names the first that comes, if `closing_prints` is set. Leave all closing
+prints out, of the feed and of the history file, and don't set `closing_prints`: then each day opens
+with its own first bar, and such a chart goes on. Beside the list of all trading days the warning
+doesn't come. `args` holds `first_day` (string, `yyyy-mm-dd`) and `first_time` (string, `hh:mm`),
+that close by the clock of the exchange, and `hint` (string), what to do.
 
 An absent getter or an empty list leaves the report byte-identical to the earlier
 shape, with no `warnings` key. Unknown codes and their argument objects are

@@ -5267,6 +5267,34 @@ bool closes_trading_day(const SymInfo& symbol, const SessionDates& trading_days,
     return (listed && listed->second == ms) || closes_by_clock(symbol.session, symbol.timezone, ms);
 }
 
+bool closes_into_day_off(const SessionCalendar& calendar, const SymInfo& symbol, const SessionDates& trading_days,
+                         int64_t ms, SessionDayMemo& memo) {
+    return trading_days.empty() && !symbol.session_holidays.empty() && in_session(calendar, ms, memo)
+        && trading_ends_at(calendar, symbol, ms, memo) && closes_trading_day(symbol, trading_days, ms);
+}
+
+std::optional<int64_t> print_before_day_off(const SessionCalendar& calendar, const SymInfo& symbol,
+                                            const SessionDates& trading_days, const Bar* rows, std::size_t count,
+                                            SessionDayMemo& memo) {
+    const auto* const end = rows + count;
+    std::optional<int64_t> first;
+    for (const auto named : symbol.session_holidays) {
+        const auto date = native_civil_days(named / 10000, named / 100 % 100, named % 100);
+        const auto noon = resolve_civil_minutes(calendar.timezone(), date * 1440 + 720);
+        auto off = noon ? session_day_at(calendar, *noon, memo) : std::nullopt;
+        if (off && off->ordinal < date) off = session_day_at(calendar, off->next_origin_ms, memo);
+        if (!off || off->ordinal != date || off->spans.empty()) continue;
+        const auto opens = off->spans.front().first;
+        const auto* const row = std::lower_bound(rows, end, opens,
+            [](const Bar& bar, int64_t ms) { return bar.timestamp < ms; });
+        const bool alone = row != end && row->timestamp == opens
+            && (row + 1 == end || row[1].timestamp >= off->spans.back().second);
+        if (alone && (!first || opens < *first) && closes_into_day_off(calendar, symbol, trading_days, opens, memo))
+            first = opens;
+    }
+    return first;
+}
+
 std::optional<int64_t> print_owed(const SessionCalendar& calendar, const SymInfo& symbol,
                                   const SessionDates& trading_days, int64_t last, int64_t until, bool at_breaks,
                                   SessionDayMemo& memo) {
