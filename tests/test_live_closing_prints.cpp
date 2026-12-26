@@ -115,6 +115,7 @@ struct Play {
     bool trades = false;             // as four trades each
     Odd odd = {};
     int until = last_day;
+    bool spread = false;  // these come over the whole row, and not all at its beginning
 };
 std::vector<std::string> requests_on(const std::string& chart) {
     static const std::vector<std::string> all{"15", "30", "45", "60", "90", "120", "180", "240", "300", "1D"};
@@ -271,11 +272,12 @@ bool taken_live(Script& live, const std::vector<Bar>& rows, const Play& play, bo
         }
         const bool print = row->high == row->low;
         Stamp time = row->timestamp;
+        const Stamp over = print ? time : end_of(play, time), apart = play.spread ? (over - time) / 4 : minute;
         for (const double price : {row->open, row->high, row->low, row->close}) {
             taken = taken && live.stream_push_tick({time, ++number, price, row->volume / 4});
-            if (!print) time += minute;
+            if (!print) time += apart;
         }
-        taken = taken && live.stream_advance_time(print ? row->timestamp : end_of(play, row->timestamp));
+        taken = taken && live.stream_advance_time(over);
     }
     return taken && (!ends || live.stream_end(false));
 }
@@ -435,11 +437,18 @@ int main() {
             for (const Odd& days : {listed_evening, listed_later})
                 count({share, chart, requests, false, at(live_day, 570), trades, days});
         }
-    // Hours with a comma or in several entries end the chart's last bar at their close, and it goes on all the same.
+    // Hours with a comma or in several entries end the chart's last bar at their close, and it goes on all the same. So
+    // does a row of single trades, as that of an hour from 15:30 on.
     const Odd late_afternoon{"such a late close behind a break", {{10, {{570, noon, false}, {780, 1140}}}}, {}, true};
-    for (const char* const chart : {"30", "45", "60", "240", "1D"}) {
-        count({two_parts, chart, requests_on(chart), false, at(live_day, 570), false, late_afternoon});
-        count({by_entries, chart, requests_on(chart), false, at(live_day, 570), false, listed_late});
+    const Market hourly_entries{by_entries.hours, by_entries.parts, 60};
+    for (const bool trades : {false, true}) {
+        for (const char* const chart : {"30", "45", "60", "240", "1D"}) {
+            count({two_parts, chart, requests_on(chart), false, at(live_day, 570), trades, late_afternoon});
+            count({by_entries, chart, requests_on(chart), false, at(live_day, 570), trades, listed_late});
+        }
+        for (const char* const chart : {"60", "240", "1D"})
+            count({hourly_entries, chart, {"240", "1D"}, false, at(live_day, 570), trades, listed_late,
+                   last_day, true});
     }
     // The holiday's trading belongs to the next day. Where the run knows no close at noon, a row there is like any
     // other.
