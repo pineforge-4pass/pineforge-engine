@@ -147,7 +147,7 @@ PF_SAVED_NOT(internal::EarlyOpenings, hours, "from the settings");
 PF_SAVED_NOT(internal::EarlyOpenings, days, "from the settings");
 PF_SAVED_NOT(internal::EarlyOpenings, days_on_file, "from the start, where the run opens its files");
 PF_SAVED_NOT(internal::EarlyOpenings, answers, "answers of the calendar that are kept to spare a question");
-PF_SAVED(internal::RowsOfRun::Stretch, first, last);
+PF_SAVED(internal::RowsOfRun::Stretch, first, second, last);
 PF_SAVED(internal::RowsOfRun, live, until, alone);
 PF_SAVED_NONE(internal::RowsOfRun, "a view of the history, which whoever loads has", history, count, width_ms, prints,
               nights, beside, looked_at);

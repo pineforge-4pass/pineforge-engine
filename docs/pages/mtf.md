@@ -713,8 +713,10 @@ bars of the run, or those of a feed beside them that has the print. If the next 
 within that time, the one at the close is late trading and stays out. So does every such bar
 once the data have shown trading outside the hours: an early bar, or two in a row behind a
 close. Requests, `time("D")` and a chart of days, weeks or months that the run joins go by
-this, and over history so does `session.islastbar` at the close of a day. A day that the
-list of all trading days names holds every bar up to its close, also one inside a break.
+this, and so does `session.islastbar` at the close of a day. In a live run the bar in front
+of that close can't see the auction yet and goes by the days before (@ref live_surface). A
+day that the list of all trading days names holds every bar up to its close, also one inside
+a break.
 
 One early bar is enough, such as a single one at 08:00, and so are two in a row behind a
 single close, such as 16:00 and 16:05 in a file of five minutes. From there on each requested

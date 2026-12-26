@@ -74,14 +74,24 @@ std::optional<std::int64_t> first_from(const RowsOfRun& rows, std::int64_t ms) {
     const auto stretch = std::lower_bound(rows.live.begin(), rows.live.end(), ms,
                                           [](const auto& one, std::int64_t at) { return one.last < at; });
     if (stretch == rows.live.end()) return std::nullopt;
-    return stretch->first < ms ? stretch->last : stretch->first;
+    for (const auto row : {stretch->first, stretch->second})
+        if (ms <= row) return row;
+    return stretch->last;
 }
 std::optional<std::int64_t> last_before(const RowsOfRun& rows, std::int64_t ms) {
     const auto behind = std::lower_bound(rows.live.begin(), rows.live.end(), ms,
                                          [](const auto& one, std::int64_t at) { return one.first < at; });
-    if (behind != rows.live.begin()) return behind[-1].last < ms ? behind[-1].last : behind[-1].first;
+    if (behind != rows.live.begin()) {
+        const auto& its = behind[-1];
+        return its.last < ms ? its.last : its.second < ms ? its.second : its.first;
+    }
     const auto* const row = history_from(rows, ms);
     return row != rows.history ? std::optional(row[-1].timestamp) : std::nullopt;
+}
+bool row_alone(const RowsOfRun& rows, std::int64_t ms) {
+    if (first_from(rows, ms) != ms) return false;
+    const auto more = first_from(rows, ms + 1);
+    return !more || ms + rows.width_ms < *more;
 }
 
 // An auction behind a part is its own.
@@ -186,6 +196,7 @@ struct Beside {
     bool shows = false;                  // early or late trading
     std::optional<std::int64_t> behind;  // how far behind the close the last one opens, if that isn't in the hours
     bool pause = true;                   // whether one can lie there. Round the clock the next day opens at the close
+    bool alone = false;                  // the hours end with a row by itself at the close
 };
 // `is_over`: all rows of the date count. Else only its early ones do.
 Beside beside_hours(const RowsOfRun& rows, const TradingOnDate& on, bool is_over) {
@@ -203,6 +214,7 @@ Beside beside_hours(const RowsOfRun& rows, const TradingOnDate& on, bool is_over
     const auto ends = hours.back().to, closes = std::max(ends, on.usual.closes);
     const auto last = last_before(rows, on.until), late = last_before(rows, on.extended_until);
     if (last && (*last == ends || closes <= *last)) its.behind = *last - ends;
+    its.alone = closes == ends && !its.early && row_alone(rows, ends);
     its.shows = its.shows || (late && closes + hour <= *late);
     return its;
 }
@@ -217,6 +229,7 @@ Beside beside_hours(const RowsOfRun& rows, std::int64_t date, const std::string&
     const auto last = next ? last_before(rows, next->opens) : std::nullopt;
     if (last && day->closes <= *last) its.behind = *last - day->closes;
     its.pause = next && day->closes < next->opens;
+    its.alone = its.pause && row_alone(rows, day->closes);
     return its;
 }
 }  // namespace
@@ -258,9 +271,10 @@ void RowsOfRun::note(int64_t ms, const std::string& tz, const std::string& sessi
         if (const auto* const hours = native_calendar::kept_calendar(session, tz)) (void)hours->every_schedule(look);
         alone = !inside && closed && !traded;
         until = ms_of(ends);
-        live.push_back({ms, ms});
+        live.push_back({ms, ms, ms});
     } else {
         live.back().last = ms;
+        if (second) live.back().second = ms;
     }
     // A part trades with its first row, or with its second one where the day before closes with the first. An evening
     // alone goes on with each row, and one in a break can reach the part behind it. Any other row shows nothing new.
@@ -313,9 +327,8 @@ std::optional<std::int64_t> next_row(std::int64_t ms, const std::string& tz, con
 }
 
 bool row_alone_at(std::int64_t ms, const std::string& tz, const std::string& session) {
-    if (next_row(ms, tz, session) != ms) return false;
-    const auto more = next_row(ms + 1, tz, session);
-    return !more || ms + rows_of(tz, session)->width_ms < *more;
+    const auto* const rows = rows_of(tz, session);
+    return rows && row_alone(*rows, ms);
 }
 
 ShownBesideHours shown_beside_hours(std::int64_t date, const TradingOnDate* on, const std::string& tz,
@@ -338,6 +351,7 @@ ShownBesideHours shown_beside_hours(std::int64_t date, const TradingOnDate* on, 
         all.date = of;
         all.show += its.shows;
         all.pauses += its.pause;
+        all.alone += its.alone;
         if (its.behind) {
             all.twice = std::max(all.twice, std::min(all.most, *its.behind));
             all.most = std::max(all.most, *its.behind);
@@ -366,10 +380,9 @@ ShownBesideHours shown_beside_hours(std::int64_t date, const TradingOnDate* on, 
     shown.once = show > 0;
     shown.often = show > 0 && dates <= show * 20;
     if (all.twice > 0) shown.late = all.twice + rows->width_ms;
-    if (3 <= all.often_times && all.pauses <= all.often_times * 2)
-        shown.last_row = ShownBesideHours::Row{all.often, all.often + rows->width_ms};
-    else if (rows->prints)
-        shown.last_row = ShownBesideHours::Row{0, rows->width_ms};
+    const auto on_most = [&all](std::int64_t times) { return 3 <= times && all.pauses <= times * 2; };
+    if (on_most(all.often_times)) shown.last_row = ShownBesideHours::Row{all.often, all.often + rows->width_ms};
+    shown.print = rows->prints || on_most(all.alone);
     return shown;
 }
 

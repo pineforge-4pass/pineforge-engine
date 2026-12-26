@@ -91,6 +91,7 @@ private:
         std::int64_t ends = 0;       // the end of the whole day, with its late trading
         std::int64_t hours_end = 0;  // of the usual hours, too, if the day is over sooner
         std::optional<internal::ShownBesideHours::Row> last_row;  // on most dates before
+        bool print = false;                                       // and whether they end with one at their close
     };
     const Stretch& around(const Asked& bar, const SymInfo& symbol, bool days_named);
     const internal::TradingDay& day_with_hours() const;

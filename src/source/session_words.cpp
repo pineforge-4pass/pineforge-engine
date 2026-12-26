@@ -123,6 +123,7 @@ const SessionWords::Stretch& SessionWords::around(const Asked& bar, const SymInf
     const auto shown = here.one_date ? internal::shown_beside_hours(on.date, &on, tz, session, hours)
                                      : internal::shown_beside_hours(on.day.date, nullptr, tz, session, hours);
     here.last_row = shown.last_row;
+    here.print = shown.print;
     here.early = shown.early;
     if (!here.one_date) return here;
 
@@ -229,7 +230,7 @@ bool SessionWords::has_print(const Look& look) const {
     if (row && (more || look.bar.all_came))
         return !more || on.until <= *more
             || (on.usual.closes <= closes && internal::row_alone_at(closes, look.tz, look.session));
-    return look.live() && here_.last_row && here_.last_row->opens == 0;
+    return look.live() && here_.print;
 }
 
 // Where the last bar of the date is to be expected behind its hours: a live run has no row there yet, and goes by the
@@ -237,7 +238,8 @@ bool SessionWords::has_print(const Look& look) const {
 std::optional<std::int64_t> SessionWords::expected_end(const Look& look) const {
     const auto closes = here_.on.day.parts.back().to;
     const auto& last = here_.last_row;
-    const bool expects = look.live() && last && (last->opens > 0 || here_.early)
+    // Behind a print nothing more is to come. But on a date with early bars the row at the close is a late one.
+    const bool expects = look.live() && last && (here_.early || (last->opens > 0 && !here_.print))
         && here_.hours_end <= closes + last->opens;
     return expects ? std::optional(closes + last->ends) : std::nullopt;
 }
@@ -316,7 +318,7 @@ void SessionWords::beside(Flags& flags, const Look& look) const {
         return;
     }
     // What stands apart behind the print at the close ends nothing.
-    if (bar.all_came && has_print(look)) return;
+    if (has_print(look)) return;
     // On any other chart the last bar of the date ends it, in a request only one that reaches the end of late trading.
     const auto row = bar.chart ? look.next_row(bar.open + bar.width) : std::nullopt;
     if (row || (bar.chart && bar.all_came)) flags.last = !row || here_.counts_until <= *row;

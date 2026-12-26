@@ -42,12 +42,15 @@ struct Rows {
     int day, from, until;
 };
 // What they show of all dates: early and late trading (never, once, often), how long two dates have gone on behind the
-// close, and how far behind it the last row opens on most of them. All in minutes, and -1 for none.
+// close, and how far behind it the last row opens on most of them. All in minutes, and -1 for none. And whether most of
+// them have a row by itself at the close.
 struct Shown {
     const char* trading;
     int late, last_row;
+    bool print = false;
     bool operator==(const Shown& other) const {
-        return std::string(trading) == other.trading && late == other.late && last_row == other.last_row;
+        return std::string(trading) == other.trading && late == other.late && last_row == other.last_row
+            && print == other.print;
     }
 };
 constexpr Shown nothing{"never", 0, -1};
@@ -77,7 +80,11 @@ const std::vector<Scene> scenes{
     {"the regular hours alone", "0930-1600", 15, 12, {0, 930, 1600}, {},
      {{1, nothing, nothing}, {2, nothing, nothing}, {12, nothing, nothing}}},
     {"a print at every close", "0930-1600", 15, 12, {0, 930, 1615}, {},
-     {{2, {"never", 0, 0}, nothing}, {12, {"never", 0, 0}, {"never", 0, 0}}}},
+     {{2, {"never", 0, 0, true}, nothing}, {12, {"never", 0, 0, true}, {"never", 0, 0, true}}}},
+    // The row at 22:45 stands apart behind the print, so both are there on every date.
+    {"a print at every close and a row by itself late in the evening", "0930-1600", 15, 12, {0, 930, 1615}, {},
+     {{2, {"never", 420, 405, true}, nothing}, {12, {"never", 420, 405, true}, {"never", 420, 405, true}}}, "0400-2000",
+     0, 2245},
     {"a late print on three dates", "0930-1600", 15, 45, {0, 930, 1600},
      {{3, 930, 1630}, {4, 930, 1630}, {24, 930, 1630}},
      {{2, {"never", 30, -1}, nothing}, {45, {"never", 30, -1}, {"never", 30, -1}}}},
@@ -101,12 +108,13 @@ const std::vector<Scene> scenes{
      {{12, {"often", 240, 225}, {"often", 240, 225}}}, "0400-2000", 2},
     // From 15:00 on the next day trades. At 13:45 there is a print.
     {"hours with a night", "1500-0500,0930-1345", 15, 12, {0, 930, 1400}, {},
-     {{2, {"never", 0, 0}, nothing}, {12, {"never", 0, 0}, {"never", 0, 0}}}, "0400-2000", 0, 1500},
+     {{2, {"never", 0, 0, true}, nothing}, {12, {"never", 0, 0, true}, {"never", 0, 0, true}}}, "0400-2000", 0, 1500},
     // Round the clock the next day opens at the close, so only behind a Friday's can a print stand. The third one tells
     // a live run that the fourth will come.
     {"round the clock, a print at each Friday's close", "1700-1700:23456", 60, 26, {0, 0, 1700},
      {{5, 0, 1800}, {12, 0, 1800}, {19, 0, 1800}, {26, 0, 1800}},
-     {{19, {"never", 0, 0}, nothing}, {26, {"never", 0, 0}, {"never", 0, 0}}}, "0400-2000", 0, 1700, false},
+     {{19, {"never", 0, 0, true}, nothing}, {26, {"never", 0, 0, true}, {"never", 0, 0, true}}}, "0400-2000", 0, 1700,
+     false},
 };
 
 std::vector<Bar> rows_of(const Scene& scene) {
@@ -147,14 +155,15 @@ void shows_what_the_rows_have(const Scene& scene) {
             const auto got = internal::shown_beside_hours(before_january + asked.day, on ? &*on : nullptr, zone,
                                                           scene.hours, scene.extended_hours);
             const Shown shown{got.often ? "often" : got.once ? "once" : "never", static_cast<int>(got.late / minute),
-                              got.last_row ? static_cast<int>(got.last_row->opens / minute) : -1};
+                              got.last_row ? static_cast<int>(got.last_row->opens / minute) : -1, got.print};
             const auto& right = live ? asked.live : asked.finished;
             const bool lasts = !got.last_row || got.last_row->ends == got.last_row->opens + scene.width * minute;
             if (shown == right && lasts) return;
             ok = false;
             std::cerr << "FAIL " << scene.name << (live ? ", live, day " : ", day ") << asked.day << how
-                      << ": expected " << right.trading << ' ' << right.late << ' ' << right.last_row << ", got "
-                      << shown.trading << ' ' << shown.late << ' ' << shown.last_row
+                      << ": expected " << right.trading << ' ' << right.late << ' ' << right.last_row
+                      << (right.print ? " print" : "") << ", got " << shown.trading << ' ' << shown.late << ' '
+                      << shown.last_row << (shown.print ? " print" : "")
                       << (lasts ? "" : ", a row of another length") << '\n';
         };
         for (const auto& asked : scene.asked) {

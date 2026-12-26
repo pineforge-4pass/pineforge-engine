@@ -68,9 +68,9 @@ std::uint64_t shown_by_rows_mark(const std::string& tz, const std::string& sessi
 // behind the last row nothing tells whether the day went on.
 std::optional<std::int64_t> next_row(std::int64_t ms, const std::string& tz, const std::string& session);
 
-// The same history: whether a row opens at this moment and no other one within its own length behind it. Where the
-// market trades on there is no pause, so such a row at the close of a day is the print there. One that comes later
-// stands apart and shows nothing, as a trade at the closing price an hour behind the auction does.
+// Whether a row has opened at this moment and no other one within its own length behind it. Where the market trades on
+// there is no pause, so such a row at the close of a day is the print there. One that comes later stands apart and
+// shows nothing, as a trade at the closing price an hour behind the auction does.
 bool row_alone_at(std::int64_t ms, const std::string& tz, const std::string& session);
 
 struct TradingOnDate;  // trading_on_date.hpp
@@ -92,8 +92,11 @@ struct ShownBesideHours {
     std::int64_t late = 0;
     // The last row of the date, if half of the dates or more, and three at least, end with one at that very time. Only
     // a date with a pause behind its close is asked: round the clock that is a Friday, for the next day opens at the
-    // close of any other. If they don't say it and the run was told of prints, it is the one at the close.
+    // close of any other.
     std::optional<Row> last_row;
+    // Whether the date is to end with a print at its close: the run was told so, or as many of these dates have a row
+    // by itself there (row_alone_at), whatever stands apart behind it.
+    bool print = false;
 };
 
 // By the dates before this one and at least the first thirty of a history, for a thin share can trade for months before

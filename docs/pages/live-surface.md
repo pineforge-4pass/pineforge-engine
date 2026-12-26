@@ -100,11 +100,12 @@ configuration**, not one-shot: it stays in effect until a caller passes
    It takes both flags from the bar before it, as recorded on TradingView for a share in Tokyo. A bar that
    stands alone behind the print, later than one bar of the file, has neither (@ref mtf). Over
    history the next bar tells the run that it comes. A live run waits for it once at least half of the days
-   before, and three of them, have ended with one. Until then the bar that reaches the close has the flags.
-   So without a warmup the first days of a live run differ there from its own backtest. If your feed sends
-   such prints, set `closing_prints` (@ref streaming), and the run waits from its first day on. Round the
-   clock only a day in front of a pause can have one, such as a Friday, and only these days are counted. On
-   a day with early bars, and on a chart with early and late bars, the print is a late bar like any other.
+   before, and three of them, have had one, also where a bar stood alone behind it. Until then the bar that
+   reaches the close has the flags. So without a warmup the first days of a live run differ there from its
+   own backtest. If your feed sends such prints, set `closing_prints` (@ref streaming), and the run waits
+   from its first day on. Round the clock only a day in front of a pause can have one, such as a Friday, and
+   only these days are counted. On a day with early bars, and on a chart with early and late bars, the print
+   is a late bar like any other.
 
    A chart has early and late bars when the host sets its `session_kind` to `extended`. If no bar of
    twenty days or more opens outside the regular hours then, the run says so:
