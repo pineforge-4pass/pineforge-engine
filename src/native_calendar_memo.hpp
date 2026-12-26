@@ -832,7 +832,8 @@ bool trades_on_by_list(const SessionCalendar& calendar, const SymInfo& symbol, i
 bool closes_usual_day(const SymInfo& symbol, const SessionDates* trading_days, int64_t ms);
 // Whether the last close of a day that has rows lies at `ms`: the usual one, or the one that the run was told for this
 // date, by hours of its own or by the list of all `trading_days`. A day with rows has one, also on a date that the run
-// was told to be off. A feed that has announced closing prints sends one there.
+// was told to be off, unless the hours of a later date have a part there: that one goes on. A feed that has announced
+// closing prints sends one there.
 bool closes_trading_day(const SymInfo& symbol, const SessionDates& trading_days, int64_t ms);
 // Whether a named day off would open at `ms`, the very close of the trading day in front of it, as round the clock. A
 // closing print there has the time of both. The list of all `trading_days` says itself when the next one opens.

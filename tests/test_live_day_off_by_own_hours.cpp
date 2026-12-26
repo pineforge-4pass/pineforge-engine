@@ -14,7 +14,9 @@
 //   trades there counts for the Tuesday, in a later bar.
 // - A Friday off trades for the Monday, and that Monday's own hours have it in front. If the feed sends a print at each
 //   break, one comes at the end of each of these parts as well. It joins the bar that the end cuts short, or stands alone
-//   in a bar of its own, and the bar that Friday has opened goes on up to Monday's close.
+//   in a bar of its own, and the bar that Friday has opened goes on up to Monday's close. A feed that sends one at the
+//   last close of a trading day alone has none there, and no bar waits for it, also where Friday trades up to its usual
+//   close.
 // - With a night ahead a Monday off trades by day for the Tuesday, half an hour less than usual. A chart bar within the
 //   day goes on there by the clock, though all of it counts for a later date.
 // On each chart bar the script reads what a run over history reads, for itself and from a longer request, and the bar
@@ -33,14 +35,16 @@ constexpr int first_live_day = 7, last_day = 25;
 struct Scene {
     const char *name, *hours, *own;  // `own` are those of the date behind the day off, or none
     int day_off, told;               // the date that is off, and the one with hours of its own
-    bool prints;
+    int prints;                      // 1: at the last close of each trading day, 2: at each break as well
 };
 const Scene quiet_monday{"a Monday off, by its date", "0800-2350:3456|0900F2-1900F2,0900F1-1900F1,0800-2350:2", "", 14, 0,
-                         false};
+                         0};
 const Scene friday{"a Friday off, by the Monday's hours", quiet_monday.hours,
-                   "0900F3-1900F3,0900F2-1900F2,0900F1-1900F1,0800-2350", 11, 14, true};
+                   "0900F3-1900F3,0900F2-1900F2,0900F1-1900F1,0800-2350", 11, 14, 2};
+const Scene whole_friday{"a Friday off up to its usual close, by the Monday's hours", quiet_monday.hours,
+                         "0800F3-2350F3,0900F2-1900F2,0900F1-1900F1,0800-2350", 11, 14, 1};
 const Scene night{"a Monday off by day, by the Tuesday's hours", "1630F-0600U0840-1550:3456|1630F3-0600F2U0840-1550:2",
-                  "1630F4-0600F3U0840F-1520FU1630F-0600U0840-1520", 14, 15, false};
+                  "1630F4-0600F3U0840F-1520FU1630F-0600U0840-1520", 14, 15, 0};
 
 struct Play {
     const Scene& scene;
@@ -70,7 +74,7 @@ struct Script final : source::PineStrategyHost {
         for (int day = 1; day <= play.others; ++day) add_session_holiday(20300100 + day);
         add_session_holiday(date(play.scene.day_off));
         if (*play.scene.own) add_session_correction(date(play.scene.told), play.scene.own);
-        if (play.scene.prints) set_syminfo_metadata("closing_prints", 2);
+        if (play.scene.prints) set_syminfo_metadata("closing_prints", play.scene.prints);
     }
     void configure_security_evaluators() override {
         security_eval_states_.clear();
@@ -95,7 +99,7 @@ bool check(const Play& play) {
     };
     const auto part = [&](int day, int from, int until) {
         for (int at = from; at < until; at += step) add(day, at);
-        if (scene.prints) add(day, until);
+        if (scene.prints > 1) add(day, until);
     };
     for (int day = 0; day <= last_day; ++day) {
         if (day == first_live_day) known = rows.size();
@@ -109,8 +113,10 @@ bool check(const Play& play) {
         } else {
             if (off) continue;
             if (&scene == &friday && day == scene.told) part(day - 3, 540, 1140);
+            if (&scene == &whole_friday && day == scene.told) part(day - 3, 480, 1430);
             if (day % 7 == 0) part(day - 2, 540, 1140), part(day - 1, 540, 1140);
             part(day, 480, 1430);
+            if (scene.prints == 1) add(day, 1430);
             days.emplace_back(rows[first].timestamp, time(day, 1430));
         }
         ends.push_back(rows.size());
@@ -158,7 +164,8 @@ int main() {
         {friday, "60"},       {friday, "240"},       {friday, "1D"},       {friday, "2D"},        {friday, "1W"},
         {friday, "60", "90"}, {friday, "60", "240"}, {friday, "60", "1D"}, {friday, "10", "180"}, {friday, "1D", "1D"},
         {friday, "60", "1D", 0, true}, {friday, "1D", "1D", 0, true}, {friday, "1W", "", 0, true},
-        {night, "60"},        {night, "240"},        {night, "1D"},        {night, "60", "240"},
+        {whole_friday, "60"}, {whole_friday, "240"}, {whole_friday, "1D"}, {whole_friday, "240", "1D"},
+        {night, "60"},       {night, "240"},        {night, "1D"},        {night, "60", "240"},
     };
     bool ok = true;
     for (const Play& play : plays) ok &= check(play);

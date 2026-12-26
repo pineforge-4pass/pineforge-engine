@@ -5733,7 +5733,8 @@ bool closes_usual_day(const SymInfo& symbol, const SessionDates* trading_days, i
 bool closes_trading_day(const SymInfo& symbol, const SessionDates& trading_days, int64_t ms) {
     const internal::TradingCalendarScope lists(nullptr, &trading_days, &symbol);
     const auto own = lists.corrected_day(ms - 1, symbol.timezone, symbol.session);
-    if (own && !own->carried) return own->bounds.close == ms;
+    // The hours of a later date can have a part on a day off, and that isn't their last one.
+    if (own && (!own->carried || own->held.value_or(false))) return own->bounds.close == ms;
     const auto* const listed = dated_session(trading_days, ms - 1);
     return (listed && listed->second == ms) || closes_by_clock(symbol.session, symbol.timezone, ms);
 }
