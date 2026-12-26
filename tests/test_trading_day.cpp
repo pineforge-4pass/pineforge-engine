@@ -563,6 +563,44 @@ void sees_a_day_off_that_comes_later() {
     std::cerr << "FAIL the same mark with a day off more\n";
 }
 
+// In a run a requested symbol takes the place of the chart's. Their lists can have the same length, and then their
+// dates or the kinds of the symbols tell them apart.
+void tells_symbols_apart_that_take_turns() {
+    const tz_util::ZoneRestoreScope call;  // as in a run
+    const std::string clock = zone, hours = "0930-1600:23456";
+    SymInfo symbol;
+    symbol.timezone = clock;
+    symbol.session = hours;
+    symbol.type = "stock";
+    auto other = symbol;
+    symbol.session_holidays = wednesday;
+    other.session_holidays = {20290125};
+    const auto bars = hourly({{23, 930, 1600}, {26, 930, 1600}});
+    internal::RowsOfRun rows;
+    rows.take_history(bars.data(), bars.size(), 60 * minute);
+    const auto scope = scope_of(symbol, nullptr, rows);
+    const auto ask = [&](int day) { return internal::trading_day_of(before_january + day, clock, hours); };
+    const auto wednesday_trades = made({24, 18, By::hours, {{24, 930, 1600}}});
+    const auto thursday_trades = made({25, 18, By::hours, {{25, 930, 1600}}});
+    for (const char* turn : {"the first turn", "the second turn"}) {
+        hold(std::string(turn) + ", the chart's day off", ask(24), std::nullopt);
+        hold(std::string(turn) + ", the chart's day", ask(25), thursday_trades);
+        std::swap(symbol, other);
+        hold(std::string(turn) + ", the other symbol's day off", ask(25), std::nullopt);
+        hold(std::string(turn) + ", the other symbol's day", ask(24), wednesday_trades);
+        std::swap(symbol, other);
+    }
+    // Without a list only the rows can tell that nobody traded on these dates, and of some kinds they don't.
+    for (auto* const one : {&symbol, &other}) one->session_holidays = SessionHolidays();
+    other.type = "crypto";
+    const auto counts = [&] { return ask(24) && ask(24)->number; };
+    const bool of_a_stock = counts();
+    std::swap(symbol, other);
+    if (!of_a_stock && counts()) return;
+    ok = false;
+    std::cerr << "FAIL a Wednesday without trading counts for a stock, or doesn't for the other kind behind it\n";
+}
+
 // Nobody trades from Monday, the 8th, to the end of March 2030: each date is off, or the hours leave it out. Then they
 // go on, or a date has hours of its own.
 void finds_the_next_day_after_a_year() {
@@ -671,6 +709,7 @@ int main() {
     reads_the_file_of_days();
     counts_a_moment_on_a_date_without_a_day();
     sees_a_day_off_that_comes_later();
+    tells_symbols_apart_that_take_turns();
     finds_the_next_day_after_a_year();
     ends_with_time_itself();
     takes_the_days_that_a_test_lends();

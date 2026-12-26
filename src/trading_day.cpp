@@ -1016,6 +1016,11 @@ std::uint64_t trading_days_mark(const std::string& tz, const std::string& sessio
         mix(now.generation);
         for (const auto* const owner : now.owners) mix(reinterpret_cast<std::uintptr_t>(owner));
         for (const auto length : now.lengths) mix(length);
+        if (!symbol) return mark;
+        // A requested symbol takes the very place of the chart's, and its lists can be as long.
+        mix(reinterpret_cast<std::uintptr_t>(symbol->session_holidays.data()));
+        mix(reinterpret_cast<std::uintptr_t>(symbol->session_corrections.data()));
+        mix(trades_in_listed_sessions(symbol->type));
         return mark;
     }
     // Outside of one nothing tells when a list has changed, so all that stands in it is a part of the mark.
