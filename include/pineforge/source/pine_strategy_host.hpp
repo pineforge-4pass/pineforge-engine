@@ -3818,7 +3818,8 @@ private:
             && !internal::TradingCalendarScope::symbol_in_force(syminfo_.timezone, syminfo_.session);
     }
     // Where a live run's next input is due after the one at `open_ms`, by the hours
-    // and the dates the symbol lists. None without such a list, unless the feed has
+    // and the dates the symbol lists. None without such a list, unless a break inside
+    // the trading day lies ahead (opening_behind_break) or the feed has
     // announced closing prints: one is due at a close that the chart bar holds. Beside a
     // date's own hours none is due, but one can still come and join the chart bar that opens
     // at `chart_open_ms`. The requests wait for either, and `beside` tells of it. A chart
@@ -3850,6 +3851,15 @@ private:
     // Such a request takes `row` with that bar. `next` is the next row, where that is known.
     std::optional<AggregatedBar> take_own_bar(TimeframeAggregator& request, const Bar& row,
                                               const std::string& timeframe, std::optional<std::int64_t> next) const;
+    // Where a live row lies in front of a break inside its trading day, the opening behind that break. A row can be
+    // longer than what trades there. By its length alone it reaches the day's close then, and a day, a week or a month
+    // would end with it.
+    std::optional<std::int64_t> opening_behind_break(std::int64_t row_ms) const;
+    // The opening at which such a bar goes on behind that row, for a request that the script makes while it runs.
+    std::optional<std::int64_t> bar_goes_on_at(const TimeframeAggregator& request, std::int64_t row_ms) const {
+        const auto opens = opening_behind_break(row_ms);
+        return opens ? opens : listed_day_ahead(request, row_ms);
+    }
     // The one count of an N-day timeframe's periods, for tf_change, pine_time
     // and pine_time_close: the run's partition, or with `scheduled_from` the
     // scheduled periods around that instant, which need no bar. With one day

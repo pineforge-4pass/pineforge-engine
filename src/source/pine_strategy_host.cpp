@@ -3489,7 +3489,7 @@ void source::PineRuntimeSecurityCursor::feed_row(
             next = print;
             newest = false;
             by_print = true;
-        } else if (in_days && !next) holds_next = bool(next = owner->listed_day_ahead(aggregator, event.bar.timestamp));
+        } else if (in_days && !next) holds_next = bool(next = owner->bar_goes_on_at(aggregator, event.bar.timestamp));
         // An array of the chart's own timeframe takes the chart bar itself as soon as that is over.
         // Until then its rows are put together below: a call that comes only behind the chart
         // bar's end needs all of them.
@@ -9865,9 +9865,9 @@ std::optional<std::int64_t> source::PineStrategyHost::print_due_behind(std::int6
 std::optional<std::int64_t> source::PineStrategyHost::listed_day_ahead(
         const TimeframeAggregator& request, std::int64_t row_ms) const {
     // A row of a day can be stamped ahead of its own day's opening.
-    if (request.calendar_period() < CalendarPeriod::WEEK || !scheduler_.retains_stream()
-        || !internal::tf_is_shorter_than_day(input_tf_)) return std::nullopt;
     const auto& days = symbol_calendar_;
+    if (days.empty() || request.calendar_period() < CalendarPeriod::WEEK || !scheduler_.retains_stream()
+        || !internal::tf_is_shorter_than_day(input_tf_)) return std::nullopt;
     const auto next = std::upper_bound(days.begin(), days.end(), row_ms,
         [](std::int64_t ms, const auto& day) { return ms < day.first; });
     const auto length = std::int64_t{1000} * internal::tf_to_clock_seconds(input_tf_);
@@ -9911,6 +9911,28 @@ std::optional<AggregatedBar> source::PineStrategyHost::take_own_bar(
     return request.feed(row, *bar, next && *next <= bar->close ? std::min(end, bar->close - 1) : end);
 }
 
+std::optional<std::int64_t> source::PineStrategyHost::opening_behind_break(std::int64_t row_ms) const {
+    // Most markets trade without a break, and each of their live rows comes by here.
+    const auto& usual = calendar_hours();
+    if (!usual || usual->max_window_count() < 2) return std::nullopt;
+    const auto* const hours = scheduler_.retains_stream()
+        ? native_calendar::kept_calendar(syminfo_.session, syminfo_.timezone) : nullptr;
+    const auto input = native_calendar::parse_timeframe(input_tf_);
+    if (!hours || !input || !input->is_fixed()) return std::nullopt;
+    auto& memo = native_calendar::window_calendar_memo(*hours);
+    const auto row = native_calendar::interval_containing(*hours, *input, row_ms, memo);
+    if (!row || row->next_input_open_ms <= row->last_traded_close_ms) return std::nullopt;
+    const auto opens = row->next_input_open_ms;
+    // Such a break lies inside one day of the hours. The way from a Saturday to the Monday isn't one, though the
+    // Saturday counts for that date where nobody has told the run of it.
+    const auto day = native_calendar::session_day_at(*hours, row_ms, memo);
+    if (!day || !day->holds(opens)) return std::nullopt;
+    const auto trading_days = scoped_trading_days();
+    const bool same_day = trading_days.trading_day_ms(row_ms) == trading_days.trading_day_ms(opens);
+    return same_day && !trading_days.passed_close(opens, syminfo_.timezone, syminfo_.session)
+        ? std::optional(opens) : std::nullopt;
+}
+
 std::optional<std::int64_t> source::PineStrategyHost::due_after(
         std::int64_t open_ms, std::int64_t chart_open_ms, bool* beside, bool runs) const {
     const auto& run = NativeExecutionConsumer::bound(*this);
@@ -9926,7 +9948,7 @@ std::optional<std::int64_t> source::PineStrategyHost::due_after(
     // one the chart bar can still take an input that these days don't tell of.
     const bool listed = !symbol_calendar_.empty();
     if (!listed && syminfo_.session_corrections.empty() && syminfo_.session_holidays.empty()
-        && !(spec && spec->closing_prints)) return std::nullopt;
+        && !(spec && spec->closing_prints)) return opening_behind_break(open_ms);
     const auto* hours = native_calendar::kept_calendar(syminfo_.session, syminfo_.timezone);
     const auto input = native_calendar::parse_timeframe(input_tf_);
     if (!hours || !input) return std::nullopt;
@@ -9970,7 +9992,7 @@ std::optional<std::int64_t> source::PineStrategyHost::due_after(
             return next;
         }
     }
-    if (listed) return std::nullopt;
+    if (listed) return opening_behind_break(open_ms);
     return native_calendar::next_open_with_bars(*hours, symbol, *input, next, open_ms, any_time, memo);
 }
 
