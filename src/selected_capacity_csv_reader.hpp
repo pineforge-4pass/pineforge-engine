@@ -1,5 +1,7 @@
 #pragma once
 
+#include "stamp_units.hpp"
+
 #include <pineforge/bar.hpp>
 #include <pineforge/detail/scratch_sequence.hpp>
 
@@ -38,6 +40,8 @@ struct CsvRead {
 // A chart BOM is not stripped from a name.
 // Timestamp: ASCII int() spelling (outer whitespace, sign, decimal digits and
 // single underscores between digits), representable as int64 milliseconds.
+// One in micro- or nanoseconds is a Value refusal, and so is a whole file in
+// seconds at its end (stamp_units.hpp). Nobody tells this reader a timeframe.
 // OHLC and finite volume: [+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?
 // with outer ASCII numeric whitespace and underscores between digits.
 // OHLC must be representable finite doubles. Volume must be nonnegative and
@@ -71,6 +75,7 @@ private:
     bool read_field(int& value, std::uint64_t column, CsvRead& result);
     bool finish_line(int delimiter, CsvRead& result);
     bool twins_agree(unsigned seen, CsvRead& result);
+    void refuse_unit(std::uint64_t line, std::int64_t stamp, CsvRead& result);
 
     // A column that has its name together with a later one, and what it says in the row at hand.
     struct Twin {
@@ -89,6 +94,9 @@ private:
     std::uint64_t line_ = 1;   // the line that is being read
     std::uint64_t ahead_ = 0;  // bytes of the record that are no character of that line
     std::string refusal_;      // holds CsvRead::message where it names a place
+    StampUnits units_{0};      // the times of all rows so far
+    std::uint64_t first_line_ = 0;  // of the first row
+    std::int64_t first_stamp_ = 0;
     unsigned utf8_remaining_ = 0;
     unsigned utf8_min_ = 0x80;
     unsigned utf8_max_ = 0xbf;

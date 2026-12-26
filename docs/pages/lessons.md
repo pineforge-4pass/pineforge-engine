@@ -40,6 +40,13 @@ Two joined tables can give a file two columns with one name, such as `close`. Th
 last one, and refuses the file if the two differ. It names both columns and the first line in which
 they do. Take one of them out, or give it another name.
 
+`timestamp` has to hold milliseconds. Some exchanges write microseconds, and many programs write
+seconds. An exchange can also have changed its unit, so that a file joined from several months
+begins in one and goes on in the other. The run refuses such a file, names the first line in the
+other unit and says by what you divide or multiply its times. A time behind the year 2099 counts as
+one in another unit. So does a whole file whose times lie within seven weeks of 1 January 1970, if
+its bars stand a thousandth of their length apart.
+
 If you have no prices at hand, the first block on
 [the image's page](https://github.com/pineforge-4pass/pineforge-release#see-a-backtest)
 fetches an example.

@@ -2,6 +2,7 @@
 #include "batch.hpp"
 #include "bar_csv.hpp"
 #include "open_quote.hpp"
+#include "stamp_units.hpp"
 #include "twin_columns.hpp"
 #include <pineforge/detail/heap_files.hpp>
 #include <cerrno>
@@ -73,6 +74,27 @@ int64_t end_time(int64_t stamp, const string& tf) {
     ::timegm(&last);
     t.tm_mday = std::min(t.tm_mday, last.tm_mday);
     return ::timegm(&t) * 1000 + ms;
+}
+// How long a bar of this timeframe is, in seconds: 0 where none is told. What is wrong with a text is said elsewhere.
+int64_t width_of(const string& tf) {
+    try {
+        return tf.empty() ? 0 : end_time(0, timeframe(tf)) / 1000;
+    } catch (const FeedInputError&) {
+        return 0;
+    }
+}
+// Refuses a file for a time in another unit than milliseconds, with the place of its row.
+[[noreturn]] void refuse_unit(const string& file, const char* row, int64_t number, int64_t stamp, bool aux) {
+    throw Failure(file + ' ' + row + ' ' + std::to_string(number) + StampUnits::text(stamp),
+                  aux ? "symbol_feeds_refused" : "chart_bars_unreadable",
+                  object({{"reason", aux ? "feed_time_out_of_range" : "value"}}));
+}
+bool in_seconds(const pf_bar_t* bars, std::size_t size, int64_t width) {
+    if (!size || !StampUnits::beside_1970(bars[0].timestamp) || !StampUnits::beside_1970(bars[size - 1].timestamp))
+        return false;
+    StampUnits units(width);
+    for (std::size_t i = 0; i < size; ++i) units.add(bars[i].timestamp);
+    return units.seconds();
 }
 
 // The one array that stays. realloc moves a large block by its pages, so even
@@ -217,6 +239,15 @@ public:
         input_.remove_prefix(piece.text_used);
         line += static_cast<int64_t>(piece.lines);
         return result;
+    }
+    // The line of one of the rows that bars() has just read.
+    int64_t line_of(const pf_bar_csv_v1& piece, std::size_t row) const {
+        string_view text(piece.text, piece.text_used);
+        for (auto at = line - static_cast<int64_t>(piece.lines) + 1;; ++at) {
+            const auto end = text.find_first_of("\r\n");
+            if (end && !row--) return at;  // not a blank one
+            text.remove_prefix(end + (text.substr(end, 2) == "\r\n" ? 2 : 1));
+        }
     }
     bool has_row() const { return !input_.empty() || !end_; }
     bool more() {
@@ -431,7 +462,8 @@ int64_t time_cell(string_view cell, std::optional<bool>& dated) {
 
 enum class CsvMode { Values, Snapshot, AuxSecurity, AuxSecurityFiner, MagnifierChart };
 
-Bars csv_bars(const string& path, std::size_t expected, const string& frame, CsvMode mode,
+// frame: the timeframe of a feed that has close times. told: that of any other file, if the run knows it.
+Bars csv_bars(const string& path, std::size_t expected, const string& frame, CsvMode mode, const string& told,
               Columns* extras = nullptr) {
     const bool aux = !frame.empty();
     const bool finer = mode == CsvMode::AuxSecurityFiner;
@@ -491,15 +523,22 @@ Bars csv_bars(const string& path, std::size_t expected, const string& frame, Csv
     // Read extra cells together with their bar, including rows the bulk reader would take.
     if (extras || by_time || !twins.empty() || (!aux && index[4] == string::npos)) piece.column[0] = -1;
     std::optional<bool> dated;  // whether a `time` column holds dates
+    int64_t first_line = 0;     // that of the first row
     for (;;) {
         piece.bars = rows.end();
         piece.time_close = piece.column[6] < 0 ? nullptr : closes.end();
         piece.room = rows.room();
         const int result = csv.bars(piece);
-        for (std::size_t i = 0; aux && i < piece.rows; ++i, ++closes.size)
+        if (piece.rows && !first_line) first_line = csv.line_of(piece, 0);
+        for (std::size_t i = 0; i < piece.rows; ++i) {
+            const auto stamp = piece.bars[i].timestamp;
+            if (StampUnits::too_late(stamp)) refuse_unit(label + path, "line", csv.line_of(piece, i), stamp, aux);
+            if (!aux) continue;
             *closes.end() = close_of(piece.bars[i], [&] {
-                return piece.time_close ? piece.time_close[i] : end_time(piece.bars[i].timestamp, frame);
+                return piece.time_close ? piece.time_close[i] : end_time(stamp, frame);
             });
+            ++closes.size;
+        }
         rows.size += piece.rows;
         if (result == PF_BAR_CSV_NO_ROOM) {
             rows.grow();
@@ -514,6 +553,14 @@ Bars csv_bars(const string& path, std::size_t expected, const string& frame, Csv
         const auto& row = csv.next();
         if (row.empty()) continue;
         if (const auto why = twins.part(row, csv.line); !why.empty()) refuse(why);
+        if (!first_line) first_line = csv.line;
+        // The programs in Python ask this ahead of the prices, too.
+        if (!by_time && index[5] < row.size()) try {
+            const auto stamp = number<int64_t>(row[index[5]]);
+            if (StampUnits::too_late(stamp)) refuse_unit(label + path, "line", csv.line, stamp, aux);
+        } catch (const std::invalid_argument&) {
+            // It is told with the other cells.
+        }
         auto cell = [&](std::size_t k) -> string_view {
             if (!aux && k != 4 && index[k] == string::npos)
                 throw Failure(label + path + ": no column " + names[k], "chart_bars_unreadable",
@@ -553,6 +600,8 @@ Bars csv_bars(const string& path, std::size_t expected, const string& frame, Csv
         if (rows.size - hashed >= 4096) flush();
     }
     if (rows.size > INT_MAX) throw FeedInputError("too many bars", "count");
+    if (!by_time && in_seconds(rows.data(), rows.size, width_of(aux ? frame : told)))
+        refuse_unit(label + path, "line", first_line, rows.data()->timestamp, aux);
     Bars bars;
     bars.count = static_cast<int>(rows.size);
     bars.rows = rows.keep();
@@ -647,17 +696,25 @@ Bars binary_bars(const string& path, bool verify, bool aux) {
     if (aux) validate_feed(b, path);
     if (verify && (meta.at("sha256").value != raw.hex_digest() ||
         (aux && meta.at("close_sha256").value != closes.hex_digest()))) bad_metadata();
+    // Its rows are in order, so the last one tells of all.
+    const auto size = static_cast<std::size_t>(b.count);
+    const bool late = StampUnits::too_late(p[size - 1].timestamp);
+    if (late || in_seconds(p, size, width_of(meta.get("tf").value))) {
+        std::size_t i = 0;
+        while (late && !StampUnits::too_late(p[i].timestamp)) ++i;
+        refuse_unit("binary bars: " + path, "bar", static_cast<int64_t>(i) + 1, p[i].timestamp, aux);
+    }
     b.digest = hash.hex_digest();
     return b;
 }
 } // namespace
 
 Bars load_bars(const string& path, bool binary, bool verify, std::size_t expected,
-               const string& frame, bool raw_hash, Columns* extras) {
+               const string& frame, bool raw_hash, Columns* extras, const string& told) {
     const unsigned one = 1;
     if (*reinterpret_cast<const unsigned char*>(&one) != 1) throw Unsupported("big-endian bar layout");
     return binary ? binary_bars(path, verify, !frame.empty())
-                  : csv_bars(path, expected, frame, raw_hash ? CsvMode::Snapshot : CsvMode::Values, extras);
+                  : csv_bars(path, expected, frame, raw_hash ? CsvMode::Snapshot : CsvMode::Values, told, extras);
 }
 
 bool lasts_as_its_frame(const Bars& bars, const string& frame) {
@@ -666,12 +723,12 @@ bool lasts_as_its_frame(const Bars& bars, const string& frame) {
     return true;
 }
 
-Bars load_aux_security_bars(const string& path, std::size_t expected, bool finer) {
+Bars load_aux_security_bars(const string& path, std::size_t expected, const string& told, bool finer) {
     // Same-symbol requests take chart-shaped rows, without a close-time column.
     const string option = finer ? "--aux-security-finer-feed: " : "--aux-security-feed: ";
     Bars bars;
     try {
-        bars = csv_bars(path, expected, {}, finer ? CsvMode::AuxSecurityFiner : CsvMode::AuxSecurity);
+        bars = csv_bars(path, expected, {}, finer ? CsvMode::AuxSecurityFiner : CsvMode::AuxSecurity, told);
     } catch (const std::runtime_error& error) {
         // The words for a file that cannot be read name only the file.
         const bool unnamed = finer && dynamic_cast<const FeedInputError*>(&error);
@@ -688,7 +745,7 @@ Bars load_magnifier_chart(const string& path, std::size_t expected) {
     const string option = "--magnifier-chart: ";
     Bars bars;
     try {
-        bars = csv_bars(path, expected, {}, CsvMode::MagnifierChart);
+        bars = csv_bars(path, expected, {}, CsvMode::MagnifierChart, {});
     } catch (const FeedInputError& error) {
         const string reason = error.reason;
         throw Failure(option + error.what(), "chart_bars_unreadable",
@@ -851,7 +908,7 @@ int convert(int argc, char** argv) {
     }
     if (modes != 1 || !symbol || tf.empty() || paths.size() != 2)
         throw Unsupported("csv2bin arguments");
-    const auto bars = load_bars(paths[0],false,true,0,aux ? tf : "");
+    const auto bars = load_bars(paths[0],false,true,0,aux ? tf : "",false,nullptr,tf);
     check(bars.count > 0,"csv2bin: no bars");
     for (int i = 0; i < bars.count; ++i) {
         const auto& row = bars.data()[i];

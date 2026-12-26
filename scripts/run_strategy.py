@@ -6458,8 +6458,9 @@ def _read_by_library(library, stream, start_ms, end_ms, *, whole=None):
 
 
 def _price_rows(stream, path: Path):
-    """csv.DictReader over a price file, which refuses a quotation mark that is never closed (price_rows in
-    the harness folder's pf_bars.py). Plain csv.DictReader if that folder has no such function."""
+    """csv.DictReader over a price file, which refuses a quotation mark that is never closed, and times in another
+    unit than milliseconds (price_rows in the harness folder's pf_bars.py). Plain csv.DictReader if that folder
+    has no such function."""
     if HARNESS_DIR is not None and str(HARNESS_DIR) not in sys.path:
         sys.path.insert(0, str(HARNESS_DIR))
     try:
@@ -6469,17 +6470,33 @@ def _price_rows(stream, path: Path):
     return price_rows(stream, lambda why: _OhlcvFileError(f"OHLCV CSV {path}{why}"))
 
 
+def _stamp_units():
+    """What looks at the times of a price file (StampUnits in the harness folder's pf_bars.py). None if that folder
+    has no such class."""
+    if HARNESS_DIR is not None and str(HARNESS_DIR) not in sys.path:
+        sys.path.insert(0, str(HARNESS_DIR))
+    try:
+        from pf_bars import StampUnits
+    except ImportError:
+        return None
+    return StampUnits()
+
+
 def _each_line_a_row(pieces, stream, lines):
     """The pieces of _numpy_ohlcv. If they hold fewer rows than the file has ``lines`` (0: not known), a cell
     has swallowed some. It can be a cell of several lines, or a quotation mark is open; NumPy does not tell,
-    but csv does. So the last piece is None then, with the stream at its start again, and csv reads the file."""
+    but csv does. Or the times are in another unit than milliseconds, and _price_rows has the words for it. So
+    the last piece is None then, with the stream at its start again, and csv reads the file."""
+    units = _stamp_units()
     try:
         for rows in pieces:
             yield rows
             lines -= len(rows)  # nobody asks for more behind None
+            if units and len(rows):
+                units.add(rows["timestamp"] if rows.dtype.names else rows)
     except csv.Error:  # a name in the header is too long for csv, and that can be such a cell as well
         lines = 1
-    if lines > 0:
+    if lines > 0 or (units and units.wrong()):
         stream.seek(0)
         yield None
 

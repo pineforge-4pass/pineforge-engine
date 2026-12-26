@@ -292,11 +292,13 @@ struct Inputs {
     Value script;
 };
 // expected: the rows of a CSV file if they are counted, else 0. The array for the bars gets that much room.
+// frame: the timeframe of a feed with close times. told: that of a chart, or of a feed without them, as the run was
+// told, to see whether the file has seconds in the place of milliseconds.
 Bars load_bars(const string& path, bool binary, bool verify, std::size_t expected,
-               const string& frame = {}, bool raw_hash = false, Columns* extras = nullptr);
+               const string& frame = {}, bool raw_hash = false, Columns* extras = nullptr, const string& told = {});
 // Whether each bar of another symbol has the close that it gets where its file gives none.
 bool lasts_as_its_frame(const Bars& bars, const string& frame);
-Bars load_aux_security_bars(const string& path, std::size_t expected, bool finer = false);
+Bars load_aux_security_bars(const string& path, std::size_t expected, const string& told, bool finer = false);
 Bars load_magnifier_chart(const string& path, std::size_t expected);
 Recorded load_recorded(const string& key, const string& path, std::size_t expected);
 string bar_digest(const Bars& bars, bool auxiliary);

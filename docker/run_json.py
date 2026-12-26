@@ -1382,8 +1382,8 @@ class _CsvFile(io.RawIOBase):
     A pipe can be read only once: its row count stays 0 and its array grows.
     """
 
-    def __init__(self, file, sha256=None):
-        self.file, self.sha256 = file, sha256
+    def __init__(self, file, sha256=None, tf=""):
+        self.file, self.sha256, self.tf = file, sha256, tf  # tf: the timeframe of its rows, as the run was told
         self.again = file.seekable()
         self.first = True
         self.size = self.rows = 0
@@ -1488,7 +1488,7 @@ def _load_bars_bulk(source: _CsvFile):
     if source.read(len(_BAR_HEADER)) != _BAR_HEADER:
         return None
     body = range(len(_BAR_HEADER), source.size)
-    rows = _Records(BarC, source.rows)
+    rows = _TimedBars(source.rows, source.tf)
     hasher = _new_source_feed_hasher()
     batch = []
     cursor = 0
@@ -1510,7 +1510,7 @@ def _load_bars_bulk(source: _CsvFile):
             return None
         rows.add(slab)
         hasher.update(slab)
-    return rows.array(), rows.count, hasher.hexdigest()
+    return None if rows.units.wrong() else (rows.array(), rows.count, hasher.hexdigest())
 
 
 def _aux_timestamp(cell: str) -> int:
@@ -1601,7 +1601,7 @@ def _load_bars_legacy(csv_path: Path, source: _CsvFile, *, auxiliary=False):
     feed_hasher = _new_source_feed_hasher()
     try:
         with source.text(encoding) as f:
-            reader = _price_rows(f, lambda why: _bars_unreadable(f"{option}: {csv_path}{why}", "value"))
+            reader = _price_rows(f, lambda why: _bars_unreadable(f"{option}: {csv_path}{why}", "value"), tf=source.tf)
             columns, opened = _price_columns(reader.fieldnames or [], timestamp)
             for row in reader:
                 try:
@@ -1636,15 +1636,15 @@ def _load_bars_legacy(csv_path: Path, source: _CsvFile, *, auxiliary=False):
     return rows.array(), rows.count, feed_hasher.hexdigest()
 
 
-def load_bars(csv_path: Path, so_path: Path | None = None) -> tuple[ctypes.Array, int, str]:
+def load_bars(csv_path: Path, so_path: Path | None = None, tf: str = "") -> tuple[ctypes.Array, int, str]:
     """Load the source tape and return bars, count, and canonical hash. The library
     at so_path reads it. What it leaves goes the bounded packed path if it is canonical
-    ASCII, else it is replayed through the unchanged DictReader/conversion contract."""
+    ASCII, else it is replayed through the unchanged DictReader/conversion contract. tf: the timeframe, if told."""
     try:
         with _open_bars(csv_path) as file:
             # The library is only asked for its reader here. What is wrong with it is
             # said when the run loads it.
-            return _read_csv_file(csv_path, file, _reading_library(so_path))[1]
+            return _read_csv_file(csv_path, file, _reading_library(so_path), tf=tf)[1]
     except OSError as error:
         raise _bars_unreadable(
             f"--ohlcv: {csv_path}: {error.strerror or error}", "io") from None
@@ -1796,9 +1796,9 @@ def load_bars_bin(path: Path, *, verify_bin="full", feed=False):
         source, digest, close_digest = _scan_bar_maps(mm, close_map, feed=feed, verify_bin=verify_bin)
         pf_bars.check_sidecar(metadata, count=count, first_ts=first_ts, last_ts=last_ts,
                               sha256=digest, close_sha256=close_digest, feed=feed)
-        owner.update(n=count, source_values_sha256=source,
-                     record={"bars": count, "source_values_sha256": source,
-                             "first_ts": first_ts, "last_ts": last_ts})
+        pf_bars.check_stamps(mm, metadata["tf"], f"binary bars: {path}", feed=feed)
+        owner.update(n=count, source_values_sha256=source, record={
+            "bars": count, "source_values_sha256": source, "first_ts": first_ts, "last_ts": last_ts})
         # Only construct exported buffers after every refusal check has passed.
         owner["bars"] = (BarC * count).from_buffer(mm)
         if feed:
@@ -3048,7 +3048,7 @@ class _AuxSecurityFeed:
                 # One pass gives the bars, the digest of their values and that of the
                 # file. A file that the library's reader leaves to this program is read
                 # again from its start.
-                source, parsed = _read_csv_file(path, file, lib, auxiliary=True)
+                source, parsed = _read_csv_file(path, file, lib, auxiliary=True, tf=input_tf)
         except OSError as error:
             raise _request_invalid(f"--aux-security-feed: {path}: {error.strerror or error}",
                                    "arguments") from None
@@ -3221,7 +3221,7 @@ def _load_symbol_feed(path: Path, symbol: str, tf: str) -> dict:
             with suppress(OSError):  # the rows below meet the same error in their turn
                 source.count()
             bars, closes = _Records(BarC, source.rows), _Records(ctypes.c_int64, source.rows)
-            reader = _price_rows(source.text("utf-8-sig"), lambda why: SymbolFeedsError(where + why, "feed_not_utf8_csv"))
+            reader = _price_rows(source.text("utf-8-sig"), *_feed_refusals(where), tf)
             header = reader.fieldnames or []
             columns, opened = _price_columns(header, int)
             missing = [c for c in ("timestamp", "open", "high", "low", "close")
@@ -4760,7 +4760,7 @@ def _load_chart(args, binary_inputs):
     if args.ohlcv_bin is not None:
         chart = binary_inputs.enter_context(load_bars_bin(args.ohlcv_bin, verify_bin=args.verify_bin))
         return chart, chart["n"], chart["source_values_sha256"]
-    bars, n, source_values_sha256 = load_bars(args.ohlcv, args.so)
+    bars, n, source_values_sha256 = load_bars(args.ohlcv, args.so, args.input_tf)
     return {"bars": bars}, n, source_values_sha256
 
 
@@ -10113,14 +10113,35 @@ def _reading_library(so_path):
         return None
 
 
-def _price_rows(stream, refusal):
-    """The rows of a price file, which hides none of them behind an open quotation mark (pf_bars.price_rows)."""
+def _price_rows(stream, refusal, time_refusal=None, tf=""):
+    """The rows of a price file, which hides none of them behind an open quotation mark and has its times in
+    milliseconds (pf_bars.price_rows)."""
     import pf_bars
 
-    return pf_bars.price_rows(stream, refusal)
+    return pf_bars.price_rows(stream, refusal, time_refusal, tf)
 
 
-def _read_csv_file(csv_path, file, library, *, auxiliary=False):
+def _feed_refusals(where):
+    """For _price_rows: the error of another symbol's file that csv can't take, and that of times in another unit."""
+    return [lambda why, reason=reason: SymbolFeedsError(where + why, reason)
+            for reason in ("feed_not_utf8_csv", "feed_time_out_of_range")]
+
+
+class _TimedBars(_Records):
+    """The bars of a price file, with an eye on the unit of their times (pf_bars.StampUnits)."""
+
+    def __init__(self, room, tf):
+        import pf_bars
+
+        super().__init__(BarC, room)
+        self.units, self._times = pf_bars.StampUnits(tf), pf_bars.record_times
+
+    def add(self, data):
+        super().add(data)
+        self.units.add(self._times(data))
+
+
+def _read_csv_file(csv_path, file, library, *, auxiliary=False, tf=""):
     """An open CSV file of bars: its source, and (bars, count, digest of the values). The
     library's own reader comes first, and this program's when that one leaves the file."""
     import pf_bars
@@ -10129,12 +10150,12 @@ def _read_csv_file(csv_path, file, library, *, auxiliary=False):
     source = _CsvFile(file, hashlib.sha256() if auxiliary else None)
     found = pf_bars.read_csv_bars(
         library, file, _aux_timestamp if auxiliary else int, marked=auxiliary, whole=source.sha256,
-        room=memory.csv_rows.get(os.fspath(csv_path), 0) if memory is not None else 0)
+        room=memory.csv_rows.get(os.fspath(csv_path), 0) if memory is not None else 0, tf=tf)
     if found is not None:
         records, digest = found
         count, source.size = len(records) // ctypes.sizeof(BarC), file.tell()
         return source, ((BarC * count).from_buffer(records), count, digest)
-    source = _CsvFile(file, hashlib.sha256() if auxiliary else None)
+    source = _CsvFile(file, hashlib.sha256() if auxiliary else None, tf)
     source.count()
     return source, (_load_bars_bulk(source)
                     or _load_bars_legacy(csv_path, source, auxiliary=auxiliary))

@@ -101,9 +101,10 @@ def refusal(output):
     return line["error"], line["code"], line["args"].get("reason")
 
 
-def price_readers(runner, module, work):
+def price_readers(runner, module, work, tf="1"):
     """Every reader of the price file `path`, by its name: what stands in front of the place in a refusal, its code and
-    reason, and what gives the bars or the refusal. Those in `refusing` show their refusals alone."""
+    reason, and what gives the bars or the refusal. Those in `refusing` show their refusals alone. `tf` is the timeframe
+    of the file, for the readers that are told one."""
     path, plain, coarse, out = (work / name for name in ("prices.csv", "plain.csv", "coarse.csv", "out.bin"))
     plain.write_text(file({}), encoding="utf-8")
     coarse.write_text("timestamp,open,high,low,close,volume\n" + "".join(
@@ -124,7 +125,7 @@ def price_readers(runner, module, work):
         return refusal(result.stdout)
 
     def converted(mode):
-        result = subprocess.run([runner, "csv2bin", mode, "--symbol", KEY, "--tf", "1", path, out],
+        result = subprocess.run([runner, "csv2bin", mode, "--symbol", KEY, "--tf", tf, path, out],
                                 capture_output=True, env=CLEAN)
         if not result.returncode:
             return out.read_bytes()
@@ -138,11 +139,11 @@ def price_readers(runner, module, work):
             return str(error), getattr(error, "code", None), getattr(error, "code_args", {}).get("reason")
 
     def converted_by_python(feed):
-        pf_bars.convert_csv(path, out, symbol=KEY, tf="1", feed=feed)
+        pf_bars.convert_csv(path, out, symbol=KEY, tf=tf, feed=feed)
         return out.read_bytes()
 
     def trimmed():
-        kept = run_strategy._trim_ohlcv_csv(path, START, None)
+        kept = run_strategy._trim_ohlcv_csv(path, -(2**62), None)  # ahead of all rows
         try:
             return run_strategy._load_bars(kept)[0]
         finally:
@@ -158,7 +159,7 @@ def price_readers(runner, module, work):
     readers = {
         "pineforge-run, chart": (f"--ohlcv: {path}", *chart, lambda: loaded("chart", path)),
         "pineforge-run, another symbol": (
-            f"--symbol-feeds: {path}", *feed, lambda: loaded("feed", plain, path)),
+            f"--symbol-feeds: {path}", *feed, lambda: loaded("feed", plain, path, timeframe=tf)),
         "pineforge-run csv2bin, chart": (f"--ohlcv: {path}", *chart, lambda: converted("--chart")),
         "pineforge-run csv2bin, feed": (f"--symbol-feeds: {path}", *feed, lambda: converted("--feed")),
         "run_json.py, chart": (f"--ohlcv: {path}", *chart, lambda: python(lambda: run_json.load_bars(path)[0])),
@@ -166,10 +167,10 @@ def price_readers(runner, module, work):
             f"--ohlcv: {path}", *chart, lambda: python(lambda: run_json.load_bars(path, module)[0])),
         "run_json.py, request bars": (
             f"--aux-security-feed: {path}", "run_request_invalid", None,
-            lambda: python(lambda: run_json._AuxSecurityFeed(older, path, "1").bars)),
+            lambda: python(lambda: run_json._AuxSecurityFeed(older, path, tf).bars)),
         "run_json.py, another symbol": (
-            f"--symbol-feeds: feed {KEY}@1 ({path})", *feed,
-            lambda: python(lambda: run_json._load_symbol_feed(path, KEY, "1")["bars"])),
+            f"--symbol-feeds: feed {KEY}@{tf} ({path})", *feed,
+            lambda: python(lambda: run_json._load_symbol_feed(path, KEY, tf)["bars"])),
         "run_json.py csv2bin, chart": (
             f"csv2bin: {path}", *chart, lambda: python(lambda: converted_by_python(False))),
         "run_json.py csv2bin, feed": (
@@ -181,16 +182,17 @@ def price_readers(runner, module, work):
     }
     refusing = {
         "pineforge-run, the exchange's own file": (
-            f"--symbol-feeds: {path}", *feed, lambda: loaded("feed", plain, plain, own_feeds={"1": str(path)})),
-        "pineforge-run, request bars": (
-            f"--aux-security-feed: {path}", "security_feed_refused", "aux_feed_shape",
-            lambda: program(runner, "--so", module, "--ohlcv", coarse, "--input-tf", "5", "--script-tf", "5",
-                            "--spill-dir", work, "--aux-security-feed", path, "--aux-security-input-tf", "1")),
+            f"--symbol-feeds: {path}", *feed, lambda: loaded("feed", plain, plain, own_feeds={tf: str(path)})),
         "run_json.py as a program": (
             f"--ohlcv: {path}", *chart,
             lambda: program(sys.executable, "-B", ROOT / "docker" / "run_json.py", "--so", module,
-                            "--ohlcv", path, "--input-tf", "1", "--script-tf", "1")),
+                            "--ohlcv", path, "--input-tf", tf, "--script-tf", tf)),
     }
+    if tf == "1":  # the chart here has bars of five minutes
+        refusing["pineforge-run, request bars"] = (
+            f"--aux-security-feed: {path}", "security_feed_refused", "aux_feed_shape",
+            lambda: program(runner, "--so", module, "--ohlcv", coarse, "--input-tf", "5", "--script-tf", "5",
+                            "--spill-dir", work, "--aux-security-feed", path, "--aux-security-input-tf", "1"))
     return SimpleNamespace(path=path, plain=plain, loaded=loaded, feed=feed, readers=readers, refusing=refusing)
 
 

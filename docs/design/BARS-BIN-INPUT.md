@@ -102,8 +102,11 @@ A feed additionally requires both times within inclusive
 except for the last bar, `close[i] <= open[i+1]` (`STAMP_MAX`
 docker/pf_bars.py:31; `abs` docker/run_json.py:1752; `previous_close`
 docker/run_json.py:1758; `previous_close` docker/run_json.py:1768).
-Chart timestamps retain the signed int64 domain; the chart branch does not
+Chart timestamps go down to the int64 minimum; the chart branch does not
 apply the feed's safe-integer bound (`check_order` docker/run_json.py:1747-1748).
+Neither takes times in another unit than milliseconds: one behind the year
+2099, or all of them where they are seconds (`check_stamps`
+docker/pf_bars.py:457).
 
 ## 2. Multi-feed index (`--symbol-feeds`)
 
@@ -253,13 +256,15 @@ docker/pf_bars.py:69).
 | Encoding/parser | UTF-8, no BOM stripping. | UTF-8-sig, initial BOM stripped. | `_csv_rows` docker/pf_bars.py:174; `encoding` docker/pf_bars.py:178; `price_rows` docker/pf_bars.py:179 |
 | Column names | Required `timestamp,open,high,low,close`; optional `volume`; case-sensitive. | Required `timestamp,open,high,low,close`; optional `volume,time_close`. | `values` docker/pf_bars.py:201; `row.get` docker/pf_bars.py:202; `missing` docker/pf_bars.py:182; `row.get` docker/pf_bars.py:195; `row.get` docker/pf_bars.py:197 |
 | Column order / extras | Named lookup permits reordered columns and ignores extras. | Same. | `row` docker/pf_bars.py:201; `row` docker/pf_bars.py:194 |
-| Open timestamp | Parsed by Python `int()`, Unix milliseconds, inclusive `[-2**63, 2**63-1]`. | Parsed by `int()`, Unix milliseconds, inclusive `[-(2**53-1), 2**53-1]`; close must also fit. | `int` docker/pf_bars.py:202; `values` docker/pf_bars.py:210; `timestamp` docker/pf_bars.py:193; `STAMP_MAX` docker/pf_bars.py:219 |
+| Open timestamp | Parsed by Python `int()`, Unix milliseconds, inclusive `[-2**63, 4102444799999]`: the end of 2099. | Parsed by `int()`, Unix milliseconds, inclusive `[-(2**53-1), 4102444799999]`; its close must lie in `[-(2**53-1), 2**53-1]`. | `int` docker/pf_bars.py:202; `values` docker/pf_bars.py:210; `timestamp` docker/pf_bars.py:193; `STAMP_MAX` docker/pf_bars.py:219; `StampUnits` docker/pf_bars.py:391 |
 | OHLC / volume | OHLC parsed by `float()` and finite; volume parsed by `float()`, nonnegative or NaN, never infinity; missing/empty/whitespace volume becomes NaN. | Same. | `float` docker/pf_bars.py:201; `isfinite` docker/pf_bars.py:212; `isinf` docker/pf_bars.py:213; `volume` docker/pf_bars.py:196 |
 | Close timestamp | No close companion; `time_close` is ignored. | Nonempty `time_close` is parsed by `int()`; missing/empty/whitespace derives close from open and canonical `--tf`. | `close` docker/pf_bars.py:203; `cell` docker/pf_bars.py:197; `close` docker/pf_bars.py:198; `bar_close_ms` docker/pf_bars.py:218 |
 | Ordering | Opens must strictly increase. | Opens must strictly increase, each close must be after its open and no later than the next open; final close must be after final open. | `check_order` docker/pf_bars.py:344; `_feed_pair_error` docker/pf_bars.py:284; `previous` docker/pf_bars.py:354 |
 | Empty input | Refused as `empty`, including a zero-byte chart. | Header-only feed refused as `empty`; a zero-byte feed lacks required columns. | `first` docker/pf_bars.py:314; `BarsError` docker/pf_bars.py:316; `missing` docker/pf_bars.py:184 |
 
-There is no timestamp unit inference, ISO-date parsing or sorting in
+A file whose times are in another unit than milliseconds is refused, not
+converted (`StampUnits` docker/pf_bars.py:391).
+There is no ISO-date parsing or sorting in
 `_csv_rows` docker/pf_bars.py:174. Integer fields use `int()`, so fractional
 or scientific notation is not converted to integer milliseconds
 (`timestamp` docker/pf_bars.py:193; `int` docker/pf_bars.py:202).

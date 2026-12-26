@@ -130,7 +130,7 @@ void Window::prepare(const Options& o, Inputs& in) {
     int rc = 0;
     if (dated || extended || market.listed()) {
         if (dated && !o.aux_feed.empty())
-            in.aux_security = load_aux_security_bars(o.aux_feed, in.rows_of(o.aux_feed));
+            in.aux_security = load_aux_security_bars(o.aux_feed, in.rows_of(o.aux_feed), o.aux_input_tf);
         const auto planned = PF_BATCH_OPTION(planner(),pf_plan_selected_primary_with_days_v1);
         if (!planned)
             throw Failure("the selected primary planner library has no pf_plan_selected_primary_with_days_v1, "

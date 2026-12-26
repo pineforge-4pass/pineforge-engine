@@ -25,7 +25,7 @@ ROOT = Path(__file__).resolve().parents[1]
 CLI = ROOT / "docker" / "run_json.py"
 HEADER = "timestamp,open,high,low,close,volume"
 T0 = 1735776000000
-LIMIT = 2**53 - 1
+LIMIT, BEHIND_2099 = 2**53 - 1, 4_102_444_800_000  # the second is the first time that is none in milliseconds
 PREFIX = b"pineforge:ohlcv:barc-le:v1\0"
 BAR = struct.Struct("<5dq")
 REQUIRE_PFBAR_CORPUS_ENV = "PINEFORGE_REQUIRE_PFBAR_CORPUS"
@@ -301,9 +301,9 @@ def test_chart_reordered_columns_and_extra_column(pf, tmp_path):
 
 
 def test_chart_timestamp_keeps_the_int64_domain(pf, tmp_path):
-    rows = [(-2**63, 1, 2, .5, 1.5, 3), (2**63 - 1, 1, 2, .5, 1.5, 3)]
-    output, _ = convert(pf, tmp_path, rows)
-    assert output.read_bytes() == b"".join(BAR.pack(1, 2, .5, 1.5, 3, row[0]) for row in rows)
+    # expectation corrected: the last time of int64 -> that of 2099, because one behind it is none in milliseconds.
+    output, _ = convert(pf, tmp_path, [(time, 1, 2, .5, 1.5, 3) for time in (-2**63, BEHIND_2099 - 1)])
+    assert output.read_bytes() == b"".join(BAR.pack(1, 2, .5, 1.5, 3, time) for time in (-2**63, BEHIND_2099 - 1))
 
 
 def test_chart_not_utf8_is_value(pf, tmp_path):
@@ -393,7 +393,7 @@ def test_feed_negative_or_infinite_volume_is_invalid(pf, tmp_path, cell):
             rows=[(T0, 1, 2, .5, 1.5, cell)])
 
 
-@pytest.mark.parametrize("timestamp,close", [(LIMIT + 1, LIMIT + 2), (-LIMIT - 1, 0),
+@pytest.mark.parametrize("timestamp,close", [(BEHIND_2099, LIMIT), (-LIMIT - 1, 0),
                                           (T0, LIMIT + 1), (T0, -LIMIT - 1)])
 def test_feed_time_out_of_range(pf, tmp_path, timestamp, close):
     refused(pf, tmp_path, "feed_time_out_of_range", feed=True, header=HEADER + ",time_close",
@@ -406,9 +406,9 @@ def test_feed_derived_close_out_of_range(pf, tmp_path):
 
 
 def test_feed_time_range_is_inclusive(pf, tmp_path):
-    output, _ = convert(pf, tmp_path, feed=True, header=HEADER + ",time_close",
-        rows=[(-LIMIT, 1, 2, .5, 1.5, 3, -LIMIT + 1),
-              (LIMIT - 1, 1, 2, .5, 1.5, 3, LIMIT)])
+    # expectation corrected: a last bar at 2**53 - 2 -> at the end of 2099, because a time behind it is refused.
+    output, _ = convert(pf, tmp_path, feed=True, header=HEADER + ",time_close", rows=[
+        (-LIMIT, 1, 2, .5, 1.5, 3, -LIMIT + 1), (BEHIND_2099 - 1, 1, 2, .5, 1.5, 3, LIMIT)])
     assert output.with_suffix(".close.bin").read_bytes() == struct.pack("<2q", -LIMIT + 1, LIMIT)
 
 
@@ -485,12 +485,12 @@ def test_feed_later_first_pass_defect_wins_over_order_or_close(pf, tmp_path, rea
 
 def test_feed_parse_precedes_value_and_range_checks(pf, tmp_path):
     refused(pf, tmp_path, "feed_value_not_number", feed=True, header=HEADER + ",time_close",
-            rows=[(LIMIT + 1, "inf", 2, .5, 1.5, -1, "bad")])
+            rows=[(-LIMIT - 1, "inf", 2, .5, 1.5, -1, "bad")])  # a time behind 2099 is named ahead of all these
 
 
 def test_feed_value_precedes_time_range(pf, tmp_path):
     refused(pf, tmp_path, "feed_value_invalid", feed=True,
-            rows=[(LIMIT + 1, "inf", 2, .5, 1.5, 3)])
+            rows=[(-LIMIT - 1, "inf", 2, .5, 1.5, 3)])
 
 
 def test_feed_first_first_pass_defect_stops_before_later_row(pf, tmp_path):

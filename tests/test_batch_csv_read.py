@@ -215,7 +215,8 @@ def refusals(runner, work):
                         f"--symbol-feeds: {path} line 2: not a number", "feed_value_not_number"),
         "a negative volume": (HEADER + "1000,1,2,0.5,1.5,-3\n",
                               f"--symbol-feeds: {KEY}: invalid auxiliary row", "feed_value_invalid"),
-        "a time out of range": (HEADER + "9007199254740992,1,2,0.5,1.5,3\n",
+        # expectation corrected: 2**53 -> -2**53, because a time behind 2099 has words of its own (test_stamp_units.py).
+        "a time out of range": (HEADER + "-9007199254740992,1,2,0.5,1.5,3\n",
                                 f"--symbol-feeds: {KEY}: invalid auxiliary row",
                                 "feed_time_out_of_range"),
         "a close out of range": ("time_close," + HEADER + "9007199254740992," + GOOD,

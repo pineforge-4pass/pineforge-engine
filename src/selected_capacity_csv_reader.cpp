@@ -426,23 +426,28 @@ bool CsvReader::twins_agree(unsigned seen, CsvRead& result) {
     return true;
 }
 
+void CsvReader::refuse_unit(std::uint64_t line, std::int64_t stamp, CsvRead& result) {
+    refusal_ = "CSV line " + std::to_string(line) + StampUnits::text(stamp);
+    format_error(result, CsvReason::Value, refusal_.c_str());
+}
+
 CsvRead CsvReader::next() {
     CsvRead result;
     if (!header_read_) {
         format_error(result, CsvReason::Syntax, "CSV header must be read first");
         return result;
     }
-    if (ended_) {
-        result.status = CsvStatus::End;
-        return result;
+    int value = kEnd;
+    if (!ended_) {
+        ++line_;
+        ahead_ = 0;
+        value = read_byte(result);
+        if (value == kIo || value == kInvalid) return result;
     }
-    ++line_;
-    ahead_ = 0;
-    int value = read_byte(result);
-    if (value == kIo || value == kInvalid) return result;
     if (value == kEnd) {
         ended_ = true;
         result.status = CsvStatus::End;
+        if (units_.seconds()) refuse_unit(first_line_, first_stamp_, result);
         return result;
     }
 
@@ -486,6 +491,10 @@ CsvRead CsvReader::next() {
     }
     if (!finish_line(value, result)) return result;
     if (!twins_.empty() && !twins_agree(seen, result)) return result;
+    if ((seen & 1u) != 0 && StampUnits::too_late(result.bar.timestamp)) {
+        refuse_unit(line_, result.bar.timestamp, result);
+        return result;
+    }
     if (bad) {
         format_error(result, CsvReason::Value, bad);
         return result;
@@ -501,6 +510,11 @@ CsvRead CsvReader::next() {
         || bar.close < bar.low || bar.close > bar.high) {
         format_error(result, CsvReason::Value, "CSV OHLC range violates the chart reader invariant");
     }
+    if (!first_line_) {
+        first_line_ = line_;
+        first_stamp_ = bar.timestamp;
+    }
+    units_.add(bar.timestamp);
     return result;
 }
 
