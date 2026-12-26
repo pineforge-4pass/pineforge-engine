@@ -144,6 +144,7 @@ PF_SAVED(internal::EarlyOpenings, holidays, unit, width_ms, evenings, weekends, 
 PF_SAVED_NOT(internal::EarlyOpenings, dated, "worked out from the settings and bars_of");
 PF_SAVED_NOT(internal::EarlyOpenings, hours, "from the settings");
 PF_SAVED_NOT(internal::EarlyOpenings, days, "from the settings");
+PF_SAVED_NOT(internal::EarlyOpenings, days_on_file, "from the start, where the run opens its files");
 PF_SAVED_NOT(internal::EarlyOpenings, answers, "answers of the calendar that are kept to spare a question");
 // The trading days that only the live bars have shown. Whoever counts days asks for them.
 PF_SAVED(source::multi_day_detail::HeldDay, ordinal, value);

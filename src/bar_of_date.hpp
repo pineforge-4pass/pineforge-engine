@@ -10,15 +10,37 @@
 
 #include "trading_day.hpp"
 
+#include <pineforge/timeframe.hpp>  // PeriodStamps, RowStamps
+
 #include <cstddef>
 #include <cstdint>
+#include <limits>
+#include <memory>
 #include <optional>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace pineforge::internal {
 
+// A file with one bar for each day, as it is asked here. The run opens it once, and what takes a look at its own rows
+// or at prices is written down then. EarlyOpenings::days_on_file lends it. A file that a clock has cut (FileCut) has no
+// bar for a single date and isn't lent.
+struct DaysOnFile {
+    // The stamps of its bars, in order, or with `dates` the date that each one stands for, in days since 1970.
+    std::shared_ptr<const PeriodStamps> stamps;
+    RowStamps how = RowStamps::plain;
+    bool dates = false;
+    // From here on the run has rows shorter than a day, and they tell what trades by day, or will tell it in a live
+    // run. By default it has none.
+    std::int64_t rows_from = std::numeric_limits<std::int64_t>::max();
+    // Dates that trade by day although no bar opens on them, in order, if the bar in front doesn't hold them by its
+    // prices: whether the next one does. If it doesn't either, the file has lost their bar.
+    std::vector<std::pair<std::int64_t, bool>> not_in_front;
+};
+
 struct BarOfDate {
-    std::size_t bar = 0;  // its place in the file
+    std::size_t bar = 0;  // its place in the file. The bars of a second file are counted on behind those of the first
     // Whether the file stamps an opening on this date. Then the day opens here, also if nothing has traded yet, as on
     // the evening before a day off. Else only that is a part of the day which rows show.
     bool opens_here = false;
@@ -34,19 +56,23 @@ struct BarOfDate {
 // - where they open: the last bar stamped ahead of the end of the date. If that lies ahead of `front_closes`, no bar
 //   opens on this date, not even between the two days. Then the bar is the one in front only if the date trades
 //   `by_day`, and else the next one, which holds this evening.
-// A price is asked for in one case alone, for there no stamp speaks: the date trades by day and no bar opens on it. If
-// the bar in front has closed at the price of its own date, the file has lost a bar, and the hours go on to decide. If
-// the next one opens at the first price of this date, it holds this date, too.
+// A price is asked for in one case alone, for there no stamp speaks: the date trades by day and no bar opens on it.
+// The bar in front holds it, unless its prices say otherwise (DaysOnFile::not_in_front). If the file has lost a bar,
+// the hours go on to decide.
 //
-// None, so that the hours decide: ahead of the first bar and behind the last one, in a file that a clock has cut
-// (FileCut), without `by_day` where no bar opens on the date, and for a date without a bar on a chart that shows more
-// than the regular hours, since the file has these alone.
+// None, so that the hours decide: ahead of the first bar and behind the last one, for a date on which no bar opens
+// ahead of the run's own rows, since then nobody can tell whether it traded `by_day`, and for a date without a bar on a
+// chart that shows more than the regular hours, since the file has these alone. The last bar has its own date, and
+// nobody knows yet whether a later one belongs to it as well. So a date that the hours leave out is a day only if the
+// next one has another bar.
 //
 // Rows of one day speak like such a file, also where they are the chart itself. If there are both, the one that
 // stamps dates or closes is asked first. A row of several days, a week or a month says nothing of single dates.
-// The bars of a file stay the same through a run, but a live chart of days gets new ones: trading_days_mark() goes by
-// their number.
 std::optional<BarOfDate> bar_of_date(const TradingDay& by_hours, std::int64_t front_closes, std::optional<bool> by_day,
                                      const std::string& tz, const std::string& session);
+
+// Another number as soon as one of these answers can be another one, for trading_days_mark(). The bars of a file stay
+// the same through a run, but a live chart of days gets new ones.
+std::uint64_t bar_of_date_mark(const std::string& tz, const std::string& session);
 
 }  // namespace pineforge::internal

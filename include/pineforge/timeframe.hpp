@@ -1553,6 +1553,7 @@ struct KeptDay {
     int64_t date = 0;                 // in days since the epoch
     int64_t asked = 0;                // the instant whose date was asked for last
 };
+struct DaysOnFile;  // src/bar_of_date.hpp
 // What the bars tell about openings that the hours leave open. Each row is a
 // trading date and the start of its first window with bars, in order of dates.
 struct EarlyOpenings {
@@ -1604,6 +1605,9 @@ struct EarlyOpenings {
     // The list of all trading days, where the run has one. It names the date for which
     // trading on a day off counts (corrected_day).
     const TradingSessions* days = nullptr;
+    // The files with a bar for each day: the exchange's own beside these bars, and these themselves if each of them is
+    // a day. In them a date finds its bar (bar_of_date), and the first one that knows it answers.
+    std::vector<std::shared_ptr<const DaysOnFile>> days_on_file;
     mutable KeptAnswers answers;
 };
 // Whether the usual hours put both instants into one session day. False where a
@@ -2055,6 +2059,8 @@ public:
     static const TradingSessions* days_in_force();
     // What the bars have shown there about openings, null without anybody who has looked.
     static const EarlyOpenings* openings_in_force();
+    // Whether there is any scope at all, also one without a symbol, which asks for the hours alone.
+    static bool in_force();
     // The hours that the run gives a trading date: its own, else those of the
     // list of all trading days. `usual_close` is when the usual hours end that
     // date, the close itself where they have no session. Empty where neither

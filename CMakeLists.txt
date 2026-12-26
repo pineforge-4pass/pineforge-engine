@@ -168,6 +168,8 @@ set(PINEFORGE_KERNEL_SOURCES src/array.cpp
     src/timezone.cpp
     src/native_calendar.cpp
     src/trading_day.cpp
+    src/trading_day_of_row.cpp
+    src/bar_of_date.cpp
     src/report_sink_writer.cpp
     src/report_sink_blocks.cpp
     src/report_sink_output.cpp
