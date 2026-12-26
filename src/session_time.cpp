@@ -8401,6 +8401,10 @@ const internal::TradingSessions* internal::TradingCalendarScope::days_in_force()
     return trading_calendar ? trading_calendar->days_ : nullptr;
 }
 
+const internal::EarlyOpenings* internal::TradingCalendarScope::openings_in_force() {
+    return trading_calendar ? trading_calendar->openings_ : nullptr;
+}
+
 std::optional<internal::TradingCalendarScope::ListedDay> internal::TradingCalendarScope::listed_day(
         int64_t date, const std::string& tz, const std::string& session) {
     const auto* symbol = symbol_in_force(tz, session);

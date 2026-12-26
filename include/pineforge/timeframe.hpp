@@ -2053,6 +2053,8 @@ public:
     static const SymInfo* symbol_in_force(const std::string& tz, const std::string& session);
     // The list of all trading days in that scope, null without one.
     static const TradingSessions* days_in_force();
+    // What the bars have shown there about openings, null without anybody who has looked.
+    static const EarlyOpenings* openings_in_force();
     // The hours that the run gives a trading date: its own, else those of the
     // list of all trading days. `usual_close` is when the usual hours end that
     // date, the close itself where they have no session. Empty where neither
