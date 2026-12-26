@@ -75,8 +75,13 @@ bool stands_for_no_day(std::int64_t stamp, RowStamps how, const std::string& tz,
 // them do from a change of the hours on, and then no evening of the next day begins there. By the hours none begins in
 // front of days off either, but the row in front holds that date then, or is of the same week or month. Gives the
 // exchange's own midnight of each row's trading date. Empty if a stamp is no date, or if two rows would get one.
+//
+// Weeks can also be made of such days, as pandas makes them from one Monday's midnight to the next. Each of them bears
+// that Monday then, and begins with the Tuesday, whose day opens on the evening. The rows of the `run` tell it: on
+// nearly all of these Mondays the own day has some on an evening in front. So it is with months from one 1st to the
+// next.
 std::vector<std::int64_t> dates_of_openings(const std::vector<Bar>& rows, CalendarPeriod unit, int count,
-                                            const std::string& tz, const std::string& session);
+                                            const std::string& tz, const std::string& session, const FinerBars& run);
 
 // Whether a stamp is no more than the date on which its day `opens`.
 bool names_opening(std::int64_t stamp, std::int64_t opens, const std::string& tz);
