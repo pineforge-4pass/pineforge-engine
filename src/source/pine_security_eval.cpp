@@ -2686,7 +2686,7 @@ std::int64_t source::PineStrategyHost::reads_file_until(
     if (!lasts && !feed.own_periods && feed.late_ends) lasts = dated_session(*feed.late_ends, open);
     if (lasts) return lasts->second > until ? open : until;
     // Within the day the file itself says whether it goes on behind this chart bar (internal::last_on_file).
-    if (calendar_period_for(timeframe) == CalendarPeriod::NONE) return goes_on_behind(feed, open, until) ? open : until;
+    if (calendar_period_for(timeframe) == CalendarPeriod::NONE) return outlasts(feed, open, until) ? open : until;
     // The days on file say for which date a night counts, as for the requested days that are put together from rows.
     const detail::RequestedDayPartitionScope chart_days(
         NativeExecutionConsumer::bound(*this).pump_ambient(), chart_day_partition_,
@@ -7679,6 +7679,13 @@ bool source::PineStrategyHost::goes_on_behind(const NativeSecurityFeed& file, st
     const auto given = rows_beside_file();
     return internal::goes_on_behind(file.rows(), stamp, file.seconds, ms, {given.rows.data(), given.rows.size(),
         std::int64_t{1000} * request_clock_seconds(given.timeframe)}, syminfo_.timezone, syminfo_.session);
+}
+
+bool source::PineStrategyHost::outlasts(const NativeSecurityFeed& file, std::int64_t stamp, std::int64_t end) const {
+    if (!goes_on_behind(file, stamp, end)) return false;
+    // One that reaches the close of the hours also holds what trades behind it, up to where the next one opens.
+    const auto chart = NativeExecutionConsumer::bound(*this).script_inputs(end - 1);
+    return !chart || chart->next_period_open_ms <= end || goes_on_behind(file, stamp, chart->next_period_open_ms);
 }
 
 }  // namespace pineforge
