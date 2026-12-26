@@ -166,8 +166,11 @@ TimeframeCompatibility stream_compatibility(const Timeframe& input, const Timefr
 // dates. The hours of an instant are those of the listed trading date whose
 // session opened last. A night before a break opens on the listed date before
 // its own: Monday's can open on Friday. Without a break, or joined by U without
-// named days, it opens on the civil date before. The session day of a listed
-// date lasts until the next listed date's opening.
+// named days, it opens on the civil date before. An F with a number says the day
+// itself: 1000F2-1800F2,1000F1-1800F1,0700-2200 opens a Monday on its Saturday.
+// The session day of a listed date lasts until the next listed date's opening.
+// So a date without trading has no interval of its own there, as it has by hours
+// of one entry.
 //
 // Normalized schedule: the first window's start O fixes civil cycles
 // [O(date), O(date+1)). Recurring instances of every window (including wrap

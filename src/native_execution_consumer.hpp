@@ -3624,11 +3624,12 @@ private:
     mutable std::size_t certified_cycle_last_ = 0;
     // Forget every memo over the calendar and the lookups it keys: called
     // wherever calendar_ is rebuilt, with the hours that single dates have of
-    // their own in the run that begins.
-    void reset_calendar_memos(const SessionCorrections& own_hours) const {
+    // their own in the run that begins. Hours of several entries have their days
+    // from its list of all trading days as well (SessionDayMemo::own_hours).
+    void reset_calendar_memos(const SessionCorrections& own_hours, const SessionDates* trading_days = nullptr) const {
         session_day_memo_.reset();
         calendar_memo_.reset();
-        calendar_memo_.own_hours(calendar_, own_hours);
+        calendar_memo_.own_hours(calendar_, own_hours, false, trading_days);
         session_points_ = {};
         session_point_next_ = 0;
         for (CertifiedCycle& cycle : certified_cycles_) cycle.origin_ms = cycle.next_origin_ms = 0;

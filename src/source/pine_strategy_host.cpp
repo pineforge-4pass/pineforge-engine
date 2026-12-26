@@ -6386,7 +6386,9 @@ void source::PineStrategyHost::SessionFlags::update(
         market = native_calendar::in_session(*calendar, usual ? std::max(stamp, usual->eligible_open_ms) : stamp);
     }
     std::optional<native_calendar::SessionCalendar> extra_day;
-    if (!market) extra_day = hours_at_hand(session, tz, *calendar, stamp);
+    // The facts know a date that the list of all trading days alone has, such as a Saturday.
+    if (!market || (calendar->dated() && !native_calendar::in_session(*calendar, stamp)))
+        extra_day = hours_at_hand(session, tz, *calendar, stamp);
     market = market || extra_day;
     if (seconds <= 0) return;
 

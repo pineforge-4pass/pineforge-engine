@@ -159,6 +159,9 @@ struct ListedDay {
 // The first listed date from `date` on, and the last one before it.
 std::optional<ListedDay> listed_from(const SessionCalendar& calendar, int64_t date);
 std::optional<ListedDay> listed_before(const SessionCalendar& calendar, int64_t date);
+// The same two dates by the entries alone, for the list of trading days, which can't ask for a day here.
+std::optional<int64_t> named_date_from(const SessionCalendar& calendar, int64_t date);
+std::optional<int64_t> named_date_before(const SessionCalendar& calendar, int64_t date);
 
 // The listed date whose session opened last, for a calendar with several
 // entries: the one place that says which entry gives an instant its hours.
@@ -315,11 +318,14 @@ public:
     // Dates with hours of their own, up to the next reset(). Such a date opens,
     // trades and closes by its row, and counts its bars from its own opening,
     // as if the calendar's text listed it; the day before it lasts until then.
-    // A text that lists dates itself takes none. With `beside` these days also
-    // trade by the usual hours, for the bars that came beside their own: such a
-    // bar belongs to a cell of the same grid, and the last cell before the close
-    // still ends there.
-    void own_hours(const SessionCalendar& calendar, const SessionCorrections& dates, bool beside = false);
+    // With `beside` these days also trade by the usual hours, for the bars that
+    // came beside their own: such a bar belongs to a cell of the same grid, and
+    // the last cell before the close still ends there. Hours of several entries
+    // take `trading_days` as well, the list of all trading days, which lives as
+    // long as the memo: a date that it has is a day, and one that it leaves out
+    // is none.
+    void own_hours(const SessionCalendar& calendar, const SessionCorrections& dates, bool beside = false,
+                   const SessionDates* trading_days = nullptr);
     bool has_own_hours() const noexcept;
 
     // The memo's state for `calendar`, created on first use; a calendar at

@@ -221,11 +221,11 @@ private:
             if ((one - date) * step > 0 && (!found || (*found - one) * step > 0)) found = one;
         };
         if (calendar && step > 0) {
-            if (const auto day = native_calendar::listed_from(*calendar, date + 1)) take(day->date);
+            if (const auto named = native_calendar::named_date_from(*calendar, date + 1)) take(*named);
         } else if (calendar) {
             // In the week behind the last hours a Saturday can have traded.
-            const auto day = native_calendar::listed_before(*calendar, date);
-            if (day) take(std::min(day->date + 7, date - 1));
+            const auto named = native_calendar::named_date_before(*calendar, date);
+            if (named) take(std::min(*named + 7, date - 1));
         }
         if (symbol_)
             for (const auto& [key, hours] : symbol_->session_corrections)

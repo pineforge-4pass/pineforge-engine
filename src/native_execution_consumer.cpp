@@ -5637,6 +5637,9 @@ void NativeExecutionConsumer::set_trading_days(const NativeStrategyHost& host, c
     const auto* const symbol = listed_symbol();
     const bool weeks = native_calendar::weeks_or_months(script_tf_);
     if (days.empty() || !symbol) return;
+    // Hours of several entries take their days from the list as well.
+    const bool told = calendar_.dated();
+    if (told) reset_calendar_memos(symbol->session_corrections, &days);
     // Behind a history of the chart's own bars trades can make its days, and then a day on the list that begins
     // with trading on a day off is one bar (early_input_at). An own bar stays with its date.
     if (run_is_stream_ && native_calendar::single_days(input_tf_) && native_calendar::single_days(script_tf_)
@@ -5646,10 +5649,10 @@ void NativeExecutionConsumer::set_trading_days(const NativeStrategyHost& host, c
                                              calendar_memo_, &days, true);
     // Days of the chart move only around a date that the hours leave out. Where a day on the list spans
     // two of them, the list counts them itself (set_script_period_source).
-    if (!weeks && found == early_days_) return;
+    if (!weeks && !told && found == early_days_) return;
     active_bar_views_.trading_days = &days;
     left_out_dates_ = true;
-    if (found != early_days_) {
+    if (told || found != early_days_) {
         early_days_ = std::move(found);
         active_bar_views_.days_across_bars = true;
         clock_.clear();
@@ -5659,6 +5662,8 @@ void NativeExecutionConsumer::set_trading_days(const NativeStrategyHost& host, c
 
 void NativeExecutionConsumer::join_nights(const SymInfo& symbol, const Bar* bars, std::size_t n) {
     left_out_dates_ = true;
+    // The rows can have named dates that the hours leave out.
+    if (calendar_.dated()) reset_calendar_memos(symbol.session_corrections);
     auto found = native_calendar::early_days(calendar_, symbol, input_tf_, script_tf_, bars, n,
                                              calendar_memo_, nullptr, true);
     if (found == early_days_) return;
