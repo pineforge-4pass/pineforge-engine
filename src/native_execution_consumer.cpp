@@ -17781,14 +17781,14 @@ bool NativeExecutionConsumer::end_traded_bar(NativeStrategyHost& engine, int64_t
     bar = native_calendar::ended_by_list(calendar_, *bar, active_bar_views_.trading_days);
     if (script_period_.source)
         bar = native_calendar::without_shut_evening(calendar_, script_tf_, input_tf_, *bar, calendar_memo_);
-    // On a date that the hours leave out, such as a Saturday that trades all the same, trading is over
-    // where they close on any other date. What opens behind that close goes on until the next date.
-    // Such a date can open at Friday's close, as in 1700-1700, and an announced print there is none of its trading.
+    // On a date that the hours leave out, such as a Saturday that trades all the same, trading is over where they close
+    // on any other date. What opens behind that close goes on until the next date. The list of all trading days can end
+    // it elsewhere. Such a date can open at Friday's close, as in 1700-1700, and a print there is none of its trading.
     const auto last = slot ? last_print_time_ms_ : last_accepted_input_ ? last_accepted_input_->open_ms : bar->open_ms;
     if (last >= bar->last_traded_close_ms && told < bar->next_period_open_ms) {
-        const bool print = spec_ptr()->closing_prints && native_calendar::trading_ends_at(
-            calendar_, engine.syminfo_, slot ? slot->open_ms : last, calendar_memo_);
-        const auto close = print ? std::nullopt : close_by_list(engine.daily_stamp_calendar_, last,
+        const auto& days = engine.daily_stamp_calendar_;
+        const bool print = spec_ptr()->closing_prints && ends_trading(engine, slot ? slot->open_ms : last);
+        const auto close = print ? std::nullopt : close_by_list(days, last,
             native_calendar::close_on_any_day(calendar_, last, bar->open_ms, bar->next_period_open_ms, calendar_memo_));
         if (close && last < *close) {
             if (told < *close) return true;
@@ -17799,7 +17799,7 @@ bool NativeExecutionConsumer::end_traded_bar(NativeStrategyHost& engine, int64_t
             bar->last_traded_close_ms = *night;
         } else if (last > bar->last_traded_close_ms && !print) {
             const auto date = native_calendar::session_day_at(calendar_, last, calendar_memo_);
-            if (date && date->spans.empty() && told < date->next_origin_ms) return true;
+            if (date && date->spans.empty() && told < *close_by_list(days, last, date->next_origin_ms)) return true;
         }
     }
     // A closing print can be all that a chart's bar gets. Behind a break or a day off that bar can go on.
