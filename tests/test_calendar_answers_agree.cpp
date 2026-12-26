@@ -2162,11 +2162,11 @@ void check_beside_prints(const Market& market, const std::function<Where(const s
 
 // Hours that the script names itself, as in `time("D", "1500-2000,2100-0500,0900-1400")`. As on TradingView,
 // each part belongs to the date on which it ends, wherever it stands in the text. So this day opens at 21:00 of the
-// evening before and closes at 20:00. Outside its hours "D" and "60" are na. A week goes on there, up to the opening of
-// the next one, and this is where it closes. An end at 24:00 or above is still of the date on which the part begins,
-// also if it is written as 0000: `1500-2900` puts the night behind its day, and a Friday's has the Friday's date. A
-// text without days means Monday to Friday where the market rests at the weekend: the part behind 21:00 on a Friday is
-// na, and Monday opens on Sunday. No scene has one on a chart that trades then.
+// evening before and closes at 20:00. In front of a day and behind it "D" is na, and "60" between its parts as well. A
+// week goes on there, up to the opening of the next one, and this is where it closes. An end at 24:00 or above is still
+// of the date on which the part begins, also if it is written as 0000: `1500-2900` puts the night behind its day, and a
+// Friday's has the Friday's date. Without days a single part means each date, and several mean Monday to Friday: what
+// trades behind 21:00 on a Friday is na then, and Monday opens on Sunday.
 void check_by_a_text(const Market& market, const Where& where, Report& report) {
     struct Text {
         const char* hours;
@@ -2187,11 +2187,10 @@ void check_by_a_text(const Market& market, const Where& where, Report& report) {
     const Zone& zone = market.kind.zone;
     const auto width = std::to_string(market.kind.width);
     const Chart chart{"", std::nullopt, market.bars, width, width, no_file};
-    const bool rests = market.kind.usual(6).empty();  // on 6 January, a Saturday
     for (const Text& text : texts)
         for (const char* const its_days : {":1234567", ""}) {
-            if (!*its_days && !rests) continue;
             const auto hours = std::string(text.hours) + its_days;
+            const bool on_each_date = *its_days || text.its.size() == 1;
             std::vector<Asked> asked;
             for (const Unit unit : {one_day, week, one_hour}) {
                 const auto name = std::string("(\"") + units[unit] + "\", \"" + hours + "\")";
@@ -2213,13 +2212,12 @@ void check_by_a_text(const Market& market, const Where& where, Report& report) {
                 }
                 for (const int its : {date - 1, date, date + 1}) {
                     const Stamp closes = ends(its, text.its.back());
-                    if ((!*its_days && weekday(its) > 4) || from < opens(its) || closes <= from) continue;
+                    if ((!on_each_date && weekday(its) > 4) || from < opens(its) || closes <= from) continue;
+                    if (unit == one_day) return is_opening ? opens(its) : closes;
                     const bool trades = std::any_of(text.its.begin(), text.its.end(), [&](const Part& part) {
                         return begins(its, part) <= from && from < ends(its, part);
                     });
-                    if (unit == one_hour) return !trades ? nothing : is_opening ? from : from + 60 * minute;
-                    // "D" between two parts of a day isn't asked.
-                    return trades ? std::optional(is_opening ? opens(its) : closes) : std::nullopt;
+                    return !trades ? nothing : is_opening ? from : from + 60 * minute;
                 }
                 return nothing;
             };
