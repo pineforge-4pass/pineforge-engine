@@ -308,6 +308,26 @@ void reads_the_rows_of_the_run() {
     }
 }
 
+// The hours that its rows have shown of a Saturday stay the same, whatever was asked in between. The 91st is the 1st of
+// April, a Sunday that the list has, and a date has the place of the one 64 days before it.
+void keeps_what_rows_have_shown() {
+    SymInfo symbol;
+    symbol.timezone = zone;
+    symbol.session = "0930-1600:2345|0930-1300:6";
+    symbol.type = "stock";
+    const SessionDates list{{at(86, 930), at(86, 1600)}, {at(91, 930), at(91, 1600)}};
+    const auto bars = hourly({{26, 930, 1300}, {27, 930, 1600}, {29, 930, 1600}});
+    internal::RowsOfRun rows;
+    rows.take_history(bars.data(), bars.size(), 60 * minute);
+    const auto scope = scope_of(symbol, &list, rows);
+    const auto saturday = made({27, 21, By::rows, {{27, 930, 1600}}});
+    const auto ask = [&](int day) { return internal::trading_day_of(before_january + day, zone, symbol.session); };
+    hold("a Saturday with rows", ask(27), saturday);
+    hold("a Saturday that the list leaves out", ask(90), std::nullopt);
+    hold("a Sunday on the list", ask(91), made({91, 64, By::list, {{91, 930, 1600}}}));
+    hold("the Saturday with rows once more", ask(27), saturday);
+}
+
 // A file with a bar for each day says which dates are one day, and gives a day to one that the hours or the user leave
 // out. Its bars are stamped where they open or have the date alone.
 void reads_the_file_of_days() {
@@ -528,6 +548,7 @@ int main() {
         gives_the_same_days_to_each_question(scene);
     }
     reads_the_rows_of_the_run();
+    keeps_what_rows_have_shown();
     reads_the_file_of_days();
     counts_a_moment_on_a_date_without_a_day();
     sees_a_day_off_that_comes_later();

@@ -607,6 +607,8 @@ private:
         if (place.usual_date != date) {
             place.usual = day_of(date, windows_on(date, date - 1));
             place.usual_date = date;
+            // The rows can have given other hours to the date that was here (take_hours_with_rows).
+            place.shown_date.reset();
         }
         return place.usual;
     }
@@ -913,8 +915,6 @@ std::uint64_t trading_days_mark(const std::string& tz, const std::string& sessio
         }
     };
     mix(std::hash<std::string_view>{}(tz_util::ZoneRestoreScope::database_root()));
-    if (const auto* const file = active_native_day_partition())
-        for (std::size_t bar = 0; bar < file->stamps.size(); ++bar) mix(static_cast<std::uint64_t>(file->stamps[bar]));
     mix_all(*days);
     if (!symbol) return mark;
     mix(std::hash<std::string>{}(symbol->type));
