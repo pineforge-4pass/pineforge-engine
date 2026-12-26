@@ -84,7 +84,6 @@ src/native_calendar.cpp behind_close_text 1
 src/native_calendar.cpp civil_window_instance 1
 src/native_calendar.cpp closes_into_day_off 1
 src/native_calendar.cpp closes_trading_day 1
-src/native_calendar.cpp counted_date 1
 src/native_calendar.cpp date_closed_at 1
 src/native_calendar.cpp day_allowed 1
 src/native_calendar.cpp day_at_hand 3
@@ -126,6 +125,7 @@ src/native_calendar_memo.hpp extends_past_midnight 5
 src/native_calendar_memo.hpp named_date_ahead 5
 src/native_calendar_memo.hpp never_closes 1
 src/native_calendar_memo.hpp night_from 1
+src/native_execution_consumer.cpp NativeExecutionConsumer::begin_run_warnings 2
 src/native_execution_consumer.cpp NativeExecutionConsumer::date_rows 1
 src/native_execution_consumer.cpp NativeExecutionConsumer::early_input_at 1
 src/native_execution_consumer.cpp NativeExecutionConsumer::feed_aggregated_subscription 1
@@ -324,6 +324,7 @@ src/source/pine_security_eval.cpp source::PineStrategyHost::same_period_until 2
 src/source/pine_security_eval.cpp source::PineStrategyHost::take_official_prices 2
 src/source/pine_security_eval.cpp source::PineStrategyHost::warn_of_late_bar 1
 src/source/pine_security_eval.cpp warn_of_early_bar 1
+src/source/pine_security_eval.cpp warn_of_requested_hours 2
 src/source/pine_strategy_host.cpp behind_date 1
 src/source/pine_strategy_host.cpp days_left_out 4
 src/source/pine_strategy_host.cpp first_opening 1
