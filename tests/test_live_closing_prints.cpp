@@ -19,6 +19,8 @@
 // at the last close of each trading day alone:
 // - The chart's length doesn't divide the request's, as with 45 minutes on 30. The requested bar that holds the print
 //   is over with the print, also among the rows with which the live run begins.
+// - In two markets the rows are of an hour and the chart's own bars, each of them whole when it comes. A day closes on
+//   their grid, or a quarter of an hour behind it.
 // - The hours have two parts, joined by a comma or by a U.
 // - The print is the first thing that the live run gets, or the feed sends single trades. Or the run begins with a
 //   single row.
@@ -61,6 +63,8 @@ struct Market {
     int step = 15;            // the length of a row in minutes
 };
 const Market share{"0930-1600", {{570, 960}}};
+const Market day_alone{"0845-1345", {{525, 825}}, 60};
+const Market moving{"0915-1530#20250116/0915-1515", {{555, 915}}, 60};  // from day 10 on it closes at 15:15
 const Market two_parts{"0930-1200,1300-1600", {{570, noon, false}, {780, 960}}};
 const Market joined{"0930-1200U1300-1600", {{570, noon, false}, {780, 960}}};
 const Market night{"1700-1600", {{-420, 960}}};
@@ -379,6 +383,16 @@ int main() {
     const Odd listed{"a list of all trading days with a short one", short_day, {}, true};
     for (const char* const chart : {"15", "30"})
         count({share, chart, {"30", "45", "90", "1D"}, true, at(live_day, 630), false, listed});
+    // Here each row is a chart bar itself. The first market has closed a quarter of an hour later up to day 9. The last
+    // bar of these days is a short one then, and the print behind it a bar by itself, though off the grid of the hours.
+    const std::vector<std::string> hours{"60", "90", "120", "1D"};
+    std::vector<OddDay> later;
+    for (int day = 0; day < 10; ++day) later.push_back({day, {{555, 930}}});
+    for (const bool by_list : {false, true}) {
+        for (const bool trades : {false, true})
+            count({moving, "60", hours, true, at(10, 555), trades, {"a close that moves", later, {}, by_list}});
+        count({day_alone, "60", hours, true, at(live_day, 630), false, {"rows of an hour", {}, {}, by_list}});
+    }
     // The last bar of these charts holds the print. By trades a run has to begin where a chart bar opens.
     const std::vector<const char*> wide{"45", "60", "240"};
     odd(share, wide, listed);
