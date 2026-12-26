@@ -173,7 +173,11 @@ def lists(runner, module, work):
     # expectation corrected: 19 -> 20, because one more tells of a closing print in front of a day off
     # expectation corrected: 20 -> 21, because one more tells of an account that counts another currency 1 to 1
     # (docs/pages/report-schema.md, account_currency_rate_missing)
-    assert names[0] == names[1] and len(names[0]) == 21, names
+    # expectation corrected: 21 -> 20, because the engine no longer tells of days that stop ahead of the end of late
+    # trading: that warning went with its rule
+    assert names[0] == names[1] and len(names[0]) == 20, names
+    engine = "".join(path.read_text(encoding="utf-8") for path in (ROOT / "src").rglob("*.[ch]pp"))
+    assert [name for name in names[0] if f'"{name}"' not in engine] == []
 
 
 def short_list(runner, module, work):
