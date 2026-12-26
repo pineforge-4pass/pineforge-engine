@@ -237,8 +237,12 @@ engine's own value. `null` and an empty text say nothing.
   side of it. `--session`, `--timezone` and `--symbol` count before the file's `session`,
   `timezone` and `tickerid`.
 - Your own list of days off, `session_holidays`, takes the place of the profile's list; the
-  two are not joined. The same goes for `session_corrections`. A date that you name in one of
-  the lists leaves the profile's other one, too.
+  two are not joined.
+- The hours of single dates, `session_corrections`, are joined, date by date. What you say of a
+  date counts, and the other dates stay: a short day of your own takes none of the profile's
+  away. Those on the line of `pineforge-live` go before the ones in your file in the same way.
+  To be rid of a date, name it with the market's usual hours. An empty list takes none away.
+- A date that you name in one of these two lists leaves the profile's other one, too.
 - Your `session` without a `timezone` is meant in the profile's time zone. Without a profile
   it is in UTC.
 
@@ -280,8 +284,9 @@ start. When a profile's days off end ahead of the last bar, you read that in the
 and a live run that comes to their end says it then.
 
 The report names the profile, its day and the sum of its file, the names that you have
-set over it, and whose days off counted (`applied_runtime.market_profile`).
-`pineforge-live` says the same in one line at its start and keeps all these facts in its
+set over it, whose days off counted, and of each date with hours of its own whether it is the
+profile's or yours (`applied_runtime.market_profile`). `pineforge-live` says the same in one
+line at its start, of these dates only how many there are, and keeps all these facts in its
 ledger, those of your file among them. When a later version of PineForge has a changed
 profile, the ledger goes on by its own facts and takes the profile's days from that of its
 last bar on ([the runner's guide](../../runner/README.md) has the rules).

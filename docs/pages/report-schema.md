@@ -455,6 +455,7 @@ sets its own step and never has it.
 | `sha256` | string | The check sum of the profile's file. |
 | `set_over_it` | array of strings | The profile's names that your own values have taken away, whole or in part. |
 | `days_off` | string | Whose list of days off the run had: `"profile"`, `"own"` for one of your own, or `"none"`. With `"none"` a live run counts each weekday as a trading day; over history the bars show the days on most markets. `/diagnostics/notes` says so and what to do, unless the market trades round the clock. |
+| `session_corrections` | object | From whom the dates with hours of their own are, each date as yyyymmdd. `profile` lists those of the profile that count, `own` those that you have named, and `set_over_it` the dates of the profile, its days off among them, on which your word counts. |
 
 The host queries optional per-run diagnostics after report assembly and before
 strategy release for ordinary and selected runs. Cache counters require

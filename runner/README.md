@@ -1422,6 +1422,8 @@ takes every field that a backtest's `PINEFORGE_SYMINFO` file takes, for example 
 `currency_rates` or `series_origin_ms`. The market's id, hours and time zone have options of
 their own: `--symbol`, `--session` and `--timezone`. Give the days one by one,
 `--syminfo session_holidays=20260101` and `--syminfo session_corrections=20261127=0930-1300`.
+Days off on the line take the place of the list in your file. Hours of single dates join those
+in the file: what the line says of a date counts, and the file's other dates stay.
 For `type` use [the words of a backtest's file](../docker/README.md#instrument-metadata-pineforge_syminfo).
 `closing_prints` describes the feed and not the symbol. It is `0` or `false` for a feed without
 such prints, `1` or `true` for one that sends a print at the last close of each trading day, `2`

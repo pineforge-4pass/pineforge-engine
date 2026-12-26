@@ -20,10 +20,12 @@ Value read_symbol_file(const string& path);
 // facts that the user leaves open.
 struct MarketProfile {
     Value facts; // those that count beside what the user has said
-    Value told;  // for the report: the head, the file's sum, what the user has set over it, whose days off count
+    Value told;  // for the report: the head, the file's sum, what the user has set over it, whose days count
     runner::SisterProfile sister;
 };
 MarketProfile market_profile(const string& name, const Value& said);
+// Puts into a record what of the one below it still counts. Both can have hours of single dates, and all of them count.
+void add_facts(Value& record, const Value& lower);
 // Where a profile of this name lies, if there is one.
 string market_profile_file(const string& name);
 

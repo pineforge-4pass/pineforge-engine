@@ -138,6 +138,8 @@ Value under(const Value& lower, const Value& upper, bool profile) {
     for (std::size_t i = 0; i < table.keys.size(); ++i)
         if (in_table(table.keys[i],table.items[i])) gone.insert(table.keys[i]);
     const auto says = [said = gone](const char* name) { return said.count(name) != 0; };
+    // The hours of single dates are joined, date by date. What is no list there counts as it is, and is refused later.
+    if (upper.get("session_corrections").kind == Value::Kind::Array) gone.erase("session_corrections");
     const auto other = [&](const char* name) { // than the text that the lower one has there
         const auto& text = lower.get(name);
         return says(name) && given(text) && plain(text.value) != plain(upper.get(name).value);
@@ -211,9 +213,25 @@ MarketProfile beside(const ProfileFile& file, const Value& said) {
     const char* const days = own(said,"session_holidays") || own(said,"symbol_calendar_days")
             || own(said.get("syminfo_metadata"),"symbol_calendar_days") ? "own"
         : !profile.facts.get("session_holidays").items.empty() ? "profile" : by_word ? "own" : "none";
+    // From whom the dates with hours of their own are, and on which dates of the profile the user's word counts.
+    const auto dates = [](const Value& list) {
+        auto result = array();
+        for (const auto& row : list.items) result.items.push_back(row.items.empty() ? row : row.items.front());
+        return result;
+    };
+    auto days_over = array();
+    for (const string list : day_lists) {
+        if (!profile.facts.has(list)) continue; // all of it is gone, and `over` has its name
+        std::set<string> left;
+        for (const auto& row : profile.facts.at(list).items) left.insert(date_of(row));
+        const auto all = dates(facts.at(list));
+        for (const auto& date : all.items) if (!left.count(date.value)) days_over.items.push_back(date);
+    }
     profile.told = object({{"name",file.name},{"words",head.get("name")},{"checked",head.get("checked")},
         {"days_off_until",head.get("days_off_until")},{"source",head.get("source")},{"sha256",file.sum},
-        {"set_over_it",over},{"days_off",days}});
+        {"set_over_it",over},{"days_off",days},{"session_corrections",object({
+            {"profile",dates(profile.facts.get("session_corrections"))},
+            {"own",dates(said.get("session_corrections"))},{"set_over_it",days_over}})}});
     const bool own_hours = own(said,"session") || own(said,"session_kind") || own(said,"regular_hours");
     profile.sister = {file.name,own_hours ? string() : head.get("sister").value,
                       facts.get("session_kind").value == "extended"};
@@ -233,6 +251,18 @@ Value read_symbol_file(const string& path) {
 }
 
 MarketProfile market_profile(const string& name, const Value& said) { return beside(profile_file(name),said); }
+
+void add_facts(Value& record, const Value& lower) {
+    Value::Places places;
+    for (std::size_t i = 0; i < lower.keys.size(); ++i) {
+        auto item = lower.items[i];
+        if (is_day_list(lower.keys[i]) && item.kind == Value::Kind::Array) { // the upper rows first
+            const auto& rows = record.get(lower.keys[i]).items;
+            item.items.insert(item.items.begin(),rows.begin(),rows.end());
+        }
+        record.insert(lower.keys[i],std::move(item),false,places);
+    }
+}
 } // namespace pineforge::batch
 
 namespace pineforge::runner {
@@ -324,11 +354,6 @@ Value record_of(const vector<std::pair<string,string>>& line) {
     return said;
 }
 
-void add_to(Value& record, const Value& more) {
-    Value::Places places;
-    for (std::size_t i = 0; i < more.keys.size(); ++i) record.insert(more.keys[i],more.items[i],false,places);
-}
-
 void tell(const MarketProfile& profile, MarketFacts& result) {
     const auto word = [&](const char* name) -> const string& { return profile.told.at(name).value; };
     const auto& days = word("days_off");
@@ -339,6 +364,12 @@ void tell(const MarketProfile& profile, MarketFacts& result) {
     auto told = "market profile " + word("name") + ", checked on " + word("checked")
         + (days == "own" ? ", days off of your own" : days == "none" ? ", no days off"
            : until.empty() ? ", with days off" : ", days off up to " + until);
+    const auto count = [&](const char* whose) {
+        return profile.told.at("session_corrections").at(whose).items.size();
+    };
+    if (count("own") && count("profile") + count("set_over_it"))
+        told += "; days with hours of their own: " + std::to_string(count("profile")) + " of the profile's and "
+            + std::to_string(count("own")) + " of yours";
     vector<string> over;
     for (const auto& name : profile.told.at("set_over_it").items) over.push_back(name.value);
     if (!over.empty()) told += "; your own values go before its " + joined(over);
@@ -421,7 +452,7 @@ MarketFacts market_facts(const string& file, const string& profile, const FactPa
     MarketFacts result;
     auto said = record_of(line);
     const auto own = file.empty() ? object() : under(read_symbol_file(file),said,false);
-    add_to(said,own);
+    add_facts(said,own);
     auto record = own, note = object();
     if (!profile.empty()) {
         auto chosen = profile_file(profile);
@@ -437,7 +468,7 @@ MarketFacts market_facts(const string& file, const string& profile, const FactPa
             kept = differences(counts(chosen.facts),counts(today));
         }
         const auto found = beside(chosen,said);
-        add_to(record,found.facts);
+        add_facts(record,found.facts);
         tell(found,result);
         if (!ahead.empty()) result.told.push_back("the market profile has other days ahead now: " + ahead);
         if (!kept.empty())

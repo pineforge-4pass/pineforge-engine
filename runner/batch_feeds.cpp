@@ -144,9 +144,7 @@ void load_info(const Options& o, Inputs& in) {
     // From here on a market profile was chosen. It has the facts that the user leaves open.
     if (in.info.null()) in.info = object();
     auto profile = market_profile(o.market, in.info);
-    Value::Places places;
-    for (std::size_t i = 0; i < profile.facts.keys.size(); ++i)
-        in.info.insert(profile.facts.keys[i], std::move(profile.facts.items[i]), false, places);
+    add_facts(in.info, profile.facts);
     in.market = std::move(profile.told);
     in.sister = std::move(profile.sister);
 }

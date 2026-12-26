@@ -84,8 +84,9 @@ zeros; nonfinite doubles use their text spelling. An origin enables both warmup
 contexts; later raw settings win. Without these declarations the key is absent.
 
 applied_runtime also holds "market_profile" for a run with --market-profile: the head of
-the profile, the sum of its file, the facts that the --syminfo file has set over it, and
-whose days off count (see _take_market_profile).
+the profile, the sum of its file, the facts that the --syminfo file has set over it,
+whose days off count, and from whom the dates with hours of their own are (see
+_take_market_profile).
 
 applied_runtime also holds "list_limits" (see _list_limits) and, when --symbol-feeds
 installed other symbols' bars for request.security, "symbol_feeds" (see load_symbol_feeds):
@@ -2536,6 +2537,9 @@ def _under(lower, upper):
     says = {key for key, value in upper.items() if _given(value)}
     says |= {key for key, value in table.items() if _in_table(key, value)} if isinstance(table, dict) else set()
     gone = set(says)
+    # The hours of single dates are joined, date by date. What is no list there counts as it is, and is refused later.
+    if isinstance(upper.get("session_corrections"), list):
+        gone.discard("session_corrections")
     # These names state one fact together. With the lower ones left beside it, a run would count by them.
     # The price step: one number, two counts, or a table by price.
     if "mintick" in says:
@@ -2596,9 +2600,16 @@ def _take_market_profile(args):
             "leave the timezone out", "arguments", exit_status=2)
     left = _under(facts, own)
     args.syminfo = {**own, **left}
+    corrections, rest = own.get("session_corrections"), left.get("session_corrections")
+    if isinstance(corrections, list) and isinstance(rest, list):  # joined, the user's rows first
+        args.syminfo["session_corrections"] = corrections + rest
+
+    def dates(rows):
+        return [row[0] if isinstance(row, list) and row else row for row in rows] if isinstance(rows, list) else []
+
     # Whose days off count. The list of all trading days, also in the table, says it for every day. Of the
     # days with hours of their own only the word DAYOFF names one.
-    table, corrections = own.get("syminfo_metadata"), own.get("session_corrections")
+    table = own.get("syminfo_metadata")
     days = (own.get("session_holidays"), own.get("symbol_calendar_days"),
             table.get("symbol_calendar_days") if isinstance(table, dict) else None)
     by_word = isinstance(corrections, list) and any(
@@ -2614,7 +2625,12 @@ def _take_market_profile(args):
         "days_off_until": head.get("days_off_until"), "source": head.get("source"),
         "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
         "set_over_it": [key for key, value in facts.items() if left.get(key) != value],
-        "days_off": days_off}
+        "days_off": days_off,
+        # From whom the dates with hours of their own are, and on which dates of the profile the user's word counts.
+        "session_corrections": {
+            "profile": dates(rest), "own": dates(corrections),
+            "set_over_it": [day for key in _DAY_LISTS if key in left
+                            for day in dates(facts[key]) if day not in dates(left[key])]}}
     # A market can have two profiles: one for its regular hours alone, and one with the early and late bars, too.
     # Each names the other one in its head. Beside hours of the user's own neither is named.
     own_hours = any(_given(own.get(key)) for key in ("session", "session_kind", "regular_hours"))
