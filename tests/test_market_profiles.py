@@ -201,10 +201,13 @@ def together(runner, _live, library, work):
             # The list of all trading days has the days off and the short ones in it. The table of numbers counts, too.
             ("made-up-shares", {"syminfo_metadata": listed}, "own",
              {**REACHED, "session_holidays": [], "session_corrections": []}),
-            # The price step is a number, two counts or a table by price. The engine's own number is 0.01. One count
-            # alone stands beside the profile's number.
+            # The price step is a number, two counts or a table by price. One count alone stands beside the profile's
+            # number.
+            # expectation corrected: 0.01 -> 0.05, because a script reads the step of the two counts: TradingView's
+            # manual, "Chart information", has syminfo.mintick = syminfo.minmove / syminfo.pricescale. 0.01 is the
+            # engine's own number, for a symbol without a step.
             ("made-up-futures", {"syminfo_metadata": {"pricescale": 100, "minmove": 5}}, "none",
-             {"mintick": 0.01, "number pricescale": 100, "number minmove": 5}),
+             {"mintick": 0.05, "number pricescale": 100, "number minmove": 5}),
             ("made-up-futures", {"pricescale": 100}, "none",
              {"mintick": 0.25, "number pricescale": 100, "number minmove": None}),
             ("made-up-futures", {"variable_tick_size": "0.25 10 0.5"}, "none",

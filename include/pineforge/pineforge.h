@@ -1831,7 +1831,7 @@ PF_API int strategy_add_syminfo_session_holiday(pf_strategy_t s, int32_t yyyymmd
 /** Set the instrument tick size (``syminfo.mintick``, default 0.01). Drives the
  *  directional stop-entry snap and ``slippage = N*mintick`` economics. Set
  *  per-instrument (e.g. 0.25 for ES, 0.00001 for FX). Non-positive and NaN values record a typed refusal.
- *  Call before #run_backtest / #run_backtest_full. */
+ *  Call before #run_backtest / #run_backtest_full. Without it a Pine run takes minmove / pricescale if both are set. */
 PF_API void strategy_set_syminfo_mintick(pf_strategy_t s, double mintick);
 
 /** Install the instrument's price-banded tick table (issue #1189), for an
@@ -2036,7 +2036,7 @@ PF_API int strategy_set_symbol_feed_column(pf_strategy_t s, const char* key,
 /** Set one fact of the symbol a request site names by @p key: @p field is
  *  one of @c "canonical" (or @c "tickerid"), @c "pro_name" (the full id of the pro_name listing of the key's ticker; a key whose pro_name is itself is the listing a request of its bare ticker reads), @c "valid" (@c "true" / @c "false"), @c "type",
  *  @c "timezone", @c "session", @c "currency", @c "country", @c "mintick" or @c "pointvalue".
- *  The last two take positive finite decimals and read na when omitted.
+ *  The last two take positive finite decimals. Without them pointvalue is na, and mintick minmove / pricescale or na.
  *  @c "session" takes the local hours, such as "1700-1600" or "24x7". Without them the symbol's day
  *  begins at local midnight, and a request of minutes or hours that reads session.ismarket or
  *  another session flag stops the run.

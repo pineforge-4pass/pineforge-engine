@@ -52,6 +52,9 @@ SAME = [
     ("numbers in the table syminfo_metadata", {"mintick": 0.25, "syminfo_metadata": {
         "pricescale": 4, "minmove": "1", "founded": 1901, "mintick": 3, "qty_step": 3}},
      {"mintick": 0.25, "number minmove": 1}),
+    # TradingView's manual, "Chart information": syminfo.mintick = syminfo.minmove / syminfo.pricescale.
+    ("the two counts of a price step alone", {"pricescale": 100000, "minmove": 1},
+     {"mintick": 0.00001, "number pricescale": 100000, "number minmove": 1}),
     # A number under the name of a text and a text under the name of a number, or a value that is neither.
     ("values of a wrong type", {
         "type": 5, "pricescale": "100", "odd": True, "sector": {"name": "water"}, "founded": [1901]}, {}),

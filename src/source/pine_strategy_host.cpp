@@ -424,8 +424,12 @@ std::uint64_t override_fields(const StrategyOverrides& value) {
 StagedConfiguration source::PineStrategyHost::staged_configuration() const {
     StagedConfiguration staged;
     staged.syminfo = syminfo_;
-    staged.syminfo.mintick = syminfo_mintick_;
-    staged.syminfo.qty_step = symbol_grid(syminfo_mintick_, qty_step_).step;
+    const auto grid = symbol_grid(syminfo_mintick_, qty_step_);
+    // TradingView's mintick is minmove / pricescale. So a script reads that step where its symbol has the two counts
+    // and nobody has given a mintick. Its orders are filled by it already.
+    const bool of_counts = supplied_symbol_facts().mintick && !supplied_symbol_facts_.mintick;
+    staged.syminfo.mintick = of_counts ? grid.tick : syminfo_mintick_;
+    staged.syminfo.qty_step = grid.step;
     if (std::isfinite(qty_step_) && qty_step_ > 0.0) staged.quantity_grid = qty_step_;
     staged.chart_timezone = chart_timezone_;
     staged.account_fx = account_currency_fx_;

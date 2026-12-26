@@ -271,7 +271,8 @@ other session than `0930-1600`.
 
 Where one price step is several units of the last decimal, as 0.05 is with two decimals, give
 `pricescale` and `minmove` (here 100 and 5) instead of `mintick`: the step alone doesn't tell
-them. Only then do a script's prices have the same last digit as on TradingView.
+them. Only then do a script's prices have the same last digit as on TradingView. The script reads
+the step of the two, here 5 / 100, as `syminfo.mintick`.
 
 Take the step from your own market, not from an example. With 0.01 for a coin of 0.02 dollars every
 fill is at 0.02. A run says so once, on the screen and in its report (`price_step_too_coarse`,

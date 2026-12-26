@@ -5278,6 +5278,15 @@ void source::PineStrategyHost::open_foreign_security_site(
         for (const auto& [name, text] : known->others)
             if (const auto member = ::pineforge::detail::symbol_text(name).first)
                 info.*member = text;
+        // The two counts tell the step here, too, where the record has no mintick (staged_configuration).
+        const auto count = [&](const char* name) {
+            double number = 0;
+            const auto text = known->others.find(name);
+            return text != known->others.end() && parse_fact_number(text->second, number) ? number : 0.0;
+        };
+        const double move = count("minmove"), scale = count("pricescale");
+        if (is_na(info.mintick) && order_machine::whole_price_count(move) && order_machine::whole_price_count(scale))
+            info.mintick = move / scale;
     }
     site.syminfo = std::move(info);
     site.compared_in = 0;
