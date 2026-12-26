@@ -5768,7 +5768,7 @@ void source::PineStrategyHost::warn_of_unlisted_days() const noexcept {
 
 void source::PineStrategyHost::look_for_untold_days(const std::string& timeframe) const noexcept {
     if (foreign_context_) return;
-    const int length = days_asked(timeframe);
+    const int length = days_of_timeframe(timeframe);
     chart_clock_.longest_asked = static_cast<std::uint16_t>(length);
     try {
         const auto rows = scheduler_.retained_input();

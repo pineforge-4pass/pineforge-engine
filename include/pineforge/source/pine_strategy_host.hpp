@@ -2765,7 +2765,7 @@ private:
     // with the first day, week or month. A longer one than before looks once more at the dates ahead of the first row,
     // and every other question costs no more than this test.
     void warn_of_untold_days(const std::string& timeframe) const noexcept {
-        if (days_asked(timeframe) > chart_clock_.longest_asked) look_for_untold_days(timeframe);
+        if (days_of_timeframe(timeframe) > chart_clock_.longest_asked) look_for_untold_days(timeframe);
     }
     void warn_of_untold_days() const noexcept {  // the script asks for a day
         if (!chart_clock_.longest_asked) look_for_untold_days("D");
@@ -2773,7 +2773,7 @@ private:
     void look_for_untold_days(const std::string& timeframe) const noexcept;
     // About how many days a timeframe has that counts by them, and 0 for one within the day. Several days are counted
     // from the first of January on, so they stand for a year.
-    static int days_asked(const std::string& timeframe) noexcept {
+    static int days_of_timeframe(const std::string& timeframe) noexcept {
         int count = 0;
         for (const char sign : timeframe) {
             if (sign == 'D') return count > 1 ? 366 : 1;
@@ -3281,7 +3281,7 @@ protected:
         enum class LateRows : std::uint8_t { not_asked, none, some } late_rows = LateRows::not_asked;
         // The chart's hours and dates have no use for early_openings().
         bool no_openings = false;
-        // About how many days the longest timeframe has that the script asked for (days_asked). 0 for none so far.
+        // About how many days the longest timeframe has that the script asked for (days_of_timeframe). 0 for none yet.
         std::uint16_t longest_asked = 0;
         // The run's files of days and nothing else (lend_days_on_file). A scope lends these where it has no others.
         internal::EarlyOpenings files;
