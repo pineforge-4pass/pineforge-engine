@@ -2194,11 +2194,13 @@ int64_t source::PineStrategyHost::same_period_until(
     return std::min(until, session_period_close_ms(input_ms, tz, session, CalendarPeriod::DAY));
 }
 
-// Where the hours open the week or the month of the day on file at `ms`, if they leave out the date
-// of that day, such as a Saturday, but name an earlier one in the period. Nothing where such a date
-// `can_go_on` into the next one and does so: then its week and its month are those of that one. The chart's
-// own days can show that next one as a day off. Then it stands apart.
-static std::optional<int64_t> opened_by_earlier_date(
+// Where the hours open the week or the month of the day at `ms`, if by themselves they count this moment for
+// another one. That is so if they leave out the date of that day, such as a Saturday on file, but name an earlier
+// one in the period. Nothing where such a date `can_go_on` into the next one and does so: then its week and its
+// month are those of that one. The chart's own days can show that next one as a day off. Then it stands apart.
+// It is also so where a date was told hours of its own that open the period ahead of the usual ones, as those of
+// a Monday can on its Saturday.
+static std::optional<int64_t> opened_for_its_date(
         const internal::TradingCalendarScope& days, const native_calendar::SessionCalendar& hours,
         const native_calendar::Timeframe& request, int64_t ms, bool can_go_on,
         const std::string& tz, const std::string& session) {
@@ -2214,10 +2216,17 @@ static std::optional<int64_t> opened_by_earlier_date(
         return at < 0 || next >= shown->trade_day.size() || Period::first_requested_day(*shown, next) < next;
     };
     const auto date = days.held_trading_date(ms);
-    if (!date || !left_out(*date) || (can_go_on && goes_on(*date))) return std::nullopt;
+    // Mostly the hours name the date, and the run was told nothing of any other.
+    const bool named = date && !left_out(*date);
+    if (!date || (named && !internal::TradingCalendarScope::corrects_days(tz, session))
+        || (can_go_on && goes_on(*date))) return std::nullopt;
     const auto period = native_calendar::period_of_day(hours, request.unit(), request.count(), *date,
         internal::WeekCount::each_year, native_calendar::window_calendar_memo(hours));
     if (!period) return std::nullopt;
+    if (named) {
+        const auto day = ms < period->open ? internal::trading_day_at(ms, tz, session) : std::nullopt;
+        return day && day->by == internal::TradingDay::By::own_hours ? std::optional(period->open) : std::nullopt;
+    }
     auto first = period->first_date;
     while (first < *date && left_out(first)) ++first;
     return first < *date ? std::optional<int64_t>(period->open) : std::nullopt;
@@ -2298,7 +2307,7 @@ int64_t source::PineStrategyHost::requested_open_ms(
     const bool can_go_on = ahead && calendar_period_for(script_tf_) != CalendarPeriod::NONE
         && !(aggregator && aggregator->has_native_periods());
     const auto began = unit >= CalendarPeriod::WEEK && !foreign_context_ && session_flag_calendar_
-        ? opened_by_earlier_date(trading_days, *session_flag_calendar_, *request, input_ms, can_go_on, tz, session)
+        ? opened_for_its_date(trading_days, *session_flag_calendar_, *request, input_ms, can_go_on, tz, session)
         : std::nullopt;
     auto instant = began.value_or(input_ms);
     if (const auto* daily = began ? nullptr : trading_days.days_for(unit)) {
