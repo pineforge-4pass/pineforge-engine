@@ -4086,11 +4086,14 @@ void TimeframeAggregator::set_native_periods(const internal::PeriodStamps& stamp
             : session_period_open_ms(instant, anchor_tz_, anchor_session_, cal_period_);
     };
     // The feed and the lists count an evening that the feed lacks for the date before it. Its own one follows
-    // from the hours alone.
+    // from the hours alone, or from the run's word on a date with hours of its own, such as a Saturday.
     const auto period_by_hours = [&](int64_t instant) {
+        const auto told = internal::TradingCalendarScope::corrected_day(instant, anchor_tz_, anchor_session_);
         const NativeDayPartitionScope no_days(nullptr);
         const internal::TradingCalendarScope no_lists(nullptr, nullptr, nullptr);
-        return period_of(instant);
+        const auto date = told && !told->carried ? told->date
+            : internal::session_period_key(instant, anchor_tz_, anchor_session_, cal_period_);
+        return internal::joined_period(date, cal_period_, ratio_, week_count_).first;
     };
     if (unit < cal_period_) native_evenings_ = evenings;
     int64_t before = 0;           // the instant that dates the stamp before
