@@ -627,6 +627,7 @@ struct Day {
     bool told;         // whether the run knows these hours as its own
     std::vector<Piece> pieces;
     bool usual = true;       // whether it is a day like all others of its weekday
+    bool goes_on = false;    // whether a chart of days or longer counts it for the next one (DaysBy)
     bool open_times = false, flat = false;  // as in Special
     std::size_t rows = 0;    // how many there are in front of what the exchange's own bar of it holds
     Stamp stamp = 0;         // where the exchange stamps this bar
@@ -721,6 +722,21 @@ const std::vector<Asked>& what_a_script_reads(std::optional<Unit> chart) {
     return chart ? longer[*chart] : within_the_day;
 }
 
+// Where hours have a night in front of the day, a Saturday with a bar of its own on file counts in two ways.
+// By the file, for the requests: "The exchange's own daily bars [...] say it for the requests beside them: [...] with
+// one the date is a day of its own."
+// By a chart of days or longer it is Monday's. If the run joins the chart, "one bar runs from Friday's evening to
+// Monday's close, it has Monday's date, and the new week and the new month open with it". The file changes this only
+// "on hours that name no days", and the ones here name theirs. A ready chart of days has a bar for each of the two
+// dates, and "each of the two closes on its own date". "But the date is still Monday's: `time_tradingday`, `2D`, the
+// week and the month count the Saturday's bar with Monday" (docs/pages/mtf.md).
+// So does the evening of a day off that the run was told of. "A market can trade the night in front of a day off. Then
+// it counts for the next day that trades, and this day opens there. The run's own bars show it, those shorter than a
+// day by where they lie and longer ones by their stamps." But "the exchange's own daily bars" beside the chart "can say
+// it as well: a day off that trades is a trading date like the others if it has a bar of its own there"
+// (docs/pages/timeframes.md).
+enum DaysBy { by_file, by_chart };
+
 class Market {
 public:
     struct Row {
@@ -767,19 +783,20 @@ public:
             for (const auto& day : days) sessions.emplace_back(day.opens(), day.closes());
             list = SessionDates(std::move(sessions));
         }
-        for (const Unit unit : all_units) find_periods(unit);
+        for (const DaysBy by : {by_file, by_chart})
+            for (const Unit unit : all_units) find_periods(unit, by);
     }
 
     // None for a date that this unit doesn't count.
-    const Period* of(Unit unit, std::size_t day) const {
-        const auto place = period_of_[unit][day];
-        return place == none ? nullptr : &periods_[unit][place];
+    const Period* of(Unit unit, std::size_t day, DaysBy by = by_file) const {
+        const auto place = period_of_[by][unit][day];
+        return place == none ? nullptr : &periods_[by][unit][place];
     }
 
     // Those with trading that the data don't cut.
-    std::vector<const Period*> whole_ones(Unit unit) const {
+    std::vector<const Period*> whole_ones(Unit unit, DaysBy by = by_file) const {
         std::vector<const Period*> found;
-        for (const auto& period : periods_[unit])
+        for (const auto& period : periods_[by][unit])
             if (period.whole && period.begin < period.end && days[period.last].date <= until) found.push_back(&period);
         return found;
     }
@@ -800,7 +817,7 @@ public:
                                 : stamped == by_close ? closes : day.stamp});
         };
         auto alone = on_file_alone_.begin();
-        for (const auto& period : periods_[unit]) {
+        for (const auto& period : periods_[by_file][unit]) {
             const Day& day = days[period.first];
             for (; unit == one_day && alone != on_file_alone_.end() && alone->date < day.date; ++alone)
                 add(*alone, alone->date, alone->rows, alone->rows, alone->closes());
@@ -887,9 +904,20 @@ public:
         }
     }
 
-    // What is right on the last bar but `behind` of a chart of days or longer.
-    std::optional<Stamp> right_on(const Period& bar, std::size_t behind, const Asked& asked) const {
-        const Period* const its = of(asked.unit, bar.first);
+    // A chart of days or longer.
+    struct Longer {
+        Unit unit;
+        bool is_ready;   // whether its bars came in ready-made
+        File file;       // what lies beside it
+    };
+    DaysBy counted_by(const Longer& chart) const {
+        return fact == evening_on_file && chart.file != no_file ? by_file : by_chart;
+    }
+    // What is right on its last bar but `behind`.
+    std::optional<Stamp> right_on(const Period& bar, std::size_t behind, const Asked& asked,
+                                  const Longer& chart) const {
+        const bool of_its_date = chart.is_ready && asked.unit == one_day;
+        const Period* const its = of(asked.unit, bar.first, of_its_date ? by_file : counted_by(chart));
         const bool known = its && its->whole && days[bar.first].counts;
         switch (asked.what) {
             // There each period closes with its last session.
@@ -909,11 +937,24 @@ public:
             case What::bar_volume: return static_cast<Stamp>(bar.end - bar.begin);
             case What::bars: return 1;
             case What::requested_close:
-            case What::close_before:
-                if (asked.ahead) return requested(asked, its);
+            case What::close_before: {
+                // "Several days, such as `2D`, are made of the chart's own bars", and a request "of the chart's own
+                // symbol and timeframe [...] gives the chart's own bars". "Bars installed for this timeframe [...] go
+                // first" (docs/pages/mtf.md). A ready chart makes its weeks and months by its dates.
+                const bool several = asked.unit == two_days || asked.unit == three_days;
+                const bool has_file = asked.unit == one_day
+                    || (has_weeks(chart.file) && (asked.unit == week || asked.unit == month));
+                const bool of_the_chart = several || (!has_file && (chart.is_ready || asked.unit == chart.unit));
+                const DaysBy by = of_the_chart ? counted_by(chart) : by_file;
+                // The exchange's week here ends with the Saturday. "A chart of weeks that the run joins still ends with
+                // Friday then, and a request for that week shows it with the next chart bar." With lookahead the
+                // Saturday's ready bar has the week of its date, and that is Monday's.
+                const auto day = its && chart.is_ready ? its->last : bar.first;
+                if (asked.ahead) return requested(asked, of(asked.unit, day, by), by);
                 // Nothing tells whether the last chart bar goes on behind the data.
                 if (!behind) return std::nullopt;
-                return requested(asked, over(asked.unit, bar.last, days[bar.last].closes()));
+                return requested(asked, over(asked.unit, bar.last, days[bar.last].closes(), by), by);
+            }
             default: return std::nullopt;
         }
     }
@@ -1026,6 +1067,8 @@ private:
         }
         const auto filed = special ? special->filed : Special::as_it_trades;
         day.usual = !special;
+        day.goes_on = (fact == saturday_on_file && weekday(date) > 4)
+            || (fact == evening_on_file && special && usual.front().day < 0);
         day.open_times = special && special->open_times;
         day.flat = filed == Special::flat;
         day.rows = rows.size();
@@ -1078,17 +1121,19 @@ private:
     }
 
     // Several days are counted from the year's first trading date on, and the year before isn't known here.
-    void find_periods(Unit unit) {
-        auto& periods = periods_[unit];
-        period_of_[unit].assign(days.size(), none);
+    void find_periods(Unit unit, DaysBy by) {
+        auto& periods = periods_[by][unit];
+        period_of_[by][unit].assign(days.size(), none);
         Stamp counted = 0, before = 0;
         for (std::size_t day = 0; day < days.size(); ++day) {
-            const int date = days[day].date;
+            const bool goes_on = by == by_chart && days[day].goes_on;
+            const int date = days[goes_on ? day + 1 : day].date;
             const auto civil = native_calendar::native_civil_date(before_january + date);
             Stamp number = date;
             if (unit == two_days || unit == three_days) {
                 if (date < 1 || !days[day].counts) continue;
-                number = counted++ / (unit == two_days ? 2 : 3);
+                number = counted / (unit == two_days ? 2 : 3);
+                counted += !goes_on;
             } else if (unit == week) number = (date + 699) / 7;
             else if (unit == two_weeks) number = pair_of_weeks(date - weekday(date));
             else if (unit == month) number = civil.year * 12 + civil.month;
@@ -1097,7 +1142,7 @@ private:
             before = number;
             periods.back().last = day;
             periods.back().end = up_to_[day];
-            period_of_[unit][day] = periods.size() - 1;
+            period_of_[by][unit][day] = periods.size() - 1;
         }
     }
 
@@ -1124,8 +1169,8 @@ private:
     }
 
     // The one before it that has a row, or one in front of the data.
-    const Period* before(Unit unit, const Period* period) const {
-        while (period != periods_[unit].data()) {
+    const Period* before(Unit unit, const Period* period, DaysBy by) const {
+        while (period != periods_[by][unit].data()) {
             --period;
             const Day& last = days[period->last];
             if (period->begin < period->end || last.flat || last.date < first_date) return period;
@@ -1134,15 +1179,15 @@ private:
     }
 
     // The last one that is over by `to`, a moment on this day.
-    const Period* over(Unit unit, std::size_t day, Stamp to) const {
-        const Period* const last = of(unit, day);
-        return last && (days[last->last].closes() > to || last->begin == last->end) ? before(unit, last) : last;
+    const Period* over(Unit unit, std::size_t day, Stamp to, DaysBy by = by_file) const {
+        const Period* const last = of(unit, day, by);
+        return last && (days[last->last].closes() > to || last->begin == last->end) ? before(unit, last, by) : last;
     }
 
-    std::optional<Stamp> requested(const Asked& asked, const Period* shown) const {
+    std::optional<Stamp> requested(const Asked& asked, const Period* shown, DaysBy by = by_file) const {
         if (shown && asked.what == What::close_before) {
             if (!shown->whole) return std::nullopt;
-            shown = before(asked.unit, shown);
+            shown = before(asked.unit, shown, by);
         }
         if (!shown) return std::nullopt;
         // The data begin with a whole day, and before it there is none.
@@ -1171,8 +1216,8 @@ private:
     const std::vector<Special> specials_;
     std::vector<Day> on_file_alone_;  // the dates that are no days, but have a bar on file
     std::vector<std::size_t> up_to_;  // the number of rows up to the end of each day
-    std::array<std::vector<Period>, count_of_units> periods_;
-    std::array<std::vector<std::size_t>, count_of_units> period_of_;
+    std::array<std::array<std::vector<Period>, count_of_units>, 2> periods_;  // by DaysBy
+    std::array<std::array<std::vector<std::size_t>, count_of_units>, 2> period_of_;
 };
 
 // Whether a `U` joins the parts of a day, so that the count of its bars goes on over a break.
@@ -1901,7 +1946,8 @@ void compare_longer(const Market& market, const Where& where, const Chart& chart
         std::size_t begin, end;  // of its rows
     };
     std::vector<Expected> bars;
-    auto whole = market.whole_ones(*chart.unit);
+    const Market::Longer kind{*chart.unit, chart.is_ready(), chart.file};
+    auto whole = market.whole_ones(kind.unit, kind.is_ready ? by_file : market.counted_by(kind));
     const auto missing = [&](const Market::Period* bar) { return market.holds(*bar, chart.lacks); };
     whole.erase(std::remove_if(whole.begin(), whole.end(), missing), whole.end());
     if (twin)
@@ -1926,7 +1972,7 @@ void compare_longer(const Market& market, const Where& where, const Chart& chart
             return std::optional<Stamp>();
         // On ready bars of a month a request can make no weeks from the days.
         if (!joined && unit == week && unit < *chart.unit && !has_weeks(chart.file)) return std::optional<Stamp>();
-        return market.right_on(*whole[bar], whole.size() - 1 - bar, asked[value]);
+        return market.right_on(*whole[bar], whole.size() - 1 - bar, asked[value], kind);
     };
     const auto got = [&](std::size_t bar, std::size_t value) {
         return asked[value].what == What::bars ? static_cast<Stamp>(begin_there[bar]) : played.reads[found[bar]][value];
