@@ -135,15 +135,24 @@ void OrderLink::Run::warn_uncounted(const char* function, const std::string& id)
     }
 }
 
+// A count goes through Unmoved. bound() is a question, and a question ends the quiet bars under way: one on every bar
+// takes a third of the time of a small script.
 void OrderLink::Run::count_asked(const std::optional<order_machine::Unpaid>& unpaid) {
-    auto& consumer = NativeExecutionConsumer::bound(host);
+    const NativeExecutionConsumer::Unmoved consumer(host);
     if (money_asked.calls.grows() && consumer.running()) consumer.count_asked();
     if (unpaid) count_unpaid(*unpaid);
 }
 
 void OrderLink::Run::count_unpaid(const order_machine::Unpaid& order) {
-    auto& consumer = NativeExecutionConsumer::bound(host);
+    const NativeExecutionConsumer::Unmoved consumer(host);
     if (money_asked.refused.grows() && consumer.running()) consumer.count_unpaid(bar.time_ms, order);
+}
+
+void OrderLink::Run::count_small(double units) {
+    if (risk.refuses()) return; // a limit of the run stops a larger one, too
+    const NativeExecutionConsumer::Unmoved consumer(host);
+    if (money_asked.small.grows() && consumer.running())
+        consumer.count_small(bar.time_ms, units, settings.step);
 }
 
 void OrderLink::Run::look_at_refusal(const order_machine::Fill& fill) {

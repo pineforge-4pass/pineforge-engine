@@ -14,9 +14,10 @@ namespace pineforge::save {
 PF_SAVED(detail::LateEnds, timeframe, first, last, days, told);
 PF_SAVED(order_machine::Unpaid, needed, free);
 PF_SAVED(detail::UnpaidEntries, asked, count, told_asked, told, first_bar_ms, first);
+PF_SAVED(detail::SmallEntries, count, told, first_bar_ms, quantity, smallest);
 
 using Windows = detail::NativeExecutionWindows;
-PF_SAVED_BY_HAND(Windows, order_reader, warnings, late_ends, unpaid, digest, turn, first_notification);
+PF_SAVED_BY_HAND(Windows, order_reader, warnings, late_ends, unpaid, small, digest, turn, first_notification);
 PF_NEVER_SAVED(detail::ReportDigest, "kept from one report to the next, and the first one behind a load begins it");
 PF_NEVER_SAVED(detail::NativeTurn, "where a program stands at a fill, and each input begins without one");
 PF_SAVED_NOT(Windows, past_days, "worked out from the settings for the day of the next bar");
@@ -95,6 +96,7 @@ void Kind<detail::NativeExecutionWindows>::write(Writer& out, const detail::Nati
     }
     save::write(out, windows.late_ends);
     save::write(out, windows.unpaid);
+    save::write(out, windows.small);
 }
 
 void Kind<detail::NativeExecutionWindows>::read(Reader& in, detail::NativeExecutionWindows& windows) {
@@ -111,6 +113,7 @@ void Kind<detail::NativeExecutionWindows>::read(Reader& in, detail::NativeExecut
     windows.warnings.finish();
     save::read(in, windows.late_ends);
     save::read(in, windows.unpaid);
+    save::read(in, windows.small);
     // What was kept of the last point belongs to the bar that began this run.
     windows.digest.reset();
     windows.turn.reset();

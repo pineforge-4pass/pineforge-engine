@@ -141,6 +141,7 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
             else run.traded(fill);
         }
         void asked_for_money(const std::optional<order_machine::Unpaid>& unpaid) override { run.count_asked(unpaid); }
+        void asked_for_less_than_a_step(double units) override { run.count_small(units); }
         void calls_come() override { run.calls_come(); }
         // Behind the last order of a batch the host hears of its fills. Until then it can't send one
         // anew whose turn is still to come in that batch.
@@ -551,7 +552,8 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
     // An entry or a plain order of the script has asked for its money at its call. The run counts how many do, and
     // how many are refused whole for it. A script that calculates several times on a chart bar makes its calls again
     // each time, so the calculation with the most of them counts for the bar. A refused fill belongs to the last
-    // calculation, also behind the end of its bar.
+    // calculation, also behind the end of its bar. Those whose size is less than one step ask for no money. They are
+    // counted in the same way.
     struct MoneyAsked {
         struct Count {
             std::int64_t now = 0, most = 0; // of the last calculation, and the most of one on its bar
@@ -563,10 +565,11 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
             }
         };
         std::int64_t bar_ms = 0; // the opening of that bar
-        Count calls, refused;
+        Count calls, refused, small;
     } money_asked;
     void count_asked(const std::optional<order_machine::Unpaid>& unpaid);
     void count_unpaid(const order_machine::Unpaid& order);
+    void count_small(double units);
     void look_at_refusal(const order_machine::Fill& fill); // at its turn
 
     void withdrawn(order_machine::Ticket place, native_order::CancelReason reason);

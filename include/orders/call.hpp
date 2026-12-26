@@ -78,6 +78,7 @@ struct KeepLabel {
 // Carry the observed price alongside the machine's size only until submission.
 struct SizedOrder : om::OrderSize {
     double price;
+    double below_step = 0; // the units that were asked for, where they are less than one step and so cut to none
     SizedOrder(om::OrderSize size, double basis = none) : om::OrderSize(size), price(basis) {}
 };
 
@@ -343,6 +344,8 @@ protected:
     bool limits_bind_orders() const override { return false; }
     // An entry or a plain order has asked for its money at its call. With `unpaid` it is refused whole for it.
     virtual void asked_for_money(const std::optional<om::Unpaid>&) {}
+    // One has asked for so many units, less than one step. It opens nothing.
+    virtual void asked_for_less_than_a_step(double) {}
 
 private:
     om::Instruction instruction(const Call& call) const {
@@ -459,6 +462,10 @@ inline Desk::Results Desk::send(const Call& call, om::Side side, SizedOrder size
     // entry has no units of its own.
     if (quoted.unpaid || (quoted.order.steps && quoted.order.terms.highest && size.steps != om::Steps{0}))
         asked_for_money(quoted.unpaid);
+    // Where the position has all its openings, or its limit leaves no room, a larger size would open nothing either.
+    if (size.below_step > 0 && (quoted.why == Why::None || quoted.why == Why::NoUnits) && quoted.order.spare > 0
+        && !(cap && full(side, *cap)))
+        asked_for_less_than_a_step(size.below_step);
     if (quoted.why == Why::UnrepresentableQuantity)
         return place(std::move(quoted), target.place);
     // The entry quote includes the opposite book. Only the funds check

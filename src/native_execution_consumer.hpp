@@ -958,6 +958,15 @@ public:
         bool history_exceeds(std::size_t rows) const noexcept {
             return run_.requests_.history_exceeds(rows);
         }
+        // The entries that the account can't pay for and those smaller than one step are counted
+        // beside the run. A quiet bar has them, too, and no quiet bar moves the counts.
+        void count_asked() const noexcept { run_.count_asked(); }
+        void count_unpaid(std::int64_t bar_open_ms, const order_machine::Unpaid& unpaid) const noexcept {
+            run_.count_unpaid(bar_open_ms, unpaid);
+        }
+        void count_small(std::int64_t bar_open_ms, double quantity, double smallest) const noexcept {
+            run_.count_small(bar_open_ms, quantity, smallest);
+        }
         bool path_high_first(const Bar& bar) const { return run_.path_high_first(bar); }
         std::int64_t chart_open_for(std::int64_t script_open) const {
             return run_.chart_open_for(script_open);
@@ -4357,6 +4366,9 @@ public:
     // `bar_open_ms`: the opening of the chart bar.
     void count_asked() noexcept;
     void count_unpaid(std::int64_t bar_open_ms, const order_machine::Unpaid& unpaid) noexcept;
+    // An entry or a plain order of a script whose size, `quantity`, came to less than the `smallest`
+    // quantity of the symbol opens nothing. The run counts these in a warning of their own.
+    void count_small(std::int64_t bar_open_ms, double quantity, double smallest) noexcept;
     // The instant a fixed clock observes an input at: its label `stamp_ms`, moved onto traded
     // time of this run's calendar and never past `horizon_ms`, the end of what the input is
     // accepted for. `eligible_open_ms` is the first traded instant of the input's slot. For a
@@ -4405,6 +4417,7 @@ private:
     void tell_late_ends();
     // And up to the counted entries.
     void tell_unpaid();
+    void tell_small();
     // Starts the run's list of warnings with what its hours leave open.
     void begin_run_warnings() noexcept;
     std::uint64_t scratch_live_order_ids_limit_ = 0;

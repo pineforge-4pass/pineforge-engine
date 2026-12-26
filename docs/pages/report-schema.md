@@ -537,13 +537,28 @@ where more than half of the entries that asked were refused.
 
 An entry or a plain order asks for its money once, at its call or, in a native program without
 `money_at_call`, when it opens. A close never asks, nor does an order that something else stops:
-`pyramiding`, a limit of `strategy.risk`, or a margin of 0 on one side alone. A size in percent
-of equity or in cash that doesn't buy the smallest quantity sends no order, so it doesn't ask
-either. An entry that loses only a part of its units isn't refused, for the rest of them trades.
+`pyramiding`, a limit of `strategy.risk`, or a margin of 0 on one side alone. A size below the
+smallest quantity asks for no money either. `entries_below_smallest_quantity` tells of these. An
+entry that loses only a part of its units isn't refused, for the rest of them trades.
 Where a script calculates several times on one chart bar (`calc_on_order_fills`,
 `calc_on_every_tick`), it repeats its calls. The calculation with the most of them counts for
 that bar, and so does the one with the most refusals, together with the fills of its orders. A
 live run goes on counting. In a native program each request counts.
+
+`entries_below_smallest_quantity` warns that an entry or a plain order of a script opened
+nothing, because its size came to less than the smallest quantity that the symbol trades. That
+can be a size in percent of equity or in cash, such as 1,000 for a contract worth 5,000, or a
+size that the script has worked out itself. A run reports it once. `args` holds `entries`
+(integer), how many there were. Of the first one it holds `time_ms` (integer, the opening time of
+its chart bar in Unix milliseconds), `quantity` (number), what its size came to, and
+`smallest_quantity` (number), what it would have taken at least. `hint` (string) says what to do:
+use a larger size, more `initial_capital` or a symbol that trades in smaller quantities.
+
+Such an entry still closes a position on the other side, and like every call it takes away an
+older order with its ID. A size of 0 isn't counted, nor is an entry that something else stops:
+`pyramiding`, its direction or a limit of `strategy.risk`. Several calculations on one chart bar
+count as above, and a live run goes on counting. A native program learns it from its own order,
+which ends at its turn with `TermsUnresolved` (@ref native_engine).
 
 `closes_count_as_one` comes from a C++ program built on `PineStrategyHost`, never from a
 converted script. Two of its calls of `strategy_close` without a number of their own, the

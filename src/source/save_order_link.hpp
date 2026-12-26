@@ -96,7 +96,7 @@ PF_SAVED(source::OrderLink::Run::Pending, items);
 PF_SAVED(source::OrderLink::Run::ListedLot, ticket, opening, steps, place);
 PF_SAVED(source::OrderLink::Run::Opening, number, place, standing);
 PF_SAVED(source::OrderLink::Run::MoneyAsked::Count, now, most);
-PF_SAVED(source::OrderLink::Run::MoneyAsked, bar_ms, calls, refused);
+PF_SAVED(source::OrderLink::Run::MoneyAsked, bar_ms, calls, refused, small);
 PF_SAVED(order_machine::storage::Index<source::OrderLink::Run::Opening>, slots_);
 
 // The orders that the host sends by itself, beside the calls of its script.

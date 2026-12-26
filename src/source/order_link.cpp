@@ -560,8 +560,8 @@ void OrderLink::Run::calculate(double price, bool at_close) {
     update_open_excursions();
     const auto previous = machine.state().tail;
     if (requests.in_turn) requests.calculation_begins();
-    if (money_asked.bar_ms != bar.time_ms) money_asked = {bar.time_ms, {}, {}};
-    money_asked.calls.now = money_asked.refused.now = 0;
+    if (money_asked.bar_ms != bar.time_ms) money_asked = {bar.time_ms, {}, {}, {}};
+    money_asked.calls.now = money_asked.refused.now = money_asked.small.now = 0;
     (*script)(so_far, closing);
     // What the host sends when it hears of its trades has the rest of the way, too, or the round on the close.
     if (requests.in_turn) requests.tell_trades();

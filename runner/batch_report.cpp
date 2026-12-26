@@ -243,9 +243,9 @@ Value run_warnings(const Run& run, const string& directory, vector<Column>& list
     return result;
 }
 // The warnings that a day or its hours are wrong or were not told, that closes without a number of their own
-// close less than a C++ program asks for, that the account counts another currency 1 to 1, and that it can't pay
-// for entries. The screen has them, too, in the engine's own words (docs/pages/report-schema.md).
-// docker/run_json.py has the same list.
+// close less than a C++ program asks for, that the account counts another currency 1 to 1, that it can't pay
+// for entries, and that entries are smaller than the symbol's smallest quantity. The screen has them, too, in the
+// engine's own words (docs/pages/report-schema.md). docker/run_json.py has the same list.
 void say_day_warnings(const Value& warnings) {
     for (const auto& warning : warnings.items) {
         const auto& code = warning.at("code").value;
@@ -256,7 +256,8 @@ void say_day_warnings(const Value& warnings) {
              && code != "chart_bars_stamped_ahead"
              && code != "closes_count_as_one" && code != "closing_print_before_day_off"
              && code != "dates_named_by_day_session" && code != "days_cut_elsewhere"
-             && code != "days_stamped_at_a_close" && code != "entries_not_paid_for"
+             && code != "days_stamped_at_a_close" && code != "entries_below_smallest_quantity"
+             && code != "entries_not_paid_for"
              && code != "entry_served_by_earlier_close"
              && code != "exchange_bars_stamped_at_a_close" && code != "listed_days_begin_late"
              && code != "no_bars_outside_regular_hours"

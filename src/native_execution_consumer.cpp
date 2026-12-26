@@ -884,6 +884,13 @@ struct UnpaidEntries {
     order_machine::Unpaid first;
 };
 
+// The entries and plain orders of a script whose size came to less than the symbol's smallest quantity.
+struct SmallEntries {
+    std::int64_t count = 0, told = 0;  // `told`: as the list of warnings has it
+    std::int64_t first_bar_ms = 0;     // the opening of the chart bar of the first one
+    double quantity = 0, smallest = 0; // what that one came to, and the smallest quantity
+};
+
 // The listed days before one trading day as the hash holds them, empty while
 // none lies there. Clang can't make one inside the struct that keeps it.
 struct PastDays {
@@ -897,6 +904,7 @@ struct NativeExecutionWindows {
     std::uint64_t opening_calls = 0;
     std::map<int, LateEnds> late_ends; // by the request's site
     UnpaidEntries unpaid;
+    SmallEntries small;
     std::optional<PastDays> past_days; // for the bars of that day (past_listed_days)
     OrderReadback order_reader;
     std::shared_ptr<ScratchRun> scratch = ScratchRun::current();
@@ -3105,6 +3113,7 @@ const char* NativeExecutionConsumer::run_warnings_of(const NativeStrategyHost& e
             const detail::ScratchRun::Scope scratch(binding->windows->scratch);
             consumer->tell_late_ends();
             consumer->tell_unpaid();
+            consumer->tell_small();
             return binding->windows->warnings.text();
         } catch (...) {
             consumer->run_warnings_unavailable_ = true;
@@ -3128,6 +3137,7 @@ int NativeExecutionConsumer::write_run_warnings_of(const NativeStrategyHost& eng
         const detail::ScratchRun::Scope scratch(binding->windows->scratch);
         consumer->tell_late_ends();
         consumer->tell_unpaid();
+        consumer->tell_small();
         binding->windows->warnings.hand_out([&](const char* text, std::uint64_t size) {
             answer = write(context, text, size);
             return answer == 0;
@@ -21383,6 +21393,16 @@ void NativeExecutionConsumer::count_unpaid(std::int64_t bar_open_ms,
     known.first = unpaid;
 }
 
+void NativeExecutionConsumer::count_small(std::int64_t bar_open_ms, double quantity, double smallest) noexcept {
+    const auto& run = requests_.instance_;
+    if (!run || !run->windows) return;
+    auto& known = run->windows->small;
+    if (known.count++) return;
+    known.first_bar_ms = bar_open_ms;
+    known.quantity = quantity;
+    known.smallest = smallest;
+}
+
 void NativeExecutionConsumer::count_asked_call(const std::optional<NativeOrderLink::Quote>& quoted) noexcept {
     // One that asks for its money at its fill has no highest price yet.
     if (quoted && quoted->highest) count_asked();
@@ -21410,17 +21430,21 @@ static double ten_digits(double amount) noexcept {
     return std::isfinite(cut) ? cut : amount;
 }
 
+// Writes the name of an argument, and its number behind it.
+template<class Write, class... Number>
+static void write_number(const Write& write, const char* name, Number... number) {
+    char digits[400]; // more than 300 of them can stand ahead of the point, or behind it
+    const auto end = std::to_chars(digits, std::end(digits), number...).ptr;
+    write(name);
+    write(std::string_view(digits, static_cast<std::size_t>(end - digits)));
+}
+
 void NativeExecutionConsumer::tell_unpaid() {
     auto& windows = *requests_.instance_->windows;
     auto& unpaid = windows.unpaid;
     if (!unpaid.count || (unpaid.told == unpaid.count && unpaid.told_asked == unpaid.asked)) return;
     windows.warnings.add(-1, "entries_not_paid_for", [&](const auto& write) {
-        const auto put = [&](const char* name, auto... value) {
-            char digits[400]; // more than 300 of them can stand ahead of the point
-            const auto end = std::to_chars(digits, std::end(digits), value...).ptr;
-            write(name);
-            write(std::string_view(digits, static_cast<std::size_t>(end - digits)));
-        };
+        const auto put = [&](const char* name, auto... value) { write_number(write, name, value...); };
         const auto money = [&](const char* name, double amount) {
             if (std::isfinite(amount)) return put(name, ten_digits(amount), std::chars_format::fixed);
             write(name);
@@ -21439,6 +21463,25 @@ void NativeExecutionConsumer::tell_unpaid() {
     windows.warnings.finish();
     unpaid.told = unpaid.count;
     unpaid.told_asked = unpaid.asked;
+}
+
+void NativeExecutionConsumer::tell_small() {
+    auto& windows = *requests_.instance_->windows;
+    auto& small = windows.small;
+    if (small.told == small.count) return;
+    windows.warnings.add(-1, "entries_below_smallest_quantity", [&](const auto& write) {
+        write_number(write, "{\"entries\":", small.count);
+        write(",\"hint\":\"The size of these entries came to less than the smallest quantity of the symbol, so they"
+              " opened nothing: use a larger size, more initial_capital or a symbol that trades in smaller"
+              " quantities.\"");
+        // With all its digits it is less than the smallest one also where it comes close.
+        write_number(write, ",\"quantity\":", small.quantity, std::chars_format::fixed);
+        write_number(write, ",\"smallest_quantity\":", small.smallest, std::chars_format::fixed);
+        write_number(write, ",\"time_ms\":", small.first_bar_ms);
+        write("}");
+    }, /*renew=*/true);
+    windows.warnings.finish();
+    small.told = small.count;
 }
 
 }  // namespace pineforge::engine_script_run_v23

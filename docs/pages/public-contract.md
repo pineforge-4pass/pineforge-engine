@@ -257,6 +257,12 @@ money; of the first one refused the integer `time_ms`, the opening time of its c
 refused so. A live run goes on counting, so a later read can give higher numbers. A native
 program gets it for its own requests.
 
+`entries_below_smallest_quantity` appears once at site -1 when the size of an entry or a
+plain order of a script came to less than the symbol's smallest quantity, so that it opened
+nothing. Its arguments are the integer `entries`, how many there were; of the first one the
+integer `time_ms`, the opening time of its chart bar, `quantity`, what its size came to, and
+`smallest_quantity`; and `hint`. A size of 0 isn't counted. A live run goes on counting here, too.
+
 `request_ended_next_day` names a `request.security` site whose bar was still open
 after the chart's last bar of a day, so that its value came with the first bar of
 the next day. Its arguments are the integer `days`, on how many days that happened,
