@@ -3820,6 +3820,14 @@ private:
     // Behind the last row of a day in a live run: when the next day on the list of all trading days opens, if the week
     // or the month of `request` holds it, too.
     std::optional<std::int64_t> listed_day_ahead(const TimeframeAggregator& request, std::int64_t row_ms) const;
+    // The chart's own bar at `ms`, for a live request of the chart's very day, week or month. A finished run gives it
+    // that bar. The list of all trading days can have another: one that opens later, or a Saturday by itself that the
+    // chart has in Friday's bar. Nothing where the two agree, and for every other request.
+    std::optional<SessionPeriod> own_bar_beside_list(const TimeframeAggregator& request, const std::string& timeframe,
+                                                     std::int64_t ms) const;
+    // Such a request takes `row` with that bar. `next` is the next row, where that is known.
+    std::optional<AggregatedBar> take_own_bar(TimeframeAggregator& request, const Bar& row,
+                                              const std::string& timeframe, std::optional<std::int64_t> next) const;
     // The one count of an N-day timeframe's periods, for tf_change, pine_time
     // and pine_time_close: the run's partition, or with `scheduled_from` the
     // scheduled periods around that instant, which need no bar. With one day

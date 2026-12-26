@@ -3537,8 +3537,8 @@ void source::PineRuntimeSecurityCursor::feed_row(
         if (outside) return *outside;
         if (holds_next || (owner && aggregator.own_period(row.timestamp))) return by_next();
         if (owner && !owner->foreign_context_) {
-            if (const auto day = NativeExecutionConsumer::bound(*owner).request_beside_left_out(
-                    aggregator, row, timeframe, next)) return *day;
+            auto day = NativeExecutionConsumer::bound(*owner).request_beside_left_out(aggregator, row, timeframe, next);
+            if (day || (day = owner->take_own_bar(aggregator, row, timeframe, next))) return *day;
             // A row that still trades ends no bar.
             auto until = row.timestamp + (completed_only ? aggregator.input_seconds() * 1000 : 0);
             if (next && *next > row.timestamp) until = std::min(until, *next);
@@ -9719,6 +9719,39 @@ std::optional<std::int64_t> source::PineStrategyHost::listed_day_ahead(
     if (next[-1].second <= row_ms && next->first < row_ms + length) return std::nullopt;
     const auto trading_days = scoped_trading_days();
     return request.period_changes(row_ms, next->first) ? std::nullopt : std::optional(next->first);
+}
+
+std::optional<SessionPeriod> source::PineStrategyHost::own_bar_beside_list(
+        const TimeframeAggregator& request, const std::string& timeframe, std::int64_t ms) const {
+    const auto& days = symbol_calendar_;
+    if (days.empty() || foreign_context_ || request.calendar_period() == CalendarPeriod::NONE
+        || request.has_native_periods() || !scheduler_.retains_stream()
+        || !internal::tf_is_shorter_than_day(input_tf_) || !is_chart_timeframe(timeframe)) return std::nullopt;
+    const auto frame = native_calendar::parse_timeframe(timeframe);
+    const auto bar = NativeExecutionConsumer::bound(*this).script_calendar_interval(ms);
+    if (!frame || frame->count() != 1 || !bar) return std::nullopt;
+    // The listed days in that bar.
+    const auto first = std::upper_bound(days.begin(), days.end(), bar->open_ms,
+        [](std::int64_t at, const auto& day) { return at < day.second; });
+    const auto behind = std::lower_bound(first, days.end(), bar->next_period_open_ms,
+        [](const auto& day, std::int64_t at) { return day.first < at; });
+    if (first == behind) return std::nullopt;
+    const auto opens_with_it = [&](const auto& day) {
+        const auto its = dated_period(days, day, day.second - 1, *frame, syminfo_.timezone, syminfo_.session);
+        return its && its->open == bar->open_ms;
+    };
+    if (opens_with_it(*first) && opens_with_it(behind[-1])) return std::nullopt;
+    return SessionPeriod{bar->open_ms, behind[-1].second};
+}
+
+std::optional<AggregatedBar> source::PineStrategyHost::take_own_bar(
+        TimeframeAggregator& request, const Bar& row, const std::string& timeframe,
+        std::optional<std::int64_t> next) const {
+    const auto bar = own_bar_beside_list(request, timeframe, row.timestamp);
+    if (!bar) return std::nullopt;
+    // A closing print can still come, stamped at the close.
+    const auto end = row.timestamp + std::int64_t{1000} * request.input_seconds();
+    return request.feed(row, *bar, next && *next <= bar->close ? std::min(end, bar->close - 1) : end);
 }
 
 std::optional<std::int64_t> source::PineStrategyHost::due_after(

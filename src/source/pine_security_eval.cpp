@@ -1556,9 +1556,9 @@ AggregatedBar source::PineStrategyHost::take_request_input(
     if (aggregator.own_period(row.timestamp))
         return aggregate_request_input(aggregator, row, input, target, next, caller_close, confirmed, dates,
                                        timezone, session, open_is_held, kept, calling);
-    if (in_days && !foreign_context_)
-        if (const auto day = NativeExecutionConsumer::bound(*this).request_beside_left_out(
-                aggregator, row, target, next)) return *day;
+    auto day = !in_days || foreign_context_ ? std::nullopt
+        : NativeExecutionConsumer::bound(*this).request_beside_left_out(aggregator, row, target, next);
+    if (day || (day = take_own_bar(aggregator, row, target, next))) return *day;
     // Over history feed_by_usual_opening has no bar.
     if (!calling && scheduler_.retains_stream()) {
         auto until = std::max(row.timestamp + aggregator.input_seconds() * 1000, caller_close.value_or(row.timestamp));
@@ -1654,10 +1654,10 @@ bool source::PineStrategyHost::requested_close_ahead(
         const TimeframeAggregator& aggregator, const std::string& timeframe, std::int64_t ms,
         std::int64_t end) const {
     if (const auto* const lasts = aggregator.own_period(ms)) return end < lasts->second;
-    // The exchange's file can end the day of that row behind the close of the hours.
-    const auto* const cut = aggregator.cut_days();
+    const auto* const cut = aggregator.cut_days();  // the exchange's file can end that row's day behind the hours
     if (const auto* const day = cut ? dated_session(*cut, ms) : nullptr; day && end < day->second) return true;
     // A live run has no day on file for a date that the hours leave out. The chart's own bar tells.
+    if (const auto its = own_bar_beside_list(aggregator, timeframe, ms)) return end < its->close;
     const auto own = foreign_context_ ? std::nullopt
         : NativeExecutionConsumer::bound(*this).requested_bar_beside_left_out(aggregator, timeframe, ms);
     return own ? end < own->last_traded_close_ms : aggregator.close_ahead(ms, end);
