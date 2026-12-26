@@ -515,23 +515,27 @@ bool one_row_at_the_close(Told told, bool prints, bool live) {
         played = played && go_live(script, rows);
     }
     auto want = live ? one_live_row : one_late_row;
-    // Thursday ends at the usual close. Without the list its last hours go on with the row there.
-    if (prints && told == Told::hours) want.front().shows[2] = "-1380/-1230/141530";
+    // Thursday ends at the usual close, and its last hours have the print there. expectation corrected: with the list
+    // they had none -> they have it, for the reason at at_the_usual_close.
+    if (prints) want.front().shows[2] = "-1380/-1230/141530";
     return same(std::string(prints ? "one row at the close" : "one row at the close and none the day before")
                     + (live ? ", live" : "") + ", told by " + name_of(told),
                 script, played, want);
 }
 
-// Thursday has one more row at the usual close, 15:30, as every day before it. With the list the bars
-// within the day are over at that close and come with the chart bar that reaches it, without that row.
+// Thursday has one more row at the usual close, 15:30, as every day before it: the print there. The bars within the day
+// that this close cuts short have it, with the list as without one, and come with its own chart bar.
+// expectation corrected: with the list they were over one chart bar earlier and had no print -> this rule, because the
+// chart's last bar in front of such a close "holds the print [...] So does a requested bar that holds it, also where
+// the print makes a chart bar of its own" (docs/pages/streaming.md).
 const std::vector<Ask> within_a_day = and_with_gaps({{"60", false, false, true}, {"90", false, false, true},
                                                      {"240", false, false, true}});
 
 const std::vector<Line> at_the_usual_close{
     {friday - 1, 900, 15, {"-60/0/141445", "-90/0/141445", "-360/-120/141245"}},
-    {friday - 1, 915, 15, {"-15/15/141515", "-15/15/141515", "-135/15/141515"}},
-    {friday - 1, 930, 0, {"-30/0/141515", "-30/0/141515", "-150/0/141515"}},
-    {friday, 540, 15, {"-1080/-1050/141515", "-1080/-1050/141515", "-1200/-1050/141515"}},
+    {friday - 1, 915, 15, {"-75/-15/141445", "-105/-15/141445", "-375/-135/141245"}},
+    {friday - 1, 930, 0, {"-30/0/141530", "-30/0/141530", "-150/0/141530"}},
+    {friday, 540, 15, {"-1080/-1050/141530", "-1080/-1050/141530", "-1200/-1050/141530"}},
 };
 
 bool listed_usual_close(Told told) {

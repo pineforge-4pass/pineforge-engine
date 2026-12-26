@@ -207,6 +207,15 @@ AggregatedBar BacktestEngine::aggregate_request_input(TimeframeAggregator& aggre
             return {aggregator.current(), false, 0};
         held_until = open ? TradingCalendarScope::chart_open_until(*open, timezone, session) : bar.timestamp;
     }
+    // Behind a closing print nothing comes before the hours open again. Where the count of the bars goes on over a
+    // break, each keeps its full length, and the chart bar that holds the print in front of it reaches that far.
+    if (within_day && !calling && next && *next - aggregator.input_seconds() * 1000 > bar.timestamp
+        && script_tf_seconds_ > 0 && script_tf_seconds_ < kSecPerDay) {
+        const auto print = TradingCalendarScope::ended_by_print(bar.timestamp, timezone, session);
+        const auto chart = print && print->in_day ? consumer.script_calendar_interval(bar.timestamp) : std::nullopt;
+        if (chart) caller_close = std::max(caller_close.value_or(bar.timestamp),
+                                           chart->open_ms + int64_t{1000} * script_tf_seconds_);
+    }
     // Where the chart bar ends that holds this input. A finer input stands for all of it.
     const auto chart_end = [&] {
         auto end = caller_close.value_or(bar.timestamp + internal::tf_to_clock_seconds(input) * int64_t{1000});
@@ -363,6 +372,13 @@ AggregatedBar BacktestEngine::aggregate_request_input(TimeframeAggregator& aggre
         if (!several_days && step > 0 && *next - step > bar.timestamp) {
             auto end = chart_end();
             if (slot_close) end = std::max(end, *slot_close);
+            // The print at the close of a listed day is the last input of a chart bar that has opened before it, and
+            // of a calling bar of a day or longer.
+            if (within_day && at != bar.timestamp) {
+                const auto chart = calling ? std::nullopt : consumer.script_calendar_interval(bar.timestamp);
+                if (chart && chart->open_ms < bar.timestamp) end = std::max(end, chart->next_period_open_ms);
+                if (calling && !calling->timeframe.is_fixed()) end = std::max(end, *next);
+            }
             ahead = aggregator.close_ahead(bar.timestamp, end);
         }
         aggregator.set_early_close_completes(!ahead);

@@ -3694,7 +3694,7 @@ void source::PineRuntimeSecurityCursor::feed_row(
                              >= (at_end ? owner->chart_bar_end(chart->timestamp) : close)));
         const auto at = (late || at_end) && !counts_behind ? aggregator.current().timestamp
                                                            : instant(event.bar.timestamp);
-        const bool print = period_ != CalendarPeriod::NONE && !is_na(close) && owner->print_follows(close, &aggregator);
+        const bool print = !is_na(close) && owner->waits_for_print(aggregator, close);
         // One that opened behind an early close lasts to its own end.
         const auto its = owner->late_request_bar(aggregator, timeframe, aggregator.current().timestamp, lookahead_on);
         // A list of all trading days can stop inside a week or a month and not tell its end. Where

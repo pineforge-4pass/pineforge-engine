@@ -1072,10 +1072,11 @@ std::int64_t source::PineStrategyHost::inputs_end_at_usual_close(
     auto next = end_of_bar(open, open, timeframe);
     if (official_bars(timeframe)) next = std::min(next, official_bar_until(timeframe, open));
     if (const auto& bars = calling.aggregator; bars.is_active()) {
-        // A day of the list ends the requested bars at its close, but not the chart's own. Hours with several
-        // windows give what is left of the cell a bar of its own.
-        if (!is_chart_timeframe(timeframe) && dated_session(symbol_calendar_, open)) return end;
+        // A day of the list ends the requested bars at its close, but not the chart's own, and not where the print
+        // there follows. Hours with several windows give what is left of the cell a bar of its own.
         const auto trading_days = scoped_trading_days(true);
+        if (!is_chart_timeframe(timeframe) && dated_session(symbol_calendar_, open)
+            && !trading_days.closing_print(end, syminfo_.timezone, syminfo_.session)) return end;
         if (bars.bucket_open_ms(end) != bars.bucket_open_ms(open)) return end;
     } else {
         // The bar is a row of the run itself. The next one ends it, and only finer rows lie inside of it.
@@ -1641,9 +1642,7 @@ bool source::PineStrategyHost::request_bar_ended(const TimeframeAggregator& aggr
         const auto chart = NativeExecutionConsumer::bound(*this).script_calendar_interval(open);
         if (chart && chart->open_ms < until) until = chart->next_period_open_ms;
     }
-    // Over history one that straddles the chart's bars is read whole. A live run keeps it open for the closing print.
-    if (scheduler_.retains_stream() && straddles_chart_bars(timeframe) && print_follows(until)
-        && ends_with_print(until) && aggregator.bucket_open_ms(until) == open) return false;
+    if (aggregator.calendar_period() == CalendarPeriod::NONE && waits_for_print(aggregator, until)) return false;
     if (const auto* const own = aggregator.own_period(open)) return own->second <= until;
     const auto close = calendar_period_for(timeframe) == CalendarPeriod::NONE ? own_close(open, timeframe)
         : timeframe_time_close(open, timeframe, "", "", timeframe, syminfo_.timezone, syminfo_.session);
@@ -1661,6 +1660,18 @@ bool source::PineStrategyHost::requested_close_ahead(
     const auto own = foreign_context_ ? std::nullopt
         : NativeExecutionConsumer::bound(*this).requested_bar_beside_left_out(aggregator, timeframe, ms);
     return own ? end < own->last_traded_close_ms : aggregator.close_ahead(ms, end);
+}
+
+bool source::PineStrategyHost::waits_for_print(const TimeframeAggregator& requested, std::int64_t close) const {
+    if (requested.calendar_period() != CalendarPeriod::NONE) return print_follows(close, &requested);
+    if (requested.bucket_open_ms(close) != requested.current().timestamp || !counts_for_request(requested, close))
+        return false;
+    if (scheduler_.retains_stream()) return print_follows(close) && ends_with_print(close);
+    const auto &tz = syminfo_.timezone, &session = syminfo_.session;
+    const auto trading_days = scoped_trading_days();
+    const auto chart = NativeExecutionConsumer::bound(*this).script_calendar_interval(close);
+    return !foreign_context_ && chart && chart->open_ms == close && !trading_days.passed_close(close, tz, session)
+        && trading_days.closing_print(close, tz, session);
 }
 
 // Rows end these bars in aggregate_request_input: the last row of the bar, or the first one behind it. Without a last
@@ -1687,10 +1698,7 @@ bool source::PineStrategyHost::request_ends_without_row(
     if (!known || (late ? *known < late->close
                         : requested_close_ahead(aggregator, state.tf, aggregator.first_input_ms(), *known)))
         return false;
-    // The print at the close belongs to its day, and to a bar within the day that goes on there. It can still come.
-    if (print_follows(*known, &aggregator) && (aggregator.calendar_period() != CalendarPeriod::NONE
-            || (ends_with_print(*known) && counts_for_request(aggregator, *known)
-                && aggregator.bucket_open_ms(*known) == opening))) return false;
+    if (waits_for_print(aggregator, *known)) return false;
     // The hours don't know every day with trading. While history holds a row of this bar behind the chart bar, such as
     // one of a weekend date in its week, the bar isn't over. Behind its warmup a live run has the hours alone.
     const auto* next = history_row_from(aggregator, chart_inputs_end(*known));

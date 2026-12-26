@@ -9428,9 +9428,18 @@ bool internal::TradingCalendarScope::holds_chart_open(
         answers->window = {from, until};
         return true;
     };
-    if (clock->days_)
-        if (const auto* day = dated_session(*clock->days_, ms)) return keep(day->first, day->second);
     const auto* calendar = native_calendar::kept_calendar(session, tz);
+    std::pair<int64_t, int64_t> window{};
+    const auto in_hours = [&] {
+        return native_calendar::in_session(*calendar, ms, native_calendar::window_calendar_memo(*calendar), &window);
+    };
+    if (clock->days_)
+        if (const auto* day = dated_session(*clock->days_, ms)) {
+            if (!calendar || (!calendar->dated() && calendar->windows().size() < 2))
+                return keep(day->first, day->second);
+            // The day holds a bar in a break, too. It can be the print in front of that, so each part is kept alone.
+            return !in_hours() || keep(std::max(day->first, window.first), std::min(day->second, window.second));
+        }
     // The list gives all the hours of its dates, so a bar beside them is in no day, also on a date
     // that the usual hours leave out. A text that is open all day doesn't tell to which date an
     // evening behind the last one belongs.
@@ -9438,9 +9447,7 @@ bool internal::TradingCalendarScope::holds_chart_open(
         if (filed || !clock->days_ || clock->days_->empty() || !calendar || calendar->all_day()) return std::nullopt;
         return filed_day(ms, recurring_date(ms, tz, session), tz, session);
     };
-    std::pair<int64_t, int64_t> window{};
-    if (!calendar
-        || native_calendar::in_session(*calendar, ms, native_calendar::window_calendar_memo(*calendar), &window)) {
+    if (!calendar || in_hours()) {
         const auto listed = by_list();
         return listed && listed->trades ? closing_print(ms, tz, session) : keep(window.first, window.second);
     }
@@ -9601,8 +9608,6 @@ std::optional<internal::TradingCalendarScope::EndedTrading> internal::TradingCal
     }
     // Hours with a break.
     if (!hours->dated() && hours->windows().size() < 2) return std::nullopt;
-    const auto* const listed = own_hours ? nullptr : days_in_force();
-    if (listed && dated_session(*listed, ms)) return std::nullopt;
     const auto open = usual_hours(*hours);
     const auto date = native_calendar::session_day_at(open.calendar, ms, open.memo);
     if (!date) return std::nullopt;

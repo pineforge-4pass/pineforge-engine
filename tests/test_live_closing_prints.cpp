@@ -37,8 +37,6 @@
 //   recorded on TradingView, and no live run can.
 // - On charts of 15 and 30 minutes a holiday with hours of its own that end at noon. A live run gives the requested bar
 //   that such a print opens one chart bar late.
-// - Beside that list and by single trades, nothing trades right in front of the print, and the requested bar isn't the
-//   chart's own. A live run shows the print in it, a finished one ends it with the hours.
 //
 // The rows are of 15 minutes, or of 5, and the dates are made up. The prices jump, so that a wrong bar shows in the
 // trades.

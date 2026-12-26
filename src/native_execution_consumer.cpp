@@ -5211,11 +5211,11 @@ std::int64_t NativeExecutionConsumer::listed_instant(
         const auto chart = finer ? script_calendar_interval(stamp) : std::nullopt;
         const auto from = chart ? chart->open_ms : stamp;
         const auto length = chart ? (chart->next_period_open_ms - from) / 1000 : seconds;
-        const auto opens = Days::opens_inside(from, length, timezone, session);
-        if (opens && stamp < *opens) return *opens;
+        if (const auto at = Days::opens_inside(from, length, timezone, session); at && stamp < *at) return *at;
     }
     const auto close = Days::passed_close(stamp, timezone, session);
-    return close && chart_bar_opening(stamp, seconds) < *close ? *close - 1 : stamp;
+    if (!close) return Days::instant_in_day(stamp, timezone, session);  // the print is of the day that ended there
+    return chart_bar_opening(stamp, seconds) < *close ? *close - 1 : stamp;
 }
 
 std::int64_t NativeExecutionConsumer::chart_bar_opening(std::int64_t stamp, std::int64_t seconds) const {
@@ -17641,14 +17641,14 @@ bool NativeExecutionConsumer::deliver_quiet_input(
 bool NativeExecutionConsumer::finalize_elapsed_input(NativeStrategyHost& engine,
                                                      int64_t through_ms, bool trade) {
     const auto next_input = trade ? std::optional(through_ms) : std::nullopt;
-    // Close the input of the last print before the next delivery, however
-    // many intervals lie between them.
+    // Close the input of the last print before the next delivery, however many intervals lie between them. One that is
+    // a chart bar itself and that a close cuts short still takes the closing print, as the chart bar does.
     if (has_forming_) {
         if (forming_.timestamp >= through_ms) return true;
         const auto interval = input_interval_resolved(last_print_time_ms_);
         if (!interval || interval->next_period_open_ms > through_ms) return true;
-        if (!finalize_observed_tick_slot(engine, *interval, NativeCompletionKind::Confirmed, next_input))
-            return false;
+        if (!aggregates_input() && print_due(engine, interval->open_ms, through_ms)) return true;
+        if (!finalize_observed_tick_slot(engine, *interval, NativeCompletionKind::Confirmed, next_input)) return false;
     }
     const auto* spec = spec_ptr();
     if (!spec || !spec->quiet_interval_bars || !has_last_price_ || !last_accepted_input_) return true;

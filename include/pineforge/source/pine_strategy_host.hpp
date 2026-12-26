@@ -3751,6 +3751,10 @@ private:
     // usual last close of a trading day, and in front of a break if the feed sends one there as well. Such a break is
     // also the weekend behind Friday's night, where Monday's day begins with it.
     bool ends_with_print(std::int64_t close) const;
+    // Whether the requested bar in progress still waits for the print at `close`, behind the chart bar that ends there:
+    // a day, a week and a month do, and so does a bar within the day that this close cuts short. A live run can take
+    // it by print_follows. Over history the rows tell it.
+    bool waits_for_print(const TimeframeAggregator& requested, std::int64_t close) const;
     // Whether a clock word has to put the hours and lists of the chart's symbol in
     // force itself: some of its requests run outside a calculation, where nobody has.
     bool lacks_own_days() const {

@@ -1896,9 +1896,8 @@ public:
     // Where trading has ended for a bar that opens at `ms` outside the hours: at `close`, and the hours open again at
     // `until`. That is the close of a day (closing_day) or, `in_day`, the end of a part in front of a break. No part
     // ends where the hours go on behind it for a moment, as in 0930-1200E0920-1206: what trades there belongs to the
-    // last bar before it. A day on the list of all trading days holds its breaks, so there only its close is one.
-    // Where a day opens at the close of the one before, as in 1700-1700, trading ends in front of a date without any,
-    // such as a Saturday.
+    // last bar before it. A day on the list of all trading days has the breaks of the hours. Where a day opens at the
+    // close of the one before, as in 1700-1700, trading ends in front of a date without any, such as a Saturday.
     struct EndedTrading {
         int64_t close, until;
         bool in_day = false;
