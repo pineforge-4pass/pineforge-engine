@@ -11,8 +11,9 @@
 #define coof_fill_recalc_active_ l4d_coof_fill_recalc_active()
 #define coof_cursor_is_bar_close_ l4d_coof_cursor_is_bar_close()
 
-// Covered POOC controls pin rounded signal-cost admission while flat. A child
-// bracket has no live owner until its sole parent entry is admitted.
+// Rounded signal-cost admission while flat, for orders that fill at the close of
+// their signal. A child bracket has no live owner until its sole parent entry is
+// admitted. The prices and the capital are made up.
 #include <pineforge/engine.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 #include <cmath>
@@ -76,20 +77,24 @@ public:
 };
 
 void test_terminal_close_cost_with_child_brackets() {
+    // 8.33501 * 120000.25 = 1000203.2837525 rounds to 1000203.284, three millionths
+    // more than the capital, which buys 8.33501, too. A thousandth less buys 8.335.
+    // expectation corrected: the sizes and prices of the old bars -> those below,
+    // because the prices are made up.
     const std::vector<Bar> bars = {
-        {106583.05, 106623.12, 106288.48, 106320.56, 1, 1000},
-        {106320.56, 106360.15, 105852.37, 105852.38, 1, 2000},
+        {120100.00, 120200.00, 119900.00, 120000.25, 1, 1000},
+        {120000.25, 120100.00, 119000.00, 119000.01, 1, 2000},
     };
     for (bool children : {false, true}) {
         for (bool is_long : {false, true}) {
             for (double extra : {-0.001, 0.0, 0.000002, 0.000004, 0.001}) {
-                FlatClose engine(3026704.995997007 + extra, 0.00001, 0.01, children, is_long);
+                FlatClose engine(1000203.283997 + extra, 0.00001, 0.01, children, is_long);
                 engine.run(bars.data(), static_cast<int>(bars.size()));
                 const bool admitted = extra < 0.0 || extra >= 0.000004;
                 // Derived from the rule; the old value had no TradingView reading.
                 // From flat an unfunded entry has no closing part to keep.
                 CHECK(engine.pending_entry == (admitted ? 1 : 0));
-                if (admitted) CHECK(near(engine.frozen, extra < 0.0 ? 28.46772 : 28.46773));
+                if (admitted) CHECK(near(engine.frozen, extra < 0.0 ? 8.335 : 8.33501));
                 else CHECK(std::isnan(engine.frozen));
                 CHECK(engine.entered() == admitted);
             }
@@ -98,26 +103,30 @@ void test_terminal_close_cost_with_child_brackets() {
 }
 
 void test_close_cost_at_another_lot_and_price_scale() {
+    // 340 * 3000.375 = 1020127.5, and both amounts of capital round to it.
+    // expectation corrected: the sizes and prices of the old bars -> those below,
+    // because the prices are made up.
     const std::vector<Bar> bars = {
-        {3445.31, 3446.015, 3443.295, 3443.625, 1, 1000},
-        {3443.565, 3446.015, 3443.295, 3444.0, 1, 2000},
+        {3000.500, 3001.250, 2999.500, 3000.375, 1, 1000},
+        {3000.100, 3001.000, 2999.000, 3000.500, 1, 2000},
     };
     for (double extra : {-0.0001, 0.0001}) {
-        FlatClose engine(1033087.5 + extra, 0.01, 0.001, false);
+        FlatClose engine(1020127.5 + extra, 0.01, 0.001, false);
         engine.run(bars.data(), static_cast<int>(bars.size()));
         // Derived from the rule; the old value had no TradingView reading.
         // Only the positive offset covers the rounded cost.
         CHECK(engine.pending_entry == (extra > 0.0 ? 1 : 0));
-        if (extra > 0.0) CHECK(near(engine.frozen, 300.0));
+        if (extra > 0.0) CHECK(near(engine.frozen, 340.0));
         else CHECK(std::isnan(engine.frozen));
         CHECK(engine.entered() == (extra > 0.0));
     }
-    // The fractional 300.02 lot is a lower-rounded-cost boundary and admits
-    // on both sides of the subsequent rounded required-margin event.
-    for (double capital : {1033156.3729, 1033156.3731}) {
+    // The product of the doubles 340.58 and 3000.375 is 1021867.7174999999, so this
+    // cost rounds down to 1021867.717. On paper it is 1021867.7175 and rounds up to
+    // 1021867.718: the lot is admitted on both sides of that.
+    for (double capital : {1021867.7179, 1021867.7181}) {
         FlatClose engine(capital, 0.01, 0.001, false);
         engine.run(bars.data(), static_cast<int>(bars.size()));
-        CHECK(near(engine.frozen, 300.02));
+        CHECK(near(engine.frozen, 340.58));
         CHECK(engine.entered());
     }
 }
