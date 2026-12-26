@@ -4370,6 +4370,14 @@ bool TimeframeAggregator::period_changes(int64_t prev_ms, int64_t curr_ms) const
         return crosses_boundary(prev_ms, curr_ms, cal_period_, anchor_tz_,
                                 anchor_session_);
     }
+    // Their first date tells several weeks or months apart. Of hours with several entries the one for the weekday at
+    // hand says where they open, so behind a Saturday with hours of its own two inputs can name two openings.
+    if (native_stamps_.empty() && !native_source_ && !has_own_periods() && cal_period_ >= CalendarPeriod::WEEK) {
+        const auto first_day = [&](int64_t ms) {
+            return period_group(ms, anchor_tz_, anchor_session_, cal_period_, ratio_, week_count_).first_day;
+        };
+        return first_day(prev_ms) != first_day(curr_ms);
+    }
     return bucket_open_ms(prev_ms) != bucket_open_ms(curr_ms);
 }
 
