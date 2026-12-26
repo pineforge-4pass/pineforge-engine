@@ -1751,6 +1751,7 @@ if(TARGET pineforge-run AND TARGET pineforge-live AND PINEFORGE_BUILD_TESTS AND 
     target_compile_options(native_live_several_days_strategy PRIVATE -ffp-contract=off)
     foreach(case bars_new_york bars_hong_kong bars_chicago bars_taipei bars_all_days
             other_charts_new_york other_charts_hong_kong other_charts_chicago other_charts_taipei other_charts_all_days
+            closes_late_60 closes_late_240 closes_late_D
             days_off trading_days named_late restart quiet_times closing_prints requests begins_inside
             early_and_late no_multiple break_inside_an_hour time_before_a_print prints_round_the_clock before_a_weekend
             weekend_date)

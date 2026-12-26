@@ -27,7 +27,7 @@
 // A script can be given the list of all trading days instead. It names each day's close, and a day off by leaving it
 // out. "In a live run both say that no bar is missing outside the date's trading, and that a longer bar of the chart
 // is over at this close" (docs/pages/timeframes.md). So the same bars come with the same inputs, also on the last day
-// of the list.
+// of the list. Either can have the day close later than the hours do. The bars go on up to there then.
 //
 // Hours that name no days mean Monday to Friday. So a week is over with Friday's close, and the bar of a
 // Saturday that trades all the same comes behind it in the same way.
@@ -332,6 +332,34 @@ const std::vector<Row> rows{
     {"hours on a listed short day, and a trade behind its close", by_day, "60", false, at(0, 1130), 3,
      {trade(at(0, 1230), 3), told(at(0, 1300), 4), late(trade(at(0, 1305), 4)), told(at(0, 1320), 4),
       trade(at(1, 930), 4), told(at(1, 1030), 5)}, 4, 1, "0930-1300", false, false, 60},
+    {"a listed long day", by_day, "60", false, at(0, 1557), 6,
+     then_an_hour({bars(at(0, 1558), at(0, 1629), 7), bars(at(0, 1630), at(0, 1829), 9),
+                   bars(at(0, 1830), at(0, 1858), 9), bar(at(0, 1859), 10)}, 10), 10, 30, "0930-1900"},
+    {"a listed long day with a closing print", by_day, "60", true, at(0, 1857), 9,
+     then_an_hour({bar(at(0, 1858), 9), bar(at(0, 1859), 9), print(bar(at(0, 1900), 10))}, 10), 10, 39, "0930-1900"},
+    {"a listed long day, and a closing print that nobody announced", by_day, "60", false, at(0, 1857), 9,
+     then_an_hour({bar(at(0, 1858), 9), bar(at(0, 1859), 10),
+                   refused(print(bar(at(0, 1900), 10)), names_the_setting)}, 10), 10, 30, "0930-1900"},
+    {"trades on a listed long day, and the times of both closes", by_day, "60", false, at(0, 1529), 6,
+     then_an_hour_of_trades({trades(at(0, 1530), at(0, 1559), 6), told(at(0, 1600), 6),
+                             trades(at(0, 1600), at(0, 1629), 6), told(at(0, 1630), 7),
+                             trades(at(0, 1630), at(0, 1729), 7), told(at(0, 1730), 8),
+                             trades(at(0, 1730), at(0, 1829), 8), told(at(0, 1830), 9),
+                             trades(at(0, 1830), at(0, 1859), 9), told(at(0, 1900), 10)}, 10),
+     10, 30, "0930-1900"},
+    {"a chart of days, and a listed late close", by_day, "1D", false, at(0, 1557), 0,
+     {bars(at(0, 1558), at(0, 1858), 0), bar(at(0, 1859), 1), bars(at(1, 930), at(1, 1558), 1),
+      bar(at(1, 1559), 2)}, 1, 570, "0930-1900"},
+    // Bars of half an hour: the one of 15:30 reaches the usual close, and the chart's bar goes on behind it.
+    {"half hours on a listed long day", by_day, "60", false, at(0, 1500), 6,
+     {bar(at(0, 1530), 6), bar(at(0, 1600), 7), bar(at(0, 1630), 7), bars(at(0, 1700), at(0, 1800), 9),
+      bar(at(0, 1830), 10), bar(at(1, 930), 10), bar(at(1, 1000), 11)}, 10, 1, "0930-1900", false, false, 30},
+    {"half hours on a listed long day, a chart of four hours", by_day, "240", false, at(0, 1500), 1,
+     {bar(at(0, 1530), 1), bars(at(0, 1600), at(0, 1630), 1), bar(at(0, 1700), 2), bars(at(0, 1730), at(0, 1800), 2),
+      bar(at(0, 1830), 3), bars(at(1, 930), at(1, 1230), 3), bar(at(1, 1300), 4)}, 3, 3, "0930-1900", false, false, 30},
+    {"half hours on a listed long day, a chart of days", by_day, "1D", false, at(0, 1500), 0,
+     {bar(at(0, 1530), 0), bars(at(0, 1600), at(0, 1800), 0), bar(at(0, 1830), 1), bars(at(1, 930), at(1, 1500), 1),
+      bar(at(1, 1530), 2)}, 1, 19, "0930-1900", false, false, 30},
 
     {"a chart of days", by_day, "1D", false, at(0, 1557), 0,
      {bar(at(0, 1558), 0), bar(at(0, 1559), 1), bars(at(1, 930), at(1, 1558), 1), bar(at(1, 1559), 2)}, 1, 390},

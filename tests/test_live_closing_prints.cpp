@@ -27,7 +27,7 @@
 // - Days that are other than most: Monday's night on a Friday; the night in front of a day off, and a day off that
 //   trades; a date with a night alone or with a day part alone; an early close, a late one, and an evening alone; a
 //   holiday that halts at noon and goes on in the evening; hours with the day part first in the text; the list of all
-//   trading days with a short one in it.
+//   trading days with a short one in it, or with one that goes on behind the usual close.
 // - On such a holiday requests of 300 minutes, which don't divide a day: each evening begins its own count.
 // - Beside that list the chart's last bar holds the print, as one of 45 minutes does. A request in the chart's own
 //   timeframe has this very bar, also if nothing trades right in front of the print.
@@ -39,7 +39,14 @@
 // - No print ever comes. Where the chart's last bar would hold it, the requests end with that bar.
 // Last, a finished run whose rows end at a close waits for no print.
 //
-// NOT ASKED YET: a print in front of a break inside the day, for which nothing waits.
+// NOT ASKED YET:
+// - A print in front of a break inside the day, for which nothing waits.
+// - A print on a day that the list of all trading days opens off the usual grid. A finished run counts it from the
+//   usual opening there, and the day's rows from its own.
+// - The time of a requested day on a chart of days, where that list opens the day later than the hours do. A live run
+//   has the list's opening, and a finished one that of the chart's bar.
+// - The time of a fill in a chart's bar that opens ahead of its day's first trade. Live it is that trade's, and in a
+//   finished run the bar's. So the evening of that list opens with a bar of each chart.
 //
 // The rows are of 15 minutes, of 5 or of one, and the dates are made up. The prices jump, so that a wrong bar shows in
 // the trades.
@@ -239,7 +246,7 @@ std::string name_of(const Play& play, std::size_t place) {
     return '"' + play.requests[(place - 1) % count] + (place > count ? "\", requested during the run," : "\"");
 }
 
-bool taken_live(Script& live, const std::vector<Bar>& rows, const Play& play) {
+bool taken_live(Script& live, const std::vector<Bar>& rows, const Play& play, bool ends = true) {
     const int step = play.market.step;
     auto row = rows.begin();
     while (row != rows.end() && row->timestamp < play.from) ++row;
@@ -258,7 +265,7 @@ bool taken_live(Script& live, const std::vector<Bar>& rows, const Play& play) {
         }
         taken = taken && live.stream_advance_time(row->timestamp + (print ? 0 : step * minute));
     }
-    return taken && live.stream_end(false);
+    return taken && (!ends || live.stream_end(false));
 }
 
 bool check(const Play& play) {
@@ -303,6 +310,23 @@ bool check(const Play& play) {
     };
     return say("other trades. Behind the first " + std::to_string(same) + " the finished run " + entry(wants)
                + "; the live run " + entry(has));
+}
+
+// The list alone lets day 10 trade, in its evening from 18:00 on. The chart's last bar there, which opens at `opens`,
+// is calculated with the close at 19:00 and doesn't wait for the next day's first trade. Of rows of an hour the
+// evening has one, which opens beside those that the hours count from 9:30 on.
+bool over_with_its_evening(const Market& market, bool trades, const char* chart, int opens) {
+    const Play play{market, chart, {}, false, at(live_day, 570), trades, {"", {{10, {{1080, 1140}}}}, {}, true}};
+    auto rows = rows_of(play);
+    while (rows.back().timestamp >= at(11, 0)) rows.pop_back();
+    Script live(play, false);
+    const bool taken = taken_live(live, rows, play, false);
+    if (taken && live.reads.back()[0].timestamp == at(10, opens)) return true;
+    const auto last = live.reads.empty() ? "none" : words(live.reads.back()[0]);
+    std::cerr << "FAIL [an evening alone by the list, chart \"" << chart << "\" of " << market.step << " minutes"
+              << (trades ? ", single trades" : "") << "]: the last chart bar at its close is " << last << ". "
+              << live.last_error() << '\n';
+    return false;
 }
 
 // The rows end in front of a close, and the list of all trading days tells when the market opens next. A print that is
@@ -386,6 +410,19 @@ int main() {
     const std::vector<OddDay> late{{10, {{570, 1140}}}}, evening_alone{{10, {{1080, 1140}}}};
     odd(share, {"15", "30", "60"}, {"a late close", late, {{10, "0930-1900"}}});
     odd(share, {"15", "30", "60"}, {"an evening alone", evening_alone, {{10, "1800-1900"}}});
+    // Or only the list of all trading days has it. The hours trade nothing there, and the chart's bars go on.
+    const Odd listed_late{"a list of all trading days with a late close", late, {}, true};
+    const Odd listed_evening{"a list of all trading days with an evening alone", {{10, {{1050, 1140}}}}, {}, true};
+    const Odd listed_later{"a list with a day that opens and closes an hour later", {{10, {{630, 1020}}}}, {}, true};
+    for (const bool trades : {false, true})
+        for (const char* const chart : {"15", "30", "60", "240", "1D"}) {
+            for (const bool prints : {false, true})
+                count({share, chart, requests_on(chart), prints, at(live_day, 570), trades, listed_late});
+            auto requests = requests_on(chart);
+            if (chart == std::string("1D")) requests.clear();  // see NOT ASKED YET
+            for (const Odd& days : {listed_evening, listed_later})
+                count({share, chart, requests, false, at(live_day, 570), trades, days});
+        }
     // The holiday's trading belongs to the next day. Where the run knows no close at noon, a row there is like any
     // other.
     odd(night, {"15", "30", "60"}, {"a holiday that is off halts at noon", {{10, {{-420, noon}}}}, {{10, "off"}}});
@@ -452,5 +489,9 @@ int main() {
     ok &= goes_on("1D") & goes_on("1W");
     for (const char* const chart : {"15", "30"})
         for (const int close : {noon, 960}) ok &= finished_at(chart, at(live_day, close));
+    ok &= over_with_its_evening(share, true, "60", 1110) & over_with_its_evening(share, true, "240", 1050)
+        & over_with_its_evening(share, true, "1D", 570);
+    for (const bool trades : {false, true})
+        ok &= over_with_its_evening(hourly, trades, "240", 1050) & over_with_its_evening(hourly, trades, "1D", 570);
     return ok ? 0 : 1;
 }

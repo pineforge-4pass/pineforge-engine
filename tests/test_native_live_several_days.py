@@ -286,21 +286,49 @@ def days_off(programs, work):
     together(checks)
 
 
+def listed(days, late=None):
+    """The list of all trading days of New York, as a run is told it. The day `late` trades on up to 19:00."""
+    zone, told = ZoneInfo(MARKETS["new_york"][0]), []
+    for index, day in enumerate(days):
+        for name, hour, minute in (("open", 9, 30), ("close", 19 if day == late else 16, 0)):
+            at = datetime.combine(day, time(hour, minute), zone).timestamp()
+            told.append((f"symbol_calendar_{name}:{index}", int(at * 1000)))
+    return [*told, ("symbol_calendar_days", len(told) // 2)]
+
+
 def trading_days(programs, work):
     """The list of all trading days, which begins a year before the bars and leaves out the days off. These lie in the
     feed: the check of the history goes by session_holidays alone."""
-    off = ("20250109", "20250128")
-    zone, told = ZoneInfo(MARKETS["new_york"][0]), []
-    for index, day in enumerate(dates("new_york", "20231201", without=("20231225", "20240101", *off))):
-        for name, hour, minute in (("open", 9, 30), ("close", 16, 0)):
-            at = datetime.combine(day, time(hour, minute), zone).timestamp()
-            told.append((f"symbol_calendar_{name}:{index}", int(at * 1000)))
-    told.append(("symbol_calendar_days", len(told) // 2))
-    checks = []
+    off, checks = ("20250109", "20250128"), []
+    told = listed(dates("new_york", "20231201", without=("20231225", "20240101", *off)))
     for step in ("30", "1D"):
         bars = bars_of("new_york", step, dates("new_york", without=off))
         checks += [(check, Play(programs, work, "new_york", step, chart, bars, told=told)) for chart in LIVE_FROM]
     together(checks)
+
+
+def closes_late(programs, work, chart):
+    """The list of all trading days alone says that one day trades on for three hours behind the usual close. The chart
+    bar in which that close lies goes on there. So the bar of 15:30 brings no order: this one comes with the last of
+    the bars in the chart bar, and the run has its backtest's bars and trades."""
+    late, days = date(2025, 1, 13), list(dates("new_york", "20250102", "20250124"))
+    bars = bars_of("new_york", "30", days, {late: ((570, 1140),)})
+    # On each of these charts the bar in question is the fourth of a round, which closes the trade before it.
+    play = Play(programs, work, "new_york", "30", chart, bars, (date(2025, 1, 8), True), listed(days, late), True)
+
+    def sent_with(hour, minute):
+        at = datetime.combine(late, time(hour, minute), ZoneInfo(MARKETS["new_york"][0])).timestamp() * 1000
+        with sqlite3.connect(play.work / "ledger.sqlite") as ledger:
+            return [json.loads(text)["order"] for text, event in ledger.execute(
+                        "SELECT payload, canonical_json FROM events JOIN inputs USING (input_index) ORDER BY ordinal")
+                    if json.loads(event)["bar"]["ts_open"] == at]
+
+    usual_end = [day for day, _ in bars[play.known:]].index(late) + 13  # the bars up to the one of 15:30
+    play.start("--max-events", str(usual_end))
+    early = sent_with(15, 30)
+    assert not early, f"TOO EARLY {play.what}: with the bar of 15:30 goes out {early}"
+    check(play, True, False)
+    assert sent_with(*{"60": (16, 0), "240": (17, 0), "D": (18, 30)}[chart]), f"NOT COMPARED {play.what}: no order"
 
 
 def named_late(programs, work):
@@ -561,6 +589,7 @@ def begins_inside(programs, work):
 
 CASES = {f"bars_{market}": (several_days, market) for market in EVERY_CHART}
 CASES.update({f"other_charts_{market}": (other_charts, market) for market in EVERY_CHART})
+CASES.update({f"closes_late_{chart}": (closes_late, chart) for chart in ("60", "240", "D")})
 CASES.update({case.__name__: (case,) for case in (
     days_off, trading_days, named_late, restart, quiet_times, closing_prints, requests, begins_inside, early_and_late,
     no_multiple, break_inside_an_hour, time_before_a_print, prints_round_the_clock, before_a_weekend, weekend_date)})
