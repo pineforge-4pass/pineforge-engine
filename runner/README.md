@@ -180,6 +180,10 @@ a `--symbol-feeds` index such as
 `{"symbols": {}, "own_feeds": {"1D": "chart-1D.csv", "1W": "chart-1W.csv"}}`.
 `symbols` is required but may be empty. Use the same timeframe keys and CSV
 or `.bin` files as for other symbols, with paths relative to the index.
+In a file of days, weeks or months, stamp each row at the time when its market opens: a week at
+the opening of its first trading day. A file whose days, weeks or months are cut or stamped
+elsewhere can be read a bar early or late. Name your days off (`session_holidays`), and a weekend
+date that trades with its hours (`session_corrections`).
 Both groups count toward `--max-symbol-feeds`. A completed period uses the
 matching bar's open, high, low, close and volume. Weekly and monthly requests
 without their own feed can use the supplied daily bars. A period with no

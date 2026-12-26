@@ -45,6 +45,11 @@ requests read the feeds. The first feed divides the chart's timeframe, or a day 
 of months. A live run refuses the feeds at its beginning: nothing could bring it their
 later bars.
 
+In a file of days, weeks or months, stamp each row at the time when its market opens: a week at
+the opening of its first trading day. A file whose days, weeks or months are cut or stamped
+elsewhere can be read a bar early or late. Name your days off (`session_holidays`), and a weekend
+date that trades with its hours (`session_corrections`).
+
 A chart bar of several days, weeks or months that you hand in begins with the day that its
 time names, whatever stamp it has. Where the market opens that day on the evening before, the
 bar opens then, and `time` says so. On hours with a night, stamp a chart bar of one day at its

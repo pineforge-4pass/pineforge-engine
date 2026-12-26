@@ -1132,6 +1132,11 @@ refused, such as hours under the name `1D`: they open much sooner behind each ot
 that name says. (`run_json.py csv2bin --feed` writes closes, so for it such a CSV file still
 needs the column.)
 
+In a file of days, weeks or months, stamp each row at the time when its market opens: a week at
+the opening of its first trading day. A file whose days, weeks or months are cut or stamped
+elsewhere can be read a bar early or late. Name your days off (`session_holidays`), and a weekend
+date that trades with its hours (`session_corrections`).
+
 A daily file that a program has filled up with the days on which the market is closed is
 refused, too. `resample("D").ffill()` in pandas makes such a file: its rows for Saturdays and
 Sundays are the bar in front of them once more, or flat at its close. The run would take them
