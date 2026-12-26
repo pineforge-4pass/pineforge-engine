@@ -31,6 +31,9 @@
 // - On such a holiday requests of 300 minutes, which don't divide a day: each evening begins its own count.
 // - Beside that list the chart's last bar holds the print, as one of 45 minutes does. A request in the chart's own
 //   timeframe has this very bar, also if nothing trades right in front of the print.
+// - Beside that list a chart of several days or of weeks, from rows of an hour and without prints: the list has a day
+//   outside the hours, a Saturday or the evening of a day off, and the chart's bar goes on with it. So does the month
+//   that such a Saturday opens, also with hours that change at a later date.
 // - The rows are shorter than the chart's bars. The print opens a chart bar then, and no later row fills it.
 // - One print doesn't come. A request can be late at that close then, up to the next row, and nowhere else.
 // - No print ever comes. Where the chart's last bar would hold it, the requests end with that bar.
@@ -101,6 +104,7 @@ struct Play {
     Stamp from = at(live_day, 630);  // the live run gets the rows from here on, one by one
     bool trades = false;             // as four trades each
     Odd odd = {};
+    int until = last_day;
 };
 std::vector<std::string> requests_on(const std::string& chart) {
     static const std::vector<std::string> all{"15", "30", "45", "60", "90", "120", "180", "240", "300", "1D"};
@@ -109,10 +113,9 @@ std::vector<std::string> requests_on(const std::string& chart) {
 
 const std::vector<Part>& parts_on(const Play& play, int day) {
     static const std::vector<Part> none;
-    if (day % 7 > 4) return none;
     for (const OddDay& odd : play.odd.days)
         if (odd.day == day) return odd.parts;
-    return play.market.parts;
+    return day % 7 > 4 ? none : play.market.parts;
 }
 
 std::vector<Bar> rows_of(const Play& play) {
@@ -125,7 +128,7 @@ std::vector<Bar> rows_of(const Play& play) {
         else rows.push_back({price, price + 1, price - 1, price + 0.5, 4.0 * (1 + k % 7), time});
     };
     const int step = play.market.step, silent = play.odd.silent;
-    for (int day = 0; day <= last_day; ++day)
+    for (int day = 0; day <= play.until; ++day)
         for (const Part& part : parts_on(play, day)) {
             const int until = part.closes - (part.last && day == play.odd.quiet ? step : 0);
             for (int time = part.opens; time < until; time += step) trade(at(day, time), false);
@@ -136,7 +139,7 @@ std::vector<Bar> rows_of(const Play& play) {
 
 SessionDates trading_days(const Play& play) {
     SessionDates days;
-    for (int day = 0; day <= last_day; ++day) {
+    for (int day = 0; day <= play.until; ++day) {
         const auto& parts = parts_on(play, day);
         if (!parts.empty()) days.emplace_back(at(day, parts.front().opens), at(day, parts.back().closes));
     }
@@ -392,12 +395,28 @@ int main() {
     // bar of these days is a short one then, and the print behind it a bar by itself, though off the grid of the hours.
     const std::vector<std::string> hours{"60", "90", "120", "1D"};
     std::vector<OddDay> later;
-    for (int day = 0; day < 10; ++day) later.push_back({day, {{555, 930}}});
+    for (const int day : {0, 1, 2, 3, 4, 7, 8, 9}) later.push_back({day, {{555, 930}}});
     for (const bool by_list : {false, true}) {
         for (const bool trades : {false, true})
             count({moving, "60", hours, true, at(10, 555), trades, {"a close that moves", later, {}, by_list}});
         count({day_alone, "60", hours, true, at(live_day, 630), false, {"rows of an hour", {}, {}, by_list}});
     }
+    // Each of these days is the last one in a bar of the chart. Day 10 is a Thursday.
+    const Market hourly{"0930-1600", {{570, 960}}, 60};
+    const Odd thursday{"that list, and Thursday's evening alone", {{10, {{1080, 1140}}}}, {}, true};
+    const Odd friday{"that list, and Friday's evening alone", {{11, {{1080, 1140}}}}, {}, true};
+    const Odd saturday{"that list, a Saturday, and no Monday behind it", {{12, {{570, 960}}}, {14, {}}}, {}, true};
+    for (const bool trades : {false, true}) {
+        for (const char* const chart : {"2D", "3D"})
+            count({hourly, chart, {}, false, at(live_day, 570), trades, thursday});
+        count({hourly, "1W", {}, false, at(live_day, 570), trades, friday});
+        count({hourly, "2D", {}, false, at(live_day, 570), trades, saturday});
+    }
+    // Day 26 is a Saturday, 1 February. The month that it opens isn't over with it, nor is the week with the Friday.
+    const Market by_date{"0930-1600#20260803/0930-1545#20261207/0930-1600", {{570, 960}}, 60};
+    const Odd first{"that list, and a Saturday that opens a month", {{26, {{570, 960}}}}, {}, true};
+    for (const char* const chart : {"60", "2D", "1W"})
+        count({by_date, chart, {"1W", "1M"}, false, at(23, 570), false, first, 30});
     // The last bar of these charts holds the print. By trades a run has to begin where a chart bar opens.
     const std::vector<const char*> wide{"45", "60", "240"};
     odd(share, wide, listed);
