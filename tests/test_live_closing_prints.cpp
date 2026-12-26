@@ -440,6 +440,15 @@ int main() {
         odd(night, {"30", "60"}, {"the same holiday, and nobody says that it is off", {{10, {{-420, noon, false}}}},
                                   {{11, "1700F2-1200F1,1700-1600"}}}, trades);
     odd(night, {"15", "30", "60"}, {"a holiday ends at noon", {{10, {{-420, noon}}}}, {{10, "1700-1200"}}});
+    // The hours leave a Saturday out, day 12. The list has it, and says when it closes.
+    for (const bool trades : {false, true})
+        for (const char* const chart : {"15", "60", "240", "1D", "1W"})
+            for (const Part& hours : {Part{570, 765}, Part{570, 1020}, Part{1050, 1140}}) {
+                std::vector<std::string> requests{"1D", "1W"};
+                if (chart == std::string("1D")) requests.erase(requests.begin());  // see NOT ASKED YET
+                count({share, chart, requests, false, at(live_day, 570), trades,
+                       {"that list with a Saturday, day 12", {{12, {hours}}}, {}, true}});
+            }
     // With the day part first in the text a date is that of the day part, too. expectation corrected: Wednesday, day 9,
     // is told as day 10 -> as day 9, because its night is the one in front of it (see day_first).
     odd(day_first, {"15", "60"}, weekend);
