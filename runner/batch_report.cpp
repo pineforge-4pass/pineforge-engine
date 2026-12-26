@@ -267,7 +267,7 @@ void say_day_warnings(const Value& warnings, vector<Column>& lists, bool first) 
              && code != "chart_bars_stamped_ahead"
              && code != "closes_count_as_one" && code != "closing_print_before_day_off"
              && code != "dates_named_by_day_session" && code != "days_cut_elsewhere"
-             && code != "days_missing_in_daily_file"
+             && code != "days_missing_in_daily_file" && code != "days_off_not_named"
              && code != "days_stamped_at_a_close" && code != "days_without_last_bar"
              && code != "entries_below_smallest_quantity" && code != "entries_not_paid_for"
              && code != "entry_served_by_earlier_close"

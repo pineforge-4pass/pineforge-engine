@@ -712,7 +712,7 @@ unnamed day off ends a week. `args` holds `days`
 (integer), how many days that were; `first_day` (string, `yyyy-mm-dd`), the first of
 them; `requested_tf` (string), the timeframe that met it first; and `hint` (string).
 A bar of several days, a week or a month doesn't show on which of its days none came. So on
-such bars alone the run says nothing of it, and beside a feed of days or shorter bars it does.
+such bars alone the run names no date, and beside a feed of days or shorter bars it does.
 It also appears where a daily bar beside a chart of weeks or months can be that of a day off
 or of the day behind it, on hours with a night in front of the day (@ref timeframes), and where
 the run makes a chart's or a requested week or month from such bars, also on hours that trade
@@ -775,6 +775,7 @@ front of the first bar, where a request doesn't show the first week, month or ye
 this date. The way out is to let the data begin some days earlier.
 
 The warning never comes with the hours `24x7`, nor where the chart's own bars last longer than a day.
+Those of several days have a warning of their own, `days_off_not_named`.
 Daily bars show themselves which dates have traded, from the first of them on, so beside them a run
 over history names only dates in front of the first one. The warning leaves out each date in
 one of the two lists above, in the list of all trading days, between the first and the last of the
@@ -796,6 +797,25 @@ warning names both: `2030-01-04 or 2030-01-07`. `args` holds `dates` (string), t
 `dates_in_doubt` (array of integers), all of these dates, both of a pair, each as `yyyymmdd`. It
 doesn't come where you have named a day off, given an empty list or handed in the list of all trading
 days, nor for the types `forex`, `cfd` and `crypto`.
+
+`days_off_not_named` appears once when the chart comes in with bars of several days each, such as `2D`
+or `3D`, the script requests a day or longer, and nobody has named the market's days off. Such bars
+don't show on which dates nobody traded. The run counts the days of each year by the hours to know
+where a bar ends, and a day off that nobody has named counts there, too. It shifts that count for every
+bar behind it, up to the end of its year, so many of them seem to end a day too early. A requested day
+comes a bar late there, and a week or a month can come a bar late or before it is over. With all days
+off named these values are right. No bar tells the run whether there is one, so it warns on each such
+chart, at its start or with the first such request. A chart of weeks or months doesn't need it: its
+bars end with the calendar.
+
+Name all days off in `session_holidays`, also those of the same year ahead of your first bar, such as
+1 January, or take a market profile that has them ([The facts of a market](@ref market_facts)). The
+warning is gone then, as with the list of all trading days, and so it is with an empty list of days
+off, which says that your market has none. With a profile it comes only if the days off of that
+profile don't reach from the first bar to the last. It never comes on the types `forex` and
+`cfd`, where each date of the hours counts, nor with the hours `24x7`. Where a second feed shows such a
+day and the run names it with `weekday_without_bars_counted`, this one doesn't come. `args` holds `hint`
+(string), what to do, and `timeframe` (string), that of the chart's bars.
 
 `holidays_counted_as_days` appears once when the run can have more days than the exchange. Many
 markets whose day opens on the evening before, such as `1700-1600`, also trade on holidays, mostly for
@@ -986,7 +1006,7 @@ When a run has ended well, `pineforge-run` and `docker/run_json.py` also write t
 the screen (stderr) that tell of a wrong or untold day: `weekday_without_bars_counted`,
 `bars_outside_named_hours`, `bars_stamped_at_their_end`, `bars_stamped_on_another_date`,
 `chart_bars_stamped_ahead`, `closing_print_before_day_off`, `dates_named_by_day_session`,
-`days_cut_elsewhere`, `days_missing_in_daily_file`, `days_stamped_at_a_close`,
+`days_cut_elsewhere`, `days_missing_in_daily_file`, `days_off_not_named`, `days_stamped_at_a_close`,
 `days_without_last_bar`, `exchange_bars_stamped_at_a_close`, `holidays_counted_as_days`,
 `listed_days_begin_late`, `listed_days_end_early`, `bars_on_unlisted_day`, `bars_on_unnamed_day`,
 `no_bars_outside_regular_hours`, `other_symbol_beside_daily_bars`,

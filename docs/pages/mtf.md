@@ -371,7 +371,8 @@ these are still counted from whole weeks, with the warning. Its monthly bars on 
 several months: `"3M"` ends with the last day of its third month, if the file has all three.
 Where one is missing, the chart's bars make it, with the warning. On a chart of several days,
 hand in the daily bars, too, as a second feed or as the input, and list every day off of that
-year in `session_holidays`, New Year's Day among them.
+year in `session_holidays`, New Year's Day among them. The run warns where nobody has named one
+(`days_off_not_named`, @ref report_schema).
 
 A file of the exchange's own `"2D"` or `"3D"` bars beside a chart of weeks or months is read as it
 stands. Each bar has so many trading days from its own stamp on, up to the next one on file, and

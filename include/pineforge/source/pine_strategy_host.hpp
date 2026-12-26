@@ -2782,6 +2782,9 @@ private:
         if (!(chart_clock_.asked_days & ChartClock::one_day)) warn_of_untold_days("D");
     }
     void look_for_untold_days() const noexcept;
+    // Warns once where the chart's bars came in as several days each, the script requests a day or longer, and nobody
+    // has named the days off. Such a bar doesn't show one inside it.
+    void warn_of_unnamed_days_off(const std::string& timeframe) const noexcept;
     // Warns once where dates of the history look like holidays whose bars the exchange counts for its next trading day,
     // and nobody has named them.
     void look_for_holidays_with_bars() const noexcept;

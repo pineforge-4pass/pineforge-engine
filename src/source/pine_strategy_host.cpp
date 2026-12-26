@@ -2933,6 +2933,7 @@ source::PineRuntimeSecurityCursor source::PineStrategyHost::make_runtime_securit
     warn_of_late_list(timeframe);
     if (calendar_period_for(timeframe) != CalendarPeriod::NONE) warn_of_unlisted_days();
     warn_of_untold_days(timeframe);
+    warn_of_unnamed_days_off(timeframe);
     // A calling month has its nominal width, as timeframe.in_seconds gives it.
     const int chart_seconds = tf_to_seconds(cursor.chart_timeframe);
     const bool beside_chart = !inside && reads_feed_beside_chart(timeframe, false);
@@ -4181,7 +4182,8 @@ void warn_of_counted_weekdays(const BacktestEngine& host, const std::string& tim
             + or_by_profile + "\",\"requested_tf\":";
         internal::canonical_json::append_json_string(args, timeframe);
         auto& run = NativeExecutionConsumer::bound(host);
-        run.withdraw_run_warning(-1, "untold_days_without_bars");  // of the same days
+        for (const char* const same_days : {"untold_days_without_bars", "days_off_not_named"})
+            run.withdraw_run_warning(-1, same_days);
         run.record_live_run_warning(-1, "weekday_without_bars_counted", args + '}');
     } catch (...) {
         NativeExecutionConsumer::mark_run_warnings_unavailable(const_cast<BacktestEngine&>(host));
@@ -5219,7 +5221,10 @@ void source::PineStrategyHost::scheduler_prepare_security_sequence(
         || std::any_of(security_eval_states_.begin(), security_eval_states_.end(), asks_for_days))
         warn_of_unlisted_days();
     if (native_aggregates_input_bars()) warn_of_untold_days(script_tf_);
-    for (const auto& state : security_eval_states_) warn_of_untold_days(state.tf);
+    for (const auto& state : security_eval_states_) {
+        warn_of_untold_days(state.tf);
+        warn_of_unnamed_days_off(state.tf);
+    }
     warn_of_dates_without_bar();
     const bool told_days_off = !syminfo_.session_holidays.empty() && symbol_calendar_.empty();
     const bool makes_requests = runtime_contexts().history_enabled();
@@ -6079,6 +6084,51 @@ void source::PineStrategyHost::look_for_untold_days() const noexcept {
             }
         }
         found.tell(run, each_counts, or_by_profile());
+    } catch (...) {
+        NativeExecutionConsumer::mark_run_warnings_unavailable(const_cast<PineStrategyHost&>(*this));
+    }
+}
+
+// Bars of several days that came in as they are don't show on which dates nobody traded. The run counts the days of
+// each year by the hours to know where such a bar ends (chart_bar_close_ms). A day off that nobody has named counts
+// there, too, and shifts that count for all bars behind it, up to the end of its year. So many of these end a day too
+// early for the requests. No row tells it, so the run asks for the days off whether or not there are any. With all of
+// them named each end is right. On forex and cfd each date of the hours counts (hours_stand_alone), and round the clock
+// there is no day off.
+void source::PineStrategyHost::warn_of_unnamed_days_off(const std::string& timeframe) const noexcept {
+    try {
+        const auto rows = scheduler_.retained_input();
+        const auto &tz = syminfo_.timezone, &session = syminfo_.session;
+        if (foreign_context_ || rows.empty() || tz.empty() || session.empty() || !symbol_calendar_.empty()
+            || calendar_period_for(input_tf_) != CalendarPeriod::DAY || tf_multiplier(input_tf_) == 1
+            || calendar_period_for(timeframe) == CalendarPeriod::NONE
+            || internal::same_timeframe(timeframe, input_tf_) || hours_stand_alone()) return;
+        const auto* const hours = native_calendar::kept_calendar(session, tz);
+        auto& run = NativeExecutionConsumer::bound(*this);
+        if (!hours || hours->all_day() || run.has_run_warning(-1, "days_off_not_named")
+            || run.has_run_warning(-1, "weekday_without_bars_counted")) return;  // which names such a day
+        const bool by_profile = !is_na(get_syminfo_metadata("days_off_until"));
+        if (by_profile) {
+            const auto stamps = run.read_row_stamps(rows.data()).value_or(internal::RowStamps::plain);
+            const auto told = [&](const Bar& row) {
+                const auto day = internal::trading_day_of_row(row.timestamp, stamps, tz, session);
+                return day && profile_tells_of(day->date);
+            };
+            if (told(rows.front()) && told(rows.back())) return;
+        } else if (!told_days_off().empty() || get_syminfo_metadata("no_days_off") > 0) {
+            return;  // the second one is the user's word that there are none
+        }
+        std::string args = std::string("{\"hint\":\"")
+            + (by_profile ? "The days off of the market profile don't reach all dates of this chart, and its bars don't"
+                            " show the others."
+                          : "Nobody has named this market's days off, and the bars of this chart don't show them.")
+            + " Each one that isn't named shifts the count of days up to the end of its year, so a requested day, week"
+              " or month can come a bar late or too early. Name all days off in session_holidays, "
+            + (scheduler_.retains_stream() ? "those of the past and those to come, " : "")
+            + "also those of the same year ahead of your first bar, such as 1 January" + or_by_profile()
+            + "\",\"timeframe\":";
+        internal::canonical_json::append_json_string(args, input_tf_);
+        run.record_live_run_warning(-1, "days_off_not_named", args + '}');
     } catch (...) {
         NativeExecutionConsumer::mark_run_warnings_unavailable(const_cast<PineStrategyHost&>(*this));
     }

@@ -296,6 +296,15 @@ that knows up to which day its list of days off is whole says so with `days_off_
 in #strategy_set_syminfo_metadata, and no run warns of a date from the first year in that list up to
 there. It doesn't come beside `weekday_without_bars_counted`.
 
+`days_off_not_named` appears once per historical or live run, at site -1, when the run is given bars
+of several days each, such as `2D`, the script requests a day or longer, and nobody has named a day
+off. The bars don't show one. It shifts the count of days up to the end of its year, and a requested
+day, week or month can come a bar late or too early then (@ref report_schema). Its arguments are `hint`
+and `timeframe`, that of the bars. Name all days off with #strategy_add_syminfo_session_holiday, hand
+in the list of all trading days (`symbol_calendar_days`), or say with `no_days_off` that there are none.
+With `days_off_until` it comes only if these days off don't reach from the first bar to the last. The
+types `forex` and `cfd` don't raise it. It doesn't come beside `weekday_without_bars_counted`.
+
 `holidays_counted_as_days` appears once per run, at site -1, when a script asks for a day or longer,
 or the run joins such bars, on hours that open on the evening before and go on without a break, and
 dates of its history that nobody has spoken about stop at least an hour ahead of their close. They can
