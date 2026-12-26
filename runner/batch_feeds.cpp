@@ -164,7 +164,8 @@ static void load_feed(const Options& o, const Inputs& in, const string& frame, c
                       vector<Feed>& feeds, Value& records, std::unique_ptr<Columns> extras = {}) {
     const bool binary = file.extension() == ".bin";
     if (binary && extras) extras->find({}, 0); // refuses them: a binary file holds bars alone
-    auto b = load_bars(file.string(), binary, o.verify, in.rows_of(file.string()), frame, false, extras.get());
+    auto b = load_bars(file.string(), binary, o.verify, in.rows_of(file.string()), frame, false, extras.get(), {},
+                       &feeds == &in.own_feeds);
     auto record = object({{"bars",b.count},{"source_values_sha256",b.digest}});
     if (b.count) {
         record["first_ts"] = b.data()[0].timestamp;

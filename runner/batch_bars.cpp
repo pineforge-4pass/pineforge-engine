@@ -395,12 +395,49 @@ T number(string_view token) {
     throw std::invalid_argument("invalid number");
 }
 
-void validate_feed(const Bars& bars, const string& path) {
+// A length of time in its largest whole unit, such as "7 days" or "90 minutes".
+string length_text(int64_t ms) {
+    constexpr std::pair<int64_t, const char*> units[] = {
+        {86'400'000, " day"}, {3'600'000, " hour"}, {60'000, " minute"}, {1'000, " second"}, {1, " millisecond"}};
+    const auto* unit = units;
+    while (ms % unit->first) ++unit;
+    return std::to_string(ms / unit->first) + unit->second + (ms == unit->first ? "" : "s");
+}
+
+// Refuses the exchange's own bars of a chart if they are of another timeframe, such as hours handed in as days. Those
+// open at most half of the timeframe apart. Bars of the right one mostly open one timeframe apart, and a good deal
+// less where a break at noon cuts them. So the border lies at two thirds, and the middle one of all distances counts:
+// a day off changes few of them. other_timeframe in docker/pf_bars.py has the same rule and words for run_json.py.
+void refuse_other_timeframe(const Bars& bars, const string& path, const string& frame) {
+    vector<int64_t> apart;  // from one opening to the next; the first ten thousand tell enough
+    for (int i = 1; i < std::min(bars.count, 10'001); ++i)
+        apart.push_back(bars.data()[i].timestamp - bars.data()[i - 1].timestamp);
+    if (apart.size() < 3) return;  // two have no middle one
+    const auto middle = apart.begin() + static_cast<std::ptrdiff_t>(apart.size() / 2);
+    std::nth_element(apart.begin(), middle, apart.end());
+    if (3 * *middle >= 2'000 * width_of(frame)) return;
+    throw Failure((bars.binary ? "binary bars: " : "--symbol-feeds: ") + path + ": its bars open "
+                      + length_text(*middle) + " apart, so they are not bars of " + frame
+                      + ". Give it the name of its own timeframe",
+                  "symbol_feeds_refused", object({{"reason","feed_close_time_invalid"}}));
+}
+
+// The times of a feed. A request on another symbol goes by the closes of its bars, so these have to fit. For the
+// exchange's own bars of the chart (`own`) a run gets none. Where their file gives none either, a bar counts as long
+// as its timeframe (end_time). That is too long for a week behind a day off, for a month that begins on its first
+// trading day, and for a day that opens in the morning behind one that opened in the evening. So there a close that
+// doesn't fit only brings the question whether the file holds bars of another timeframe.
+void validate_feed(const Bars& bars, const string& path, const string& frame, bool own) {
+    bool fit = true;
     for (int i = 0; i < bars.count; ++i) {
         const auto start = bars.data()[i].timestamp, end = bars.ends()[i];
         const bool more = i + 1 < bars.count;
         if (more && bars.data()[i+1].timestamp <= start)
             throw Failure("timestamps must increase", "symbol_feeds_refused", object({{"reason","feed_not_increasing"}}));
+        if (own) {
+            fit = fit && end > start && !(more && end > bars.data()[i+1].timestamp);
+            continue;
+        }
         if (end <= start)
             throw Failure("invalid close time", "symbol_feeds_refused", object({{"reason","feed_close_time_invalid"}}));
         // So it is with the weeks and months of a market with days off, if their file gives no closes (end_time).
@@ -409,6 +446,7 @@ void validate_feed(const Bars& bars, const string& path) {
                           "timeframe is right, put the time at which each bar closes into a column time_close, in "
                           "Unix milliseconds", "symbol_feeds_refused", object({{"reason","feed_close_time_invalid"}}));
     }
+    if (!fit) refuse_other_timeframe(bars, path, frame);
 }
 
 // The columns of a price file that has `time` and no `timestamp`, as TradingView writes it:
@@ -514,7 +552,7 @@ enum class CsvMode { Values, Snapshot, AuxSecurity, AuxSecurityFiner, MagnifierC
 
 // frame: the timeframe of a feed that has close times. told: that of any other file, if the run knows it.
 Bars csv_bars(const string& path, std::size_t expected, const string& frame, CsvMode mode, const string& told,
-              Columns* extras = nullptr) {
+              Columns* extras = nullptr, bool own = false) {
     const bool aux = !frame.empty();
     const bool finer = mode == CsvMode::AuxSecurityFiner;
     const bool daily = mode == CsvMode::MagnifierChart;
@@ -674,7 +712,7 @@ Bars csv_bars(const string& path, std::size_t expected, const string& frame, Csv
     bars.rows = rows.keep();
     if (aux) {
         bars.closes = closes.keep();
-        validate_feed(bars, path);
+        validate_feed(bars, path, frame, own);
     }
     if (whole) bars.raw_digest = raw.hex_digest();
     bars.digest = hash.hex_digest();
@@ -710,7 +748,8 @@ std::shared_ptr<void> map_file(const string& path, int& count, bool close_file) 
     return {p, [size](void* data) { ::munmap(data, size); }};
 }
 
-Bars binary_bars(const string& path, bool verify, bool aux) {
+Bars binary_bars(const string& path, bool verify, const string& frame, bool own) {
+    const bool aux = !frame.empty();
     Bars b;
     b.binary = true;
     b.rows = map_file(path, b.count, false);
@@ -762,7 +801,7 @@ Bars binary_bars(const string& path, bool verify, bool aux) {
                 throw Failure("timestamps must increase", "chart_bars_unreadable", object({{"reason","order"}}));
         }
     }
-    if (aux) validate_feed(b, path);
+    if (aux) validate_feed(b, path, frame, own);
     if (verify && (meta.at("sha256").value != raw.hex_digest() ||
         (aux && meta.at("close_sha256").value != closes.hex_digest()))) bad_metadata();
     // Its rows are in order, so the last one tells of all.
@@ -779,11 +818,11 @@ Bars binary_bars(const string& path, bool verify, bool aux) {
 } // namespace
 
 Bars load_bars(const string& path, bool binary, bool verify, std::size_t expected,
-               const string& frame, bool raw_hash, Columns* extras, const string& told) {
+               const string& frame, bool raw_hash, Columns* extras, const string& told, bool own) {
     const unsigned one = 1;
     if (*reinterpret_cast<const unsigned char*>(&one) != 1) throw Unsupported("big-endian bar layout");
-    return binary ? binary_bars(path, verify, !frame.empty())
-                  : csv_bars(path, expected, frame, raw_hash ? CsvMode::Snapshot : CsvMode::Values, told, extras);
+    return binary ? binary_bars(path, verify, frame, own)
+                  : csv_bars(path, expected, frame, raw_hash ? CsvMode::Snapshot : CsvMode::Values, told, extras, own);
 }
 
 vector<string> judge_rows(const Bars& bars, Whose whose, const string& path, const string& name, bool at_zero) {

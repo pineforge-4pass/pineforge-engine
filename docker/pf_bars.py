@@ -1009,3 +1009,32 @@ def read_trades_at_zero(record, refusal):
         place["trades_at_zero"] = number
         yes = yes or number == 1
     return yes
+
+
+# --- The exchange's own bars of a chart -------------------------------------
+
+def other_timeframe(records, tf):
+    """What is wrong with a file of the exchange's own bars of a chart if they are of another timeframe, such as hours
+    handed in as days. An empty text if they are right.
+
+    A run gets no closes for these bars. Where their file gives none either, a bar counts as long as its timeframe
+    (bar_close_ms). That is too long for a week behind a day off, for a month that begins on its first trading day, and
+    for a day that opens in the morning behind one that opened in the evening. So the readers ask this only where a
+    close doesn't fit. Bars of a shorter timeframe open at most half of this one apart. Bars of the right one mostly
+    open one timeframe apart, and a good deal less where a break at noon cuts them. So the border lies at two thirds,
+    and the middle one of all distances counts: a day off changes few of them. refuse_other_timeframe in
+    runner/batch_bars.cpp has the same rule and words for the C++ programs."""
+    # From one opening to the next; the first ten thousand tell enough. No view of a map is left behind.
+    with memoryview(records) as view, view.cast("B") as raw, raw.cast("q") as words, words[5:6 * 10_001:6] as stamps:
+        opens = stamps.tolist()
+    apart = sorted(later - opened for opened, later in zip(opens, opens[1:]))
+    if len(apart) < 3:  # two have no middle one
+        return ""
+    middle = apart[len(apart) // 2]
+    if 3 * middle >= 2 * bar_close_ms(0, tf):
+        return ""
+    unit, name = next((unit, name) for unit, name in (
+        (86_400_000, "day"), (3_600_000, "hour"), (60_000, "minute"), (1000, "second"), (1, "millisecond"))
+        if middle % unit == 0)
+    return (f"its bars open {middle // unit} {name}{'s' * (middle != unit)} apart, so they are not bars of {tf}. "
+            "Give it the name of its own timeframe")

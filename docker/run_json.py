@@ -1709,12 +1709,13 @@ def _map_bar_file(path, owner, *, feed=False, close_count=None):
             os.close(fd)
 
 
-def _scan_bar_maps(mm, close_map, *, feed, verify_bin):
+def _scan_bar_maps(mm, close_map, *, feed, verify_bin, own=False):
     """One bounded pass: canonical identity, optional digests, row checks/order.
 
     memoryview slices go straight to hashlib; no bytes/list/ctypes copy of the
     whole tape is made. The bar-aligned chunks stay below 128 KiB. Feed identity
     interleaves the exact bar and close bytes, including volume NaN signs.
+    own: one of the chart's own feeds. The last answer says whether a close doesn't fit there.
     """
     import pf_bars
 
@@ -1724,7 +1725,7 @@ def _scan_bar_maps(mm, close_map, *, feed, verify_bin):
     previous = previous_close = None
     # Feeds retain CSV precedence: every first-pass value/range check precedes
     # the first order/close defect, without retaining rows or rescanning them.
-    pending = None
+    pending, beside = None, False
     chunk_size = pf_bars.BUFFER_SIZE // 8 // pf_bars.BAR_RECORD.size * pf_bars.BAR_RECORD.size
     with memoryview(mm) as view, ExitStack() as views:
         closes = views.enter_context(memoryview(close_map)) if feed else None
@@ -1756,7 +1757,7 @@ def _scan_bar_maps(mm, close_map, *, feed, verify_bin):
                             if timestamp <= previous:
                                 pending = "feed_not_increasing"
                             elif previous_close <= previous or previous_close > timestamp:
-                                pending = "feed_close_time_invalid"
+                                beside, pending = True, None if own else "feed_close_time_invalid"
                         previous_close = close
                         with view[offset:offset + 48] as bar_bytes, closes[close_offset:close_offset + 8] as close_bytes:
                             source.update(bar_bytes)
@@ -1766,17 +1767,21 @@ def _scan_bar_maps(mm, close_map, *, feed, verify_bin):
         if pending is not None:
             raise pf_bars.BarsError("binary bars: invalid timestamp/close order", pending, feed=True)
         if previous_close <= previous:
-            raise pf_bars.BarsError("binary bars: close must be after open", "feed_close_time_invalid", feed=True)
-    return source.hexdigest(), plain.hexdigest() if plain else None, close_hash.hexdigest() if close_hash else None
+            beside = True
+            if not own:
+                raise pf_bars.BarsError("binary bars: close must be after open", "feed_close_time_invalid", feed=True)
+    return (source.hexdigest(), plain.hexdigest() if plain else None, close_hash.hexdigest() if close_hash else None,
+            beside)
 
 
-def load_bars_bin(path: Path, *, verify_bin="full", feed=False):
+def load_bars_bin(path: Path, *, verify_bin="full", feed=False, own=""):
     """Map a committed pf_bar_t/v1 generation; use as a context manager.
 
     full checks both digests; sidecar checks metadata only. Both modes scan
     values/order and compute the existing provenance identity in O(1) heap.
     A malformed zero-byte binary is refused empty; a legitimate zero-bar feed
     remains a header-only CSV (QC1a), never a zero-record mapping.
+    own: the timeframe of one of the chart's own feeds (_load_symbol_feed).
     """
     import pf_bars
 
@@ -1793,7 +1798,10 @@ def load_bars_bin(path: Path, *, verify_bin="full", feed=False):
         last_ts = pf_bars.CLOSE_RECORD.unpack_from(mm, 48 * (count - 1) + 40)[0]
         pf_bars.check_sidecar(metadata, count=count, first_ts=first_ts, last_ts=last_ts, feed=feed)
         close_map = _map_bar_file(pf_bars.close_path(path), owner, feed=True, close_count=count)[0] if feed else None
-        source, digest, close_digest = _scan_bar_maps(mm, close_map, feed=feed, verify_bin=verify_bin)
+        source, digest, close_digest, beside = _scan_bar_maps(mm, close_map, feed=feed, verify_bin=verify_bin,
+                                                              own=bool(own))
+        if beside and (why := pf_bars.other_timeframe(mm, own)):
+            raise pf_bars.BarsError(f"binary bars: {path}: {why}", "feed_close_time_invalid", feed=True)
         pf_bars.check_sidecar(metadata, count=count, first_ts=first_ts, last_ts=last_ts,
                               sha256=digest, close_sha256=close_digest, feed=feed)
         pf_bars.check_stamps(mm, metadata["tf"], f"binary bars: {path}", feed=feed)
@@ -3192,21 +3200,26 @@ def _add_symbol_rows(rows, bars, closes, hasher):
     rows.clear()
 
 
-def _load_symbol_feed(path: Path, symbol: str, tf: str) -> dict:
+def _load_symbol_feed(path: Path, symbol: str, tf: str, own=False) -> dict:
     """One feed CSV -> ctypes bars and closes plus its record. Columns:
     timestamp (open, unix ms), open, high, low, close, optional volume (empty or
     NaN when the symbol publishes none) and optional time_close (unix ms); other
     columns are ignored. TradingView's file has `time` in place of timestamp
-    (`_price_columns`)."""
+    (`_price_columns`). own: one of the chart's own feeds. A run gets no closes for
+    these, so one that doesn't fit only brings the question whether the file holds
+    bars of another timeframe (pf_bars.other_timeframe)."""
     where = f"--symbol-feeds: feed {symbol}@{tf} ({path})"
+    beside = False  # whether a close doesn't fit
 
     def misplaced(line, ts, close, next_line=None, next_open=None):
         """The refusal of a row by its times and the next row's open, or None."""
+        nonlocal beside
         if next_open is not None and next_open <= ts:
             return SymbolFeedsError(f"{where} line {next_line}: timestamps must increase",
                                     "feed_not_increasing")
         if close <= ts or (next_open is not None and close > next_open):
-            return SymbolFeedsError(
+            beside = True
+            return None if own else SymbolFeedsError(
                 f"{where} line {line}: its close {close} is not after its open {ts} "
                 "and at or before the next bar's open (is the timeframe right?)",
                 "feed_close_time_invalid")
@@ -3274,6 +3287,11 @@ def _load_symbol_feed(path: Path, symbol: str, tf: str) -> dict:
     # A header-only feed is installed as the engine documents it: its requests
     # read na on every bar (a symbol with no bars in the window).
     n, bars, closes = bars.count, bars.array(), closes.array()
+    if beside:
+        import pf_bars
+
+        if why := pf_bars.other_timeframe(bars, tf):
+            raise SymbolFeedsError(f"{where}: {why}", "feed_close_time_invalid")
     record = {"bars": n, "source_values_sha256": hasher.hexdigest()}
     if n:
         record.update(first_ts=bars[0].timestamp, last_ts=bars[n - 1].timestamp)
@@ -3465,10 +3483,11 @@ def _load_index_feeds(index_path, doc, verify_bin, pending, max_symbol_feeds, co
         loaded = []
         for tf, path in named.items():
             if count is None and path.suffix == ".bin":
-                feed = pending.enter_context(load_bars_bin(path, verify_bin=verify_bin, feed=True))
+                feed = pending.enter_context(load_bars_bin(path, verify_bin=verify_bin, feed=True,
+                                                           own=tf if key is None else ""))
                 feed["timeframe"] = tf
             else:  # a memory plan only counts the rows
-                feed = (count or _load_symbol_feed)(path, symbol, tf)
+                feed = count(path, symbol, tf) if count else _load_symbol_feed(path, symbol, tf, own=key is None)
             loaded.append(feed)
         if key is not None or loaded:
             out.append({"symbol": key, "facts": facts, "feeds": loaded, "files": named, "syminfo": syminfo})

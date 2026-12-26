@@ -1094,9 +1094,9 @@ docker run --rm \
   `run_json.py`, such as `--limit-ta-lookback N`, takes precedence over its variable.
 - An index or feed the harness cannot install (for example: not JSON, a bad
   timeframe spelling, two feeds at one timeframe, a CSV without `close`,
-  timestamps that do not strictly increase, a close after the next bar's open,
-  a non-positive `mintick`, exceeding a feed limit that was set,
-  a library without the setters,
+  timestamps that do not strictly increase, a bar of another symbol that closes
+  after the next one opens, a non-positive `mintick`, exceeding a feed limit
+  that was set, a library without the setters,
   a feed the engine refuses)
   fails the run before it starts: one line
   `{"engine":"pineforge","error":"--symbol-feeds: ...","code":"symbol_feeds_refused",...}`
@@ -1111,7 +1111,12 @@ For requests on the chart's own instrument, add `own_feeds` to the
 `--symbol-feeds` index, for example
 `{"symbols": {}, "own_feeds": {"1D": "chart-1D.csv", "1W": "chart-1W.csv"}}`.
 `symbols` is required but may be empty. The same timeframe, CSV or `.bin`
-file and total feed limit rules apply; a column `time_close` isn't read here.
+file and total feed limit rules apply. When these bars close isn't asked, so a CSV
+file needs no column `time_close`: a week behind a day off, or a month that begins on its
+first trading day, may be shorter than its name says. But bars of another timeframe are
+refused, such as hours under the name `1D`: they open much sooner behind each other than
+that name says. (`run_json.py csv2bin --feed` writes closes, so for it such a CSV file still
+needs the column.)
 A completed period uses the matching
 bar's open, high, low, close and volume. Weekly and monthly requests without
 their own feed can use the supplied daily bars. Without a matching daily bar,
