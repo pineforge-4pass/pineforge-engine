@@ -29,9 +29,6 @@ struct Known {
 };
 const std::vector<Known> known{
     // Weeks, months and several days.
-    {28, longer_periods, "plain", "2D by opening, beside it all by date, without|3D by opening, beside it all by date,"
-     " without", "request(\"W\")|request(\"2W\")|request(\"M\")",
-     "! In front of a bar that the chart lacks the week or the month that ends in it is shown already.", "none yet"},
     {24, longer_periods, "a week of days off", "3D", "request(\"W\")",
      "On a ready bar of three days that goes on behind a week of days off, the week in front of these is still shown.",
      "none yet"},
@@ -330,13 +327,6 @@ const std::vector<Count> counts{
     {25, "weekday_nights/on_file", 10, 36},
     {26, "one/on_file", 5, 16, 9},
     {27, "one/on_file", 56, 648},
-    {28, "ahead/on_file", 4, 4, 4},
-    {28, "evening/on_file", 4, 4, 4},
-    {28, "joined/on_file", 4, 4, 4},
-    {28, "moved/on_file", 4, 4, 4},
-    {28, "night/on_file", 4, 4, 4},
-    {28, "one/on_file", 4, 4, 4},
-    {28, "weekday_nights/on_file", 4, 4, 4},
     {29, "joined/on_file", 48, 650},
     {29, "moved/on_file", 48, 658},
     {29, "night/on_file", 44, 616},

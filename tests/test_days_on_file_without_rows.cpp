@@ -230,15 +230,19 @@ bool check(const Scene& scene, Kind kind, bool long_files, int alone, bool liste
         // completes it as well: its "value comes with the day's last bar" (docs/pages/timeframes.md), also on the
         // last one before a halt. "With a list of trading days [...] the list says when a day ends": there the day of
         // the halt comes with the first row behind it, as recorded. With lookahead a bar shows from its opening on.
+        // expectation corrected: a week or a month with later days on file, on the last row before the halt: its own
+        // last price -> the one before it, because nobody knew the price of those days yet. It "comes behind the halt
+        // and not before". A file of weeks alone doesn't tell the days, and its week comes on that row as ever.
         const auto expected = [&](std::size_t row) -> Read {
             const Place& place = places[row];
             const int next = row + 1 < places.size() ? places[row + 1].day : place.day;
             std::optional<std::size_t> last;
             for (std::size_t bar = 0; bar < bars.size(); ++bar) {
-                const int first = bars[bar].first;
-                auto end = bars[bar].second;
+                const auto [first, last_on_file] = bars[bar];
+                auto end = last_on_file;
                 while (number(timeframe, end + 1) == number(timeframe, end)) ++end;
-                const bool over = place.day > end || (!listed && place.day >= first && next > end)
+                const bool over = place.day > end
+                    || (!listed && place.day >= (long_files ? first : last_on_file) && next > end)
                     || (place.day == end && place.time + width >= day_end);
                 const bool open = place.day > first || (place.day == first && place.time >= opens);
                 if (ahead ? open : over) last = bar;
