@@ -488,8 +488,10 @@ class WarmupRows {
         b.close = parse_json(cells[4]).real();
         b.volume = no_volume(cells[5]) ? std::numeric_limits<double>::quiet_NaN()
                                        : parse_json(cells[5]).real();
-        if (b.high < std::max(b.open, b.close) ||
-            b.low > std::min(b.open, b.close) || b.high < b.low || b.volume < 0)
+        // A price at or below 0 can say that nothing traded, and then the others say nothing. The run judges it.
+        const bool judged = std::min({b.open, b.high, b.low, b.close}) <= 0;
+        if (b.volume < 0 || (!judged && (b.high < std::max(b.open, b.close) ||
+            b.low > std::min(b.open, b.close) || b.high < b.low)))
             throw std::runtime_error("invalid warmup bar");
         if (!bars_.empty() && stamp <= bars_.back().timestamp)
             throw std::runtime_error("native warmup timestamps must be strictly increasing");
@@ -651,6 +653,13 @@ std::int64_t RowOpenings::of(std::int64_t stamp) const {
     const internal::TradingCalendarScope dates(nullptr, &listed_, &symbol_);
     const auto row = internal::opening_of_row(stamp, *stamps_, symbol_.timezone, symbol_.session);
     return row.in_place || elsewhere_ ? row.opens : stamp;
+}
+
+bool RowOpenings::on_no_day(std::int64_t stamp) const {
+    namespace internal = pineforge::internal;
+    if (!stamps_) return false;
+    const internal::TradingCalendarScope dates(nullptr, &listed_, &symbol_);
+    return internal::stands_for_no_day(stamp, *stamps_, symbol_.timezone, symbol_.session);
 }
 
 namespace {

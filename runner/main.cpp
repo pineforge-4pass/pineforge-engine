@@ -489,9 +489,9 @@ Config args(int argc, char **argv) {
                     throw std::runtime_error(std::string("--syminfo ") + field + ": use " + option);
             // The words that a file with a symbol's facts and a native config have for its numbers. The identity of the
             // ledger holds the number.
-            if (auto& [name, said] = c.syminfo.back(); name == "closing_prints") {
-                c.last_print = said == "last";
-                said = said == "false" ? "0" : said == "true" || c.last_print ? "1" : said == "all" ? "2" : said;
+            if (auto& [name, said] = c.syminfo.back(); name == "closing_prints" || name == "trades_at_zero") {
+                if (name == "closing_prints") c.last_print = said == "last";
+                said = pineforge::runner::number_of(name, said);
             }
         }
         else if (a == "--subscribe")
@@ -1118,6 +1118,7 @@ class Strategy {
         };
         if (c.days_off == "profile") set_number("days_off_until", pineforge::runner::day_number(c.days_off_until));
         for (const auto &[key, value] : c.syminfo) {
+            if (key == "trades_at_zero") continue;  // this program goes by it, and the engine has no use for it
             if (const auto kind = c.as_in_file.find(key); kind != c.as_in_file.end()) {
                 // As a backtest gives the strategy the same file, which takes no answer for these.
                 if (kind->second) set_number(key, parse_json(value).real());
@@ -1193,9 +1194,11 @@ class Strategy {
     void calculate_on_each_trade() {
         calculation = symbol<decltype(calculation)>("strategy_stream_push_calculation");
     }
-    void begin(const Config &c, const std::vector<pf_bar_t> &warmup) {
+    // The history can end with rows that say that nothing traded, up to `quiet_until`.
+    void begin(const Config &c, const std::vector<pf_bar_t> &warmup, std::int64_t quiet_until) {
         check(begin_(state, warmup.data(), static_cast<int>(warmup.size()), c.input_tf.c_str(),
                      c.script_tf.c_str()));
+        if (quiet_until != pineforge::native_calendar::kNothingSaid) check(advance(state, quiet_until));
         clear(state);
     }
 };
@@ -1252,12 +1255,39 @@ bool listed_day_behind(const Config& config, const Cursor& cursor) {
     calendar::SessionDayMemo usual_hours;
     return due(config.input_symbol, config.input_calendar_memo) != due(usual, usual_hours);
 }
-// Whether an input says times alone: nothing traded.
-bool says_times_alone(const Json& record) {
+// How long an input bar of days, of weeks or of months is at least.
+std::int64_t least_length(const Config& c) {
+    using Unit = pineforge::native_calendar::TimeframeUnit;
+    const auto unit = c.input_clock->unit();
+    return std::int64_t{86'400'000} * c.input_clock->count() * (unit == Unit::Day ? 1 : unit == Unit::Week ? 7 : 28);
+}
+// Whether a row in which nothing traded stands for a bar of its own, which opens at `opens`. On a date without trading
+// there is none, although its midnight stands for the day behind it. A week or a month can begin with such a date.
+bool has_own_bar(const Config& c, std::int64_t stamp, std::int64_t opens) {
+    return c.input_clock->unit() == pineforge::native_calendar::TimeframeUnit::Day
+        ? !c.openings.on_no_day(stamp) : opens - stamp < least_length(c);
+}
+// How far such a row tells the time: to the end of its bar if that was due, else its own time alone, `opens` then. A
+// feed can stamp the next bar ahead of this one's end, as at a midnight by UTC while the evening still trades here.
+// Then the time stays at that stamp, because the run takes no bar from before it.
+std::int64_t quiet_by(const Config& c, std::int64_t stamp, std::int64_t opens, bool due) {
+    const auto ends = due ? std::max(opens, input_close(c, opens)) : opens;
+    if (opens == stamp || c.input_clock->is_fixed()) return ends;
+    const auto next = stamp + least_length(c);
+    return next < ends && c.openings.of(next) > opens ? next : ends;
+}
+// Whether an input says that nothing traded: with a `time`, or with a price at or below 0 where that is none.
+bool nothing_traded(const Cursor& cursor, const Json& record) {
     const auto type = record.at("type").text();
-    if (type != "batch") return type == "time";
-    const auto& events = record.at("events").items;
-    return std::all_of(events.begin(), events.end(), says_times_alone);
+    if (type == "batch") {
+        const auto& events = record.at("events").items;
+        return std::all_of(events.begin(), events.end(),
+                           [&](const Json& event) { return nothing_traded(cursor, event); });
+    }
+    if (type == "tick") return !cursor.at_zero && record.at("price").real() <= 0;
+    if (type != "bar") return type == "time";
+    const auto price = [&record](const char* name) { return record.at("bar").at(name).real(); };
+    return !cursor.at_zero && std::min({price("o"), price("h"), price("l"), price("c")}) <= 0;
 }
 // A market that publishes no volume sends null, or leaves the field out.
 double volume_of(const Json &event, const char *field) {
@@ -1348,6 +1378,7 @@ bool first_missing_print() {
 // Follows a live feed that has announced closing prints.
 class AnnouncedPrints {
     const Config& config_;
+    const Cursor& cursor_;
     // The newest bar or trade, the end of that bar, when it came, and whether that was near its own time.
     std::int64_t at_ = 0, until_ = 0;
     std::chrono::steady_clock::time_point came_, looked_;
@@ -1370,7 +1401,7 @@ class AnnouncedPrints {
     }
 
   public:
-    explicit AnnouncedPrints(const Config& config) : config_(config) {
+    AnnouncedPrints(const Config& config, const Cursor& cursor) : config_(config), cursor_(cursor) {
         const bool bars = config.mode == "bars";
         patience_ = (bars ? pineforge::native_calendar::fixed_bucket_ms(*config.input_clock) : 60'000) + 120'000;
     }
@@ -1381,7 +1412,7 @@ class AnnouncedPrints {
             for (const auto& event : record.at("events").items) follow(event);
             return;
         }
-        const bool bar = type == "bar", trade = type == "tick";
+        const bool bar = type == "bar", trade = type == "tick", quiet = nothing_traded(cursor_, record);
         const auto time = bar ? config_.openings.of(record.at("bar").at("ts_open").integer<std::int64_t>())
                               : record.at("ts").integer<std::int64_t>();
         const auto now = static_cast<std::int64_t>(wall_time_ms());
@@ -1393,11 +1424,11 @@ class AnnouncedPrints {
                 std::cerr << "pineforge-live: warning: " << pineforge::native_calendar::kMissingPrint << ": "
                           << pineforge::native_calendar::kMissingPrintHint
                           << std::put_time(&local, " (first_day: %Y-%m-%d, first_time: %H:%M)") << '\n';
-            } else if (minute == *close && (bar || trade) && live_ && now - *close < 3'600'000) {
+            } else if (minute == *close && !quiet && live_ && now - *close < 3'600'000) {
                 patience_ = std::max(patience_, now - *close);
             }
         }
-        if (!bar && !trade) return;
+        if (quiet) return;
         at_ = time;
         until_ = bar ? input_slot(config_, time).next_period_open_ms : time;
         live_ = std::abs(now - until_) < 600'000;
@@ -1500,6 +1531,11 @@ class EngineWarnings : public OtherWarnings {
         say_others();
     }
 };
+// Nothing traded up to this time.
+void pass_quiet_time(Strategy& s, Cursor& cursor, std::int64_t until) {
+    s.check(s.advance(s.state, until));
+    cursor.quiet_until = until;
+}
 void apply(Strategy &s, const Config &c, Cursor &cursor, const Json &frame) {
     const LiveHeap::Work work;
     auto type = frame.at("type").text();
@@ -1517,9 +1553,13 @@ void apply(Strategy &s, const Config &c, Cursor &cursor, const Json &frame) {
         if (cursor.seen_tick &&
             (cursor.tick_seq == UINT64_MAX || t.sequence != cursor.tick_seq + 1))
             throw InputGap("tick sequence gap or regression");
-        s.check(s.tick(s.state, &t));
-        if (s.calculation)
-            s.check(s.calculation(s.state, t.price, t.timestamp));
+        if (cursor.no_trade(t.timestamp, t.price)) {
+            pass_quiet_time(s, cursor, t.timestamp);
+        } else {
+            s.check(s.tick(s.state, &t));
+            if (s.calculation)
+                s.check(s.calculation(s.state, t.price, t.timestamp));
+        }
         cursor.tick_seq = t.sequence;
         cursor.seen_tick = true;
     } else if (type == "bar") {
@@ -1547,12 +1587,32 @@ void apply(Strategy &s, const Config &c, Cursor &cursor, const Json &frame) {
             pineforge::native_calendar::follows_without_gap(*c.input_calendar, c.input_symbol, *c.input_clock,
                 cursor.bar_timestamp, opens, c.input_calendar_memo,
                 behind_close ? std::min(cursor.quiet_until, opens) : cursor.quiet_until, days);
+        constexpr const char* cadence =
+            "input bar cadence must follow the configured input timeframe and session calendar";
+        // Where nothing traded, a bar that was due counts from its opening, and any other row from its own time.
+        const bool own = has_own_bar(c, b.timestamp, opens), due = follows && own && !behind_close;
+        const auto at = due ? opens : b.timestamp;
+        if (cursor.no_trade(at, std::min({b.open, b.high, b.low, b.close}))) {
+            namespace calendar = pineforge::native_calendar;
+            // A bar that is missing in front of it is missing all the same.
+            const auto missing = follows && own ? std::nullopt : calendar::missing_bar(*c.input_calendar,
+                c.input_symbol, *c.input_clock, cursor.bar_timestamp, at, c.input_calendar_memo, cursor.quiet_until,
+                days);
+            if (missing && calendar::in_session(*c.input_calendar, *missing, c.input_calendar_memo))
+                throw InputGap(calendar::gap_text(cadence, *c.input_calendar, *c.input_clock, missing,
+                                                  c.input_calendar_memo));
+            // The run can have come further already, as with one for a bar that has come.
+            const auto until = quiet_by(c, b.timestamp, at, due);
+            if (until > std::max(cursor.quiet_until, input_close(c, cursor.bar_timestamp)))
+                pass_quiet_time(s, cursor, until);
+            return;
+        }
         const bool print = !follows && asked >= cursor.quiet_until &&
             pineforge::native_calendar::closing_print_follows(*c.input_calendar, c.input_symbol, *c.input_clock,
                 cursor.bar_timestamp, asked, c.input_calendar_memo, cursor.quiet_until, days);
         const bool second = asked == cursor.bar_timestamp;
         if (second || (!follows && (!print || !c.closing_prints))) {
-            std::string words = "input bar cadence must follow the configured input timeframe and session calendar";
+            std::string words = cadence;
             if (second)
                 throw InputGap(pineforge::native_calendar::second_bar_text(
                     words.c_str(), *c.input_calendar, c.input_symbol, asked, c.input_calendar_memo));
@@ -1587,8 +1647,7 @@ void apply(Strategy &s, const Config &c, Cursor &cursor, const Json &frame) {
         auto ts = frame.at("ts").integer<std::int64_t>();
         if (ts < 0)
             throw std::runtime_error("negative time boundary");
-        s.check(s.advance(s.state, ts));
-        cursor.quiet_until = ts;
+        pass_quiet_time(s, cursor, ts);
     } else if (type == "stream_end") {
         only_fields(frame, {"type"});
         if (s.end)
@@ -1986,6 +2045,162 @@ Json run_identity(const Config& c, const ArtifactDigests& artifacts, std::int64_
     });
     return identity_json(fields, artifacts);
 }
+// The two warnings about prices at or below 0. The screen says them, and the ledger's list has them, too.
+constexpr char kPriceOfZero[] = "price_of_zero", kPricesBelowZero[] = "prices_below_zero";
+void warn(const char* code, const Json& facts) {
+    std::cerr << "pineforge-live: warning: " << warning_line(code, facts) << '\n';
+}
+// What they hold: what to do, how many such prices there were, and the times of the first and the last by the clock of
+// the exchange.
+Json price_facts(const Config& config, std::string hint, std::uint64_t count, std::int64_t first,
+                 const std::int64_t* last = nullptr) {
+    auto facts = Json::object({{"hint", Json::string(std::move(hint))}, {"count", num(count)},
+                               {"timezone", Json::string(config.input_symbol.timezone)}});
+    const auto add = [&](const char* name, const char* form, std::int64_t ms) {
+        std::tm local{};
+        pineforge::decompose_ms_local(ms, config.input_symbol.timezone, local);
+        std::ostringstream text;
+        text << std::put_time(&local, form);
+        facts.members[name] = Json::string(text.str());
+    };
+    add("first_day", "%Y-%m-%d", first);
+    add("first_time", "%H:%M", first);
+    if (last) add("last_day", "%Y-%m-%d", *last);
+    if (last) add("last_time", "%H:%M", *last);
+    return facts;
+}
+// Whether the strategy holds a position. A library that declares no engine layout doesn't tell.
+bool holds_position(const Strategy& strategy) {
+    bool held = false;
+    if (strategy.has_current_engine_layout)
+        static_cast<const pineforge::NativeStrategyHost*>(pineforge::as_strategy(strategy.state))
+            ->native_visit_open_lots(std::numeric_limits<double>::quiet_NaN(), &held,
+                [](void* context, const pineforge::NativeOpenLotView&) { *static_cast<bool*>(context) = true; });
+    return held;
+}
+// The bars and trades with a price at or below 0, in the history and in the feed, that counted as time without a trade.
+// The screen names the first one, also the first one in the feed that meets an open position, and at the end of the
+// run, however it ends, their number. The ledger's list has the number as it stands.
+class ZeroPrices {
+    const Config& config_;
+    const Cursor& cursor_;
+    const Strategy& strategy_;
+    EngineWarnings& warnings_;
+    std::uint64_t seen_, said_ = 0;
+    bool held_ = false;  // whether one has met an open position
+
+    Json facts(bool held) const {
+        return price_facts(config_, std::string("the history or the feed has a price at or below 0, and this market "
+                "isn't known to trade there, so such a bar or trade counts as time in which nothing traded")
+            + (held ? ", and the position stays as it is" : "")
+            + (config_.native.present ? "" : "; if it can trade at 0 or below, say `trades_at_zero`: true in its facts "
+                                             "(--syminfo trades_at_zero=true) and begin a new ledger"),
+            cursor_.zeros, cursor_.first_zero, &cursor_.last_zero);
+    }
+    void say(bool held) {
+        warn(kPriceOfZero, facts(held));
+        said_ = cursor_.zeros;
+    }
+    void note() { warnings_.keep(kPriceOfZero, facts(held_), /*said=*/true); }
+
+  public:
+    ZeroPrices(const Config& config, const Cursor& cursor, const Strategy& strategy, EngineWarnings& warnings)
+        : config_(config), cursor_(cursor), strategy_(strategy), warnings_(warnings), seen_(cursor.zeros) {
+        if (!seen_) return;
+        note();
+        say(false);
+    }
+    ZeroPrices(const ZeroPrices&) = delete;
+    ZeroPrices& operator=(const ZeroPrices&) = delete;
+    ~ZeroPrices() {
+        try { if (cursor_.zeros != said_) say(false); } catch (...) {}
+    }
+    // Behind each new input.
+    void look() {
+        if (std::exchange(seen_, cursor_.zeros) == cursor_.zeros) return;
+        const bool held = !held_ && holds_position(strategy_);
+        held_ = held_ || held;
+        note();
+        if (held || !said_) say(held);
+    }
+};
+// Checks the hours of the history and works out whether this market can trade at 0 or below: as the user says, else by
+// a price below 0 in the history. Where it can't, a script's rows with such a price are time without a trade, as in the
+// feed: the check sees those that stand for a bar of their own, so that no bar is missing there, and the strategy gets
+// none. The history of a program stays as it is, and the engine refuses such a row in it. Where the bars of this feed
+// open is told by the rows that have a price.
+// Gives the facts of the warning that it says about a price below 0, or null.
+Json take_history(Config& c, const NativeConfigValues& clock, std::vector<pf_bar_t>& rows, Cursor& cursor) {
+    const auto lowest = [](const pf_bar_t& row) { return std::min({row.open, row.high, row.low, row.close}); };
+    const auto below = [&](const pf_bar_t& row) { return lowest(row) < 0; };
+    const auto priced = [&](const pf_bar_t& row) { return lowest(row) > 0; };
+    const auto first = std::find_if(rows.begin(), rows.end(), below);
+    cursor.at_zero = first != rows.end();
+    bool said = false;
+    for (const auto& [key, value] : c.syminfo) {
+        if (key != "trades_at_zero") continue;
+        if (value != "0" && value != "1") throw std::runtime_error(key + " is true or false");
+        cursor.at_zero = value == "1";
+        said = true;
+    }
+    const bool whole = cursor.at_zero || c.native.present;
+    if (!whole && std::none_of(rows.begin(), rows.end(), priced))
+        throw std::runtime_error("the warmup has a price at or below 0 in each row, so it holds no bar");
+    std::vector<pf_bar_t> traded;  // shorter rows open at their stamps, and there can be millions of them
+    if (!whole && !c.input_clock->is_fixed())
+        std::copy_if(rows.begin(), rows.end(), std::back_inserter(traded), priced);
+    c.openings = RowOpenings(clock, traded.empty() ? rows : traded, c.trading_days);
+    Json facts;
+    if (cursor.at_zero && !said) {
+        facts = price_facts(c, std::string("the history has prices below 0, so this market counts as one that can "
+                "trade at 0 or below, and such a price in the feed is taken as well")
+            + (c.native.present ? "" : "; if it can't trade there, say `trades_at_zero`: false in its facts "
+                                       "(--syminfo trades_at_zero=false)"),
+            static_cast<std::uint64_t>(std::count_if(first, rows.end(), below)), c.openings.of(first->timestamp));
+        warn(kPricesBelowZero, facts);
+    }
+    const bool advises = !c.native.present && c.market_profile.empty();
+    if (whole) {
+        require_native_warmup(clock, rows, advises);
+        return facts;
+    }
+    const auto told = rows.back().timestamp;
+    std::vector<std::size_t> zeros;
+    std::size_t kept = 0;
+    bool due = false;
+    std::int64_t opens = 0, before = std::numeric_limits<std::int64_t>::min();  // the opening of the last row kept
+    for (auto row : rows) {
+        opens = c.openings.of(row.timestamp);
+        if (!priced(row)) {
+            // Two rows can stand for one day, as Friday's and Saturday's where a file stamps its days at the close.
+            due = opens > before && has_own_bar(c, row.timestamp, opens)
+                && pineforge::native_calendar::in_session(*c.input_calendar, opens, c.input_calendar_memo);
+            cursor.no_trade(due ? opens : row.timestamp, lowest(row));
+            if (!due) continue;
+            row.open = row.high = row.low = row.close = 0;
+            zeros.push_back(kept);
+        }
+        before = opens;
+        rows[kept++] = row;
+    }
+    rows.resize(kept);
+    require_native_warmup(clock, rows, advises);
+    if (!cursor.zeros) return facts;
+    kept = 0;
+    auto zero = zeros.begin();
+    for (std::size_t place = 0; place < rows.size(); ++place) {
+        if (zero != zeros.end() && *zero == place) ++zero;
+        else rows[kept++] = rows[place];
+    }
+    rows.resize(kept);
+    // Behind the last bar they tell the time, so that the first bar of the feed can follow. A Saturday's midnight by
+    // UTC can lie in Friday's evening, and there the run has come further already.
+    if (told > rows.back().timestamp) {
+        const auto until = quiet_by(c, told, due ? opens : told, due && bar_opening(c, told) == opens);
+        if (until >= input_close(c, bar_opening(c, rows.back().timestamp))) cursor.quiet_until = until;
+    }
+    return facts;
+}
 int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, SavedRun& saved) {
     c.routing = c.routes_path.empty()
         ? single_target(c.webhook, c.secret_env, c.allow_http)
@@ -2125,8 +2340,8 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
     clock.session_holidays = c.input_symbol.session_holidays;
     if (c.closing_prints) clock.optional_mask |= PF_NATIVE_SPEC_OPTIONAL_CLOSING_PRINTS;
     if (c.prints_at_breaks) clock.optional_mask |= PF_NATIVE_SPEC_OPTIONAL_PRINTS_AT_BREAKS;
-    require_native_warmup(clock, warmup, !c.native.present && c.market_profile.empty());
-    c.openings = RowOpenings(clock, warmup, c.trading_days);
+    Cursor cursor;
+    const auto below_zero = take_history(c, clock, warmup, cursor);
     require_told_prints(c, warmup);
     std::string deployment, parts;
     {
@@ -2156,7 +2371,6 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
     if (!c.native.present && c.input_tf != c.script_tf)
         deployment = sha256_hex(deployment + ":finer-bars-v1");
     const auto warmup_end = c.openings.of(warmup.back().timestamp);
-    Cursor cursor;
     cursor.bar_timestamp = bar_opening(c, warmup.back().timestamp);
     OrderEventTracker order_event_tracker;
     // The state's hash, once the ledger has taken it and until the next input. A save takes this one.
@@ -2171,7 +2385,7 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
         // when the CLI uses ordinary source settings; strict native modules
         // still refuse at begin if no external configuration was supplied.
         const LiveHeap::Work work;
-        if (!saved.load(live, warmup, c.input_tf, c.script_tf)) strategy.begin(c, warmup);
+        if (!saved.load(live, warmup, c.input_tf, c.script_tf)) strategy.begin(c, warmup, cursor.quiet_until);
     } catch (const std::runtime_error& error) {
         const std::string text = error.what();
         if (!c.native.present
@@ -2401,7 +2615,7 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
         for (auto i = from; i < recorded; ++i) {
             const auto row = ledger.input(i);
             if (!row || !row->events.empty() || row->canonical_json == kStreamEndRecord
-                || (i > from && !says_times_alone(parse_own_json(row->canonical_json)))) return false;
+                || (i > from && !nothing_traded(cursor, parse_own_json(row->canonical_json)))) return false;
         }
         return listed_day_behind(c, cursor);
     };
@@ -2416,6 +2630,7 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
         auto parsed_input = parse_own_json(row->canonical_json);
         std::vector<Event> events;
         taken_hash.reset();
+        const auto zeros = cursor.zeros;
         try {
             if (c.order_events) {
                 events = apply_record_with_order_events(
@@ -2433,7 +2648,9 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
         taken_hash = state_hash;
         const bool same = row->state_hash == std::to_string(state_hash) && events.size() == row->events.size();
         if (anew.empty() && !same && !ends_open(i))
-            throw std::runtime_error(with_other_facts("native replay state/action count mismatch" + day_came_late));
+            throw std::runtime_error(with_other_facts("native replay state/action count mismatch"
+                + (cursor.zeros == zeros ? day_came_late : ": input " + std::to_string(i + 1) + " has a price at or "
+                   "below 0, and the version that recorded it took that for a price: begin a new ledger")));
         if (same && anew.empty()) {
             for (std::size_t k = 0; k < events.size(); ++k)
                 if (events[k].id != row->events[k].id || events[k].payload != row->events[k].payload ||
@@ -2470,8 +2687,11 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
     // Ahead of each save, which keeps the engine's list as it was read last.
     EngineWarnings engine_warnings(saved.loaded() ? ledger.run_warnings() : std::string());
     constexpr char days_off_code[] = "market_profile_days_off";
-    engine_warnings.leave_out(days_off_code);  // each start looks for itself
+    // Each start looks for these itself.
+    for (const char* code : {days_off_code, kPriceOfZero, kPricesBelowZero}) engine_warnings.leave_out(code);
     engine_warnings.say(strategy);
+    if (below_zero.kind != Json::Kind::Null) engine_warnings.keep(kPricesBelowZero, below_zero, /*said=*/true);
+    ZeroPrices zero_prices(c, cursor, strategy, engine_warnings);
     saved.go_on(live, recorded);
     if (!c.facts_note.empty()) ledger.note_market_profile(c.facts_note);
     // Says once that a profile's days off are missing: here, or when the run comes to the end of them.
@@ -2535,7 +2755,7 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
     // Arrival age includes processing; it is independent of the stdin deadline clock.
     std::optional<std::chrono::steady_clock::time_point> feed_last_input;
     const auto note_feed_input = [&] { feed_last_input = std::chrono::steady_clock::now(); };
-    AnnouncedPrints announced_prints(c);
+    AnnouncedPrints announced_prints(c, cursor);
     LedgerObservability ledger_observability(c.ledger, c.ledger_warn_fraction);
     auto last_pulse = std::chrono::steady_clock::time_point{};
     std::string last_state;
@@ -2639,6 +2859,7 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
                 if (!std::cout) throw std::runtime_error("report-jsonl stdout write failed; committed input remains durable");
             }
             engine_warnings.say(strategy);
+            zero_prices.look();
             say_days_off(&frame);
             if (c.closing_prints) announced_prints.follow(frame);
             engine_warnings.note(ledger);

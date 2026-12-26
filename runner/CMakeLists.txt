@@ -1587,6 +1587,19 @@ if(PINEFORGE_BUILD_TESTS AND PINEFORGE_BUILD_SOURCE_LAYER)
         ${PROJECT_SOURCE_DIR}/tests/test_native_live_units_below_zero.py
         $<TARGET_FILE:pineforge-live> $<TARGET_FILE:native_live_units_below_zero>)
 endif()
+# 1.16.0 refused a price of 0 in the feed. 2.0.0 took it, and a stop filled at 0. Now it is time without a trade.
+if(PINEFORGE_BUILD_TESTS AND PINEFORGE_BUILD_SOURCE_LAYER)
+    add_library(native_live_price_of_zero_strategy MODULE
+        ${PROJECT_SOURCE_DIR}/tests/native_live_price_of_zero_strategy.cpp)
+    target_link_libraries(native_live_price_of_zero_strategy PRIVATE PineForge::pineforge)
+    target_compile_options(native_live_price_of_zero_strategy PRIVATE
+        -fvisibility=hidden -ffp-contract=off -UNDEBUG)
+    set_target_properties(native_live_price_of_zero_strategy PROPERTIES PREFIX "")
+    add_test(NAME native_live_price_of_zero_refused_by_1_16_0_taken_by_2_0_0 COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/test_native_live_price_of_zero.py
+        $<TARGET_FILE:pineforge-live> $<TARGET_FILE:native_live_price_of_zero_strategy>
+        $<TARGET_FILE:native_live_replay_native_strategy>)
+endif()
 # A run that was stopped goes on from the state beside its ledger.
 if(PINEFORGE_BUILD_TESTS AND PINEFORGE_BUILD_SOURCE_LAYER)
     add_library(native_live_saved_run_strategy MODULE

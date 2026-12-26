@@ -15,6 +15,15 @@ inline bool names_a_file(std::string_view value) {
     const auto equals = value.find('=');
     return equals == value.npos || value.substr(0, equals).find('/') != value.npos;
 }
+// The number for a word of these two facts: true and false, for closing prints also "last" and "all", and for
+// trades_at_zero also yes and no. Any other text comes back as it is.
+inline std::string number_of(std::string_view name, const std::string& said) {
+    const bool prints = name == "closing_prints";
+    if (!prints && name != "trades_at_zero") return said;
+    if (said == "true" || said == (prints ? "last" : "yes")) return "1";
+    if (said == "false" || (!prints && said == "no")) return "0";
+    return prints && said == "all" ? "2" : said;
+}
 
 // A market can have two profiles: one for its regular hours alone, and one with the early and late bars, too. Each
 // names the other one in its head as its sister.

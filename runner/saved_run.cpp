@@ -22,7 +22,7 @@
 
 namespace pineforge::save {
 
-PF_SAVED(live::Cursor, tick_seq, seen_tick, bar_timestamp, quiet_until);
+PF_SAVED(live::Cursor, tick_seq, seen_tick, bar_timestamp, quiet_until, at_zero, zeros, first_zero, last_zero);
 PF_SAVED(live::OrderEventTracker, event_cursor_);
 
 } // namespace pineforge::save

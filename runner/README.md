@@ -1440,6 +1440,8 @@ For `type` use [the words of a backtest's file](../docker/README.md#instrument-m
 such prints, `last` for one that sends a print at the last close of each trading day alone, `all`
 or `2` for one that sends it in front of each break inside that day as well: on the line, in
 the file and in a native config alike. `true` and `1` are `last` where the hours have no break.
+`trades_at_zero`, `true` or `false`, says whether this market can trade at 0 or below, on the
+line or in the file ([A price of 0](#a-price-of-0)).
 A name that the runner doesn't know, such as `sector`, goes to the strategy as you write it,
 and a notice on stderr says so.
 `qty_step` and `mincontract` must be finite positive numbers. The runner forwards
@@ -1628,9 +1630,9 @@ numbers. All fields shown below are required, except `qty`, `v` and `trade_count
 | `type` | string | `tick`, `time`, `bar`, or `batch` |
 | `ts`, `bar.ts_open` | integer | Non-negative milliseconds, within int64 |
 | `seq` | integer | Positive uint64; subsequent ticks are contiguous |
-| `price` | number | Finite |
+| `price` | number | Finite; for one at or below 0 see [A price of 0](#a-price-of-0) |
 | `qty` | number or null, optional | Finite and non-negative; null or absent leaves the trade's bar without volume |
-| `bar.o`, `bar.h`, `bar.l`, `bar.c` | number | Finite, valid OHLC range |
+| `bar.o`, `bar.h`, `bar.l`, `bar.c` | number | Finite, valid OHLC range; for one at or below 0 see [A price of 0](#a-price-of-0) |
 | `bar.v` | number or null, optional | Finite and non-negative; null or absent for a bar without volume |
 | `bar.trade_count` | integer, optional | Non-negative uint64; accepted but ignored |
 | `events` | array | 1..1024 non-batch events |
@@ -1638,6 +1640,42 @@ numbers. All fields shown below are required, except `qty`, `v` and `trade_count
 Unlike the retired provider parser, `forming` is refused, tick mode uses
 explicit `time` boundaries, and duplicate input is accepted only as an
 index-aligned identical prefix, including identical message framing.
+
+### A price of 0
+
+Some feeds write a time in which nothing traded as a bar of zeros, as a trade at 0, or with `-1`.
+So a bar in which any price is 0 or below counts as time without a trade, and so does a trade at
+such a price. The run takes it like a [`time` event](#confirmed-ohlcv-mode): no order fills, the
+strategy doesn't calculate on it, and a position stays as it is.
+
+- A bar tells the time to its end. A longer chart bar that ends there is calculated then.
+- Outside the trading hours such a bar is no error. It tells its own time alone.
+- If a bar is missing in front of it, the run ends as it does in front of any other bar.
+- A trade tells its own time, and its `seq` counts.
+- Rows of the warmup are read in the same way: the strategy doesn't get them, and no bar is missing
+  there. With `--native-config` such a row is refused, because a program's history has to be whole.
+- A trade of size 0 at a price above 0 is a trade. Many feeds write 0 where they know no size.
+
+The warning `price_of_zero` on stderr names the first one. If the strategy holds no position then,
+the first one that meets an open position gets a line as well. At the end of the run the warning
+gives their number. A new start on the same ledger says how many there were so far and counts on.
+`pineforge-live status` has the warning, too, with their number as it stands in `count`, and the
+first and the last of them in `first_day`, `first_time`, `last_day` and `last_time`.
+
+Some markets do trade at 0 or below, such as a spread between two contracts. For these set
+`--syminfo trades_at_zero=true`, or `"trades_at_zero": true` in the file with the symbol's facts,
+and every price is a price. A warmup with a price below 0 says the same without the setting, and
+the run names it at its start in the warning `prices_below_zero`. If that is wrong, set
+`trades_at_zero` to `false`. A price in the feed never decides it: the answer holds from the start
+of the run to its end. A ledger goes on only with the setting that it was begun with.
+
+2.0.0 and 2.0.2 took each such price for a price: a stop filled at 0, and that order went out.
+1.16.0 ended at the first one. A ledger in which one of these versions took such a price can't go
+on. The refusal names the input: begin a new ledger.
+
+A program of your own on the library, without `pineforge-live`, gets each price as it comes, and an
+order of a script can fill there. Where nothing traded, leave the bar or the trade out and call
+`strategy_stream_advance_time` instead.
 
 ### Confirmed OHLCV mode
 

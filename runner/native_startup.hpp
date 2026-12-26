@@ -91,6 +91,8 @@ class RowOpenings {
                 pineforge::SessionDates listed = {});
     // A row out of place (RowOpening) opens at its stamp, so that it is refused.
     std::int64_t of(std::int64_t stamp) const;
+    // Whether the date of this stamp is no trading day. of() gives the opening of the day beside it then.
+    bool on_no_day(std::int64_t stamp) const;
 
   private:
     std::optional<pineforge::internal::RowStamps> stamps_;

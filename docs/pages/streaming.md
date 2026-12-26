@@ -342,6 +342,11 @@ follows the same rule as every other chart: bars of the closed market are refuse
   accept zero and negative prices in warmup, confirmed bars and ticks, and
   NaN volume, as in a backtest. Other hosts require positive ticks. A tick's
   quantity is non-negative and adds to its bar's volume; one NaN makes it NaN.
+- Some feeds write a time in which nothing traded as a bar of zeros, as a trade
+  at 0, or with -1. A script's orders can fill at such a price. Leave the bar or
+  the trade out, and call #strategy_stream_advance_time with the end of the bar or
+  the time of the trade. `pineforge-live` does this by itself, unless the market
+  can trade at 0 or below.
 - By default a Pine strategy calculates only at the close. Resting orders
   can trade at each state of the running chart.
 - From trades, `request.security()` without lookahead and
