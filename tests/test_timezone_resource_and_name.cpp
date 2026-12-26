@@ -9,6 +9,7 @@
 #include <pineforge/ta.hpp>
 
 #include "../src/timezone.hpp"
+#include "../src/trading_day.hpp"
 
 #include <array>
 #include <cerrno>
@@ -672,6 +673,25 @@ void hours_without_descriptor_row() {
     CHECK(error_without_descriptor([&] { (void)day_opens(); }) == EMFILE);
     CHECK(day_opens() == first_bar - 510 * 60'000);  // at 9:30 on the same day
 }
+
+// Hours of its own can open a date on the day before, ahead of that one's opening, and then nothing is left of it. To
+// know that takes the file of the zone once more. Without it nothing is known of either date, so the next question has
+// to look again.
+void later_day_without_descriptor_row() {
+    namespace internal = pineforge::internal;
+    pineforge::SymInfo symbol;
+    symbol.timezone = "America/Boise";
+    symbol.session = "0930-1600:23456";
+    constexpr std::int64_t thursday = first_bar / 86'400'000;
+    const auto trades = [&] {
+        const internal::TradingCalendarScope told(nullptr, nullptr, &symbol);
+        return internal::trading_day_of(thursday, symbol.timezone, symbol.session).has_value();
+    };
+    CHECK(trades());
+    symbol.session_corrections.emplace_back(20250103, "0900F-1200F,0930-1600");
+    CHECK(error_without_descriptor([&] { (void)trades(); }) == EMFILE);
+    CHECK(!trades());
+}
 #endif
 
 #if defined(__linux__)
@@ -1065,6 +1085,7 @@ int main() {
 #if defined(__GLIBC__)
     zone_without_descriptor_row();
     hours_without_descriptor_row();
+    later_day_without_descriptor_row();
 #endif
 #if ZONE_MEMORY_ROWS
     run_with_one_refusal_row();

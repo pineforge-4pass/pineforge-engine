@@ -867,14 +867,16 @@ private:
         if (!day) return nullptr;
         auto& covered = kept_.place_of(date).covered;
         if (!covered) {
-            covered = false;
+            // The answer is kept once it is whole: the zone data for a later day can fail to come.
+            bool taken = false;
             auto last = date + most_days_ahead;
-            for (auto later = date + 1; later <= last && !*covered; ++later) {
+            for (auto later = date + 1; later <= last && !taken; ++later) {
                 const auto* const its = day_alone(later);
                 if (!its) continue;
-                covered = its->opens <= day->opens;
+                taken = its->opens <= day->opens;
                 last = std::min(last, date + days_ahead());  // behind the next day few can open so early
             }
+            covered = taken;
         }
         return *covered ? nullptr : day;
     }
@@ -1129,8 +1131,9 @@ private:
             }
             date = behind;
         }
+        const auto from = own_day(*date)->opens;
         kept_.opened = *date;
-        kept_.from = own_day(*date)->opens;
+        kept_.from = from;
         kept_.until = until;
         return true;
     }
