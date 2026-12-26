@@ -2353,6 +2353,12 @@ def test_bulk_load_bars_bytes_and_hash(tmp_path, frozen, name):
     _write_named_feed(path, name)
     expected = _load_outcome(frozen, path)
     actual = _load_outcome(run_json, path)
+    if name == "F4-malformed":
+        # Expectation corrected: "line 2: not a number" -> the place of the quotation mark, because docs/pages/lessons.md
+        # says that a run refuses a mark that is never closed "and names the line and the column of the mark".
+        assert expected[2] == f"--ohlcv: {path} line 2: not a number"
+        assert actual[2].startswith(f"--ohlcv: {path} line 2, column 15: a quotation mark ")
+        actual, expected = (outcome[:2] + outcome[4:] for outcome in (actual, expected))
     assert actual == expected
     if actual[0] == "ok":
         assert len(actual[1]) == actual[2] * ctypes.sizeof(run_json.BarC)

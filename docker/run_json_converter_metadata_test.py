@@ -67,6 +67,20 @@ def test_invalid_run_profile_metadata_is_dropped(tmp_path, key, value):
     assert replay.diagnostics(result)[-1]["metadata_drops"] == 1
 
 
+def test_what_the_converter_warns_of_survives_conversion(tmp_path):
+    sink, metadata, expected = replay.synthetic(tmp_path)
+    expected["diagnostics"]["converter_warnings"] = [
+        {"code": "PF-W1520", "line": 3, "column": 8, "message": "no value for root", "hint": None},
+        {"code": "PF-W2020", "line": 2, "column": 9, "message": "no exchange", "hint": "Name it.",
+         "library": "made/Up/1"},
+    ]
+    metadata.write_bytes(replay.report_bytes(replay.projection(expected)))
+    result = replay.invoke(sink, metadata)
+    assert result.returncode == 0, result.stderr.decode()
+    assert result.stdout == replay.report_bytes(expected)
+    assert replay.diagnostics(result)[-1]["metadata_drops"] == 0
+
+
 def test_old_report_without_run_profile_metadata_stays_readable(tmp_path):
     sink, metadata, expected = replay.synthetic(tmp_path)
     replay.fixtures.assert_no_run_profile(json.loads(metadata.read_bytes()))

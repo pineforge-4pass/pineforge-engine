@@ -81,8 +81,6 @@ class Site {
 
 public:
     void give(const Call& call) { calls_.push_back(call); }
-    // Whether the site had been called i bars ago.
-    bool reaches(long long i) const { return calls_.front().bar <= calls_.back().bar - i; }
     // source[i]: what the source showed i bars ago.
     double back(long long i) const {
         const long long bar = calls_.back().bar - i;
@@ -211,9 +209,10 @@ inline double alma(const Site& site, int n, double offset, double sigma) {
     return sum / weights;
 }
 
-// percentrank(x, n): how many of source[1..n] are at most x, over n
+// percentrank(x, n): how many of source[1..n] are at most x, over n, once the
+// chart has n bars before this one
 inline double percentrank(const Site& site, int n) {
-    if (!site.reaches(n)) return kMissing;
+    if (site.bar() < n) return kMissing;
     int count = 0;
     for (int i = 1; i <= n; ++i) count += site.back(i) <= site.back(0);
     // expectation corrected: count / n * 100 -> 100 * count / n (recorded on TradingView).

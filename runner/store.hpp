@@ -23,8 +23,12 @@ struct LedgerOptions {
     // payload is never one string in memory. When false it is built as one
     // string and stored as TEXT, as in 1.13.0. Same bytes and hash either way.
     // A first report above 1 MiB and large checkpoints built over it are
-    // always written in pieces.
+    // always written in pieces. What is longer than SQLite takes for one value,
+    // usually 1,000,000,000 bytes, lies in the table report_parts, in rows of 1 MiB.
     bool stream_large_checkpoints = false;
+    // What the identity is made of (identity_parts). A new ledger keeps it beside the identity, and one that is there
+    // already stays as it is.
+    std::string identity_parts;
 };
 
 class ReportByteSink; // report_spool.hpp
@@ -159,7 +163,8 @@ public:
                        const std::function<std::string()>& legacy_report = {});
     // verify_report(0, text) for a text that arrives in pieces: the same row
     // bytes, digest and refusals. The text is compared and hashed in pieces. Up
-    // to 1 MiB it is stored as TEXT, above that in pieces, as a BLOB.
+    // to 1 MiB it is stored as TEXT, above that in pieces, as a BLOB or, where it
+    // is too long for one value, in report_parts. It can have any length.
     void verify_first_report(const ReportPayloadSource& report,
                              const std::function<std::string()>& legacy_report = {});
     // The newest checkpoint up to `target`. A run that was loaded stands behind `loaded` inputs
@@ -184,6 +189,8 @@ public:
     void acknowledge(const std::string& event_id);
 #endif
     void bind_routing(const std::string& document);
+    // Keeps the facts of the market that the run goes on with, as a column of its own beside the identity.
+    void note_market_profile(const std::string& document);
     std::vector<StoredEvent> unsent_events(std::uint64_t after, std::size_t limit = 256) const;
     std::optional<DeliveryScan> next_delivery_event(std::uint64_t after,
                                                    std::uint64_t* steps = nullptr) const;
@@ -210,6 +217,10 @@ public:
     LedgerView(const LedgerView&) = delete;
     LedgerView& operator=(const LedgerView&) = delete;
     std::string identity() const;
+    // What note_market_profile() has kept, or nothing.
+    std::string market_profile() const;
+    // The newest input that tells a time, or nothing. The end of a stream tells none.
+    std::string last_timed_input() const;
     std::string routing_document() const;
     std::vector<StoredEvent> actions_after(std::uint64_t after, std::size_t limit = 256) const;
     std::vector<StoredEvent> redelivery_events(const std::string& target,

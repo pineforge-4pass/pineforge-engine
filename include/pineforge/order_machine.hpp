@@ -1544,8 +1544,8 @@ struct Instruction {
     Funding funding = {};
     bool account_call = false; // the account's own margin call: no caller has sent it
     // In a run with a tick every price of an order goes on whole ticks. Those of this one stay what
-    // they are: a level between two ticks works from there on, and what the order pays goes on no
-    // tick. A trail whose stop lies at its best price waits for one beyond.
+    // they are: a level between two ticks works from there on, what the order pays goes on no tick, and
+    // 0 is a price like any other. A trail whose stop lies at its best price waits for one beyond.
     bool as_sent = false;
     // How many ticks past its limit a price has to go before the order trades.
     // At 0 a touch is enough. Without a number of its own the order needs the
@@ -1800,6 +1800,7 @@ struct Lot {
     storage::Held<Ticket> spent = {};
     bool below = false; // it lies below zero, until an order of more units below zero turns it
     bool due = false; // Machine::due_looks_ has it
+    bool seen = false; // State::seen has its id since it opened here. That of one that was handed in can be missing
     std::size_t takers = 0;  // how many keys State::takers holds for it
     std::uint64_t arrival = 0; // rises from lot to lot in the order of the book, 0 while one opens
 
@@ -1926,14 +1927,26 @@ struct BookLot {
 struct LotBalance {
     Steps net = 0;
     std::size_t buys = 0, sells = 0;
-    void add(Steps steps, bool below = false) {
+    // What projected openings have of the net, and how many of the lots they are.
+    Steps opened = 0;
+    std::size_t openings = 0;
+    void add(Steps steps, bool below = false, bool opening = false) {
         net = wrapped_sum(net, steps);
         if (steps) ++(lot_side(steps, below) == Side::Buy ? buys : sells);
+        if (!opening || !steps) return;
+        opened = wrapped_sum(opened, steps);
+        ++openings;
     }
-    void remove(Steps steps, bool below = false) {
+    void remove(Steps steps, bool below = false, bool opening = false) {
         net = wrapped_difference(net, steps);
         if (steps) --(lot_side(steps, below) == Side::Buy ? buys : sells);
+        if (!opening || !steps) return;
+        opened = wrapped_difference(opened, steps);
+        --openings;
     }
+    // The held lots alone: their net, and whether there is one.
+    Steps held() const { return wrapped_difference(net, opened); }
+    bool holds() const { return live() != openings; }
     // Can the net still be counted after this change?
     bool counts(Steps change) const {
         constexpr Steps most = std::numeric_limits<Steps>::max();
@@ -1999,7 +2012,7 @@ class ProjectedBook {
     }
     void pop_front() {
         const auto row = slot(vacant_++);
-        balance_.remove(row.steps, row.below);
+        balance_.remove(row.steps, row.below, !row.lot);
     }
     // Drop the spent lots. None stands among the rows [from, to), and those
     // stay in place. Returns how many have left before them.
@@ -2055,7 +2068,7 @@ public:
     // A balance query needs no owning copies of the stored lot ids.
     Steps total_steps() const;
     BookLot operator[](std::size_t i) const {
-        const auto row = rows_[vacant_ + i];
+        const auto row = slot(vacant_ + i);
         return {row.id.read(*pool()), row.steps, row.lot, row.below};
     }
     BookLot at(std::size_t i) const { return (*this)[i]; }
@@ -2065,7 +2078,7 @@ public:
         if (!first.index) return clear();
         while (size() > first.index) {
             const auto row = rows_.back();
-            balance_.remove(row.steps, row.below);
+            balance_.remove(row.steps, row.below, !row.lot);
             rows_.pop_back();
         }
     }
@@ -2079,15 +2092,15 @@ public:
             vacant_ = 0;
         }
         rows_.push_back(reuse(rows_.recycled_slot(), lot));
-        balance_.add(lot.steps, lot.below);
+        balance_.add(lot.steps, lot.below, !lot.lot);
     }
     void set_steps(std::size_t i, Steps steps) {
         auto row = slot(vacant_ + i);
-        balance_.remove(row.steps, row.below);
+        balance_.remove(row.steps, row.below, !row.lot);
         row.below = lies_below(row.side(), steps);
         row.steps = steps;
         rows_.set(vacant_ + i, row);
-        balance_.add(row.steps, row.below);
+        balance_.add(row.steps, row.below, !row.lot);
     }
     void remove_spent() { close_up(0, 0); }
     void clear() { rows_.clear(); vacant_ = 0; balance_ = {}; }
@@ -2206,98 +2219,98 @@ class OrderQueue {
     static_assert(std::is_nothrow_move_constructible_v<Row>);
     template<class T> using Table = std::vector<T, detail::Live<T>>;
     Table<Row> rows_;
-    Table<std::uint32_t> list_; // the rows in the order of the queue, then the free ones
-    std::size_t size_ = 0;
+    // The rows in the order of the queue, then the free ones, in a ring. So the first order goes behind the
+    // others without a move.
+    detail::RowRing<std::uint32_t, detail::Live<std::uint32_t>> list_;
 
-    template<class Value, class Held>
+    // The order in this slot.
+    Order& row(std::size_t slot) { return *rows_[list_[slot]]; }
+    const Order& row(std::size_t slot) const { return *rows_[list_[slot]]; }
+
+    // It goes by the slot, and the queue alone knows where the order of that slot lies. When one
+    // ahead of it leaves, it comes to the next order.
+    template<class Value, class Owner>
     class Walk {
         friend OrderQueue;
-        const std::uint32_t* at_;
-        Held* rows_;
-        Walk(const std::uint32_t* at, Held* rows) : at_(at), rows_(rows) {}
+        Owner* owner_;
+        std::size_t slot_;
+        Walk(Owner* owner, std::size_t slot) : owner_(owner), slot_(slot) {}
     public:
         using iterator_category = std::bidirectional_iterator_tag;
         using value_type = Order;
         using difference_type = std::ptrdiff_t;
         using pointer = Value*;
         using reference = Value&;
-        Value& operator*() const { return *rows_[*at_]; }
+        Value& operator*() const { return owner_->row(slot_); }
         Value* operator->() const { return &**this; }
-        Walk& operator++() { ++at_; return *this; }
-        Walk& operator--() { --at_; return *this; }
-        Walk operator++(int) { auto old = *this; ++at_; return old; }
-        Walk operator--(int) { auto old = *this; --at_; return old; }
-        friend Walk operator+(Walk from, std::ptrdiff_t rows) { return {from.at_ + rows, from.rows_}; }
-        friend Walk operator-(Walk from, std::ptrdiff_t rows) { return {from.at_ - rows, from.rows_}; }
-        friend std::ptrdiff_t operator-(Walk a, Walk b) { return a.at_ - b.at_; }
-        friend bool operator==(Walk a, Walk b) { return a.at_ == b.at_; }
-        friend bool operator!=(Walk a, Walk b) { return a.at_ != b.at_; }
+        Walk& operator++() { ++slot_; return *this; }
+        Walk& operator--() { --slot_; return *this; }
+        Walk operator++(int) { auto old = *this; ++slot_; return old; }
+        Walk operator--(int) { auto old = *this; --slot_; return old; }
+        friend Walk operator+(Walk from, std::ptrdiff_t rows) { return {from.owner_, from.slot_ + rows}; }
+        friend Walk operator-(Walk from, std::ptrdiff_t rows) { return {from.owner_, from.slot_ - rows}; }
+        friend std::ptrdiff_t operator-(Walk a, Walk b) { return static_cast<std::ptrdiff_t>(a.slot_ - b.slot_); }
+        friend bool operator==(Walk a, Walk b) { return a.slot_ == b.slot_; }
+        friend bool operator!=(Walk a, Walk b) { return a.slot_ != b.slot_; }
     };
 
 public:
-    using iterator = Walk<Order, Row>;
-    using const_iterator = Walk<const Order, const Row>;
+    using iterator = Walk<Order, OrderQueue>;
+    using const_iterator = Walk<const Order, const OrderQueue>;
     static constexpr std::size_t row_bytes = sizeof(Row) + sizeof(std::uint32_t);
 
     OrderQueue() = default;
     OrderQueue(const OrderQueue&) = default; // each order has the row it had
     OrderQueue(OrderQueue&& other) noexcept
-        : rows_(std::move(other.rows_)), list_(std::move(other.list_)), size_(std::exchange(other.size_, 0)) {}
+        : rows_(std::move(other.rows_)), list_(std::move(other.list_)) {}
     OrderQueue& operator=(OrderQueue other) noexcept {
         rows_.swap(other.rows_);
-        list_.swap(other.list_);
-        size_ = other.size_;
+        std::swap(list_, other.list_);
         return *this;
     }
 
-    std::size_t size() const { return size_; }
-    bool empty() const { return !size_; }
-    iterator begin() { return {list_.data(), rows_.data()}; }
-    iterator end() { return begin() + size_; }
-    const_iterator begin() const { return {list_.data(), rows_.data()}; }
-    const_iterator end() const { return begin() + size_; }
-    Order& operator[](std::size_t slot) { return *rows_[list_[slot]]; }
-    const Order& operator[](std::size_t slot) const { return *rows_[list_[slot]]; }
+    std::size_t size() const { return list_.size(); }
+    bool empty() const { return list_.empty(); }
+    iterator begin() { return {this, 0}; }
+    iterator end() { return {this, size()}; }
+    const_iterator begin() const { return {this, 0}; }
+    const_iterator end() const { return {this, size()}; }
+    Order& operator[](std::size_t slot) { return row(slot); }
+    const Order& operator[](std::size_t slot) const { return row(slot); }
     const Order& at(std::size_t slot) const {
-        if (slot >= size_) throw std::out_of_range("order queue");
-        return (*this)[slot];
+        if (slot >= size()) throw std::out_of_range("order queue");
+        return row(slot);
     }
-    const Order& front() const { return (*this)[0]; }
-    Order& back() { return (*this)[size_ - 1]; }
-    const Order& back() const { return (*this)[size_ - 1]; }
+    const Order& front() const { return row(0); }
+    Order& back() { return row(size() - 1); }
+    const Order& back() const { return row(size() - 1); }
 
     // The order is made where it stays.
     template<class... Args>
     Order& emplace_back(Args&&... args) {
-        if (size_ == list_.size()) {
+        if (size() == list_.places()) {
             rows_.emplace_back();
-            list_.push_back(static_cast<std::uint32_t>(rows_.size() - 1));
+            list_.widen(static_cast<std::uint32_t>(rows_.size() - 1));
         }
-        auto& order = rows_[list_[size_]].emplace(std::forward<Args>(args)...);
-        ++size_;
+        auto& order = rows_[list_[size()]].emplace(std::forward<Args>(args)...);
+        list_.extend();
         return order;
     }
-    void to_back(std::size_t slot) noexcept {
-        const auto at = list_.begin() + slot, end = list_.begin() + size_;
-        const auto row = *at;
-        std::copy(at + 1, end, at);
-        end[-1] = row;
-    }
+    void to_back(std::size_t slot) noexcept { list_.to_back(slot); }
     void erase(iterator order) noexcept {
-        rows_[*order.at_].reset();
-        to_back(order - begin());
-        --size_;
+        rows_[list_[order.slot_]].reset();
+        list_.erase(order.slot_);
     }
     // Asks once about each from this slot on, in their order. Until the last answer they are
     // all still here.
     template<class Remove>
     bool erase_if(std::size_t slot, Remove remove) {
         auto kept = slot;
-        for (; slot < size_; ++slot)
-            if (!remove(*rows_[list_[slot]], slot)) std::swap(list_[kept++], list_[slot]);
-        if (kept == size_) return false;
-        for (auto at = kept; at != size_; ++at) rows_[list_[at]].reset();
-        size_ = kept;
+        for (; slot < size(); ++slot)
+            if (!remove(row(slot), slot)) std::swap(list_[kept++], list_[slot]);
+        if (kept == size()) return false;
+        for (auto at = kept; at != size(); ++at) rows_[list_[at]].reset();
+        list_.resize(kept);
         return true;
     }
 
@@ -2307,7 +2320,7 @@ public:
     // As for any other living table, see detail::make_room.
     friend void make_room(OrderQueue& queue) {
         detail::make_room(queue.rows_);
-        detail::make_room(queue.list_);
+        make_room(queue.list_);
     }
 };
 
@@ -2498,28 +2511,51 @@ struct State {
             std::size_t before = 0; // live visits in the left subtree
             bool live = true;
         };
-        // A short list needs neither tree links nor the key's bytes to
-        // split. Its next link moves to Node when the list becomes a tree.
-        struct Route {
-            std::size_t next;
-            std::uint32_t hash;
-        };
+        // The tree of a place that eight names or more share. It is made and split with as many places
+        // as the table has at that moment.
         struct Place {
             std::size_t first = none;
             std::size_t size = 0;
-            std::size_t root = none; // no root means a list
+            std::size_t root = none;
             std::size_t visits = none;
-            std::size_t halves = none;
+            std::size_t places = 0;
             std::uint32_t all = ~0U, any = 0;
             void include(std::uint32_t hash) {
                 all &= hash;
                 any |= hash;
                 ++size;
             }
+            bool holds(std::uint32_t hash) const { return !((hash ^ all) & (places - 1)); }
         };
+        // The names whose hashes end in the same six bits. A tree has one entry there for all its names.
+        // From 64 places on the names of one place stand in one bucket, so it says how many there are, and
+        // that a name is new, without a look at the others.
+        struct Bucket {
+            static constexpr std::size_t room = 14;
+            static constexpr std::uint32_t tree = std::uint32_t{1} << 31;
+            std::uint32_t hash[room] = {};
+            std::uint32_t entry[room] = {}; // the number of a name from 1 on, that of a tree with `tree`. 0: free
+            bool add(std::uint32_t own, std::uint32_t what) {
+                for (std::size_t i = 0; i < room; ++i) {
+                    if (entry[i]) continue;
+                    hash[i] = own;
+                    entry[i] = what;
+                    return true;
+                }
+                return false;
+            }
+        };
+        // So many buckets, one for each end of a hash, are a leaf. A full leaf is parted in two by the bit
+        // ahead of those that its names have in common. Names that count up have hashes that follow each
+        // other. So they stand in one leaf for a while, and one page of the file answers for all of them.
+        static constexpr std::size_t leaf_buckets = 64;
+        // Which leaf is it for the bits of a hash ahead of the last six? Such a row holds its number in this
+        // unit, and below that how many of these bits the leaf goes by.
+        static constexpr std::uint32_t leaf_unit = 32;
         storage::NameRows<Node> nodes;
-        storage::NameRows<Place> places;
-        storage::NameRows<Route> routes;
+        storage::NameRows<Bucket> buckets;
+        storage::NameRows<std::uint32_t> leaves;
+        storage::NameRows<Place> trees;
         storage::NameRows<Visit> visits;
 
         template<class Edit> void change(std::size_t id, Edit edit) {
@@ -2533,13 +2569,18 @@ struct State {
         std::size_t position(std::size_t visit) const;
         std::size_t visit(Place& place, std::size_t position);
         void lift(Place& place);
-        void tree(Place& place, bool from_list);
-        std::size_t slot(std::uint32_t hash, const State& state);
+        void tree(Place& place);
+        std::size_t bucket(std::uint32_t hash) const;
+        void put(std::uint32_t hash, std::uint32_t entry);
+        void part(std::uint32_t hash);
+        void split(std::uint32_t number, std::size_t places);
+        std::optional<std::uint32_t> tree_at(std::uint32_t hash, std::size_t places);
         void lookup(State& state);
         std::optional<std::size_t> find(std::string_view name, std::uint32_t hash) const;
         void add(State& state, std::uint32_t hash, storage::Text key, std::string_view name);
     public:
-        explicit Names(const storage::Shared& pool) : nodes(pool), places(pool), routes(pool), visits(pool) {}
+        explicit Names(const storage::Shared& pool)
+            : nodes(pool), buckets(pool), leaves(pool), trees(pool), visits(pool) {}
         std::size_t size() const { return nodes.size(); }
         bool empty() const { return nodes.empty(); }
         std::optional<std::size_t> find(storage::Key key) const;
@@ -2901,9 +2942,9 @@ struct Market {
     double through = 0;  // how far past its limit a price has to go, unless the order has a distance of its own
     double unit = 0; // the price step, 1 / pricescale; 0 = infer the counts from the tick
     // The level that the way doesn't see. Where it is the nearest one of the stops, those of the
-    // stop-limits among them, or of the limits, no order of that kind is seen on that step. Those
-    // that the step runs past have their turn behind the first round where it ends. Empty: every
-    // level is seen.
+    // stop-limits among them, or of the limits, no order of that kind is seen on that step. Those that
+    // the step runs past have their turn behind the first round where it ends. An order that keeps its
+    // prices (Instruction::as_sent) is always seen and hides no other one. Empty: every level is seen.
     std::optional<double> unseen = 0.0;
     bool limits_slip = false; // a limit has slippage too, as far as its own level
     TickGrid fills = {};
@@ -2927,8 +2968,8 @@ struct Market {
     // Does the price at which a trail is sent count for its start and for its best price, or does it
     // begin with the first price after its call?
     bool trail_counts_call = true;
-    // The start of a trail that counts to 0 is none. The trail runs from its call on, and its best
-    // price so far is 0. Otherwise 0 is a start like any other.
+    // The start of a trail that counts to 0 is none. The trail runs from its call on, and its best price
+    // so far is 0. Otherwise, and for one that keeps its prices, 0 is a start like any other.
     bool zero_start_is_none = true;
     // The stop of a trail is an order of its own, with a place of its own (Machine::stops_to_back()). So
     // a price there meets it even where it lies at the best price. That one is the price itself then,
@@ -3432,9 +3473,9 @@ public:
         return state_.orders.empty() && state_.at_market.empty() && !exits_ && state_.cover.empty()
             && !may_have_margin();
     }
-    // The whole rows. While nothing but plain market orders waits, those stand in
-    // State::at_market and there is none here.
+    // The whole rows. While nothing but plain market orders waits, those stand in State::at_market and none is here.
     const OrderQueue& orders() const { return state_.orders; }
+    std::size_t priced_orders() const noexcept { return standing_.priced; } // so many in front wait for a price
     // The waiting order with this ticket, null without one.
     const Order* order_at(Ticket ticket) const {
         const auto row = row_of(ticket);
@@ -3445,9 +3486,9 @@ public:
         return std::any_of(first_possible_call(), orders().end(),
             [&](const Order& order) { return order.margin && (!batch || order.terms.batch == *batch); });
     }
-    // Orders present at the start of the calculation, while that prefix
-    // still has the same tickets. A queue edit makes the prefix empty.
+    // Orders present at the start of the calculation, while that prefix keeps its tickets. A queue edit empties it.
     std::size_t resting_orders() const noexcept { return standing_.shorter ? 0 : standing_.rested; }
+    bool sent_now(Ticket call) const { return round_ ? called_here(call) : call > before_calculation_; }
     // Can an order wait here that a later call than this one has sent?
     bool may_be_later(std::uint64_t call) const noexcept {
         return standing_.counted() != orders().size() || standing_.last_call > call
@@ -4295,7 +4336,7 @@ private:
         // Beside each order counted, the ticks that leave it alone: those short of its level.
         // The edges are no numbers where every tick may reach the order, at market or without
         // a side yet. Such a band holds nothing and moves no bound.
-        detail::RowList<Band, detail::Live<Band>> levels;
+        detail::RowRing<Band, detail::Live<Band>> levels;
         static constexpr Band reachable{std::numeric_limits<double>::quiet_NaN(),
                                         std::numeric_limits<double>::quiet_NaN()};
         std::size_t counted() const noexcept { return levels.size(); }
@@ -4356,20 +4397,20 @@ private:
         void lose(std::size_t slot) noexcept {
             priced -= slot < priced;
             rested -= slot < rested;
-            if (slot < levels.size()) levels.erase(levels.begin() + slot);
+            if (slot < levels.size()) levels.erase(slot);
         }
         // It has gone behind the others, all of them counted.
         void to_back(std::size_t slot, const Band& own, bool level) noexcept {
             priced -= slot < priced;
             rested -= slot < rested;
-            std::copy(levels.begin() + slot + 1, levels.end(), levels.begin() + slot);
+            levels.to_back(slot);
             levels.back() = own;
             priced += level && priced + 1 == levels.size();
         }
         // The bounds without the levels of the orders that have left or moved.
         void widen() noexcept {
             ticks = {};
-            for (const auto& own : levels) ticks.edge(own);
+            for (std::size_t i = 0; i < levels.size(); ++i) ticks.edge(levels[i]);
             narrow = false;
             band.reset();
         }
@@ -4801,6 +4842,12 @@ private:
     // A number is no name of the table.
     void remember(const Name& id) { if (!id.number()) remember_letters(id); }
     void remember_letters(const Name& id);
+    // The same for the id of a held lot (Lot::seen). The table has had it since the lot opened, so
+    // nobody looks for it. Only the question is left whether the table grows.
+    void remember_held(const Name& id, bool seen) {
+        if (!seen) remember(id);
+        else if (!id.number()) state_.seen_at.lookup(state_);
+    }
     Price trigger(Price price, Side side, const Instruction& terms) const;
     void reset_book();
     // Does the projected book show the lots as they are? Without rows the sum says so.
@@ -5055,6 +5102,13 @@ private:
     template<class Record>
     void due_prices(const Lot& lot, const Exit& exit, const Round& round, std::optional<bool> limits,
                     const Eligible&, Record record) const;
+    // A trail that runs from the call leaves its name to a fixed stop that the price of the call has passed
+    // already: if the next price still reaches that one, the trade is the fixed stop's (recorded).
+    bool leaves_name(const TrailState& trail, const Working& fixed, Side side, double price) const {
+        return !round_ && market_.trail_meets_at_best && fixed.level && runs_from_call(trail)
+            && Price{Price::Stop, *fixed.level}.reached(side, price, market_.tick);
+    }
+    std::size_t named_leg(const Lot& lot, const Exit& exit, const Working& price, double here);
     // The exit gets a turn at this price, with this order.
     void collect_price(const Lot& lot, const Exit& exit, const Working& price, Order&& order, Round& round);
     void collect(const Lot& lot, const Exit& exit, Round& round, bool limits, const Eligible& = {});

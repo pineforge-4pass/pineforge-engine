@@ -234,13 +234,14 @@ bool tree_reads() {
         // 2241 -> 1120: two and one recolours per tree. No root move.
         // One key turn; the visit turns twice at the old fourth visit
         // in the first case, once in the second. Each touches <= 4 rows.
-        // Text bytes, Text, route, three splice nodes, two left counts,
-        // new visit and place = 10. Previously 13 plus four redundant
-        // colour writes per tree: 45 and 35 writes; now <= 34 and 24.
+        // Text bytes, Text, three splice nodes, two left counts, new
+        // visit and the tree's own row = 9, so <= 33 and 23 in all.
+        // expectation corrected: 10 -> 9, because a name has no route
+        // any more. The tree keeps its one entry in its bucket.
         std::size_t climbs = 0;
         for (auto step = k + 1 - 10; step >= 3 && step % 2; step >>= 1) ++climbs;
         const auto turns = k == 500 ? 3u : 2u;
-        const auto write_limit = 10 + 2 * 3 * climbs + 4 * turns;
+        const auto write_limit = 9 + 2 * 3 * climbs + 4 * turns;
         if (!writes) {
             std::cerr << "NOT COMPARED: expected positive name writes after " << k
                       << ", got " << writes << '\n';

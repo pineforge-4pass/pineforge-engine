@@ -960,6 +960,13 @@ maximum is the only bound.
 The summary records discovered and selected row counts, executed rows,
 skipped or not-run rows, and stage timings, including when a test fails.
 
+A test keeps to the same rule. A step that has to end before a deadline gets
+at least five times the time that it needs on a quiet machine. With less, a
+machine that is busy with other work can turn the row red without a fault.
+Two runs whose times are compared go beside each other on one processor, and
+the row compares their processor time (`tests/kept_pages.py`,
+`beside_each_other`).
+
 Every trusted post and PR proof job is a cold proof by construction. Manual
 runs select the full main-equivalent row set; there is no cache warm-up
 exception. A cold proof must inspect each profile's verdict and retained
@@ -2201,7 +2208,7 @@ The scan remains a regex index over lexed C++, not a general alias, type, prepro
 - `PF_STREAM_ENGINE_LAYOUT_VERSION` must rise when the range alters a layout-bearing declaration of `NativeStrategyHost`, of `NativeExecutionConsumer` or of a kernel type either reaches: a base clause, a non-static data member, a virtual function, or the underlying type of an enum.
 - `PF_STREAM_ENGINE_LAYOUT_VERSION` must also rise when the range changes a size or member row of the measured pins, `tests/stream_engine_layout_pins.inc`. The pins carry the stamp they were measured for; at the head that stamp must be the header's, so pins left behind by a raised stamp fail.
 
-Each stamp is judged alone, so a range that moves both layouts needs both raised, and a stamp never falls, but for a value that no release has carried (`NEVER_RELEASED`). Comments, white space, line breaks, assertion messages, function bodies, non-virtual member functions and static members are not layout. The covered types are derived from the tree at both ends of the range, never listed: the closure starts at the definitions of the two classes, in `include/pineforge/engine.hpp` and `src/native_execution_consumer.hpp`, and follows the kernel types their base clauses, data members and virtual functions name, the aliases on the way and the kernel classes derived from a covered one. The closure is deliberately wider than what the live runner reads directly, because the runner also runs its own copy of kernel functions on a module's objects. The source and compat adapter directories and `tests/test_abi_layout_probe.cpp` are outside the stage. A kernel file whose brackets do not pair is compared token by token, so every edit to it counts as a layout change until it parses again.
+Each stamp is judged alone, so a range that moves both layouts needs both raised, and a stamp never falls. Comments, white space, line breaks, assertion messages, function bodies, non-virtual member functions and static members are not layout. The covered types are derived from the tree at both ends of the range, never listed: the closure starts at the definitions of the two classes, in `include/pineforge/engine.hpp` and `src/native_execution_consumer.hpp`, and follows the kernel types their base clauses, data members and virtual functions name, the aliases on the way and the kernel classes derived from a covered one. The closure is deliberately wider than what the live runner reads directly, because the runner also runs its own copy of kernel functions on a module's objects. The source and compat adapter directories and `tests/test_abi_layout_probe.cpp` are outside the stage. A kernel file whose brackets do not pair is compared token by token, so every edit to it counts as a layout change until it parses again.
 
 The stage reads source text and cannot see a layout that moves for another reason. The CTest row `test_stream_engine_layout` (`tests/test_stream_engine_layout.cpp`) measures it: on real objects it takes `sizeof` of both classes and the offset and size of each member that the stamped reader touches (`runner/main.cpp` casts the handle, `src/live_report.cpp` reads it), and compares them with the pins. A member or a class size that moved under an unchanged stamp fails the row; so do pins measured for another stamp, a member without a pin and a pin without a member. The two checks close on each other: the row refuses a layout its pins do not describe, and the stage refuses pins edited to follow a layout while the stamp stays. The row prints the measured table in the pin file's own syntax on every run, so raising the stamp and replacing the pin rows with that table is the whole repair. The pins are measured on Linux x86_64 with GNU libstdc++; `tests/lanes.d/stream-engine-layout.cmake` registers the row on Linux x86_64 only, in every profile that builds tests there, and the row fails instead of passing where it is built with another C++ library. No other machine compares; `scripts/check_design_inventory.py` reads that registration condition.
 
@@ -2315,6 +2322,14 @@ corpus OLD once no open branch lacks the job.
 `scripts/check_weak_strategy_names.py` is the preflight stage `weak-strategy-names`; its tests are the stage `weak-strategy-names-tests`. Both run in the `fast` and default `all` tiers.
 
 The library asks a strategy for optional functions, such as `strategy_declares_bar_magnifier`, through a weak reference. On Linux that reference is a null pointer when the strategy leaves the function out. The linker of macOS refuses it, and no Linux build shows that. `PF_LINKED` in `src/strategy_module_symbol.hpp` leaves the reference out on macOS. The stage reads `include/` and `src/` and exits 1 for a weak declaration without `PF_WEAK_STRATEGY_EXPORT` (a weak function that has its body there is a definition and passes), for a use of such a function outside `PF_LINKED(...)`, and when it finds no such function at all.
+
+## Guard for code that knows a market
+
+`scripts/check_market_names.py` is the preflight stage `market-names`; its tests are the stage `market-names-tests`. Both run in the `fast` and default `all` tiers.
+
+The settings of a run tell the time zone and the trading hours of its market. A rule in the code that asks for one market by its name or its hours gives every other market other answers. The stage reads `include/` and `src/` and exits 1 for a string that is the time zone of a place, such as `America/New_York`, outside the table of their names (`src/timezone_names.hpp`), for a string that is trading hours, such as `0930-1600`, for an hour of the day in minutes, such as `4 * 60`, and for a comparison with `570` or `960`. Comments pass, and so do messages that give one of these as an example. The few places that still know a market stand in the script's list `KNOWN` with their number: one more fails, and one less, too, until it is off the list. A plain number that got a name first is not seen.
+
+The script reads any folder of C and C++, Python, JavaScript and TypeScript: `python3 scripts/check_market_names.py --root <checkout> <directory>...`. In the last three a product such as `5 * 60` is mostly a wait, so there it counts only where something is compared with it.
 
 ## Guard for tests that the kernel-only build cannot link
 

@@ -1647,27 +1647,39 @@ const std::vector<Scene> between_two_ticks{
     {"a limit at three ticks and a half below zero on a still bar", scaled, still_at_a_half, [](Host& h, int bar) {
         if (bar == 1) h.send("own", Host::order(no::Transact{-1}, Limit{-3.5}));
     }, "2 own 0/-1@-3.5, holds -1"},
-    // The way runs past an order at 0 unseen. That one has its turn at the next halt, and a limit pays its own level.
-    // Red before: where the way turned beyond 0, but on its tick, the limit paid that price.
+    // For an order of the host "0 is a price like any other" (the same page), as it is for a program by itself. Red
+    // before: where the way turned beyond 0, but on its tick, the limit paid that price.
     {"a limit at zero, and the way turns between two ticks beyond it", fifo, turns_beyond_zero,
      [](Host& h, int bar) { one_and_its_close(h, bar, -1, Limit{0}); },
      "1 a 0/-1@4, 2 own 1/0@0, holds 0, -1 a 4>0 own 2=4"},
-    // "A stop at exactly 0 hides the stops behind it, whether the script or the program has sent it. A stop whose level
-    // the price has passed unseen trades at the price where the bar's path stops next" (the same page). Red before: the
-    // way halted at -0.25, and both traded there.
+    // So each of these stops trades at its own level (tests/test_host_orders_at_zero.cpp). Red before: where the first of
+    // them was at 0, the way halted at -0.25, and both traded there.
+    // expectation corrected: both at -4 -> at 0 and at -0.25, because a stop of the host at 0 hides none any more.
     {"a stop between two ticks behind one at zero", fifo, past_zero, [](Host& h, int bar) {
         if (bar == 0) h.enter("a", 3);
         if (bar == 1) { h.send("own", Host::reduce(1, Stop{0})); h.send("far", Host::reduce(1, Stop{-0.25})); }
-    }, "1 a 0/3@4, 2 own 1/0@-4, 2 far 1/0@-4, holds 1, 1 a 4>-4 own 2=-8, 1 a 4>-4 far 2=-8"},
-    // Red before: behind the trade at 0.25 the way halted at 0 for what counts in ticks, and the stop there traded.
+    }, "1 a 0/3@4, 2 own 1/0@0, 2 far 1/0@-0.25, holds 1, 1 a 4>0 own 2=-4, 1 a 4>-0.25 far 2=-4.25"},
+    // expectation corrected: `far` at -4 -> at 0, because the way sees it there.
     {"a stop at zero behind one between two ticks", fifo, past_zero, [](Host& h, int bar) {
         if (bar == 0) h.enter("a", 3);
         if (bar == 1) { h.send("own", Host::reduce(1, Stop{0.25})); h.send("far", Host::reduce(1, Stop{0})); }
-    }, "1 a 0/3@4, 2 own 1/0@0.25, 2 far 1/0@-4, holds 1, 1 a 4>0.25 own 2=-3.75, 1 a 4>-4 far 2=-8"},
-    // Its stop lies at 0 where the way turns. Red before: it traded there as the way left that price.
+    }, "1 a 0/3@4, 2 own 1/0@0.25, 2 far 1/0@0, holds 1, 1 a 4>0.25 own 2=-3.75, 1 a 4>0 far 2=-4"},
+    // "A stop of the script at exactly 0 hides only the script's own stops behind it. One whose level the price has passed
+    // unseen trades at the price where the bar's path stops next, also when it stops there for an order of the program"
+    // (the same page). Red before: all four traded at -4.
+    {"a stop of the script behind one of the host at zero", fifo, past_zero, [](Host& h, int bar) {
+        if (bar == 0) h.enter("a", 3);
+        if (bar == 1) { h.send("own", Host::reduce(1, Stop{0})); h.leave("x", "a", none, -1); }
+    }, "1 a 0/3@4, 2 own 1/0@0, 2 x 2/0@-1, holds 0, 1 a 4>0 own 2=-4, 2 a 4>-1 x 2=-10"},
+    {"a stop of the host behind one of the script at zero", fifo, past_zero, [](Host& h, int bar) {
+        if (bar == 0) h.enter("a", 3);
+        if (bar == 1) { h.leave("x", "a", none, 0); h.send("own", Host::reduce(1, Stop{-1})); }
+    }, "1 a 0/3@4, 2 own 1/0@-1, 2 x 2/0@-1, holds 0, 1 a 4>-1 own 2=-5, 2 a 4>-1 x 2=-10"},
+    // Its stop lies at 0 where the way turns.
+    // expectation corrected: at -4.5 -> at 0, because the way sees the stop as it leaves that price.
     {"a trail without a distance, and the way turns at zero", fifo, turns_at_zero,
      [](Host& h, int bar) { one_and_its_close(h, bar, 1, Trail{0, std::nullopt}); },
-     "1 a 0/1@4, 2 own 1/0@-4.5, holds 0, 1 a 4>-4.5 own 2=-8.5"},
+     "1 a 0/1@4, 2 own 1/0@0, holds 0, 1 a 4>0 own 2=-4"},
     // The way has run past nothing that was sent behind 0. Such a limit pays the price at its turn, as in a program by
     // itself. Red before: it paid its own level, which the price had left before it was sent.
     {"a limit that the host sends when the way is behind zero", fifo, past_zero, [](Host& h, int bar) {
@@ -1698,8 +1710,8 @@ const std::vector<Scene> between_two_ticks{
         h.send("in", Host::order(no::Transact{1}, Limit{99.75}));
         h.send("own", h.after("in", Host::reduce(1, Trail{0, 100})));
     }, "1 in 0/1@99.75, 2 own 1/0@100, holds 0, 1 in 99.75>100 own 2=0.25"},
-    // A start of 0 is none, and the trail runs from its call on. Red before: a start within a tick of 0 was none, too, and
-    // this trail closed at once at 4.
+    // A trail of the host waits for its start. Red before: a start within a tick of 0 was none, and this trail closed at
+    // once at 4.
     {"a trail that starts at three quarters of a tick", fifo, down_to_a_start,
      [](Host& h, int bar) { one_and_its_close(h, bar, -1, Trail{1, 0.75}); },
      "1 a 0/-1@4, 3 own 1/0@1.5, holds 0, -1 a 4>1.5 own 3=2.5"},

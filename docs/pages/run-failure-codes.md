@@ -178,10 +178,16 @@ Their retryability and typed arguments are listed below.
 
 The 1.12.0 addition is `pine_timezone_error` (class `strategy`), the refusal
 of a timezone argument that the calendar does not accept. Its retryability and
-typed arguments are listed below.
-A timezone database lookup that cannot be carried out raises `out_of_memory`
-for a memory failure or `engine_unclassified_error` for another host failure,
-including a missing database directory and a zone file that is cut short.
+typed arguments are listed below. A timezone database lookup that cannot be
+carried out raises `out_of_memory` for a memory failure or
+`engine_unclassified_error` for another host failure, including a missing
+database directory and a zone file that is cut short. The same goes for the
+C library when it gets no memory or no file descriptor to read the zone. Rare
+cases of this still say nothing. Beside other threads the C library can fail
+twice in a row, and the run goes on in UTC. Where `TZ` is not set, the caller's
+own local time can be UTC behind a run until the caller's next `tzset()`. And
+`EST5EDT`, `CST6CDT`, `MST7MDT` and `PST8PDT` are rules as well as files: the
+run goes on with the rule that holds since 2007, so earlier dates can be wrong.
 
 The run-quota additions are `run_descriptor_limit_exceeded` (74),
 `run_quota_configuration_invalid` (78), and `run_resource_quota_exceeded`

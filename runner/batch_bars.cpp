@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "batch.hpp"
 #include "bar_csv.hpp"
+#include "open_quote.hpp"
 #include <pineforge/detail/heap_files.hpp>
 #include <cerrno>
 #include <climits>
@@ -120,9 +121,12 @@ public:
 
 // The rows of one CSV file, read in pieces of 64 KiB. Of the text only the part
 // not yet used is kept. Field views point at it except when quotes must be
-// unescaped.
+// unescaped. `refuse` gets the words for a file in which a quotation mark hides
+// rows, to stand behind its name.
 class Csv {
     const string& path_;
+    std::function<void(const string&)> refuse_;
+    std::size_t names_ = 0; // the cells of the first row
     std::ifstream in_;
     bool pipe_ = false;
     Sha256* raw_ = nullptr;
@@ -148,11 +152,31 @@ class Csv {
         if (raw_) raw_->update({text_.data() + kept, got});
         input_ = {text_.data(), kept + got};
     }
+    // A row in which a quotation mark can hide others: one with a line end in a cell, and the last one of the file,
+    // which can leave a mark open. Then a cell holds all that stood behind the mark. If that is a further row or a
+    // cell that has a name, it would be lost without a word.
+    void check_marks(string_view text, int64_t before) const {
+        const auto mark = open_quote(text);
+        if (mark.at == text.npos) return;
+        const auto ahead = text.substr(0, mark.at), behind = text.substr(mark.at + 1);
+        const bool closed = mark.end != text.npos;
+        if (!closed && !holds_rows(behind) && (row_.size() >= names_ || behind.find(',') == behind.npos)) return;
+        const auto line_of = [&](std::size_t place) {
+            auto at = before + 1;
+            for (std::size_t i = 0; i < place; ++i) at += text[i] == '\n' || (text[i] == '\r' && text[i + 1] != '\n');
+            return static_cast<std::uint64_t>(at);
+        };
+        refuse_(open_quote_text(line_of(mark.at), column_behind(ahead.substr(ahead.find_last_of("\r\n") + 1)),
+                                closed ? line_of(mark.end) : 0));
+    }
 public:
-    explicit Csv(const string& path) : path_(path), in_(path, std::ios::binary), text_(65536) {
+    Csv(const string& path, std::function<void(const string&)> refuse)
+        : path_(path), refuse_(std::move(refuse)), text_(65536) {
+        const auto source = bars_at(path);
+        in_.open(source, std::ios::binary);
         if (!in_.good()) unreadable();
         std::error_code none;
-        pipe_ = !std::filesystem::is_regular_file(path, none);
+        pipe_ = !std::filesystem::is_regular_file(source, none);
         row_.reserve(8);
     }
     Csv(const Csv&) = delete;
@@ -171,7 +195,12 @@ public:
             const auto from = input_;
             const auto before = line;
             take();
-            if (!input_.empty() || end_) return row_;
+            if (!input_.empty() || end_) {
+                if (input_.empty() || line > before + 1)
+                    check_marks(from.substr(0, from.size() - input_.size()), before);
+                if (!names_) names_ = row_.size();
+                return row_;
+            }
             // The text ended inside this row or right behind it. Take it again with more.
             input_ = from;
             line = before;
@@ -399,7 +428,10 @@ Bars csv_bars(const string& path, std::size_t expected, const string& frame, Csv
                        : security ? "--aux-security-feed: " : aux ? "--symbol-feeds: " : "--ohlcv: ";
     const bool whole = mode != CsvMode::Values || extras; // also the digest of the file itself
     Sha256 raw;
-    Csv csv(path);
+    Csv csv(path, [&](const string& why) {
+        throw Failure(label + path + why, aux ? "symbol_feeds_refused" : "chart_bars_unreadable",
+                      object({{"reason", aux ? "feed_not_utf8_csv" : "value"}}));
+    });
     csv.begin(whole ? &raw : nullptr, aux || security);
     const auto& header = csv.next();
     const char* names[] = {"open","high","low","close","volume","timestamp","time_close"};
@@ -696,7 +728,7 @@ Recorded load_recorded(const string& key, const string& path, std::size_t expect
     rows.names = {"value"};
     try {
         Sha256 raw;
-        Csv csv(path);
+        Csv csv(path, [&](const string& why) { throw FeedInputError(path + why, "feed_not_utf8_csv"); });
         csv.begin(&raw, true);
         rows.find(csv.next(), expected);
         while (csv.has_row()) {

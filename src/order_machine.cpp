@@ -409,7 +409,7 @@ std::size_t Machine::resolve(const Lot& lot, const storage::Held<Leg>& legs, con
             const double bare = prices.trail_level(*next.best, next.offset, side == Side::Buy);
             // At one tick the nearer of the bare numbers counts, the fixed one when they are equal.
             if (!stop.level || sign(side) * (p == *stop.level ? bare - fixed : p - *stop.level) < 0)
-                stop = {Price::Stop, p, start.leg};
+                stop = {Price::Stop, p, now && leaves_name(next, stop, side, *now) ? stop.leg : start.leg};
         } else if (!stop.level) stop.leg = start.leg;
     }
     if (stop.level || start.level) work[count++] = stop;
@@ -612,12 +612,11 @@ void State::Names::lift(Place& place) {
     change(place.root, [&](Node& node) { node.visit = first; });
 }
 
-void State::Names::tree(Place& place, bool from_list) {
+void State::Names::tree(Place& place) {
     place.root = place.first;
     auto previous = none;
     for (auto i = place.first; i != none;) {
         auto node = nodes[i];
-        if (from_list) node.next = routes[i].next;
         node.previous = previous;
         node.parent = node.child[0] = node.child[1] = none;
         node.red = false;
@@ -636,84 +635,139 @@ void State::Names::tree(Place& place, bool from_list) {
     }
 }
 
-// A wider mask sorts short lists directly by hash. Materialize its splits
-// only on a path that can form a tree or already has one. Split in bit
-// order: a tree rebuilt at an intermediate width determines the next split.
-std::size_t State::Names::slot(std::uint32_t hash, const State& state) {
-    auto i = hash & (State::first_places - 1);
-    for (auto bit = State::first_places; bit < state.name_places; bit *= 2) {
-        const auto old = places[i];
-        const bool upper_half = (hash & bit) != 0;
-        if (old.halves != none) {
-            i = old.halves + upper_half;
-            continue;
-        }
-        if (old.size + 1 < tree_size) break;
-        const auto differing = (old.any ^ hash) | (old.all ^ hash);
-        if (!(differing & (state.name_places - 1))) break;
-        const auto halves = places.size();
-        Place low, high;
-        if (!((old.any ^ old.all) & bit)) {
-            // Even a large collision tree moves intact in constant work.
-            (old.any & bit ? high : low) = old;
-        } else {
-            std::size_t lower = none, upper = none;
-            const auto link = [&](std::size_t tail, std::size_t next) {
-                if (old.root != none) {
-                    change(tail, [&](Node& node) { node.next = next; });
-                } else {
-                    auto row = routes[tail];
-                    if (row.next == next) return;
-                    row.next = next;
-                    routes.set(tail, row);
-                }
-            };
-            for (auto j = old.first; j != none;) {
-                auto node = routes[j];
-                if (old.root != none) node.next = nodes[j].next;
-                const bool up = (node.hash & bit) != 0;
-                auto& tail = up ? upper : lower;
-                auto& half = up ? high : low;
-                if (tail == none) half.first = j;
-                else link(tail, j);
-                tail = j;
-                half.include(node.hash);
-                j = node.next;
-            }
-            for (auto tail : {lower, upper}) link(tail, none);
-            for (auto* half : {&low, &high}) {
-                if (old.root == none) continue;
-                if (half->size <= list_size) {
-                    // Preserve visit order; subsequent list insertions precede these.
-                    auto order = nodes.size();
-                    for (auto j = half->first; j != none;) {
-                        auto node = nodes[j];
-                        node.visit = none;
-                        node.order = --order;
-                        nodes.set(j, node);
-                        routes.set(j, {node.next, node.hash});
-                        j = node.next;
-                    }
-                } else tree(*half, false);
-            }
-        }
-        places.push_back(low);
-        places.push_back(high);
-        Place branch;
-        branch.halves = halves;
-        places.set(i, branch);
-        i = halves + upper_half;
+// The bucket for this hash. As long as there is one leaf, nobody has to ask which.
+std::size_t State::Names::bucket(std::uint32_t hash) const {
+    const auto end = hash % leaf_buckets;
+    if (leaves.size() == 1) return end;
+    return leaves[(hash / leaf_buckets) & (leaves.size() - 1)] / leaf_unit * leaf_buckets + end;
+}
+
+void State::Names::put(std::uint32_t hash, std::uint32_t entry) {
+    for (;;) {
+        const auto at = bucket(hash);
+        auto names = buckets[at];
+        if (names.add(hash, entry)) return buckets.set(at, names);
+        part(hash);
     }
-    return i;
+}
+
+// Parts the leaf of this hash. No leaf goes by more bits than the table has places for: with so many
+// a bucket has the names of one place, and they become a tree before it is full.
+void State::Names::part(std::uint32_t hash) {
+    const auto row = leaves[(hash / leaf_buckets) & (leaves.size() - 1)];
+    const std::size_t leaf = row / leaf_unit, bits = row % leaf_unit;
+    const auto step = std::size_t{1} << bits; // the rows of this leaf are so far apart
+    const auto bit = leaf_buckets << bits;
+    // Its other half is there before anything moves.
+    const auto fresh = buckets.size() / leaf_buckets;
+    while (buckets.size() < (fresh + 1) * leaf_buckets) buckets.push_back({});
+    if (step == leaves.size())
+        for (std::size_t i = 0; i < step; ++i) leaves.push_back(leaves[i]);
+    // The names of such a tree can belong to both halves.
+    const auto both = [&](std::uint32_t entry) {
+        return (entry & Bucket::tree) && trees[entry ^ Bucket::tree].places <= bit;
+    };
+    for (std::size_t end = 0; end < leaf_buckets; ++end) {
+        const auto names = buckets[leaf * leaf_buckets + end];
+        Bucket half[2];
+        for (std::size_t i = 0; i < Bucket::room; ++i)
+            if (const auto entry = names.entry[i])
+                half[(names.hash[i] & bit) && !both(entry)].add(names.hash[i], entry);
+        buckets.set(leaf * leaf_buckets + end, half[0]);
+        buckets.set(fresh * leaf_buckets + end, half[1]);
+    }
+    for (auto i = (hash / leaf_buckets) & (step - 1); i < leaves.size(); i += step)
+        leaves.set(i, static_cast<std::uint32_t>(((i & step) ? fresh : leaf) * leaf_unit + bits + 1));
+    // Until now such a tree has stood in the lower half. It is alone in its bucket, where all names are
+    // its own.
+    for (std::size_t end = 0; end < leaf_buckets && !trees.empty(); ++end) {
+        const auto at = leaf * leaf_buckets + end;
+        const auto entry = buckets[at].entry[0];
+        if (!both(entry)) continue;
+        buckets.set(at, {});
+        split(entry ^ Bucket::tree, 2 * bit);
+    }
+}
+
+// Splits a tree for so many places. Its entry has left its bucket, and those of its parts come there.
+// It goes bit by bit: a tree rebuilt at an intermediate width determines the next split.
+void State::Names::split(std::uint32_t number, std::size_t places) {
+    auto place = trees[number];
+    for (; place.places < places; place.places *= 2) {
+        const auto bit = place.places;
+        if (!((place.any ^ place.all) & bit)) continue; // even a large collision tree moves intact in constant work
+        Place half[2];
+        std::size_t tail[2] = {none, none};
+        for (auto i = place.first; i != none;) {
+            const auto node = nodes[i];
+            const bool upper = (node.hash & bit) != 0;
+            if (tail[upper] == none) half[upper].first = i;
+            else change(tail[upper], [&](Node& row) { row.next = i; });
+            tail[upper] = i;
+            half[upper].include(node.hash);
+            i = node.next;
+        }
+        for (const auto last : tail) change(last, [](Node& row) { row.next = none; });
+        for (auto& one : half) {
+            one.places = 2 * bit;
+            if (one.size > list_size) {
+                tree(one);
+                auto own = number; // the lower half keeps it
+                if (&one == half) {
+                    trees.set(own, one);
+                } else {
+                    own = static_cast<std::uint32_t>(trees.size());
+                    trees.push_back(one);
+                }
+                split(own, places);
+                continue;
+            }
+            // Preserve visit order; subsequent list insertions precede these.
+            auto order = nodes.size();
+            for (auto i = one.first; i != none;) {
+                auto node = nodes[i];
+                node.visit = none;
+                node.order = --order;
+                nodes.set(i, node);
+                put(node.hash, static_cast<std::uint32_t>(i + 1));
+                i = node.next;
+            }
+        }
+        return;
+    }
+    trees.set(number, place);
+    put(place.all, Bucket::tree | number);
+}
+
+// The tree that has this hash, if there is one. Nobody splits a tree before it is asked for: only then
+// does it follow the table that has grown since.
+std::optional<std::uint32_t> State::Names::tree_at(std::uint32_t hash, std::size_t places) {
+    if (trees.empty()) return {};
+    const auto at = bucket(hash);
+    auto names = buckets[at];
+    for (auto& entry : names.entry) {
+        if (!(entry & Bucket::tree)) continue;
+        const auto number = entry ^ Bucket::tree;
+        const auto place = trees[number];
+        if (!place.holds(hash)) continue;
+        if (place.places == places) return number;
+        entry = 0;
+        buckets.set(at, names);
+        split(number, places);
+        return tree_at(hash, places); // one of its parts can have it
+    }
+    return {};
 }
 
 // The ids already placed decide whether the table doubles before the next.
 void State::Names::lookup(State& state) {
-    if (places.empty()) {
-        places.prefer(24 * 1024);
-        routes.prefer(32 * 1024);
+    if (leaves.empty()) {
+        // The rows that every look needs lie in memory before all others.
+        buckets.prefer(32 * 1024);
+        leaves.prefer(8 * 1024);
+        while (buckets.size() < leaf_buckets) buckets.push_back({});
+        leaves.push_back(0);
     }
-    while (places.size() < State::first_places) places.push_back({});
     // Each insertion adds at most one name. Test the current table's
     // threshold directly, including any earlier split due to collisions.
     if (nodes.size() > state.name_places - state.name_places / State::load_divisor)
@@ -727,17 +781,15 @@ std::optional<std::size_t> State::Names::find(storage::Key key) const {
 
 std::optional<std::size_t> State::Names::find(std::string_view name, std::uint32_t hash) const {
     if (nodes.empty()) return {};
-    auto place = places[hash & (first_places - 1)];
-    for (auto bit = first_places; place.halves != none; bit *= 2)
-        place = places[place.halves + ((hash & bit) != 0)];
-    if ((hash & place.all) != place.all || (hash | place.any) != place.any) return {};
-    if (place.root == none) {
-        for (auto i = place.first; i != none;) {
-            const auto row = routes[i];
-            if (row.hash == hash && nodes.pool()->equal(nodes[i].key, name)) return i;
-            i = row.next;
+    const auto names = buckets[bucket(hash)];
+    for (std::size_t at = 0; at < Bucket::room; ++at) {
+        const auto entry = names.entry[at];
+        if (!(entry & Bucket::tree)) {
+            if (entry && names.hash[at] == hash && nodes.pool()->equal(nodes[entry - 1].key, name)) return entry - 1;
+            continue;
         }
-    } else {
+        const auto place = trees[entry ^ Bucket::tree];
+        if (!place.holds(hash)) continue;
         constexpr auto sign_bit = std::numeric_limits<std::int32_t>::max() + 1U;
         for (auto i = place.root; i != none;) {
             const auto row = nodes[i];
@@ -749,29 +801,67 @@ std::optional<std::size_t> State::Names::find(std::string_view name, std::uint32
             }
             i = row.child[right];
         }
+        return {};
     }
     return {};
 }
 
 void State::Names::add(State& state, std::uint32_t hash, storage::Text key, std::string_view name) {
     const auto id = nodes.size();
-    const auto index = slot(hash, state);
-    auto place = places[index];
-    const bool full = place.size + 1 >= tree_size;
-    routes.push_back({place.first, hash});
-    Node node{{}, hash, key, id, place.first};
-    place.include(hash);
-    if (place.root != none) {
-        hang(place, id, node, name);
+    if (id + 1 >= Bucket::tree) throw std::length_error("order name capacity exhausted");
+    if (const auto number = tree_at(hash, state.name_places)) {
+        auto place = trees[*number];
+        place.include(hash);
+        hang(place, id, {{}, hash, key, id}, name);
         lift(place);
-        places.set(index, place);
+        trees.set(*number, place);
         return;
     }
-    nodes.push_back(node);
+    nodes.push_back({{}, hash, key, id});
+
+    // How many names has its place with this one? With fewer than 64 places they stand in several
+    // buckets of the first leaf.
+    const auto own = bucket(hash), leaf = own - hash % leaf_buckets;
+    const auto step = std::min(state.name_places, leaf_buckets);
+    const auto beside = [&](const Bucket& names, std::size_t at) {
+        return names.entry[at] && !(names.entry[at] & Bucket::tree)
+            && !((names.hash[at] ^ hash) & (state.name_places - 1));
+    };
+    std::size_t size = 1;
+    for (auto at = leaf + hash % step; at < leaf + leaf_buckets; at += step) {
+        const auto names = buckets[at];
+        for (std::size_t i = 0; i < Bucket::room; ++i) size += beside(names, i);
+    }
+    if (size < tree_size || state.name_places < tree_places) {
+        put(hash, static_cast<std::uint32_t>(id + 1));
+        if (size >= tree_size) state.name_places *= 2;
+        return;
+    }
+    // Too many for a list. The tree takes them in the order of the list, the youngest first.
+    auto names = buckets[own];
+    std::array<std::pair<std::size_t, std::size_t>, Bucket::room + 1> list; // the order and number of each
+    list[0] = {id, id};
+    size = 1;
+    for (std::size_t i = 0; i < Bucket::room; ++i) {
+        if (!beside(names, i)) continue;
+        const std::size_t number = std::exchange(names.entry[i], 0) - 1;
+        const auto order = nodes[number].order; // less than that of the new name
+        auto at = size++;
+        for (; list[at - 1].first < order; --at) list[at] = list[at - 1];
+        list[at] = {order, number};
+    }
+    Place place;
     place.first = id;
-    if (full && state.name_places >= tree_places) tree(place, true);
-    places.set(index, place);
-    if (full && state.name_places < tree_places) state.name_places *= 2;
+    place.places = state.name_places;
+    for (std::size_t i = 0; i < size; ++i)
+        change(list[i].second, [&](Node& row) {
+            row.next = i + 1 < size ? list[i + 1].second : none;
+            place.include(row.hash);
+        });
+    tree(place);
+    names.add(place.all, Bucket::tree | static_cast<std::uint32_t>(trees.size()));
+    trees.push_back(place);
+    buckets.set(own, names);
 }
 
 void Machine::remember_letters(const Name& id) {
@@ -786,8 +876,9 @@ void Machine::remember_letters(const Name& id) {
     try {
         names.add(state_, hash, key, name);
     } catch (...) {
+        // Its bucket gets the name last, so nothing of it is left. A leaf that was just parting stays as it
+        // is: the run is over.
         state_.seen.pop_back();
-        if (names.routes.size() > at) names.routes.pop_back();
         if (names.size() > at) names.nodes.pop_back();
         throw;
     }
@@ -828,6 +919,7 @@ struct Machine::Round {
         bool insert(storage::Key key, const T& value = T{}) { return rows().insert(key, value); }
         void set(storage::Key key, const T& value) { rows().set(key, value); }
         bool erase(storage::Key key) { return rows_ && rows_->erase(key); }
+        bool empty() const { return !rows_ || rows_->empty(); }
         void clear() { if (rows_) rows_->clear(); }
     };
     Round(const storage::Shared& pool, double price, double chart,
@@ -957,10 +1049,10 @@ struct Machine::Round {
     Ticket last_named = 0;
     std::size_t walks = 0; // those over all orders
     enum class Names { None, Listed, InVain } names = Names::None;
-    // A ticket no longer says where its order stands.
-    void tickets_moved() {
-        if (names == Names::Listed) names = Names::InVain;
-    }
+    // A ticket no longer says where its order stands, or the order has other words in its row. Whoever goes by a list
+    // of turns makes that anew.
+    bool astray = false;
+    void tickets_moved() { astray = true; names = names == Names::Listed ? Names::InVain : names; }
     const PriceLeg* leg = nullptr;
     std::optional<double> paused; // the last tick where a start halted the walk
     std::optional<double> halted; // where the way has halted last on this leg, or where the leg begins
@@ -1061,8 +1153,8 @@ struct Machine::Round {
         return due.reached(side, price, tick, beyond)
             || (onward && beyond && due.reached(side, price, tick) && due.reached(side, *onward, tick, true));
     }
-    // The same for a price of this order. One that goes on no tick meets the print itself. Only where
-    // both name a tick, that is what counts. The way doesn't see an order at Market::unseen as it leaves there.
+    // The same for a price of this order. One that goes on no tick meets the print itself. Only where both name
+    // a tick, that is what counts. Any other one at Market::unseen isn't seen by the way that leaves there.
     bool reached(const Machine& machine, const Order& order, const Price& own, bool beyond = false) const {
         const auto due = machine.trigger(own, order.side, order.terms);
         const bool in_ticks = !order.terms.as_sent || (machine.on_a_tick(due.level) && machine.on_a_tick(chart));
@@ -1070,7 +1162,7 @@ struct Machine::Round {
         const auto leaves = [&] {
             const bool raw = order.terms.as_sent && !machine.on_a_tick(toward);
             return due.reached(order.side, raw ? toward : *onward, raw ? 0 : tick, true)
-                && due.level != machine.unseen_level(/*falls=*/*onward < here);
+                && (order.terms.as_sent || due.level != machine.unseen_level(/*falls=*/*onward < here));
         };
         return due.reached(order.side, here, tick, beyond)
             || (onward && beyond && due.reached(order.side, here, tick) && leaves());
@@ -1107,13 +1199,13 @@ struct Machine::Round {
             const auto unseen = machine.unseen_level(/*falls=*/to < from);
             return unseen && std::min(from, to) < *unseen && std::max(from, to) > *unseen;
         };
-        // An order whose prices stay what they are goes from the last price itself to this print. No halt has shown
-        // that a single trade jumps over such a limit where its level counts for the tick of the trade.
+        // An order whose prices stay what they are is seen at every level, and goes from the last price itself to
+        // this print. No halt has shown that a single trade jumps over such a limit where its level counts for the
+        // tick of the trade.
         const double last = halted.value_or(origin); // the others have had no turn at a halt between two ticks
         const bool ticks = across(origin, price);
-        const bool raw = (chart == price ? ticks : across(origin, chart)) && across(last, chart) && machine.sends_in();
-        const bool jumped = !raw && jumps() && (chart != price || machine.mark(origin) == price) && machine.sends_in();
-        if (!ticks && !raw && !jumped) return;
+        const bool jumped = jumps() && (chart != price || machine.mark(origin) == price) && machine.sends_in();
+        if (!ticks && !jumped) return;
         // On the tick of that level the step has run past nothing.
         const bool falls = price < origin;
         const bool beyond = !ticks
@@ -1123,11 +1215,11 @@ struct Machine::Round {
         const auto meet = [&](Ticket place, Price order, Side side, const Instruction& terms) {
             if (order.kind == Price::Market || order.kind == Price::Trail) return;
             const bool own = terms.as_sent;
-            if (own ? !raw && !jumped : !ticks) return;
+            if (own ? !jumped : !ticks) return;
             const double from = own ? last : before, to = here(terms), size = own ? 0 : tick;
             const auto due = machine.trigger(order, side, terms);
             if (due.reached(side, from, size) || !due.reached(side, to, size)) return;
-            if (!(own && jumped) && beyond && due.reached(side, to, size, true) && !machine.on_tick_of(due, side, to))
+            if (!own && beyond && due.reached(side, to, size, true) && !machine.on_tick_of(due, side, to))
                 machine.state_.run_past.insert(place);
             else if (order.kind == Price::Limit) met.insert(place);
         };
@@ -2251,24 +2343,24 @@ void Machine::look_with_position(double price, Steps position) {
     if (!money_) return;
     if (!calls_wait()) return money_->pass(price);
     auto due = money_->look(price, waiting()); // The account puts the print on its own tick.
-    // Where a limit leaves a call no units, none is made that is one order, and none beside the close
-    // of a limit. A count that is due has been found by this look, whether the program has heard of
-    // it or not.
-    const bool stopped = due.close
-        || (due.highest && limits_ && !limits_->left_to_call(limits_->due().empty()));
+    // Under ANY a call that a limit stops keeps its units of each lot, also beside the close of that limit.
+    const bool keeps = !due.highest && limits_ && !limits_->left_to_call(/*of_account=*/true);
+    // Otherwise none is made where a limit leaves it no units, and none beside the close of a limit. A count that is
+    // due has been found by this look, whether the program has heard of it or not.
+    const bool stopped = !keeps && (due.close
+        || (due.highest && limits_ && !limits_->left_to_call(limits_->due().empty())));
     // Every look at which money is missing, or at which a call found after a lot still waits, takes
     // the next number, made or not. A call that is made takes its number with its name, and that also
     // happens at its own turn, where nobody looks. A call that a limit holds back is never made, so
     // the look has to spend its number.
     if (stopped && finds_call(due, position)) ++state_.margin_calls;
-    if (due.close) return replace_call(*due.close);
     check_due(due);
     // Nothing held, or a new shortage, takes the waiting call away: a later one is a new call, with
     // a new place and the next number. It is made at every halt's look, also after a recovery.
     if (!position || due.sent || stopped) withdraw_call();
-    if (!position || stopped) return;
-    if (due.steps) update(due, position);
-    issue_waiting_call();
+    if (position && !stopped && due.steps) update(due, position);
+    if (position && !stopped) issue_waiting_call();
+    if (due.close) replace_call(*due.close);
 }
 
 // Send it for all that is held here, behind what waits already, and
@@ -2727,13 +2819,15 @@ std::size_t Machine::row_of(Ticket ticket) const {
 std::pair<Steps, std::size_t> Machine::prepare_close(const Scope& scope) {
     Steps held = 0;
     std::size_t count = 0;
+    bool seen = false;
     each_named(scope.id, [&](std::size_t place, const Lot& lot) {
         if (!round_) sleep_exits(state_.lots[place]); // in one they have their turns before it
         held = wrapped_sum(held, lot.steps);
+        seen |= lot.seen;
         ++count;
     });
     // An accepted close that names an id looks it up at the call.
-    if (count && !scope.id.empty()) remember(scope.id);
+    if (count && !scope.id.empty()) remember_held(scope.id, seen);
     return {held, count};
 }
 
@@ -3476,17 +3570,19 @@ Machine::Quote Machine::quote(Instruction terms, Side side, OrderSize size, Pric
         // out can lie below zero.
         const Steps older = same_member && in_book(*old) ? old->called() : 0;
         const Steps apart = spent_of_limit(on_side, older);
+        std::optional<Steps> room;
         if (limit->steps) {
-            const Steps room = difference(*limit->steps, apart);
-            next.spare = difference(room, own);
-            own = std::min(own, room);
+            room = difference(*limit->steps, apart);
         } else {
             // A fine grid can count the order but not the whole limit. That
             // limit is more than the book can hold, so left is never below 0.
+            // Its count is asked for only where the order doesn't fit.
             const double left = limit->units - book_units(apart, market_.step);
-            const auto room = whole_step_size(left, market_.step).steps;
-            if (room) next.spare = difference(*room, own);
-            if (size.units > left) own = room.value_or(own);
+            if (size.units > left) room = whole_step_size(left, market_.step).steps;
+        }
+        if (room) {
+            next.spare = difference(*room, own);
+            own = std::min(own, *room);
         }
     }
     const auto total = trade_steps(own, to_close);
@@ -3602,9 +3698,9 @@ Outcomes Machine::submit(Quote&& quote, Address target, Ticket continuing) {
         old->lowered = 0;
         old->spare = next.spare;
         old->sent = next.sent;
+        tickets_moved(); // its own says no more which turn it has
         if (round_ && correction) round_->corrected.push_back(before);
-        return {{correction ? What::Corrected : What::Kept, old->terms.key,
-                 before, before, Why::None, state_.here}};
+        return {{correction ? What::Corrected : What::Kept, old->terms.key, before, before, Why::None, state_.here}};
     }
     if (next.steps && next.price.kind == Price::Market) {
         // A correction changes the magnitude already played, irrespective
@@ -4149,10 +4245,10 @@ void Machine::bind_trails(const Eligible& eligible) {
 
 bool Machine::runs_from_call(const Order& close) const {
     const auto& sent = close.sent;
-    const double tick = close.terms.as_sent ? 0 : market_.tick == 0 ? market_.levels.tick : market_.tick;
-    // Only a start within a tick can count as 0, and one that stays as it was sent only if it is 0. One that is missing
-    // is no number.
-    if (!market_.zero_start_is_none || sent.kind != Price::Trail || !(std::abs(sent.level) <= tick)) return false;
+    const double tick = market_.tick == 0 ? market_.levels.tick : market_.tick;
+    // Only a start within a tick can count as 0, and none that stays as it was sent. A missing one is no number.
+    if (close.terms.as_sent || !market_.zero_start_is_none || sent.kind != Price::Trail
+        || !(std::abs(sent.level) <= tick)) return false;
     return closing_price(sent, close.side).level == closing_price({sent.kind, 0, sent.limit}, close.side).level;
 }
 
@@ -5126,7 +5222,7 @@ Machine::RankedLot Machine::rank_of(std::size_t index) {
     const auto at = names.at({0, id.letters()});
     auto node = names.nodes[at];
     if (node.visit != State::Names::none) {
-        names.slot(node.hash, state_);
+        names.tree_at(node.hash, state_.name_places); // it can have grown since
         node = names.nodes[at];
     }
     const auto before = node.visit != State::Names::none
@@ -5780,6 +5876,7 @@ Due Machine::open(const Order& order, const Deal& deal, Round& round) {
     lot.size = deal.opened;
     lot.opened_at = deal.price;
     lot.below = below;
+    lot.seen = !lot.id.number();
     holdings_.add(steps, below);
     reset_book();
     // From here on only the new lot gets exits.
@@ -6186,7 +6283,7 @@ void Machine::trade_turn(Deal& deal, const Turn& due, Round& round, double raw, 
             ++emptied;
             front = std::min(front, i);
             back = std::max(back, i);
-            remember(lot.id);
+            remember_held(lot.id, lot.seen);
             if (lot.exits.capacity() || !state_.cover.empty()) end_exits(lot, before);
             return;
         }
@@ -6269,29 +6366,29 @@ std::optional<double> Machine::next_to_tick(double from, double to, double end, 
     const bool rises = to > from;
     from = mark(from);
     const auto unseen = unseen_level(/*falls=*/end < from);
-    std::optional<double> stop[2], limit[2], other[2]; // the nearest of each kind on a tick, and between two
-    // Says whether the price is met at `from`. So is a stop that rides the unseen level there: the way that
-    // leaves doesn't see it, and it hides no other one.
+    std::optional<double> stop, limit, other[2]; // the nearest of each kind, of the others on a tick and between two
+    // Says whether the price is met at `from`. So is a stop that rides the unseen level there: the way that leaves
+    // doesn't see it, and it hides no other one. An order whose prices stay what they are is seen at every level.
     const auto consider = [&](Price price, Side side, const Instruction& terms, bool beyond = false) {
         const auto due = trigger(price, side, terms);
         // Between two ticks a level is asked with the prices themselves, from where the way stands.
-        const bool raw = terms.as_sent && !(on_a_tick(due.level) && on_a_tick(state_.here) && on_a_tick(to));
+        const bool own = terms.as_sent, raw = own && !(on_a_tick(due.level) && on_a_tick(state_.here) && on_a_tick(to));
         const double begin = raw ? state_.here : from, tick = raw ? 0 : market_.tick;
         // A stop-limit that waits for its stop is one of the stops.
-        auto& nearest = due.kind == Price::Stop || due.kind == Price::StopLimit ? stop
-                      : due.kind == Price::Limit ? limit : other;
-        const bool met = due.reached(side, begin, tick, beyond && leaving && due.level != unseen);
-        if (!met && due.reached(side, nearest[raw].value_or(raw ? to : end), tick, beyond)) nearest[raw] = due.level;
+        auto& nearest = own ? other[raw] : due.kind == Price::Stop || due.kind == Price::StopLimit ? stop
+                      : due.kind == Price::Limit ? limit : other[0];
+        const bool met = due.reached(side, begin, tick, beyond && leaving && (own || due.level != unseen));
+        if (!met && due.reached(side, nearest.value_or(raw ? to : end), tick, beyond)) nearest = due.level;
         return met;
     };
     const auto next_point = [&] {
         // Decide visibility only after the nearest of each kind has hidden the rest.
-        std::optional<double> first;
         const auto nearer = [&](const std::optional<double>& a, const std::optional<double>& b) {
             return !a || (b && (rises ? *b < *a : *b > *a)) ? b : a;
         };
-        for (const auto* kind : {other, stop, limit})
-            if (const auto at = nearer(kind[0], kind[1]); kind == other || at != unseen) first = nearer(first, at);
+        auto first = nearer(other[0], other[1]);
+        for (const auto& at : {stop, limit})
+            if (at != unseen) first = nearer(first, at);
         return first;
     };
     // An order that the way's end leaves alone has nothing on the way either. Where the way
@@ -6574,8 +6671,8 @@ bool Machine::advance(Lot& lot, Exit& x, Round& round, double print) {
 bool Machine::trails(Round& round, std::size_t first, std::optional<double> tick) {
     round.made.clear();
     const double print = tick.value_or(round.chart); // Only a start's own halt sends a tick.
-    if (tick) round.paused = tick;
-    // That halt has shown the trails all of an extreme that goes no farther than the start.
+    if (tick && round.visit == Visit::OnTheWay) round.paused = tick;
+    // A halt on the way here has shown the trails all of an extreme that goes no farther than the start.
     if (!tick && round.visit == Visit::Extreme && round.paused == round.price)
         return round.chart != round.price && follow(&round, round.chart); // one that is an order follows the print
     const bool none_starts = round.starts_none(*this);
@@ -7082,9 +7179,9 @@ void Machine::due_prices(const Lot& lot, const Exit& x, const Round& round, std:
 }
 
 void Machine::collect_price(const Lot& lot, const Exit& x, const Working& p, Order&& order, Round& round) {
+    Turn due{std::move(order), lot.number, x.number, named_leg(lot, x, p, round.price)};
     collected(x, p);
-    Turn due{std::move(order), lot.number, x.number, p.leg};
-    if (x.legs[p.leg].kind == Price::Trail) due.trigger = x.trail.trigger();
+    if (x.legs[due.leg].kind == Price::Trail) due.trigger = x.trail.trigger();
     round.enqueue(std::move(due));
 }
 
@@ -7435,7 +7532,6 @@ std::size_t Machine::trade_batches(Round& round, Fills& fills, const AtTurn& rec
     };
     // The due markets and stops of the exits.
     const auto collect_exits = [&](std::size_t first) {
-        if (!exits_) return;
         for (std::size_t i = first; i < lots().size(); ++i) {
             for (const auto& x : lots()[i].exits) {
                 count_work(&order_action::TradeWork::exit_rows);
@@ -7469,11 +7565,11 @@ std::size_t Machine::trade_batches(Round& round, Fills& fills, const AtTurn& rec
         // that found none of its stops and markets due and asked for its limits.
         std::optional<std::pair<std::uint64_t, std::uint64_t>> walked;
     } limits;
-    const auto behind = [](const Due& a, const Due& b) { return b < a; };
-    // Where the lots begin that have come since then.
-    const auto newer_lots = [&] {
+    const auto behind = [](const auto& a, const auto& b) { return b < a; };
+    // Where the lots begin that have come since the one with this arrival.
+    const auto newer_lots = [&](std::uint64_t last) {
         auto place = lots().size();
-        while (place && lots()[place - 1].arrival > limits.last) --place;
+        while (place && lots()[place - 1].arrival > last) --place;
         return place;
     };
     // Walks over the lots from this one on and puts the next limit into the list of this
@@ -7540,6 +7636,141 @@ std::size_t Machine::trade_batches(Round& round, Fills& fills, const AtTurn& rec
         return first ? expected && first->turn == expected->turn && first->exit == expected->exit
                      : !expected;
     };
+    // The ticks that reach no exit of the lots. Mostly the price lies between them, and then no fill here has to ask
+    // each exit anew. They leave out the price of every exit, also of one that sleeps or has no units left, for it
+    // can come back while this price lasts. An exit that stood before gets another price only as the book gains
+    // (gains()): a call, also one in the notice of a fill, a look and a trail that goes along all count there. Then
+    // they are drawn anew. A lot that has come since joins them with its exits. Once this price reaches one, each is
+    // asked as before, and the next price, however near, draws its own.
+    struct {
+        std::optional<std::uint64_t> gained; // what the book had gained when they were drawn
+        std::uint64_t last = 0; // the arrival of the last lot in them
+        Band ticks;
+        bool reached = false;
+    } apart;
+    // Builds with assertions ask them all the same.
+    [[maybe_unused]] const auto one_is_due = [&] {
+        bool due = false;
+        for (const auto& lot : lots())
+            for (const auto& x : lot.exits)
+                due_prices(lot, x, round, std::nullopt, eligible, [&](const Working&, const Order&) { due = true; });
+        return due;
+    };
+    const auto none_in_reach = [&] {
+        // A stop that the way has met before has its turn wherever the price is now. Where two send, an exit can stand
+        // between two batches of the calculations (Round::batch_of). There each is asked.
+        if (apart.reached || !round.met.empty() || round.two_send) return false;
+        const bool drawn = apart.gained == gains();
+        if (!drawn) apart.ticks = {};
+        for (std::size_t i = drawn ? newer_lots(apart.last) : 0; i < lots().size(); ++i) {
+            const auto side = exit_side(lots()[i]);
+            for (const auto& x : lots()[i].exits) {
+                count_work(&order_action::TradeWork::exit_rows);
+                for (const auto& p : x.work) {
+                    if (!p.level) continue;
+                    const Price due{p.kind, *p.level};
+                    if (!has_level(due)) apart.reached = true; // by every price
+                    else apart.ticks.edge(due.reached_above(side), index_tick(due, side, x.terms.as_sent));
+                }
+            }
+        }
+        apart.gained = gains();
+        apart.last = lots().back().arrival;
+        const double tick = order_action::tick_index(round.price, market_.tick);
+        apart.reached |= !apart.ticks.holds(tick, tick);
+        assert(apart.reached || !one_is_due());
+        return !apart.reached;
+    };
+    // The limits of the queue that this batch can still trade here, in a heap by their turns. Each fill asks for the
+    // next one, and a walk over all that wait costs as much as this heap. So once a walk has found many of them due,
+    // the next one makes it. A fill leaves the others as they stand. From there on only the one on top is asked, and
+    // what has come to the back of the queue since. Where an order has changed in its row, the heap is made anew
+    // (Round::astray). Nothing but limits may stand here for the batch then: a stop, a trail or a close comes to its
+    // turn in other ways, and beside one of these every fill walks until the batch has ended. Builds with assertions
+    // make it wherever two are due, and walk beside it.
+#ifdef NDEBUG
+    constexpr std::size_t many = 16;
+#else
+    constexpr std::size_t many = 2;
+#endif
+    enum class Heap { None, Wanted, Made, InVain };
+    using Rank = decltype(Due::turn);
+    struct {
+        Heap state = Heap::None;
+        std::vector<Rank, detail::Live<Rank>> rest;
+        Ticket last = 0; // no order has come since that one
+        std::optional<bool> ascend; // do the tickets, from the front of the queue on? Asked when one isn't found
+    } crowd;
+    // Asks the orders that stand here from this slot on. False: something else has or can get a turn.
+    const auto join_crowd = [&](std::size_t slot) {
+        if (closes_ || !trails_.empty()) return false;
+        for (; slot < orders().size(); slot = due_from(slot + 1, round.price)) {
+            count_work(&order_action::TradeWork::queue_rows);
+            const auto& o = orders()[slot];
+            if (!has_turn(o.terms) || o.margin) continue;
+            if (o.close || o.price.kind == Price::Trail) return false;
+            if (!reaches(o)) continue;
+            if (o.working_price().kind != Price::Limit) return false;
+            crowd.rest.push_back(turn_of(o));
+            std::push_heap(crowd.rest.begin(), crowd.rest.end(), behind);
+        }
+        return true;
+    };
+    // Does the heap know all that can have a turn here? Then no order has a start or a stop to meet.
+    const auto crowd_stands = [&] {
+        if (crowd.state != Heap::Made) return false;
+        if (round.astray) {
+            crowd.state = Heap::Wanted;
+            return false;
+        }
+        auto newer = orders().size();
+        while (newer && orders()[newer - 1].place > crowd.last) --newer;
+        if (newer < orders().size()) crowd.last = orders().back().place;
+        if (!join_crowd(due_from(newer, round.price))) crowd.state = Heap::InVain;
+        return crowd.state == Heap::Made;
+    };
+    // Where the order with this ticket stands. The number of orders: it has left.
+    const auto slot_with = [&](Ticket place) {
+        std::size_t first = 0;
+        for (auto end = orders().size(); first < end;) {
+            count_work(&order_action::TradeWork::queued);
+            const auto middle = first + (end - first) / 2;
+            if (orders()[middle].place < place) first = middle + 1;
+            else end = middle;
+        }
+        if (first < orders().size() && orders()[first].place == place) return first;
+        if (!crowd.ascend) {
+            count_work(&order_action::TradeWork::queued, orders().size());
+            crowd.ascend = std::is_sorted(orders().begin(), orders().end(),
+                                          [](const Order& a, const Order& b) { return a.place < b.place; });
+        }
+        return *crowd.ascend ? orders().size() : row_of(place);
+    };
+    // The slot of the limit on top, which is asked again. The number of orders: the heap is empty, or it can't say.
+    const auto next_of_crowd = [&]() -> std::size_t {
+        if (!crowd_stands() && crowd.state == Heap::Wanted) {
+            crowd.rest.clear();
+            crowd.last = state_.tail;
+            crowd.ascend.reset();
+            round.astray = false;
+            crowd.state = join_crowd(first_due(round.price)) ? Heap::Made : Heap::InVain;
+        }
+        for (; crowd.state == Heap::Made && !crowd.rest.empty(); crowd.rest.pop_back()) {
+            const auto slot = slot_with(std::get<4>(crowd.rest.front())); // its ticket, the last word of priority()
+            if (slot != orders().size()) {
+                if (is_due(orders()[slot])) return slot;
+                crowd.state = Heap::InVain; // it has no turn yet, and only a walk sees when that comes
+            }
+            std::pop_heap(crowd.rest.begin(), crowd.rest.end(), behind);
+        }
+        return orders().size();
+    };
+    // Builds with assertions ask every order all the same, and find none that comes before this one.
+    [[maybe_unused]] const auto goes_first = [&](std::size_t slot) {
+        return std::none_of(orders().begin(), orders().end(), [&](const Order& o) {
+            return has_turn(o.terms) && !to_start(o) && is_due(o) && turn_of(o) < turn_of(orders()[slot]);
+        });
+    };
     // The price comes first: a stop beyond it is not asked for its birth.
     const auto meets_stop = [&](const Order& o) {
         return has_turn(o.terms) && o.price.kind == Price::StopLimit && !o.armed && o.has_side()
@@ -7554,6 +7785,12 @@ std::size_t Machine::trade_batches(Round& round, Fills& fills, const AtTurn& rec
     };
     bool last = false; // such a trail stands here
     const auto arm = [&] {
+        if (crowd_stands()) {
+            assert(std::none_of(orders().begin(), orders().end(), [&](const Order& o) {
+                return has_turn(o.terms) && ((to_start(o) && is_due(o)) || meets_stop(o));
+            }));
+            return;
+        }
         for (auto slot = first_due(round.price); slot < orders().size(); slot = due_from(slot + 1, round.price)) {
             count_work(&order_action::TradeWork::queue_rows);
             auto& o = state_.orders[slot];
@@ -7640,7 +7877,7 @@ std::size_t Machine::trade_batches(Round& round, Fills& fills, const AtTurn& rec
             const Next next{own, priced, round.number(o), o.place, slot};
             if ((!best || key(next) < key(*best)) && is_due(o)) best = next;
         }
-        if (markets || !exits_) return best;
+        if (markets || !exits_ || none_in_reach()) return best;
         for (const auto& lot : lots()) {
             for (const auto& x : lot.exits) {
                 const auto own = round.batch_of(x.terms);
@@ -7764,6 +8001,7 @@ std::size_t Machine::trade_batches(Round& round, Fills& fills, const AtTurn& rec
         }
         const auto next = others || !round.calls.empty() ? next_turn() : std::nullopt;
         if (next) batch = *next;
+        crowd.state = Heap::None; // it has nobody of the next one
         return fresh = next.has_value();
     };
     for (;;) {
@@ -7805,7 +8043,7 @@ std::size_t Machine::trade_batches(Round& round, Fills& fills, const AtTurn& rec
         const auto revision = book_revision_, gained = gains();
         // The last walk has seen every exit that can have a turn now, but for the newer lots.
         bool known = exits_ && limits.walked == std::pair{batch, gained};
-        collect_exits(known ? newer_lots() : first_exit);
+        if (exits_ && !none_in_reach()) collect_exits(known ? newer_lots(limits.last) : first_exit);
         assert(!known || walk_finds({}, false));
         if (later.size() > 1) std::stable_sort(later.begin(), later.end(), earlier);
         if (turn.empty()) turn.swap(later);
@@ -7819,19 +8057,27 @@ std::size_t Machine::trade_batches(Round& round, Fills& fills, const AtTurn& rec
             // Limits go one at a time. The orders among them keep their places
             // until it is known which one is the first.
             auto& queue = state_.orders;
-            auto least = queue.size();
-            for (auto i = first_due(round.price); i < queue.size(); i = due_from(i + 1, round.price)) {
-                count_work(&order_action::TradeWork::queue_rows);
-                if (!has_turn(queue[i].terms)) others = true;
-                else if (!to_start(queue[i]) && is_due(queue[i])
-                         && (least == queue.size() || turn_of(queue[i]) < turn_of(queue[least]))) least = i;
+            auto least = next_of_crowd();
+            assert(least == queue.size() || goes_first(least));
+            // That there is none for this batch, and whether another one waits, only a walk says.
+            if (least == queue.size()) {
+                std::size_t waiting = 0;
+                for (auto i = first_due(round.price); i < queue.size(); i = due_from(i + 1, round.price)) {
+                    count_work(&order_action::TradeWork::queue_rows);
+                    if (!has_turn(queue[i].terms)) others = true;
+                    else if (!to_start(queue[i]) && is_due(queue[i])) {
+                        ++waiting;
+                        if (least == queue.size() || turn_of(queue[i]) < turn_of(queue[least])) least = i;
+                    }
+                }
+                if (waiting >= many && crowd.state == Heap::None) crowd.state = Heap::Wanted;
             }
             if (book_revision_ != revision) {
                 first_exit = 0;
                 known = false;
             }
-            if (exits_) {
-                find_limits(known ? newer_lots() : first_exit, known);
+            if (exits_ && !none_in_reach()) {
+                find_limits(known ? newer_lots(limits.last) : first_exit, known);
                 limits.walked = std::pair{batch, gained};
                 collect_limit();
                 others |= limits.others;
@@ -7852,6 +8098,10 @@ std::size_t Machine::trade_batches(Round& round, Fills& fills, const AtTurn& rec
                 limits.next.reset();
             } else {
                 later.clear();
+                if (crowd.state == Heap::Made && !crowd.rest.empty()) { // it is the one on top
+                    std::pop_heap(crowd.rest.begin(), crowd.rest.end(), behind);
+                    crowd.rest.pop_back();
+                }
                 collect_one(least);
             }
             turn.swap(later);
@@ -7878,9 +8128,11 @@ std::size_t Machine::trade_batches(Round& round, Fills& fills, const AtTurn& rec
     }
 }
 
-// A stopped call takes only what the closes before it have left on each lot. Without this test a
-// shortage that lasts would add an exit at every look. Its place is in front of the first exit that
-// is no close (attach). A close that came with the lot can stand behind such an exit.
+// A stopped call takes only what the closes before it have left on each lot. Where the script's have left nothing it
+// stays all the same, for they can still give units back (recorded). The account's own calls give none back, so behind
+// those that have all of a lot a later one is forgotten: without this test a shortage that lasts would add an exit at
+// every look. Its place is in front of the first exit that is no close (attach). A close that came with the lot can
+// stand behind such an exit.
 bool Machine::keeps_nothing(const Order& call) const {
     if (call.terms.highest || !refuses(call.terms)) return false;
     const auto number = call.terms.call;
@@ -7888,7 +8140,7 @@ bool Machine::keeps_nothing(const Order& call) const {
         LotClaims claims{lot};
         for (const auto& x : lot.exits) {
             if (!is_close(x.legs)) break;
-            if (x.terms.call == number && !lot.spent_exit(x.number)) claims.take(x);
+            if (is_account_call(x.terms) && x.terms.call == number && !lot.spent_exit(x.number)) claims.take(x);
         }
         return !claims.take(number, 1);
     });
@@ -7959,6 +8211,23 @@ void Machine::move_rows(const storage::Shared& pool) {
     storage::move_to(state_.takers, pool, [](const storage::Pool& from, storage::Pool& to, storage::Text key) {
         return to.save(from.load(key));
     });
+}
+
+// Whose stop trades here? The trail that has left its name to a fixed stop at the call has it back if this price
+// doesn't reach that stop.
+std::size_t Machine::named_leg(const Lot& lot, const Exit& x, const Working& p, double price) {
+    if (!x.trail.best || !runs_from_call(x.trail) || x.legs[p.leg].kind != Price::Stop) return p.leg;
+    const auto side = exit_side(lot);
+    const auto& leg = x.legs[p.leg];
+    const auto fixed = on_tick({Price::Stop, leg.from_opening ? lot.opened_at + sign(side) * leg.level : leg.level},
+                               side, market_.tick, grid_);
+    if (p.level == fixed.level || fixed.reached(side, price, market_.tick)) return p.leg;
+    auto own = p;
+    own.leg = std::find_if(x.legs.begin(), x.legs.end(), [](const Leg& other) { return other.kind == Price::Trail; })
+        - x.legs.begin();
+    own.client_terms = x.legs[own.leg].client_terms;
+    priced(x.number, own);
+    return own.leg;
 }
 
 } // namespace pineforge::order_machine

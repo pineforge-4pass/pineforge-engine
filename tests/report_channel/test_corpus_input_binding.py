@@ -44,7 +44,42 @@ def receipt_library(rows):
     )
 
 
+# The first script of a released image: docker/entrypoint-dispatch.sh of the images' repository.
+DISPATCHER = b'''#!/bin/sh
+set -eu
+if [ "${1-}" = hpo ]; then
+    shift
+    exec python3 -m pineforge_hpo.cli "$@"
+fi
+exec /opt/pineforge/bin/entrypoint.sh "$@"
+'''
+
+
 class CorpusInputBinding(unittest.TestCase):
+    def test_the_script_in_front_of_a_released_image_is_looked_through(self):
+        reviewed = (ROOT / "docker/entrypoint.sh").read_bytes()
+        with tempfile.TemporaryDirectory() as temporary:
+            first, engine = Path(temporary) / "entrypoint-dispatch.sh", Path(temporary) / "entrypoint.sh"
+            first.write_bytes(DISPATCHER)
+            engine.write_bytes(reviewed)
+            with mock.patch.object(release, "_DISPATCHED_ENTRYPOINT", engine):
+                release._require_installed_entrypoint([str(first)])
+                # Behind it stands an older script, or the one in front is changed by a byte.
+                engine.write_bytes(reviewed + b"\n")
+                with self.assertRaisesRegex(release.ReleaseRunError, f"source: {engine}$"):
+                    release._require_installed_entrypoint([str(first)])
+                engine.write_bytes(reviewed)
+                first.write_bytes(DISPATCHER + b"\n")
+                with self.assertRaisesRegex(release.ReleaseRunError, f"source: {first}$"):
+                    release._require_installed_entrypoint([str(first)])
+
+    def test_the_entrypoint_of_a_release_stays_known(self):
+        """People run the tools of a newer tree with a released image, and give it an extra feed."""
+        for version, digest in (("2.0.2", "a4464c433bf3690e44d024b915dcbacfab2d7ad084b05da4efe8b5886dcb0f58"),
+                                ("this tree", "b1d7fcf1a0af9381b68e8337b20ad64df985b8f90a4510b094e815d695add286")):
+            with self.subTest(version):
+                self.assertIn(digest, release._BUILD_ONLY_ENTRYPOINTS)
+
     def jailed_request(self, **more):
         """Prepare ordinary file fixtures; the placeholder module is never loaded."""
         import run_parity_jailed as jailed
@@ -546,13 +581,13 @@ class CorpusInputBinding(unittest.TestCase):
             # Even the checkout script must match the reviewed source pin.
             with mock.patch.object(release.subprocess, "run") as run:
                 with self.assertRaisesRegex(release.ReleaseRunError, "reviewed build-only"):
-                    with mock.patch.object(release, "_BUILD_ONLY_ENTRYPOINT_SHA256", "0" * 64):
+                    with mock.patch.object(release, "_BUILD_ONLY_ENTRYPOINTS", ()):
                         release._run_corpus_build(
                             [str(ROOT / "docker/entrypoint.sh")], {}, work)
                 run.assert_not_called()
             installed.write_bytes((ROOT / "docker/entrypoint.sh").read_bytes())
-            self.assertEqual(hashlib.sha256(installed.read_bytes()).hexdigest(),
-                             release._BUILD_ONLY_ENTRYPOINT_SHA256)
+            self.assertIn(hashlib.sha256(installed.read_bytes()).hexdigest(),
+                          release._BUILD_ONLY_ENTRYPOINTS)
             # Installed bytes and inspect-derived arguments are sufficient;
             # there is no comparison file or host-harness prerequisite.
             release._require_installed_entrypoint([str(installed), "image-argument"])

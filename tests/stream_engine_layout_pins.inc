@@ -73,10 +73,12 @@
 // after it sit 16 bytes later, selected_epoch_ 216.
 // BacktestEngine's list of all trading days also says whether the run has rows from ahead of it: the class is
 // 8 bytes larger, and the members from trades_ on sit 8 bytes later.
-PF_STREAM_LAYOUT_STAMP(37u)
+// expectation corrected: 37u -> 39u (no release has 38), because the engine also keeps whether somebody has set the session's kind,
+// regular or extended. bar_magnifier_enabled_ sits 1 byte later; no size and no other offset below moves.
+PF_STREAM_LAYOUT_STAMP(39u)
 PF_STREAM_LAYOUT_SIZE(BacktestEngine, 6184)
 PF_STREAM_LAYOUT_MEMBER(BacktestEngine, active_equity_report_mode_, 3324, 4)
-PF_STREAM_LAYOUT_MEMBER(BacktestEngine, bar_magnifier_enabled_, 1077, 1)
+PF_STREAM_LAYOUT_MEMBER(BacktestEngine, bar_magnifier_enabled_, 1078, 1)
 PF_STREAM_LAYOUT_MEMBER(BacktestEngine, bars_in_market_, 3280, 8)
 PF_STREAM_LAYOUT_MEMBER(BacktestEngine, broker_state_hashes_, 3296, 24)
 PF_STREAM_LAYOUT_MEMBER(BacktestEngine, chart_timezone_, 928, 32)

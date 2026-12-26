@@ -39,6 +39,16 @@ def identity_of(path):
         return db.execute('SELECT identity FROM metadata WHERE singleton=1').fetchone()[0]
 
 
+def other_parts(one, other):
+    """The parts of their identities that two ledgers have different sums for."""
+    sums = []
+    for path in (one, other):
+        with sqlite3.connect(path) as db:
+            sums.append(json.loads(db.execute('SELECT identity_parts FROM metadata').fetchone()[0]))
+    assert sums[0].keys() == sums[1].keys(), sums
+    return {part for part, value in sums[0].items() if value != sums[1][part]}
+
+
 def native_config(path, **clock):
     limit_penetration = clock.pop('limit_fill_penetration_ticks', None)
     has_limit_penetration = 'limit_fill_penetration_ticks_raw' in clock
@@ -71,6 +81,8 @@ def native_config(path, **clock):
         body['execution']['limit_fill_penetration_ticks'] = limit_penetration_raw
     elif limit_penetration is not None:
         body['execution']['limit_fill_penetration_ticks'] = limit_penetration
+    if 'closing_prints' in clock:
+        body['execution']['closing_prints'] = clock.pop('closing_prints')
     path.write_text(json.dumps(body))
 
 
@@ -398,6 +410,12 @@ with tempfile.TemporaryDirectory(prefix='pineforge-native-startup-') as raw:
     native_config(cfg_tz, timezone='UTC+5')
     p = invoke(base_cmd(stub, warmup5, ledger, cfg_tz), success=False)
     assert 'identity' in p.stderr
+    # The ledgers say which part it is (runner/README.md, "The saved state"). What the system's files say of the zones
+    # is a part of its own with a native configuration.
+    ledger_tz = root / 'tz.sqlite3'
+    invoke(base_cmd(stub, warmup5, ledger_tz, cfg_tz))
+    assert other_parts(ledger, ledger2) == {'settings'}, other_parts(ledger, ledger2)
+    assert other_parts(ledger, ledger_tz) == {'facts', 'zone_rules'}, other_parts(ledger, ledger_tz)
 
     cfg_lib = root / 'same.json'
     native_config(cfg_lib)
@@ -477,6 +495,20 @@ with tempfile.TemporaryDirectory(prefix='pineforge-native-startup-') as raw:
     p, health = hours_run('hours-gap', (1, 3), success=False)
     assert 'the first missing bar opens at 2025-01-06 11:30' in p.stderr, p.stderr
     assert not health['readiness']['no_unhealed_input_gap']
+
+    # On hours with a break true leaves open whether the feed sends a closing print there, too, and the start asks
+    # (runner/README.md, "Warmup and feeds").
+    for word, asked in ((True, True), ('last', False), ('all', False)):
+        prints_cfg, ledger = root / 'prints.json', root / f'prints-{word}.sqlite3'
+        native_config(prints_cfg, input_tf='60', script_tf='60', timezone='America/New_York',
+                      session='0930-1200,1300-1600:23456', closing_prints=word)
+        p = invoke(base_cmd(stub, hours_warmup, ledger, prints_cfg), success=not asked)
+        assert ledger_bound(ledger) != asked, word
+        if asked:
+            assert ("closing_prints true in the native config doesn't say enough on these hours: trading ends at 12:00 "
+                    "and at 16:00 (America/New_York), and 16:00 is the day's last close. Set it to \"last\" if the "
+                    "feed sends a print at 16:00 alone, or to \"all\" if it sends one at each of these times"
+                    ) in p.stderr, p.stderr
 
     # The example of docs/pages/native-engine.md, "Runner JSON and command". The
     # order of the warmup bar fills at the open of the next bar, 102, and the

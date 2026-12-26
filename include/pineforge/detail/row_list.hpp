@@ -128,4 +128,81 @@ public:
     friend void make_room(RowList& list) { make_room(list.vector()); }
 };
 
+// Small rows in a ring of places. The first one goes behind the last without moving another, also where every place
+// is taken, and one in the middle moves the shorter side. So the ring needs no more places than it has held rows. A
+// row that leaves keeps its place, now the one behind the last, until another row comes there.
+template<class T, class Allocator = std::allocator<T>>
+class RowRing {
+    std::vector<T, Allocator> rows_;
+    std::size_t first_ = 0, size_ = 0;
+
+    // Behind the end of the vector the places go on at its beginning.
+    std::size_t place(std::size_t slot) const noexcept {
+        const auto at = first_ + slot;
+        return at < rows_.size() ? at : at - rows_.size();
+    }
+
+public:
+    RowRing() = default;
+    RowRing(const RowRing&) = default; // each row has the place it had
+    RowRing(RowRing&& other) noexcept
+        : rows_(std::move(other.rows_)), first_(std::exchange(other.first_, 0)),
+          size_(std::exchange(other.size_, 0)) {}
+    RowRing& operator=(RowRing other) noexcept {
+        rows_.swap(other.rows_);
+        first_ = other.first_;
+        size_ = other.size_;
+        return *this;
+    }
+
+    std::size_t size() const noexcept { return size_; }
+    bool empty() const noexcept { return !size_; }
+    std::size_t places() const noexcept { return rows_.size(); }
+    // The slot behind the last row can be asked, too, as long as not every place is taken.
+    T& operator[](std::size_t slot) noexcept { return rows_[place(slot)]; }
+    const T& operator[](std::size_t slot) const noexcept { return rows_[place(slot)]; }
+    T& back() noexcept { return (*this)[size_ - 1]; }
+
+    // One more place behind the last row, with this in it. All places are taken.
+    void widen(T value) {
+        std::rotate(rows_.begin(), rows_.begin() + static_cast<std::ptrdiff_t>(first_), rows_.end());
+        first_ = 0;
+        rows_.push_back(value);
+    }
+    // What lies in the place behind the last row becomes a row.
+    void extend() noexcept { ++size_; }
+    void push_back(T value) {
+        if (size_ == rows_.size()) widen(value);
+        else (*this)[size_] = value;
+        extend();
+    }
+
+    // The row in this slot goes behind the others.
+    void to_back(std::size_t slot) noexcept {
+        const T moved = (*this)[slot];
+        const auto behind = size_ - 1 - slot;
+        order_action::count_work(&order_action::TradeWork::queue_moves, std::min(slot, behind));
+        if (slot < behind) {
+            for (auto at = slot; at; --at) (*this)[at] = (*this)[at - 1];
+            // That leaves the first place free. What lies behind the last row changes places with it. Where every
+            // place is taken the two are one.
+            rows_[first_] = (*this)[size_];
+            (*this)[size_] = moved;
+            first_ = place(1);
+        } else {
+            for (auto at = slot; at < slot + behind; ++at) (*this)[at] = (*this)[at + 1];
+            back() = moved;
+        }
+    }
+    void erase(std::size_t slot) noexcept {
+        to_back(slot);
+        --size_;
+    }
+    // Never up: the last rows leave.
+    void resize(std::size_t count) noexcept { size_ = count; }
+    void clear() noexcept { first_ = size_ = 0; }
+    // As for any other living table, see detail::make_room.
+    friend void make_room(RowRing& ring) { make_room(ring.rows_); }
+};
+
 } // namespace pineforge::detail

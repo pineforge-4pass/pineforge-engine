@@ -289,16 +289,16 @@ void short_gap_rows() {
     pf::source::SeriesPercentileNearestRank sn;
     pf::ta::Correlation corr(3);
     pf::source::SeriesCorrelation sc;
-    // The native window selects the first rank for a missing percentage.
-    // expectation corrected: 2 -> na, because the Pine call has no
-    // percentile to select when its percentage is missing.
+    // A missing percentage selects the smallest value, also with a series length.
+    // expectation corrected: na -> the smallest value there, because TradingView
+    // gives that (recorded). The na was never recorded.
     // With a constant first source the correlation denominator is zero.
     bar = 0;
-    for (double x : {2.0, 8.0, 5.0}) {
-        const double first = bar < 2 ? gap : 2;
+    for (double x : {7.0, 3.0, 9.0}) {
+        const double first = bar < 2 ? gap : 3;
         const double flat = bar < 2 ? gap : 0;
         check_gap_call("missing percentage", bar, 3, first, 0, rank, x, gap);
-        check_gap_call("series missing percentage", bar, 3, gap, 0, sn, x, 3, gap);
+        check_gap_call("series missing percentage", bar, 3, first, 0, sn, x, 3, gap);
         check_gap_call("flat correlation", bar, 3, flat, 0, corr, 2, x);
         check_gap_call("series flat correlation", bar, 3, flat, 0, sc, 2, x, 3);
         ++bar;
@@ -905,6 +905,22 @@ void changing_range_warmup() {
     }
 }
 
+// A site first reached late on the chart has a rank at once: it waits for bars of the chart, and
+// one from before the first call counts for none (recorded on TradingView).
+void late_rank() {
+    struct Call { double source; int length, at_most; };
+    const Call calls[] = {{12, 3, 0}, {19, 3, 1}, {5, 3, 0}, {8, 3, 1},
+                          {16, 6, 3}, {3, 6, 0}, {14, 6, 4}, {7, 6, 2}};
+    pf::source::SeriesPercentrank rank;
+    int bar = 100;
+    for (const Call& call : calls) {
+        const pf::ta::BarContextScope chart(bar, 0);
+        check_gap_call("ta.percentrank first reached late", bar, call.length,
+                       100.0 * call.at_most / call.length, 0, rank, call.source, call.length);
+        ++bar;
+    }
+}
+
 void range_gap_rows() {
     const double x = missing();
     struct Bar { double source; int length; double range; };
@@ -1004,8 +1020,10 @@ void extreme_gap_rows() {
            {4, 3, 5, -2}, {4, 3, 5, -3}, {2, 3, 4, -1}});
     // measured on TradingView with owned scripts (2026-12-04)
     // Recorded on TradingView (TA reading).
-    series({{12, 1, 12, -0.0}, {4, 2, 12, -1}, {7, 1, 7, -0.0}, {x, 3, 12, -3},
-            {7, 2, 7, -0.0}, {5, 3, 7, -1}, {3, 4, 7, -2}});
+    // expectation corrected: -0.0 -> 0 (three times), because TradingView gives the offset of the bar
+    // itself without a sign (recorded on 2026-12-26).
+    series({{12, 1, 12, 0}, {4, 2, 12, -1}, {7, 1, 7, 0}, {x, 3, 12, -3},
+            {7, 2, 7, 0}, {5, 3, 7, -1}, {3, 4, 7, -2}});
     // measured on TradingView with owned scripts (2026-12-04)
     fixed({{7, 4, x, x}, {10, 4, x, x}, {5, 4, x, x}, {6, 4, 10, -2}, {4, 4, 10, -3},
            {x, 4, 10, -4}, {x, 4, 10, -5}, {3, 4, 6, -4}, {2, 4, 6, -5}});
@@ -1142,6 +1160,7 @@ int main() {
     gap_rows(clustered);
     gap_rows(clustered, true);
     short_gap_rows();
+    late_rank();
     correlation_across_one_sided_gaps();
     range_gap_rows();
     extreme_gap_rows();

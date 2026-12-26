@@ -1,0 +1,2 @@
+list(APPEND TEST_SOURCES test_exits_out_of_reach)
+pineforge_add_unit_test(test_exits_out_of_reach)

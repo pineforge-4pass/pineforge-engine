@@ -145,16 +145,17 @@ public:
     explicit FixedExtremeCore(int length, WindowCacheCapacity cache = WindowCacheScope::current())
         : length_(length),
           history_(length > 0 ? static_cast<std::size_t>(length) : 0, cache) {}
+    // The sign of an offset is turned while it is a whole number: the bar itself has 0, not -0.
     double compute(double src) {
         const auto result = history_.sample(src, length_, 1, true, Maximum);
         return Offset
-            ? (is_na(result.value) ? na<double>() : -static_cast<double>(result.bars_back))
+            ? (is_na(result.value) ? na<double>() : static_cast<double>(-result.bars_back))
             : result.value;
     }
     double recompute(double src) {
         const auto result = history_.sample(src, length_, 1, false, Maximum);
         return Offset
-            ? (is_na(result.value) ? na<double>() : -static_cast<double>(result.bars_back))
+            ? (is_na(result.value) ? na<double>() : static_cast<double>(-result.bars_back))
             : result.value;
     }
     void observe_owned_storage(OwnedStorage& out) const noexcept {
@@ -342,6 +343,8 @@ public:
     double operator[](std::size_t i) const { return samples_[i]; }
     double front() const { return samples_.front(); }
     double back() const { return samples_.back(); }
+    // How many bars the chart has, the latest call's included.
+    long long bars() const { return bar_.bars(); }
     void give(double value, std::size_t limit, bool advance) {
         if (!limit) return;
         auto bars = std::min(bar_.step(advance), static_cast<long long>(limit));

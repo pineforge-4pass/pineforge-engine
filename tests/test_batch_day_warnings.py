@@ -98,6 +98,15 @@ def hours(runner, module, work):
     # A chart of days joined from bars, of which some lie outside, says how many.
     said(both(runner, module, work, weekdays(3, 830, 930, 1030), ("60", "D"), SHARE),
          "bars_outside_named_hours", "set session_kind to extended", "bars: 3, session: 0930-1600")
+    # The other way round: a chart that is told as an extended one, and its file holds the regular hours alone.
+    whole = {**SHARE, "session": "0400-2000", "session_kind": "extended", "regular_hours": "0930-1600"}
+    regular = weekdays(20, *(100 * hour + 30 for hour in range(9, 16)))
+    said(both(runner, module, work, regular, ("60", "60"), whole),
+         "no_bars_outside_regular_hours", "set session_kind to regular",
+         "days: 20, regular_hours: 0930-1600, session: 0400-2000")
+    # One early bar is enough, and the screen is silent.
+    for screen, report in both(runner, module, work, [MONDAY + timedelta(hours=8), *regular], ("60", "60"), whole):
+        assert "warning" not in screen and "no_bars_outside" not in report, (screen, report[:2000])
 
 
 def counted(runner, module, work):
@@ -156,11 +165,55 @@ def lists(runner, module, work):
     # expectation corrected: 9 -> 11, because the screen has the two warnings of the exchange's own bars as well
     # expectation corrected: 11 -> 12, because one more tells of another symbol's days that are stamped early
     # expectation corrected: 12 -> 13, because one more tells of a listed day off whose bars fill the usual hours
-    assert names[0] == names[1] and len(names[0]) == 13, names
+    # expectation corrected: 13 -> 14, because one more tells of a list of trading days that is too short in front
+    # expectation corrected: 14 -> 15, because one more tells of a list of trading days that leaves one of them out
+    # expectation corrected: 15 -> 16, because one more tells of an extended chart that has the regular hours alone
+    # expectation corrected: 16 -> 18, because the screen has the two warnings of closes without a number as well
+    # expectation corrected: 18 -> 19, because one more tells of days that stop ahead of the end of late trading
+    # expectation corrected: 19 -> 20, because one more tells of a closing print in front of a day off
+    assert names[0] == names[1] and len(names[0]) == 20, names
+
+
+def short_list(runner, module, work):
+    """A chart of weeks with a list of all trading days that begins on its first Wednesday, and one with a list from a
+    year before the bars on that leaves out its second Wednesday. The whole list is enough, and the screen is silent."""
+    days = weekdays(10, 930)
+    before = [MONDAY + timedelta(days=day, hours=9, minutes=30) for day in range(-364, 0) if day % 7 < 5]
+
+    def listed(opens):
+        named = {"symbol_calendar_days": len(opens)}
+        for place, day in enumerate(opens):
+            named[f"symbol_calendar_open:{place}"] = milliseconds(day)
+            named[f"symbol_calendar_close:{place}"] = milliseconds(day.replace(hour=16, minute=0))
+        return {**SHARE, "syminfo_metadata": named}
+
+    said(both(runner, module, work, days, ("D", "W"), listed(days[2:])),
+         "listed_days_begin_late", "Begin the list a year before the first bar",
+         "first_bar: 2024-01-08, first_day: 2024-01-10")
+    lacking = [day for day in [*before, *days] if day != days[7]]
+    said(both(runner, module, work, days, ("D", "W"), listed(lacking)),
+         "bars_on_unlisted_day", "The list of trading days leaves out 2024-01-17",
+         "days: 1, first_day: 2024-01-17")
+    for screen, report in both(runner, module, work, days, ("D", "W"), listed([*before, *days])):
+        assert "warning" not in screen and "listed_day" not in report, (screen, report[:2000])
+
+
+def closes(runner, module, work):
+    """No day is wrong here, but two closes of one entry without a number of their own are one close. The script
+    closes a half of it twice, by default in one calculation, with "ANY" on two bars. Only one of the two trades."""
+    days = weekdays(6, 930)
+    for rule, code, words, facts in (
+            ("FIFO", "closes_count_as_one", "Send one close for all that is wanted.",
+             f"entry: A, time_ms: {milliseconds(days[2])}"),
+            ("ANY", "entry_served_by_earlier_close", "closes nothing of it",
+             f"entry: A, time_ms: {milliseconds(days[3])}")):
+        said(both(runner, module, work, days, ("D", "D"), SHARE, told={"TEST_CLOSES_WITHOUT_NUMBER": rule}),
+             code, words, facts)
 
 
 if __name__ == "__main__":
     case, program, library = sys.argv[1], *map(Path, sys.argv[2:])
     with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
         {"close": close, "hours": hours, "counted": counted, "failed": failed, "lists": lists,
-         "daily_bars": daily_bars, "bar_ends": bar_ends}[case](program, library, Path(directory))
+         "daily_bars": daily_bars, "bar_ends": bar_ends, "short_list": short_list, "closes": closes}[case](
+             program, library, Path(directory))

@@ -161,10 +161,10 @@ C_ONLY: dict[str, str] = {
     "pf_scratch_table_backend_e": "the compiled-strategy scratch-table setup C protocol; "
                                   "not a native run-spec enumeration",
     "pf_native_spec_optional_e": "bit mask of optional_mask; each bit gates one std::optional "
-                                 "field of NativeRunSpec, the last seven are its allow_zero_capital, "
+                                 "field of NativeRunSpec, the last eight are its allow_zero_capital, "
                                  "its walk_still_sub_bars, its series_on_chart_grid, its "
                                  "calculate_unfinished_period, its exact_waypoint_execution, its "
-                                 "series_wait_for_close and its closing_prints",
+                                 "series_wait_for_close, its closing_prints and its prints_at_breaks",
     "pf_fill_qty_partition_e": "the Pine source host's pending-order probe writes an int; "
                                "no kernel enumeration exists",
     "pf_native_intent_e": "alternative index of the std::variant native_order::OrderIntent",

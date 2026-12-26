@@ -34,12 +34,14 @@ constexpr Row rows[] = {
 struct Book : source::PineStrategyHost {
     int side;
 
-    Book(int direction, int capital, int fee, int daily_limit, bool any = false) : side(direction) {
+    Book(int direction, int capital, int fee, int daily_limit, bool any = false,
+         CommissionType fees = CommissionType::CASH_PER_ORDER) : side(direction) {
         source::PineStrategyConfig config;
         config.initial_capital = capital;
+        config.pyramiding = 2;
         config.close_entries_rule_any = any;
         config.margin_long = config.margin_short = 50;
-        config.commission_type = static_cast<int>(CommissionType::CASH_PER_ORDER);
+        config.commission_type = static_cast<int>(fees);
         config.commission_value = fee;
         configure_pine_strategy(config);
         set_syminfo_mintick(1);
@@ -163,6 +165,26 @@ struct CutBook final : Book {
             strategy_order("N", side > 0, 10);
         }
         if (pine_bar_index() == 1) strategy_order("J", side < 0, 6);
+    }
+};
+
+// The limit on the position leaves "less" 10 - 12 = -2 units, so ten are held and need 500. The fee of "many" leaves
+// 440, and the look behind the lot of "less" finds a call. The same fill is the second of the day and reaches the
+// limit. The limit's order takes the ten, all of "many", and 2 and -2 units stay. With close_entries_rule = "ANY" the
+// call has kept its units there, and it goes on for later lots: on the next day it takes "next" as that opens
+// (recorded). Red before: the limit's close took the call away, and "next" stayed open.
+struct BesideBook final : Book {
+    explicit BesideBook(int direction)
+        : Book(direction, 620, 15, 2, /*any=*/true, CommissionType::CASH_PER_CONTRACT) {
+        set_pine_risk_max_position_size(10);
+    }
+
+    void on_source_bar(const Bar&) override {
+        if (pine_bar_index() == 0) {
+            strategy_order("many", side > 0, 12);
+            strategy_entry("less", side > 0, none, none, 1);
+        }
+        if (pine_bar_index() == 2) strategy_order("next", side > 0, 1);
     }
 };
 
@@ -335,6 +357,30 @@ bool run_cut(bool capped, int side, bool any) {
     ok &= book.finished(capped);
     return ok;
 }
+
+bool run_beside(int side) {
+    std::cerr << "a call beside the limit's close and a lot below zero" << (side > 0 ? " long" : " short") << '\n';
+    BesideBook book(side);
+    Bar bars[4]; // two on each day
+    for (int i = 0; i < 4; ++i) bars[i] = {100, 100, 100, 100, 1, midnight + (i - 2) * minute};
+    book.run(bars, 4, "1", "1");
+    const int count = book.trade_count();
+    const auto first = count ? book.get_trade(0) : Trade{};
+    if (book.last_run_status() || !book.last_error().empty() || first.entry_id != "many" || first.qty != 10
+        || first.exit_id != limit || first.exit_bar_index != 1) {
+        std::cerr << "NOT COMPARED: status " << book.last_run_status() << "/0 error '" << book.last_error()
+                  << "'/'', trades " << count << ", the first is " << first.qty << "/10 of '" << first.entry_id
+                  << "'/'many' closed by '" << first.exit_id << "' on bar " << first.exit_bar_index << "/1\n";
+        return false;
+    }
+    const auto last = book.get_trade(count - 1);
+    const bool ok = count == 2 && last.entry_id == "next" && last.qty == 1 && last.exit_bar_index == 3
+        && last.exit_price == 100 && book.live_position_size() == 0;
+    std::cerr << (ok ? "  " : "FAIL: ") << "trades " << count << "/2, the last is " << last.qty << "/1 of '"
+              << last.entry_id << "'/'next' closed on bar " << last.exit_bar_index << "/3, held "
+              << book.live_position_size() << "/0\n";
+    return ok;
+}
 } // namespace
 
 int main() {
@@ -352,6 +398,7 @@ int main() {
         for (bool stops : {false, true}) good &= run_pair(stops, true, side, false, /*any=*/true);
         for (bool capped : {true, false})
             for (bool any : {false, true}) good &= run_cut(capped, side, any);
+        good &= run_beside(side);
     }
     return good ? 0 : 1;
 }

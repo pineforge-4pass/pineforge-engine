@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // A list whose first rows can leave alone holds the same rows as a vector that everything
-// is done to as well, and never more memory.
+// is done to as well, and never more memory. So does a ring, whose first row goes behind
+// the last without moving another.
 #include <pineforge/detail/row_list.hpp>
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <random>
 #include <string>
@@ -83,12 +85,69 @@ bool play(unsigned seed, std::size_t most) {
     }
     return true;
 }
+
+// The ring has as many places as it has ever held rows. Of the two sides of a row that leaves its slot the shorter
+// one moves, and what it was lies behind the last row then.
+bool turn(unsigned seed, std::size_t most) {
+    using pineforge::order_action::TradeWork;
+    std::mt19937 random(seed);
+    const auto under = [&](std::size_t n) { return static_cast<std::size_t>(random() % n); };
+    pineforge::detail::RowRing<unsigned> ring;
+    std::vector<unsigned> rows;
+    std::size_t places = 0;
+    std::uint64_t moved = 0;
+    TradeWork work;
+    auto* const before = std::exchange(TradeWork::active, &work);
+    bool good = true;
+    for (unsigned step = 0; good && step < 4000; ++step) {
+        const auto what = under(100);
+        // Mostly it is the first row, else one from anywhere.
+        const auto at = rows.empty() || what % 4 ? 0 : under(rows.size());
+        const auto row = rows.begin() + static_cast<std::ptrdiff_t>(at);
+        if (rows.empty() || what < 35) {
+            ring.push_back(step);
+            rows.push_back(step);
+        } else if (what < 75) {
+            moved += std::min(at, rows.size() - 1 - at);
+            ring.to_back(at);
+            std::rotate(row, row + 1, rows.end());
+        } else if (what < 97) {
+            moved += std::min(at, rows.size() - 1 - at);
+            const auto left = *row;
+            ring.erase(at);
+            rows.erase(row);
+            good = ring[rows.size()] == left;
+        } else if (what < 98) {
+            const auto count = under(rows.size() + 1);
+            ring.resize(count);
+            rows.resize(count);
+        } else if (what < 99) {
+            const auto copy = ring;
+            ring = copy;
+        } else {
+            auto other = std::move(ring);
+            good = ring.empty() && !ring.places();
+            ring = std::move(other);
+        }
+        if (rows.size() > most) {
+            places = std::max(places, rows.size());
+            ring.clear();
+            rows.clear();
+        }
+        places = std::max(places, rows.size());
+        good = good && ring.size() == rows.size() && ring.empty() == rows.empty() && ring.places() == places
+            && (rows.empty() || ring.back() == rows.back());
+        for (std::size_t i = 0; good && i < rows.size(); ++i) good = ring[i] == rows[i];
+    }
+    TradeWork::active = before;
+    return good && work.queue_moves == moved;
+}
 } // namespace
 
 int main() {
     for (const std::size_t most : {3, 20, 300})
         for (unsigned seed = 1; seed <= 20; ++seed)
-            if (!play(seed, most)) {
+            if (!play(seed, most) || !turn(seed, most)) {
                 std::fprintf(stderr, "FAIL game %u, at most %zu rows: other rows than the vector\n", seed, most);
                 return 1;
             }

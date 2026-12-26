@@ -38,14 +38,22 @@ from pathlib import Path, PurePosixPath
 
 DEFAULT_IMAGE = os.environ.get(
     "PINEFORGE_RELEASE_IMAGE", "ghcr.io/pineforge-4pass/pineforge-release:latest")
-# The reviewed engine-step/v1 producer from this tree: docker/entrypoint.sh.
-# An older installed producer could ignore BUILD_ONLY and execute bars.
-_BUILD_ONLY_ENTRYPOINT_SHA256 = "a4464c433bf3690e44d024b915dcbacfab2d7ad084b05da4efe8b5886dcb0f58"
+# The reviewed engine-step/v1 producers: docker/entrypoint.sh of this tree and of each
+# release that has the auxiliary feed. A released one stays here for good, for people run
+# a newer tree with that image. An older producer could ignore BUILD_ONLY and execute bars.
+_BUILD_ONLY_ENTRYPOINTS = (
+    "b1d7fcf1a0af9381b68e8337b20ad64df985b8f90a4510b094e815d695add286",  # this tree
+    "a4464c433bf3690e44d024b915dcbacfab2d7ad084b05da4efe8b5886dcb0f58",  # 2.0.2
+)
 # Earlier producers support build-only, but omit the auxiliary feed flags.
 _PREVIOUS_BUILD_ONLY_ENTRYPOINTS = (
     "f02db119a172d142fd7b6ce1346c140e5f1c43da392964d35775aad9efac6c7e",
     "680160eae62aca428de3e4aab418aa59be8d9c46287034092f4dbb888c9517d6",
 )
+# A released image starts with a small script of its own, which hands every call but `hpo`
+# to the engine's entrypoint. Then that one is held against the list.
+_IMAGE_DISPATCHER_SHA256 = "0ad1d54706c5fcb4ece5112804a8a8336725ec128b8ec354fdf9d14237972e1a"
+_DISPATCHED_ENTRYPOINT = Path("/opt/pineforge/bin/entrypoint.sh")
 _CORPUS_DIRECTORY = PurePosixPath("/pf-corpus-request")
 _STRATEGY_PATH = PurePosixPath("/in/strategy.cpp")
 _OHLCV_PATH = PurePosixPath("/in/ohlcv.csv")
@@ -287,10 +295,13 @@ def _require_installed_entrypoint(command: list[str]) -> None:
     if not installed.is_absolute():
         raise ReleaseRunError("NEEDS an absolute installed entrypoint path from image config")
     digest = hashlib.sha256(installed.read_bytes()).hexdigest()
+    if digest == _IMAGE_DISPATCHER_SHA256:
+        installed = _DISPATCHED_ENTRYPOINT
+        digest = hashlib.sha256(installed.read_bytes()).hexdigest()
     if digest in _PREVIOUS_BUILD_ONLY_ENTRYPOINTS:
         if os.environ.get("PINEFORGE_AUX_SECURITY_FEED"):
             raise ReleaseRunError("NEEDS an image with auxiliary request.security feed support")
-    elif digest != _BUILD_ONLY_ENTRYPOINT_SHA256:
+    elif digest not in _BUILD_ONLY_ENTRYPOINTS:
         raise ReleaseRunError(
             "NEEDS installed entrypoint bytes matching the reviewed build-only "
             f"engine-step/v1 source: {installed}")

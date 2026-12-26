@@ -20,7 +20,7 @@ import struct
 import sys
 from contextlib import ExitStack, closing
 from datetime import datetime, timezone
-from itertools import chain
+from itertools import chain, filterfalse
 from pathlib import Path
 
 
@@ -173,10 +173,10 @@ def sidecar_bytes(document):
 
 def _csv_rows(path, tf, feed):
     """First-pass checks only; input I/O must not become an output-io refusal."""
-    where = f"csv2bin: {path}"
+    where, no_csv = f"csv2bin: {path}", "feed_not_utf8_csv" if feed else "value"
     try:
         with path.open(newline="", encoding="utf-8-sig" if feed else "utf-8") as stream:
-            reader = csv.DictReader(stream)
+            reader = price_rows(stream, lambda why: BarsError(where + why, no_csv, feed=feed))
             if feed:
                 columns = reader.fieldnames or []
                 missing = [k for k in ("timestamp", "open", "high", "low", "close")
@@ -224,7 +224,7 @@ def _csv_rows(path, tf, feed):
         raise BarsError(f"{where}: {error}", "feed_unreadable" if feed else "io", feed=feed) from None
     except (UnicodeDecodeError, csv.Error) as error:
         raise BarsError(f"{where}: not a UTF-8 CSV ({error})",
-                        "feed_not_utf8_csv" if feed else "value", feed=feed) from None
+                        no_csv, feed=feed) from None
 
 
 class _PackedWriter:
@@ -376,6 +376,104 @@ def convert_csv(csv_path, output_path, *, symbol, tf, feed=False, fresh_private_
                 return metadata
     except OSError as error:
         raise BarsError(f"csv2bin: cannot write {output_path}: {error}", "io", feed=feed) from None
+
+
+# --- The rows of a price file, as csv reads them ----------------------------
+
+# A cell in marks from behind the first one on, and what may stand behind such a cell if it has several lines.
+_MARKED, _GOOD_END = r'[^"]*(?:""[^"]*)*"(?!")', r'[ \t]*(?=[,\r\n])'
+_REST_OF_CELL, _CELL_ENDS = re.compile(_MARKED), re.compile(_GOOD_END)
+# Whole cells, each with the comma or line end behind it, up to a quotation mark that hides rows.
+_WHOLE_CELLS = re.compile(rf'(?:(?:"{_MARKED}{_GOOD_END}|"[^"\r\n]*(?:""[^"\r\n]*)*"(?!")[^,\r\n]*|(?!")[^,\r\n]*)'
+                          r'[,\r\n])*')
+
+
+def price_rows(stream, refusal):
+    """csv.DictReader over the text of a price file. Where a mark is missing behind an opened one, csv takes the
+    rows that follow for one cell: all of them, or those up to the next cell in marks, whose first mark closes this
+    one. They would be gone without a word. So such a file is refused: refusal(why) makes the error, and `why`
+    goes behind the file's name. The next cell shows itself by its text, which stands right behind that mark. In a
+    good file only a comma or a line end stands there, or spaces in front of them.
+
+    If an open mark stands in the last row and hides no cell of a named column either, nothing is lost, and the
+    file is read as csv reads it. src/open_quote.hpp has the same rules and words for the C++ programs."""
+    rows = csv.DictReader(())
+    rows.reader = _PriceRows(stream, refusal)
+    return rows
+
+
+class _PriceRows:
+    """csv.reader as price_rows needs it."""
+
+    def __init__(self, stream, refusal):
+        self._stream, self._refusal = stream, refusal
+        self._lines = []  # of the row that csv reads; append() returns None, so each line goes on to csv
+        self._csv = csv.reader(chain(filterfalse(self._lines.append, stream), self._end()))
+        self._ended, self._names, self.line_num = False, None, 0
+
+    def _end(self):
+        self._ended = True  # csv asks for a line behind the last one
+        yield from ()
+
+    def __next__(self):
+        self._lines.clear()
+        try:
+            row = next(self._csv)
+        except csv.Error:
+            # csv takes no cell of more than 131,072 characters, and one that hides rows can have more.
+            mark, end = self._hiding_mark()
+            good = False
+            if mark and not end:
+                for line, text in enumerate(self._stream, self._csv.line_num + 1):
+                    if closing := _REST_OF_CELL.match(text):
+                        end, good = line, _CELL_ENDS.match(text + "\n", closing.end())
+                        break
+            if mark and not good:
+                raise self._refused(mark, end) from None
+            raise
+        self.line_num = self._csv.line_num
+        if self._names is None:
+            self._names = len(row)
+        # With its lines at an end csv gives a row only if the last cell is open. No other row of one line hides any.
+        if self._ended or len(self._lines) > 1:
+            mark, end = self._hiding_mark()
+            if mark and (end or self._loses(row, *mark)):
+                raise self._refused(mark, end)
+        return row
+
+    def _loses(self, row, index, at):
+        """Whether a cell of a named column or a further row stands behind this open mark."""
+        return (len(row) < self._names and "," in self._lines[index][at:]
+                or any(line.strip(" \t\r\n\v\f") for line in self._lines[index + 1:]))
+
+    def _hiding_mark(self):
+        """The first mark of this row that is left open or that a later cell's mark closes: which line of the row,
+        and the place in it. Then the line of the file with the mark that closes it. None for what is not there."""
+        text = "".join(self._lines) + "\n"
+        at = _WHOLE_CELLS.match(text).end()
+        if at == len(text):
+            return None, None
+        closing = _REST_OF_CELL.match(text, at + 1)
+        return self._place(at), closing and self._line(self._place(closing.end() - 1)[0])
+
+    def _place(self, at):
+        """Which line of the row this character of it stands on, and where in that line."""
+        for index, line in enumerate(self._lines):
+            if at < len(line):
+                return index, at
+            at -= len(line)
+
+    def _line(self, index):
+        return self._csv.line_num - len(self._lines) + 1 + index
+
+    def _refused(self, mark, end):
+        index, at = mark
+        # Characters count, as in an editor, and a byte order mark does not.
+        column = len(self._lines[index][:at].removeprefix("\ufeff")) + 1
+        lost = (f"closed only by the one on line {end}, so the rows between them" if end
+                else "never closed, so the rest of the file")
+        return self._refusal(f" line {self._line(index)}, column {column}: a quotation mark is opened here and {lost} "
+                             "can't be read; take it out or close it")
 
 
 # --- Bars out of CSV text, by the reader in the strategy library ------------

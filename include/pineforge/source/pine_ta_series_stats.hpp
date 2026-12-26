@@ -30,8 +30,8 @@
 //   bars makes the answer na.
 // * ta.percentrank ranks the current source among the `length` bars before it,
 //   na included. The site retains each source with its bar as well: a bar that
-//   skipped the call shows the source given last, and the answer is na until
-//   the site's first call is `length` bars back.
+//   skipped the call shows the source given last, and one before the site's
+//   first call shows none. The answer is na on the chart's first `length` bars.
 // * ta.percentile_linear_interpolation keeps one slot per call, na included:
 //   the window is the last `length` calls. After a length change it is
 //   replayed in call order, as SeriesPercentileNearestRank replays its own.
@@ -515,11 +515,11 @@ private:
         const std::uint64_t n =
             series_stats_detail::checked_length(length, "percentrank", max_lookback_);
         history_.give(source, advance);
-        if (static_cast<std::uint64_t>(history_.bar()) <= n) return na<double>();
+        if (static_cast<std::uint64_t>(history_.chart_bar()) <= n) return na<double>();
         // A source counts once for each of those bars that shows it.
         const auto bars = static_cast<std::int64_t>(n);
         std::int64_t count = 0, newer = 0;
-        for (std::size_t back = 1; newer != bars; ++back) {
+        for (std::size_t back = 1; newer != bars && back < history_.numbers(); ++back) {
             const std::int64_t age = std::min(history_.age(back), bars);
             if (float_band_le(history_.value(back), source)) count += age - newer;
             newer = age;

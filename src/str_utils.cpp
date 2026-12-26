@@ -345,7 +345,7 @@ template <class Text> struct NumberPattern {
             behind = std::max<std::int64_t>(0, zeros + required - left);
         }
         const std::int64_t end = std::max(digits.count, first + behind);
-        if (left <= 0 && end <= first) out += '0';
+        if (power == 0 && left <= 0 && end <= first) out += '0'; // under #E0 a zero has no digit
         for (; left > 0; --left) {
             out += digits[first - left];
             if (power == 0 && group > 0 && left > 1 && (left - 1) % group == 0) out += ',';
@@ -372,9 +372,9 @@ void write_number(double value, const Text& pattern, bool message, Output& out) 
     const NumberPattern<Text> form(pattern);
     if (!message) {
         // str.tostring rounds a number to the places of its pattern before it writes it: a 5
-        // goes up by the written digits. With a percent sign or without a place it leaves
-        // that out. A zero has no sign.
-        if (form.whole + form.places > 0 && pattern.find('%') == Text::npos)
+        // goes up by the written digits. With a percent sign, without a place and without a
+        // point it leaves that out. A zero has no sign.
+        if (form.point && form.whole + form.places > 0 && pattern.find('%') == Text::npos)
             value = round_digits(value, form.places);
         value += 0.0;
     }
@@ -717,6 +717,8 @@ static Output number_text(double value, const Text& mode, double mintick, double
         out += "NaN";
     } else if (code == DiagnosticCode::price_grid && mintick > 0) {
         write_tick(value, mintick, pricescale, out);
+        out.flush();
+        return output;
     } else if (code == DiagnosticCode::scaled) {
         // An infinity gets the largest unit: NaNT.
         const double magnitude = std::fabs(value);
@@ -730,17 +732,20 @@ static Output number_text(double value, const Text& mode, double mintick, double
         out += unit;
     } else if (mode.empty() || code == DiagnosticCode::price_grid) {
         // Without a pattern, or a positive tick: up to ten places, by the exact value, and
-        // an exponent from 10^21 on and from 10^-21 down. A zero has no sign.
+        // an exponent from 10^21 on and from 10^-21 down.
         const double size = std::fabs(value);
         const bool in_full = size == 0.0 || (size > 1e-21 && size < 1e21);
         write_number(value, std::string_view(in_full ? "#.##########" : "0.##########E0"), true, out);
-        out.flush();
-        if (output.compare("-0") == 0) output = output.substr(1);
-        return output;
     } else {
         write_number(value, mode, false, out);
     }
     out.flush();
+    // A text that is nothing but a zero, such as 0 or 00, has no sign, unless it is a price's.
+    if (output.size() > 1 && output[0] == '-') {
+        auto end = output.size();
+        while (end > 1 && (output[end - 1] == '0' || output[end - 1] == ',')) --end;
+        if (end == 1) output = output.substr(1);
+    }
     return output;
 }
 
@@ -923,6 +928,24 @@ void time_format_pattern(std::string_view format, const TimeFields& time,
     throw coded<std::length_error>(time_format_storage_failure);
 }
 
+// A day before 15 October 1582 counts by the calendar of that time, in which every fourth year
+// is a leap year (recorded on TradingView). The years from 1901 to 2099 have the same rule, with
+// each day thirteen days later. So the date is read there, a number of times four years on. The
+// weekday is the same in both calendars.
+void read_by_the_old_calendar(std::tm& local, std::int64_t secs) {
+    constexpr std::int64_t day = 86400, four_years = 1461 * day;
+    secs += local.tm_gmtoff;
+    if (secs >= -141427 * day) return;
+    const std::int64_t times = 1 - secs / four_years;
+    const time_t later = static_cast<time_t>(secs + times * four_years - 13 * day);
+    std::tm date{};
+    gmtime_r(&later, &date);
+    local.tm_year = static_cast<int>(date.tm_year - 4 * times);
+    local.tm_mon = date.tm_mon;
+    local.tm_mday = date.tm_mday;
+    local.tm_yday = date.tm_yday;
+}
+
 void format_time_to(long long timestamp_ms, std::string_view format,
                     const std::string& timezone_in, const TextOutput& output) {
     const std::string& timezone = tz_util::resolve_script_timezone(timezone_in, "format_time");
@@ -940,6 +963,7 @@ void format_time_to(long long timestamp_ms, std::string_view format,
         time.local.tm_gmtoff = 0;
         time.zone_name = zone_name_at(names, time.local);
     }
+    read_by_the_old_calendar(time.local, secs);
     time_format_pattern(format, time, output);
 }
 

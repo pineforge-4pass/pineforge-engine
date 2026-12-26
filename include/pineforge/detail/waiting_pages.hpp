@@ -45,7 +45,7 @@ namespace pineforge::detail {
 // waits, and nobody can send it. What can wait is asked of the machine (/proc/meminfo). It knows what waits
 // in all of it without adding up a container, and that is never less. Some containers make that file out of
 // their own numbers, so there the question would be a look: they are not asked, and the program's own count
-// holds.
+// holds. Who calls add_up() reads that file in any case, so he goes on with it until the sum is a low one.
 class WaitingPages {
 public:
     // The files go when such a part of the room was written, or so much where that is more.
@@ -125,6 +125,20 @@ public:
         if (slept()) look();
     }
 
+    // Lets the system add up what waits, so its brake has a fresh sum. Some pages change without a word to
+    // anybody: a list that is written over, or one block that is larger than the room and is filled at the speed
+    // of memory. In the middle of that only the brake can hold the writer, and by an old sum it comes too late.
+    // So another thread calls this every few milliseconds then. numbers: from open_numbers(), once for all calls.
+    // What an open file takes counts for the container, and there may be nothing left in it now. It takes no lock.
+    static void add_up(int numbers) noexcept {
+        char first;
+        if (::pread(numbers, &first, 1, 0) < 0) {} // the system adds up for the question, whatever it answers
+    }
+    // -1 where nobody tells the container's numbers.
+    int open_numbers() const noexcept {
+        return open_in(root_, newer_ ? "/memory.stat" : "/memory/memory.stat");
+    }
+
 private:
     // One that was written to, or that has pages on their way. Another file can have its number by now.
     struct Open {
@@ -140,13 +154,16 @@ private:
         std::uint64_t from, to;
     };
 
+    static int open_in(const char* folder, const char* name) noexcept {
+        char path[512];
+        const int length = std::snprintf(path, sizeof path, "%s%s", folder, name);
+        if (length < 0 || static_cast<std::size_t>(length) >= sizeof path) return -1;
+        return ::open(path, O_RDONLY | O_CLOEXEC);
+    }
     // The text of one of the system's files, false when it is not there.
     static bool read(const char* folder, const char* name, char* text, std::size_t size) noexcept {
         text[0] = '\0';
-        char path[512];
-        const int length = std::snprintf(path, sizeof path, "%s%s", folder, name);
-        if (length < 0 || static_cast<std::size_t>(length) >= sizeof path) return false;
-        const int file = ::open(path, O_RDONLY | O_CLOEXEC);
+        const int file = open_in(folder, name);
         if (file < 0) return false;
         std::size_t used = 0;
         while (used + 1 < size) {

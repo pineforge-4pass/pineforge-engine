@@ -125,10 +125,11 @@ struct Twins {
     }
 };
 
+// Up to 32 rows are looked through, more have the indexes. The numbers of rows lie on both sides of that.
 void random_calls() {
     std::mt19937 random(1);
     Twins twins;
-    for (const std::size_t aim : {3, 8, 9, 20, 9, 8, 5, 4, 0, 12, 0, 7, 10, 40, 1}) {
+    for (const std::size_t aim : {3, 32, 33, 80, 33, 32, 20, 16, 0, 48, 0, 31, 40, 100, 1}) {
         for (int i = 0; i < 100; ++i) {
             twins.step(random, aim);
             twins.compare(twins.table, "after a call");
@@ -141,7 +142,7 @@ void random_calls() {
 // The machine can withdraw orders without a call under their ids. The rows of the others stay.
 void withdrawn_by_the_machine() {
     std::mt19937 random(2);
-    for (int count = 0; count <= 20; ++count) {
+    for (int count = 0; count <= 50; ++count) {
         pine::orders::Desk desk({1, 1});
         desk.start_calculation(100);
         Twins twins;

@@ -96,8 +96,10 @@ configuration**, not one-shot: it stays in effect until a caller passes
    A requested day ends on schedule, too, as recorded on TradingView: one that stops trading
    ahead of the end of its hours has neither flag, unless a list gives that end.
 
-   A chart has early and late bars when the host sets its `session_kind` to `extended`. Otherwise its
-   bars can show them where the hours of such trading are known; then it stays such a chart. For a
+   A chart has early and late bars when the host sets its `session_kind` to `extended`. If no bar of
+   twenty days or more opens outside the regular hours then, the run says so:
+   `no_bars_outside_regular_hours` (@ref report_schema). On any other chart the bars can show them where
+   the hours of such trading are known; then it stays such a chart. For a
    share in New York, hours of `0930-1600` in `America/New_York`, any bar from 04:00 to 20:00 shows
    them. Where the host names `extended_hours`, it takes a bar that opens these, a date whose last bar
    ends with them, bars on both sides of the hours on one date, or bars that stand further from the

@@ -794,13 +794,13 @@ All **✅ Runtime** — backed by `PineMatrix` (`matrix.hpp` / `matrix.cpp`) for
 | `ta.ema()` | fn | ✅ Runtime | `ta::EMA` class | |
 | `ta.falling()` | fn | ✅ Runtime | `ta::Falling` class | |
 | `ta.highest()` | fn | ✅ Runtime | `ta::Highest` class | Highest of the last `length` present inputs at this call site. An `na` input leaves the window intact. Returns `na` while `bar_index < length - 1` or the window is empty; otherwise it uses the available values (measured on TradingView with owned scripts on 2026-12-03). |
-| `ta.highestbars()` | fn | ✅ Runtime | `ta::HighestBars` class | Uses the `ta.highest()` call window and warmup. The offset is the newest winning call's chart bar minus the current chart bar, including skipped bars; a current high has offset zero (measured on TradingView with owned scripts on 2026-12-03). |
+| `ta.highestbars()` | fn | ✅ Runtime | `ta::HighestBars` class | Uses the `ta.highest()` call window and warmup. The offset is the newest winning call's chart bar minus the current chart bar, including skipped bars; a current high has offset zero, without a sign (measured on TradingView with owned scripts on 2026-12-03 and 2026-12-26). |
 | `ta.hma()` | fn | ✅ Runtime | `ta::HMA` class | |
 | `ta.kc()` | fn | ✅ Runtime | `ta::KC` class | middle band = `ta::EMA` of the source on every bar (first bar included); bands na until the range EMA has a value; `useTrueRange` is the third constructor argument, `KC(length, mult, use_true_range)` (the technical-indicator corrections) |
 | `ta.kcw()` | fn | ✅ Runtime | `ta::KCW` class | `useTrueRange` is the third constructor argument, `KCW(length, mult, use_true_range)` (the technical-indicator corrections) |
 | `ta.linreg()` | fn | ✅ Runtime | `ta::Linreg` class | |
 | `ta.lowest()` | fn | ✅ Runtime | `ta::Lowest` class | Lowest of the last `length` present inputs at this call site. An `na` input leaves the window intact. Returns `na` while `bar_index < length - 1` or the window is empty; otherwise it uses the available values (measured on TradingView with owned scripts on 2026-12-03). |
-| `ta.lowestbars()` | fn | ✅ Runtime | `ta::LowestBars` class | Uses the `ta.lowest()` call window and warmup. The offset is the newest winning call's chart bar minus the current chart bar, including skipped bars; a current low has offset zero (measured on TradingView with owned scripts on 2026-12-03). |
+| `ta.lowestbars()` | fn | ✅ Runtime | `ta::LowestBars` class | Uses the `ta.lowest()` call window and warmup. The offset is the newest winning call's chart bar minus the current chart bar, including skipped bars; a current low has offset zero, without a sign (measured on TradingView with owned scripts on 2026-12-03 and 2026-12-26). |
 | `ta.macd()` | fn | ✅ Runtime | `ta::MACD` class | |
 | `ta.max()` | fn | ✅ Runtime | `ta::AllTimeMax` class | Single-arg form only |
 | `ta.median()` | fn | ✅ Runtime | `ta::Median` class | |

@@ -7,11 +7,20 @@ if(PINEFORGE_LIVE_TSAN)
     add_compile_options(-fsanitize=thread -fno-omit-frame-pointer)
     add_link_options(-fsanitize=thread)
 endif()
+# Both programs look for the market profiles from their own place, <prefix>/bin, so the build tree
+# has them where an installation has them.
+set(_pf_market_profiles share/pineforge/market-profiles)
+file(GLOB _pf_market_profile_files CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/${_pf_market_profiles}/*.json")
+foreach(_pf_market_profile IN LISTS _pf_market_profile_files)
+    get_filename_component(_pf_market_profile_name "${_pf_market_profile}" NAME)
+    configure_file("${_pf_market_profile}"
+        "${CMAKE_BINARY_DIR}/${_pf_market_profiles}/${_pf_market_profile_name}" COPYONLY)
+endforeach()
 if(PINEFORGE_BUILD_BATCH_RUNNER)
     add_executable(pineforge-run
         batch_main.cpp batch_json.cpp batch_run.cpp batch_bars.cpp batch_feeds.cpp
         batch_sink.cpp batch_scan.cpp batch_report.cpp batch_replay.cpp batch_provenance.cpp batch_window.cpp
-        batch_memory.cpp)
+        batch_memory.cpp symbol_file.cpp)
     target_compile_features(pineforge-run PRIVATE cxx_std_17)
     target_compile_options(pineforge-run PRIVATE -Wall -Wextra -Wpedantic -ffp-contract=off)
     target_include_directories(pineforge-run PRIVATE ${PROJECT_SOURCE_DIR}/src)
@@ -103,14 +112,15 @@ if(PINEFORGE_BUILD_BATCH_RUNNER)
                              jailed_symbols_1_100000 jailed_symbols_2_100000 jailed_symbols_5_100000 container_closed
                              jailed_symbols_10_100000 container_shares container_files container_smallest container_full
                              container_disk container_found container_binary container_moves container_written
-                             container_bars uncounted_orders names_10000_1000_500)
+                             container_bars uncounted_orders names_10000_1000_500 pipes pipe_file long_lines
+                             harness_pipes harness_pipe_file harness_long_lines limit_few_calls harness_limit_few_calls)
                     add_test(NAME test_batch_process_memory_${case}
                         COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_batch_process_memory.py
                             ${case} $<TARGET_FILE:pineforge-run-test> $<TARGET_FILE:batch_process_memory_strategy>
                             $<TARGET_FILE:run_json_stdout_strategy>)
                 endforeach()
                 # The same strategy, because it can stop itself and read another symbol.
-                foreach(case close hours counted failed lists daily_bars bar_ends)
+                foreach(case close hours counted failed lists daily_bars bar_ends short_list closes)
                     add_test(NAME test_batch_day_warnings_${case}
                         COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_batch_day_warnings.py
                             ${case} $<TARGET_FILE:pineforge-run> $<TARGET_FILE:batch_process_memory_strategy>)
@@ -214,6 +224,13 @@ if(PINEFORGE_BUILD_BATCH_RUNNER)
                 add_test(NAME test_batch_price_step_native
                     COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_batch_price_step.py
                         native $<TARGET_FILE:pineforge-run> $<TARGET_FILE:report_rows_strategy>)
+                # What the converter warns of, on the screen of the container and in the report.
+                foreach(case scripts order many transpile_only build_only converters window files)
+                    add_test(NAME test_batch_converter_warnings_${case}
+                        COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_batch_converter_warnings.py
+                            ${case} $<TARGET_FILE:pineforge-run> $<TARGET_FILE:batch_price_step_strategy>
+                            $<TARGET_FILE:pineforge_window_plan>)
+                endforeach()
                 # The same run written as text and as blocks, in both programs.
                 add_library(result_file_strategy MODULE ${PROJECT_SOURCE_DIR}/tests/result_file_strategy.cpp)
                 target_link_libraries(result_file_strategy PRIVATE PineForge::pineforge)
@@ -266,7 +283,7 @@ if(PINEFORGE_BUILD_BATCH_RUNNER)
         endif()
         if(TARGET own_feeds_strategy)
             foreach(case own_daily own_absent own_week own_missing_day own_shape own_dup own_record session_hours
-                    record_fields ticker_from_id refused_fact)
+                    record_fields many_fields ignored_names ticker_from_id refused_fact)
                 add_test(NAME test_batch_${case}
                     COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_batch_own_feeds.py
                         ${case} $<TARGET_FILE:pineforge-run-test> $<TARGET_FILE:own_feeds_strategy>)
@@ -287,6 +304,9 @@ if(PINEFORGE_BUILD_BATCH_RUNNER)
         ${PROJECT_SOURCE_DIR}/docker/pineforge_result_file.py
         ${PROJECT_SOURCE_DIR}/docker/run_failure_codes.json
         DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT batch)
+    # The market profiles, and what stands beside them.
+    install(DIRECTORY ${PROJECT_SOURCE_DIR}/share/pineforge
+        DESTINATION share COMPONENT batch FILES_MATCHING PATTERN "*.json")
     # The image stages the batch host once, before per-request strategy compilation.
     add_custom_target(pineforge-run-image
         COMMAND ${CMAKE_COMMAND} --install "${PROJECT_BINARY_DIR}" --component batch
@@ -317,10 +337,13 @@ else()
 endif()
 target_link_libraries(pineforge_live_support PUBLIC PineForge::pineforge ${_pf_sqlite_target} CURL::libcurl OpenSSL::Crypto Threads::Threads)
 target_compile_options(pineforge_live_support PRIVATE -Wall -Wextra -Wpedantic)
-add_library(pineforge_live_startup STATIC native_startup.cpp live_memory.cpp process_memory.cpp saved_run.cpp)
+# symbol_file.cpp reads a file of facts and a market profile as pineforge-run does, with its JSON.
+add_library(pineforge_live_startup STATIC native_startup.cpp live_heap.cpp live_memory.cpp process_memory.cpp
+    saved_run.cpp symbol_file.cpp batch_json.cpp)
 target_compile_features(pineforge_live_startup PUBLIC cxx_std_17)
 target_include_directories(pineforge_live_startup PUBLIC
-    ${CMAKE_CURRENT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/include ${PROJECT_BINARY_DIR}/include)
+    ${CMAKE_CURRENT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/include ${PROJECT_BINARY_DIR}/include
+    PRIVATE ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(pineforge_live_startup PUBLIC pineforge_live_support PineForge::pineforge)
 target_compile_options(pineforge_live_startup PRIVATE -Wall -Wextra -Wpedantic -ffp-contract=off)
 add_executable(pineforge-live main.cpp)
@@ -329,6 +352,7 @@ target_include_directories(pineforge-live PRIVATE
 target_link_libraries(pineforge-live PRIVATE pineforge_live_startup ${CMAKE_DL_LIBS})
 target_compile_options(pineforge-live PRIVATE -Wall -Wextra -Wpedantic -Werror=switch -ffp-contract=off)
 install(TARGETS pineforge-live RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(DIRECTORY ${PROJECT_SOURCE_DIR}/share/pineforge DESTINATION share FILES_MATCHING PATTERN "*.json")
 # examples/strategy.cpp derives from pineforge::source::PineStrategyHost, so
 # it is the one example that a kernel-only build cannot compile.
 if(PINEFORGE_BUILD_SOURCE_LAYER)
@@ -413,7 +437,15 @@ if(PINEFORGE_BUILD_TESTS)
             $<TARGET_FILE:native_live_service_example>)
         target_sources(native_live_example PRIVATE $<TARGET_OBJECTS:native_live_equivalence_observer>)
         set(_pf_report_strategies $<TARGET_FILE:native_live_example>)
-        foreach(probe ta-rsi14-cross-50-01 order-entry-implicit-reversal-exit-01 order-tranche-partial-market-close-01 bracket-atr-trailing-stop-state-01)
+        # The corpus is private. Without it native_live_report_e2e asks its example alone.
+        set(_pf_report_probes)
+        if(EXISTS "${PROJECT_SOURCE_DIR}/corpus/CMakeLists.txt")
+            set(_pf_report_probes ta-rsi14-cross-50-01 order-entry-implicit-reversal-exit-01
+                order-tranche-partial-market-close-01 bracket-atr-trailing-stop-state-01)
+        else()
+            message(STATUS "native_live_report_e2e asks its example alone: the private corpus isn't here")
+        endif()
+        foreach(probe IN LISTS _pf_report_probes)
             add_library(live_report_${probe} MODULE
                 ${PROJECT_SOURCE_DIR}/corpus/validation/${probe}/generated.cpp
                 $<TARGET_OBJECTS:native_live_equivalence_observer>)
@@ -1499,6 +1531,14 @@ if(PINEFORGE_BUILD_TESTS AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT PINEFORG
     add_test(NAME native_live_memory_limit_refused
         COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_native_live_memory.py
             refused native $<TARGET_FILE:pineforge-live> $<TARGET_FILE:native_live_memory_native>)
+    add_test(NAME native_live_memory_long_file
+        COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_native_live_memory.py
+            long_file native $<TARGET_FILE:pineforge-live> $<TARGET_FILE:native_live_memory_native>)
+    add_executable(test_live_heap ${PROJECT_SOURCE_DIR}/tests/test_live_heap.cpp)
+    target_link_libraries(test_live_heap PRIVATE pineforge_live_startup)
+    target_compile_options(test_live_heap PRIVATE -UNDEBUG)
+    add_test(NAME test_live_heap COMMAND test_live_heap)
+    set_tests_properties(test_live_heap PROPERTIES LABELS "mem;LAB-DISKSCRATCH")
     # One limit for the whole run. TMPDIR, or else the build directory, has to lie on a disk.
     foreach(host IN LISTS _pf_live_memory_hosts)
         add_library(native_live_limit_${host} MODULE
@@ -1508,16 +1548,17 @@ if(PINEFORGE_BUILD_TESTS AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT PINEFORG
             "-Wl,--whole-archive" "$<TARGET_FILE:pineforge>" "-Wl,--no-whole-archive")
         target_compile_options(native_live_limit_${host} PRIVATE -fvisibility=hidden -ffp-contract=off -UNDEBUG)
         set_target_properties(native_live_limit_${host} PROPERTIES PREFIX "")
-        set(_pf_live_limit_cases numbers numbers_large bars ticks budget resumed refused throws ends goes_on)
+        set(_pf_live_limit_cases numbers numbers_large bars ticks budget resumed refused outgrows small_disk matrices
+            throws ends goes_on)
         if(host STREQUAL "pine")
             target_compile_definitions(native_live_limit_${host} PRIVATE TEST_PINE_MODULE=1)
-            list(APPEND _pf_live_limit_cases order_events)
+            list(APPEND _pf_live_limit_cases order_events few_calls)
         else()
-            list(APPEND _pf_live_limit_cases divided memory_folder below_minimum full_disk)
+            list(APPEND _pf_live_limit_cases divided memory_folder below_minimum full_disk pipe)
         endif()
         foreach(case IN LISTS _pf_live_limit_cases)
             set(_pf_live_limit_module native_live_memory_${host})
-            if(case MATCHES "^(throws|ends|goes_on)$") # a script that takes all the memory there is
+            if(case MATCHES "^(outgrows|small_disk|matrices|throws|ends|goes_on)$") # a script that keeps lists
                 set(_pf_live_limit_module native_live_limit_${host})
             endif()
             set(_pf_live_limit_program pineforge-live)
@@ -1558,7 +1599,7 @@ if(PINEFORGE_BUILD_TESTS AND PINEFORGE_BUILD_SOURCE_LAYER)
     # A checker takes more memory than the limit of a run leaves.
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT PINEFORGE_ENABLE_SANITIZERS
        AND NOT PINEFORGE_ENABLE_COVERAGE AND NOT PINEFORGE_LIVE_TSAN)
-        list(APPEND _pf_saved_run_cases limited)
+        list(APPEND _pf_saved_run_cases limited pipe)
     endif()
     foreach(case IN LISTS _pf_saved_run_cases)
         add_test(NAME native_live_saved_run_${case} COMMAND ${Python3_EXECUTABLE} -B
@@ -1566,7 +1607,8 @@ if(PINEFORGE_BUILD_TESTS AND PINEFORGE_BUILD_SOURCE_LAYER)
             $<TARGET_FILE:pineforge-live> $<TARGET_FILE:native_live_saved_run_strategy> ${case})
     endforeach()
     if("limited" IN_LIST _pf_saved_run_cases)
-        set_tests_properties(native_live_saved_run_limited PROPERTIES LABELS "mem;LAB-DISKSCRATCH")
+        set_tests_properties(native_live_saved_run_limited native_live_saved_run_pipe PROPERTIES
+            LABELS "mem;LAB-DISKSCRATCH")
     endif()
     add_test(NAME native_live_saved_types COMMAND ${Python3_EXECUTABLE} -B
         ${PROJECT_SOURCE_DIR}/scripts/check_saved_members.py --nm ${CMAKE_NM} --library
@@ -1619,6 +1661,18 @@ if(TARGET batch_aux_security_strategy AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
                 ${road} $<TARGET_FILE:pineforge-run-test> $<TARGET_FILE:batch_aux_security_strategy>)
         set_tests_properties(test_csv_read_memory_${road} PROPERTIES LABELS "mem")
     endforeach()
+endif()
+
+# A quotation mark that is never closed, in every reader of a price file.
+if(TARGET batch_aux_security_strategy)
+    add_test(NAME test_open_quote_batch
+        COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_open_quote.py
+            batch $<TARGET_FILE:pineforge-run-test> $<TARGET_FILE:batch_aux_security_strategy>)
+endif()
+if(PINEFORGE_BUILD_TESTS AND TARGET native_live_example)
+    add_test(NAME test_open_quote_live
+        COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_open_quote.py
+            live $<TARGET_FILE:pineforge-live> $<TARGET_FILE:native_live_example>)
 endif()
 
 # The rows of a report go from the engine's file into the report as they stand, in both programs.
@@ -1683,4 +1737,23 @@ if(TARGET pineforge-run AND TARGET pineforge-live AND TARGET batch_price_step_st
     add_test(NAME test_report_trade_fields
         COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_report_trade_fields.py
             $<TARGET_FILE:pineforge-run> $<TARGET_FILE:pineforge-live> $<TARGET_FILE:batch_price_step_strategy>)
+endif()
+
+# A chart of several days that comes from shorter bars, live beside its backtest. This module has the whole engine, too.
+if(TARGET pineforge-run AND TARGET pineforge-live AND PINEFORGE_BUILD_TESTS AND PINEFORGE_BUILD_SOURCE_LAYER
+   AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_library(native_live_several_days_strategy MODULE
+        ${PROJECT_SOURCE_DIR}/tests/native_live_several_days_strategy.cpp)
+    target_link_libraries(native_live_several_days_strategy PRIVATE PineForge::pineforge)
+    target_link_options(native_live_several_days_strategy PRIVATE
+        "-Wl,--whole-archive" "$<TARGET_FILE:pineforge>" "-Wl,--no-whole-archive")
+    target_compile_options(native_live_several_days_strategy PRIVATE -ffp-contract=off)
+    foreach(case bars_new_york bars_hong_kong bars_chicago bars_taipei bars_all_days
+            other_charts_new_york other_charts_hong_kong other_charts_chicago other_charts_taipei other_charts_all_days
+            days_off trading_days named_late restart quiet_times closing_prints requests begins_inside)
+        add_test(NAME native_live_several_days_${case}
+            COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_native_live_several_days.py
+                ${case} $<TARGET_FILE:pineforge-run> $<TARGET_FILE:pineforge-live>
+                $<TARGET_FILE:native_live_several_days_strategy>)
+    endforeach()
 endif()

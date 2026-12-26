@@ -69,100 +69,105 @@ a candle. Where nothing traded there is no bar to recover: the adapter calls
 `calc_on_every_history_tick` the warmup has history ticks, as in batch, and the
 live bars have none.
 
-Three more differences were faults of engine 2.0.0, which is in the images 2.0.0 and
-2.0.1. A backtest never had them, and 2.0.2 has them mended:
+Engines 2.0.0 (images 2.0.0 and 2.0.1) and 2.0.2 had faults in live runs that no backtest
+had. They are mended here. If you run one of those versions:
 
-- Closing prints in the feed: one more bar, or trades, stamped at the close itself.
-  A requested bar of less than a day that the close cuts short, such as the last hour
-  of `0930-1600`, counted as finished one chart bar too early, before its print had
-  come. It waits for the print at the day's last close now. With engine 2.0.0 leave all
-  prints out; from 2.0.2 on leave them out on the charts of the table below.
-- Hours with a day and a night that begin with the day, such as `0845-1345,1500-0500`.
-  Requested bars of two and three days, and in a program of your own such bars of the
-  chart, held other days than in the backtest, also without prints. In `pineforge-live`
-  the requested bar that ends with a Friday showed only on Tuesday.
-- A chart of two or three days on hours such as `1900-0745,0830-1320`, in a program of your
-  own that pushes its bars and doesn't tell the time. A bar that ends with a Friday came to
-  the script only with Sunday evening's first row, so its orders came one row late.
-  `pineforge-live` had it right.
+- With 2.0.0 leave all closing prints out: one more bar, or trades, stamped at the close
+  itself. A requested bar of less than a day that the close cuts short, such as the last
+  hour of `0930-1600`, counted as finished before its print had come.
+- With 2.0.2 leave them out, and don't set `closing_prints`, where a break inside the
+  trading day cuts a bar of your chart short, such as the bar of 11:30 on an hourly chart in
+  Hong Kong: it came only with the first row behind the break. Do the same on a chart of
+  weeks or months made of shorter bars, which didn't start with prints, on hours round the
+  clock, such as `1700-1700`, and in a program of your own beside a list of all trading
+  days (`symbol_calendar_days`).
+- With both don't run a chart of two, three or five days with `pineforge-live`. It counted
+  every day from 1 January, those without trading too, and its backtest counts the dates
+  that trade. So the live run had other bars.
+- With both leave the day numbers out on corn, wheat and soybeans, `1900-0745,0830-1320`:
+  with them the run stopped at its start or behind a weekend.
+- With both write the night first on a market with a day and a night, such as
+  `1500-0500,0845-1345`. With the day first a requested bar of two or three days that ends
+  with a Friday came one row late in 2.0.2, and in 2.0.0 such bars held other days.
+- With both, in a program of your own that begins a live run at a day's close, a request of
+  `close[1]` with `lookahead = barmerge.lookahead_on` for a timeframe below a day was one bar
+  too old until the first of its bars had passed. In 2.0.0 such a program also got a chart
+  bar of two or three days that ends with a Friday one row late, on hours such as
+  `1900-0745,0830-1320`.
 
 **If you aren't sure about closing prints, leave every one out, of the feed and of the
 history file, and don't set `closing_prints`.** With a feed of finished bars
-`pineforge-live` then makes the trades of its backtest on every market we have played, on
-charts of up to a day, of weeks and of months, if a night is written in front of its day,
-with a comma (`1500-0500,0845-1345`; corn without day numbers, `1900-0745,0830-1320`), if
-the days off and the days with other hours are named one by one (`session_holidays`,
-`session_corrections`), not by a list of all trading days, and if each timeframe that the
-strategy requests is a multiple of the chart's. A closing print is one more trade or bar,
-stamped at the close itself, such as 16:00.
+`pineforge-live` then makes the trades of its backtest on every market and every chart that
+we have played, charts of several days, of weeks and of months among them, but for the first
+two cases below, if a night is written in front of its day, with a comma
+(`1500-0500,0845-1345:23456`; for corn, wheat and soybeans see below), if the hours name the
+weekdays, if the days off and the days with other hours are named one by one
+(`session_holidays`, `session_corrections`), not by a list of all trading days, and if each
+timeframe that the strategy requests is a multiple of the chart's. A closing print is one
+more trade or bar, stamped at the close itself, such as 16:00.
 
-**Set `closing_prints` only if your feed sends a print at every day's last close.** If it is
-set and the print doesn't come, on one day or ever, the run waits for it: what ends with that
-day comes one bar late, and the strategy can make other trades than its backtest; with 2.0.2
-also if it requests an hour on a 15-minute chart, which 2.0.0 had right. If a print is
-missing, hand it in yourself: one more bar, stamped at the close, with the last price and
-volume 0, in the feed and in the history file. In our test every trade was the backtest's
-again. If the real one still comes behind it, leave it out: a second bar at the same close
-stops the run.
+**One advice for every market: name the weekdays,** such as `0930-1600:23456`,
+`1500-0500,0845-1345:23456` or, for corn, wheat and soybeans, `1900-0745U0830-1320:23456`.
+The [market profiles](@ref market_facts) name them for you, and only `24x7` has none.
+Without them a week's bar comes to a live run with the next week's first row, and so does
+the bar of a month that ends on a Saturday or a Sunday, and their orders go out that much
+later. And written with a comma, `1900-0745,0830-1320`, corn, wheat and soybeans then have
+the time of Friday's evening instead of Sunday's on Monday's bar of a chart of days, and on
+each bar of weeks, which a script reads in `dayofweek`.
 
-**On these charts the setting still does harm,** in 2.0.2 as in 2.0.0. Leave all closing
-prints out there, and don't set `closing_prints`. The program doesn't warn of it yet, and
-may even ask you to set it: on these charts don't.
+**Set `closing_prints` only if your feed sends these prints every day, and say what it
+sends:** `last` for one print at the last close of each trading day, `all` for one in front of
+each break inside that day as well, such as noon or the end of a night. If it is set and a
+print doesn't come, on one day or ever, the run waits for it: what ends with that close comes
+one bar late, and the strategy can make other trades than its backtest. The run names the
+first such close in the warning `closing_print_missing`. If a print is missing, hand it in
+yourself: one more bar, stamped at the close, with the last price and volume 0, in the feed
+and in the history file. In our test every trade was the backtest's again. If the real one
+still comes behind it, leave it out: a second bar at the same close stops the run.
 
-| Market | Charts | What happens with the setting |
-|---|---|---|
-| Shares in Hong Kong | 45, 60, 90, 120, 180 and 240 minutes | The chart bar that the break at noon cuts short, such as that of 11:30 on an hourly chart, comes only with the first row behind the break, every day. Its values are right, but its orders go out that much later. |
-| Corn, wheat and soybeans | 30, 60, 90, 120, 180 and 240 minutes | The same at the break of 7:45. |
-| Taiwan's share futures, the night first | 15, 30, 45, 60, 90, 120, 180 and 240 minutes | The same at the end of the night, 5:00. |
-| Taiwan's index future, the night first | 45, 90, 180 and 240 minutes | The same at the end of the night, 5:00. |
-| Currencies, and gold at some brokers, round the clock from Sunday evening to Friday (hours such as `1700-1700`) | every chart shorter than a week | If the strategy requests a week, the print at Friday's close parts the live run from its backtest. In a program of your own on the library other requests can be hit, too, or the run stops. |
-
-On another market look whether a break inside the trading day cuts a bar of your chart
-short: then the same goes for it.
-
-This is left as well; every case that we know stands in
+This is left; every case that we know stands in
 [#1810](https://github.com/pineforge-4pass/pineforge-engine/issues/1810):
 
-- One kind of print still stays out of the feed, on every chart: the one in front of a
-  break inside the trading day, such as noon in Hong Kong, 5:00 in the morning on
-  Taiwan's futures with the night first, 7:45 for corn, wheat and soybeans, and noon on
-  American index futures on a holiday that halts there. When one comes, the run names the
-  first on the screen, with its day and time. The print at the day's last close may come,
-  on a day that closes early as well, but not on the charts of the table above. The feed's
-  own bars have to fit the print: with bars of 15 minutes one at 13:20 stops the run, with
-  bars of 1 or 5 minutes it goes through.
-- Don't run a chart of two, three or five days with `pineforge-live`. It counts all days
-  from 1 January, those without trading too, and its backtest counts the dates that trade.
-  So the live run has other bars, on every market that has days without trading. Markets
-  that never close (`24x7`) are right if the history file begins with the first bar of a
-  chart bar, counted from 1 January. So is a program of your own that hands the rows to
-  the library, and so is a request of `2D` or `3D`, but for the next point.
-- With the day first a requested bar of two or three days that ends with a Friday comes
-  one row late, and beside a day off bars and requests can still differ. Write the night
-  first, as TradingView does for Taiwan's index future: then a live run follows its
-  backtest, but for the print at the end of the night, which stays out.
-- With a feed of single trades, where a bar of the chart spans a break in the day, on
-  hours with a `U` or for shares in Hong Kong, trades can have other times than in the
-  backtest.
+- **A chart with early and late bars where the regular hours begin or end inside one of its
+  bars,** such as 9:30 on a chart of an hour for a US share: `pineforge-live` makes a
+  requested day, week or month from whole chart bars, a backtest from the finer ones. So its
+  open and its volume differ, at times its high or low, and its close where the regular hours
+  end inside a bar, as at 17:30 in Germany, or behind a half day. So do the trades of a
+  strategy that reads them, in 2.0.0 and 2.0.2 as well, and nothing warns of it yet. Take a
+  chart whose bars begin and end with the regular hours, such as 5, 15 or 30 minutes, or the
+  regular hours alone.
+- **Corn, wheat and soybeans on a chart of several days, such as `2D`, `3D` or `5D`, that is
+  made of bars of days:** between November's and March's change of the clocks a bar that
+  begins on a Monday carries the time of Friday evening in a live run, where the backtest
+  has Sunday's. Prices and sizes are the same, but the list of trades has another time
+  there, and a strategy that reads the time or the weekday can trade otherwise. Hand in
+  shorter bars, such as 30 minutes, or leave the day numbers out on these charts:
+  `1900-0745U0830-1320`.
 - **A request that isn't a multiple of the chart's timeframe,** such as an hour on a chart of
   45 minutes, 45 minutes on one of 30 or 90 on one of 60, with a feed of finer bars:
   `pineforge-live` makes it from the chart's bars, a backtest over the finer bars from those,
-  so the trades differ, in 2.0.2 as in 2.0.0. 2.0.2 says so on the screen
-  (`request_timeframe_not_multiple`). Test over bars of the chart's own timeframe, then every
-  trade is the same; or request a multiple.
-- In a program of your own on the library, beside a list of all trading days
-  (`symbol_calendar_days`), a request in the chart's own timeframe lacks the closing print
-  where the chart's last bar holds it, such as `"45"` on a chart of 45 minutes or `"240"` on
-  one of 240 for `0930-1600`. There leave all prints out of the feed, and don't set
-  `closing_prints`. Where the print makes a chart bar of its own, as on 5, 15 and 30
-  minutes, it may come. `pineforge-live` has it right.
-- In a program of your own on the library, behind a start at a day's close, a request of
-  `close[1]` with `lookahead = barmerge.lookahead_on` for a timeframe below a day is one
-  bar too old until the first of its bars has passed. With hours that have a `U` it can also
-  come early on any day, wherever the run begins: write the comma. With single trades and hours that
-  have a `U` and name their days, such as `1500-0500U0845-1345:23456`, a requested day can
-  come early; with the comma it doesn't. `pineforge-live` refuses such scripts at their
-  start.
+  so the trades differ. The run says so on the screen (`request_timeframe_not_multiple`).
+  Test over bars of the chart's own timeframe, then every trade is the same; or request a
+  multiple.
+- A closing print has to fit the feed's own bars: with bars of 15 minutes one at 13:20 stops
+  the run, with bars of 1 or 5 minutes it goes through.
+- On hours round the clock, such as `1700-1700`, a chart of single days made of shorter bars
+  gives Friday's closing print a bar of its own. If the strategy requests a week there, the
+  live run can part from its backtest: leave the print out.
+- On the same hours a closing print in front of a day off has the very time at which the day
+  off would open. The next trading day shows this time as its opening, in a backtest as well,
+  and a live run on a chart of days or longer that is made of shorter bars can stop there. The
+  run names the first one in the warning `closing_print_before_day_off` (@ref report_schema).
+  Leave all closing prints out there, and don't set `closing_prints`.
+- A chart of two, three or five days is made of shorter bars, such as `--input-tf 1D`. From
+  ready bars of its own length, or from single trades, the run stops at its start on a market
+  that closes on some days.
+- On `1900-0745U0830-1320:23456` the bar of 8:00 on a chart of an hour has the time 8:30 in a
+  live run. Its prices and its `time_close` are the backtest's, but a script that reads `time`
+  or `hour` on it can trade otherwise.
+- In a program of your own on the library a request with `lookahead = barmerge.lookahead_on`
+  can come early on hours that have a `U`: write the comma. `pineforge-live` refuses such
+  scripts at their start.
 
 The order in which the hours name a day and a night says where the trading day begins.
 With `0845-1345,1500-0500` it begins at 8:45, and the night behind it belongs to the same
@@ -311,7 +316,8 @@ an error in the calculations, the trades before it stay applied.
 For `pineforge-live`, Pine warmup and confirmed-bar feeds use the script
 timeframe in both modes; omitted input defaults to that chart clock.
 Closed bars can also be of a [finer timeframe](../../runner/README.md#finer-bars),
-and the runner cuts the chart bars out of them. A ledger that a runner before 1.4.0
+and the runner cuts the chart bars out of them. On a chart of several days, such as `3D`,
+the strategy joins them itself, as in batch. A ledger that a runner before 1.4.0
 made of one-minute input with a coarser script must be replaced by a new
 deployment. Feeds must contain actual bars of the input timeframe, labelled at
 session-aware opening times. The market's calendar, its session and timezone, says
@@ -368,13 +374,13 @@ follows the same rule as every other chart: bars of the closed market are refuse
   outside the hours and on no day of the list of all trading days. Hours with a
   night apart from the day that name their days, such as
   `1900-0745,0830-1320:23456`, put Monday's night on Friday's evening. If the
-  market trades it on Sunday's evening, leave the day numbers out: otherwise a
-  run on bars of minutes stops at the first bar behind the weekend. Write corn,
-  wheat and soybeans as `1900-0745U0830-1320`. `U` counts the bars on from the
+  market trades it on Sunday's, the bar that opens the night there shows it:
+  none is missing before it, and one that is missing behind it stops the run as
+  on any other evening. Write corn,
+  wheat and soybeans as `1900-0745U0830-1320:23456`. `U` counts the bars on from the
   night's opening: those of an hour open at 7:00, 8:00 and 9:00, while behind a
-  comma the day begins with a bar of its own at 8:30. On a chart of weeks write the
-  comma, `1900-0745,0830-1320`: with the `U` a week's bar comes to a live run only with
-  the next week's first row. A
+  comma the day begins with a bar of its own at 8:30. Without the day numbers a week's bar
+  comes to a live run only with the next week's first row. A
   bar of days, weeks or months carries the opening of its first day with trading
   by session and lists. A feed can also stamp every bar of weeks or months with
   another time, such as midnight: the bar is then the one of the first trading
@@ -411,35 +417,43 @@ follows the same rule as every other chart: bars of the closed market are refuse
   one. The run names the first such bar or trade in the warning `bars_in_no_chart_bar`
   (@ref report_schema). A pushed bar of the chart's own timeframe is calculated at once.
 - A closing print is one more bar, or trades, stamped at the close itself. If you aren't
-  sure, leave every one out, of the feed and of the history file, and don't set
-  `closing_prints`. Engine 2.0.0, which is in the images 2.0.0 and 2.0.1, needs a feed
-  without them; from 2.0.2 on so do the charts of the table in
-  [Backtest vs live](@ref backtest_vs_live). The program may ask you to set it there, too;
-  on these charts don't. On all others a feed that sends them says so before the run with
-  `strategy_set_syminfo_metadata(s, "closing_prints", 1)`. The chart's last bar
-  then waits for the print, a later input or a time behind the close, and holds
-  the print, as in a run over all bars at once. So does a requested bar that holds
-  it, also where the print makes a chart bar of its own, as at 16:00 on 15 minutes.
-  In front of a break inside the trading day no request waits: leave a print there, such as
-  one at 12:00 for `0930-1200,1300-1600` or at the end of a night that opens the day, out
-  of a live feed. The chart's own bar still waits there if the break cuts it short, such as
-  that of 11:30 on a chart of 60 minutes with these hours: it comes with the first row
-  behind the break, with the right values, so the script's orders go out that much later.
+  sure, leave every one out, of the feed and of the history file. A feed that sends them
+  says so before the run with `closing_prints`, which has three values:
+  - 0, or `false`: it sends none. This is the default.
+  - 1, or `last`: it sends one at the last close of each trading day alone.
+  - 2, or `all`: it sends one in front of each break inside that day as well, such as 12:00
+    for `0930-1200,1300-1600` or the end of a night that opens the day.
+
+  `--syminfo closing_prints=all`, the file with the facts of a symbol and a native config
+  take the numbers and the words. On hours with a break `pineforge-live` takes no 1 and no
+  `true`: they leave open what the feed sends there, so it names the times and asks for one of
+  the two words. In a program of your own it is the number:
+  `strategy_set_syminfo_metadata(s, "closing_prints", 2)`.
+
+  The chart's last bar in front of such a close then waits for the print, a later input or
+  a time behind the close, and holds the print, as in a run over all bars at once. So does
+  a requested bar that holds it, also where the print makes a chart bar of its own, as at
+  16:00 on 15 minutes. Say no time behind the close before the print has come: the day is
+  over then, `pineforge-live` refuses the print, and the run stops. At an early close that the run was told the print belongs in the
+  feed, too: the chart's bar and a requested day wait for it. A feed that trades on behind
+  an early close must not set it: a live run would take the bar at that close for the
+  print, and the day's value would differ by that bar from a run over history.
+
+  Say what the feed sends, not more and not less. With 1 nothing waits in front of a break.
   If a print comes there all the same, the run names the first in the warning
-  `live_input_at_a_close` (@ref report_schema). At an early close that the run was told
-  the print belongs in the feed: the chart's bar and a requested day wait for it. Without
-  the setting a bar stamped at the usual close that belongs to the bar just ended is
-  refused, and the refusal names the setting. A feed that trades on behind an early close
-  must not set it: a live run would take the bar at that close for the print, and the
-  day's value would differ by that bar from a run over history.
-- Without that setting a live run goes on with a trade that is stamped at a close, and with
-  such a bar of the chart's own timeframe. It names the first one in the warning
-  `live_input_at_a_close` (@ref report_schema). A run over history reads a closing print
-  otherwise in its requests, so these, and with them trades, can differ. If the feed sends
-  closing prints, leave them out, or set `closing_prints` where the table allows it, and
-  leave those in front of a break inside the trading day out in any case. If it stamps each
-  bar at its end, stamp the bars at their openings. If it goes on behind the close, leave
-  out what comes then or give the run the longer hours.
+  `live_input_at_a_close` (@ref report_schema): set 2 if the feed sends one there each time,
+  else leave it out, of the history file as well. `pineforge-live` refuses a history with such
+  a print and names its time.
+- Without that setting a bar stamped at the usual close that belongs to the chart's bar just
+  ended is refused, and the refusal names the setting. A trade that is stamped at a close,
+  and such a bar of the chart's own timeframe, the run takes. It names the first one in the
+  warning `live_input_at_a_close` (@ref report_schema). A run over history reads a closing
+  print otherwise in its requests, so these, and with them trades, can differ. If the feed
+  sends closing prints, set `closing_prints` or leave them out. If it stamps each bar at its
+  end, stamp the bars at their openings. If it goes on behind the close, leave out what comes
+  then or give the run the longer hours.
+- Engine 2.0.0 needs a feed without any closing print, and 2.0.2 one without those in front
+  of a break: [Backtest vs live](@ref backtest_vs_live) says where it needs one without any.
 
 ## One tick versus a contiguous replay
 

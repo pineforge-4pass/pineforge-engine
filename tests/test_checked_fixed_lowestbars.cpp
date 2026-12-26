@@ -35,8 +35,10 @@ struct LowestBarsReference : ta::LowestBars {
     explicit LowestBarsReference(int length) : ta::LowestBars(length), length_(length) {}
 
     friend double moved_bar_reference(const LowestBarsReference& ref, std::size_t bar, double value) {
-        // expectation corrected: -3 -> -0, because the 2026-12-03 capture takes the newest tied low.
-        return ref.length_ == 5 && bar == 14 ? -0.0 : value;
+        // expectation corrected: -3 -> 0, because the 2026-12-03 capture takes the newest tied low.
+        // expectation corrected: -0 -> 0, because TradingView gives this zero without a sign (recorded
+        // on 2026-12-26).
+        return ref.length_ == 5 && bar == 14 ? 0.0 : value;
     }
 
 private:

@@ -4,7 +4,9 @@
 #include "currency_rates.hpp"
 #include "deployment_identity.hpp"
 #include "native_startup.hpp"
+#include "live_heap.hpp"
 #include "live_memory.hpp"
+#include "market_facts.hpp"
 #include "out_of_memory.hpp"
 #include "strategy_library.hpp"
 #include "store.hpp"
@@ -62,7 +64,7 @@ std::atomic<std::sig_atomic_t> stopped{0};
 static_assert(std::atomic<std::sig_atomic_t>::is_always_lock_free);
 void signal_stop(int) { stopped = 1; }
 constexpr std::size_t MAX_FRAME = 1024 * 1024;
-constexpr std::size_t MAX_ARTIFACT = 512 * MAX_FRAME, MAX_LIBRARY = 4096 * MAX_FRAME;  // a library is only hashed
+constexpr std::size_t ANY_SIZE = std::numeric_limits<std::size_t>::max(), MAX_LIBRARY = 4096 * MAX_FRAME;  // a library is only hashed
 constexpr const char* kStreamEndRecord = "{\"type\":\"stream_end\"}";
 
 // A cumulative JSONL line goes to descriptor 1 as it is produced: scalar
@@ -145,9 +147,16 @@ struct Config {
     std::string status_file, control_dir, trade_text_path;
     // The timeframe of closed input bars that are finer than a Pine chart's, else empty. The runner
     // cuts chart bars out of them, and `input_tf`, which the strategy is told, is the chart's.
+    // Empty on a chart of several days, too: there the strategy joins the finer bars itself.
     std::string finer_tf;
     RoutingConfig routing;
     std::vector<std::pair<std::string, std::string>> inputs, overrides, syminfo;
+    std::string symbol_file, market_profile;  // --syminfo FILE and --market-profile NAME; their facts go into `syminfo`
+    std::map<std::string, bool> as_in_file;   // those that the strategy gets as a number (true) or as a text alone
+    std::vector<std::string> told;            // what the start says of them
+    std::string facts_note;                   // of all these facts, for the ledger; empty without a file or a profile
+    std::string days_off, days_off_until;     // whose days off count, and the last day that the profile's cover
+    pineforge::runner::SisterProfile sister;  // the market's other profile
     std::set<std::string> explicit_flags;
     NativeConfigValues native;
     std::uint32_t native_limit_fill_penetration_ticks = 0;
@@ -158,6 +167,8 @@ struct Config {
     pineforge::SymInfo input_symbol;  // the hours of that calendar, and the dates that the run lists
     pineforge::SessionDates trading_days;  // the run's list of all of them, or none
     bool closing_prints = false;     // the feed sends one more bar, or trades, stamped at the close itself
+    bool prints_at_breaks = false;   // and in front of each break inside the trading day as well
+    bool last_print = false;         // the word "last" was said: it sends none there
     std::uint64_t from_input = 0, max_events = 0, max_attempts = 8;
     std::uint64_t checkpoint_interval = kDefaultReportCheckpointInterval;
     std::uint64_t status_interval = 1, max_ledger_bytes = 0, feed_idle_timeout = 15, feed_message_timeout = 15;
@@ -189,7 +200,8 @@ void help() {
                  "Options: --input-tf SCRIPT_TF (default; in bars mode also a finer one that divides it)\n"
                  "         --name NAME --session 24x7 --timezone UTC\n"
                  "         --input TITLE=VALUE --override KEY=VALUE (repeatable)\n"
-                 "         --syminfo KEY=VALUE --chart-timezone UTC\n"
+                 "         --syminfo KEY=VALUE|FILE (a pair goes before the JSON file) --chart-timezone UTC\n"
+                 "         --market-profile NAME (the facts of a market, for all that --syminfo leaves open)\n"
                  "         --limit-output-series N (N >= 0; 0 or absent = unlimited)\n"
                  "         --limit-array-elements N --limit-matrix-elements N --limit-map-pairs N\n"
                  "           (the strategy's own lists; N >= 0; 0 = no end; absent = the script's defaults)\n"
@@ -237,6 +249,7 @@ void help() {
                  "       pineforge-live report --ledger L [--deployment D] [--at-input N] [--verify-full] [--delta-base]\n"
                  "       pineforge-live probe --status-file PATH --max-age S [--ready]\n"
                  "       pineforge-live redeliver --ledger L --deployment D --target T [--from N] [--failed-only]\n"
+                 "       pineforge-live --list-market-profiles | --show-market-profile NAME\n"
                  "Add --control-dir PATH to redeliver to request resending from a running runner.\n"
                  "Offline redeliver requires the ledger lock and accepts --max-ledger-bytes N (default 0, unlimited).\n";
 }
@@ -262,16 +275,89 @@ std::pair<std::string, std::string> pair_arg(const std::string &s) {
     return {s.substr(0, n), s.substr(n + 1)};
 }
 // The numbers of a symbol that the engine works with, and which of them may be zero or less.
-// A switch is 0 or 1. Nothing for any other name.
-enum class SymbolNumber { Any, NotNegative, Positive, Switch };
+// The prints of a feed are 0, 1 or 2, and `all` is a word for 2. Nothing for any other name.
+enum class SymbolNumber { Any, NotNegative, Positive, Prints };
 std::optional<SymbolNumber> symbol_number(std::string_view name) {
     for (const char* step : {"mintick", "pointvalue", "qty_step", "mincontract", "pricescale", "minmove",
                              "account_currency_fx", "series_origin_ms", "security_range_start_ms"})
         if (name == step) return SymbolNumber::Positive;
     if (name == "margin_long" || name == "margin_short") return SymbolNumber::NotNegative;
-    if (name == "closing_prints") return SymbolNumber::Switch;
+    if (name == "closing_prints") return SymbolNumber::Prints;
     if (name == "bar_index_offset" || name.rfind("symbol_calendar_", 0) == 0) return SymbolNumber::Any;
     return std::nullopt;
+}
+// The names that --syminfo gives as a text or as a list.
+bool symbol_words(std::string_view name) {
+    for (const char* list : {"session_corrections", "session_holidays", "currency_rates", "variable_tick_size"})
+        if (name == list) return true;
+    return pineforge::detail::symbol_text(name).first != nullptr;
+}
+// The facts of the symbol that the run has been told so far.
+pineforge::runner::FactPairs facts_of(const Config& c) {
+    auto facts = c.syminfo;
+    if (c.explicit_flags.count("--session")) facts.emplace_back("session", c.session);
+    if (c.explicit_flags.count("--timezone")) facts.emplace_back("timezone", c.timezone);
+    if (!c.symbol.empty()) facts.emplace_back("tickerid", c.symbol);
+    return facts;
+}
+// The newest time in an input: a bar's opening, and the stamp of any other one.
+std::int64_t input_time(const Json& record) {
+    const auto type = record.at("type").text();
+    if (type == "bar") return record.at("bar").at("ts_open").integer<std::int64_t>();
+    if (type != "batch") return record.at("ts").integer<std::int64_t>();
+    std::int64_t newest = 0;
+    for (const auto& event : record.at("events").items) newest = std::max(newest, input_time(event));
+    return newest;
+}
+// What the ledger has noted of the facts of its run, and how far that run has come. What is wrong with the file itself
+// is said where it is opened to go on with.
+pineforge::runner::LedgerNote ledger_note(const Config& c) {
+    std::error_code none;
+    if (!fs::exists(c.ledger, none)) return {};
+    try {
+        const LedgerView ledger(c.ledger);
+        pineforge::runner::LedgerNote note{ledger.market_profile(), {}};
+        if (note.text.empty()) return note;
+        if (const auto input = ledger.last_timed_input(); !input.empty()) {
+            note.last = input_time(parse_json(input));
+        } else if (fs::is_regular_file(c.warmup, none)) {
+            const auto history = read_warmup(c.warmup, ANY_SIZE);
+            if (!history.bars.empty()) note.last = history.bars.back().timestamp;
+        }
+        return note;
+    } catch (const std::exception&) {
+        return {};
+    }
+}
+// Takes what a file of facts and a market profile say of all that the line leaves open. A run without both ends in the
+// first line.
+void take_market_facts(Config& c) {
+    if (c.symbol_file.empty() && c.market_profile.empty()) return;
+    auto found = pineforge::runner::market_facts(c.symbol_file, c.market_profile, facts_of(c),
+        c.market_profile.empty() ? pineforge::runner::LedgerNote{} : ledger_note(c));
+    for (const auto& [name, value, number] : found.facts) {
+        if (name == "session" || name == "timezone") {
+            (name == "session" ? c.session : c.timezone) = value;
+            c.explicit_flags.insert("--" + name);
+        } else if (name == "tickerid") {
+            c.symbol = value;
+        } else {
+            // A pair has no kind of its own, a value in a file has one.
+            const bool counts = symbol_number(name).has_value(), words = symbol_words(name);
+            if (number ? !counts : !words) c.as_in_file[name] = number;
+            if (number ? words : counts) found.unused.push_back(name);
+            if (name == "closing_prints") c.last_print = found.last_print;
+            c.syminfo.emplace_back(name, value);
+        }
+    }
+    c.told.insert(c.told.end(), found.told.begin(), found.told.end());
+    std::string unused;
+    for (const auto& name : found.unused) unused += (unused.empty() ? "" : ", ") + name;
+    if (!unused.empty()) c.told.push_back("in the --syminfo file these names set nothing: " + unused);
+    c.facts_note = found.noted;
+    c.days_off = found.days_off;
+    c.days_off_until = found.days_off_until;
+    c.sister = found.sister;
 }
 std::uint64_t memory_bytes(std::string_view value,
                            const char* refusal = "expected a whole number of bytes for --memory-limit") {
@@ -388,12 +474,29 @@ Config args(int argc, char **argv) {
             c.secret_env = v;
         else if (a == "--chart-timezone")
             c.chart_timezone = v;
+        else if (a == "--market-profile") {
+            if (v.empty()) throw std::runtime_error("--market-profile requires a name");
+            c.market_profile = v;
+        }
+        else if (a == "--syminfo" && pineforge::runner::names_a_file(v)) {
+            if (!c.symbol_file.empty())
+                throw std::runtime_error("--syminfo takes one file: " + c.symbol_file + " or " + v);
+            if (v.find('/') == std::string::npos && !fs::exists(v))
+                throw std::runtime_error("--syminfo " + v + " is neither KEY=VALUE nor a file");
+            c.symbol_file = v;
+        }
         else if (a == "--syminfo") {
             c.syminfo.push_back(pair_arg(v));
             for (const auto& [field, option] : {std::pair<const char*, const char*>{"session", "--session"},
                                                 {"timezone", "--timezone"}, {"tickerid", "--symbol"}})
                 if (c.syminfo.back().first == field)
                     throw std::runtime_error(std::string("--syminfo ") + field + ": use " + option);
+            // The words that a file with a symbol's facts and a native config have for its numbers. The identity of the
+            // ledger holds the number.
+            if (auto& [name, said] = c.syminfo.back(); name == "closing_prints") {
+                c.last_print = said == "last";
+                said = said == "false" ? "0" : said == "true" || c.last_print ? "1" : said == "all" ? "2" : said;
+            }
         }
         else if (a == "--subscribe")
             c.subscribe_path = v;
@@ -469,11 +572,13 @@ Config args(int argc, char **argv) {
     if (c.mode != "bars" && c.mode != "ticks")
         throw std::runtime_error("mode must be bars or ticks");
     if (!c.native_config.empty()) {
-        if (!c.inputs.empty() || !c.overrides.empty() || !c.syminfo.empty())
+        if (!c.inputs.empty() || !c.overrides.empty() || !c.syminfo.empty() || !c.symbol_file.empty())
             throw std::runtime_error("native-config refuses --input, --override and --syminfo");
+        if (!c.market_profile.empty()) throw std::runtime_error("native-config refuses --market-profile");
     } else {
         if (c.explicit_flags.count("--native-event-retention"))
             throw std::runtime_error("native-event-retention requires --native-config");
+        take_market_facts(c);
         if (c.symbol.empty() || c.script_tf.empty())
             throw std::runtime_error("symbol and script-tf are required");
         validate_script_tf(c.script_tf);
@@ -490,8 +595,12 @@ Config args(int argc, char **argv) {
         if (pairing.pairing != calendar::TimeframePairing::Passthrough && !finer_bars)
             throw std::runtime_error("chart delivery refuses --input-tf " + c.input_tf + " with --script-tf " + c.script_tf +
                                      "; omit --input-tf or set it to " + c.script_tf + "; existing input-1 ledgers must redeploy with a new ledger");
-        if (finer_bars) c.finer_tf = c.input_tf;
-        c.input_tf = c.script_tf;
+        // A chart of several days counts the dates that trade, and the engine alone counts them. So its
+        // strategy gets the finer bars themselves and joins them, as in a backtest.
+        if (!finer_bars || !calendar::counts_days(*script)) {
+            if (finer_bars) c.finer_tf = c.input_tf;
+            c.input_tf = c.script_tf;
+        }
         if (c.chart_timezone.empty())
             c.chart_timezone = "UTC";
     }
@@ -539,12 +648,12 @@ Config args(int argc, char **argv) {
         const auto status = fs::weakly_canonical(fs::absolute(c.status_file));
         for (const auto& protected_path : {c.ledger, c.ledger + "-wal", c.ledger + "-shm", c.ledger + ".lock",
                 c.ledger + ".state", c.strategy, c.warmup, c.feed == "-" ? std::string{} : c.feed, c.subscribe_path, c.routes_path,
-                c.native_config, c.trade_text_path})
+                c.native_config, c.symbol_file, c.trade_text_path})
             if (!protected_path.empty() && status == fs::weakly_canonical(fs::absolute(protected_path)))
                 throw std::runtime_error("status-file must not replace a ledger or input artifact");
     }
     for (const auto &src : {c.strategy, c.warmup, c.feed == "-" ? std::string{} : c.feed,
-                            c.subscribe_path, c.routes_path, c.native_config})
+                            c.subscribe_path, c.routes_path, c.native_config, c.symbol_file})
         if (!src.empty()) {
             auto path = fs::weakly_canonical(fs::absolute(src));
             for (const auto &suffix : {"", "-wal", "-shm", ".lock", ".state"})
@@ -556,7 +665,7 @@ Config args(int argc, char **argv) {
         const auto target = fs::weakly_canonical(fs::absolute(c.trade_text_path));
         for (const auto& protected_path : {c.ledger, c.ledger + "-wal", c.ledger + "-shm", c.ledger + ".lock",
                 c.ledger + ".state", c.strategy, c.warmup, c.feed == "-" ? std::string{} : c.feed, c.subscribe_path, c.routes_path,
-                c.native_config, c.status_file})
+                c.native_config, c.symbol_file, c.status_file})
             if (!protected_path.empty() && target == fs::weakly_canonical(fs::absolute(protected_path)))
                 throw std::runtime_error("trade-text must not replace a ledger or input artifact");
         if (fs::exists(fs::symlink_status(fs::absolute(c.trade_text_path))))
@@ -708,6 +817,7 @@ class Strategy {
     Strategy &operator=(const Strategy &) = delete;
     // The library stays: a failure on its way can still need its code.
     void free_engine() {
+        const LiveHeap::Work work; // each block of a list that goes is written into once more
         if (state && free)
             free(state);
         state = nullptr;
@@ -1016,7 +1126,11 @@ class Strategy {
                 state, key.c_str(), value);
         };
         for (const auto &[key, value] : c.syminfo) {
-            if (pineforge::detail::symbol_text(key).first) {
+            if (const auto kind = c.as_in_file.find(key); kind != c.as_in_file.end()) {
+                // As a backtest gives the strategy the same file, which takes no answer for these.
+                if (kind->second) set_number(key, parse_json(value).real());
+                else (void)set_string(state, key.c_str(), value.c_str());
+            } else if (pineforge::detail::symbol_text(key).first) {
                 if (set_string(state, key.c_str(), value.c_str()) != 0)
                     throw std::runtime_error("strategy rejected --syminfo " + key);
             } else if (key == "session_corrections") {
@@ -1031,7 +1145,8 @@ class Strategy {
                 if (add(state, pineforge::parse_session_date(value)))
                     throw std::runtime_error("session_holidays requires yyyymmdd");
             } else if (key == "currency_rates") {
-                const auto pairs = pineforge::runner::currency_pairs(parse_json(value));
+                // Out of a file they can be longer than a line of input.
+                const auto pairs = pineforge::runner::currency_pairs(JsonParser(value, true, value.size()).run());
                 auto set = symbol<decltype(&strategy_set_currency_rate_series)>(
                     "strategy_set_currency_rate_series");
                 for (const auto& pair : pairs)
@@ -1056,8 +1171,8 @@ class Strategy {
                     throw std::runtime_error("symbol " + key + " must be positive");
                 if (*range == SymbolNumber::NotNegative && v < 0)
                     throw std::runtime_error("symbol margins must be nonnegative");
-                if (*range == SymbolNumber::Switch && v != 0 && v != 1)
-                    throw std::runtime_error(key + " is 0 or 1");
+                if (*range == SymbolNumber::Prints && v != 0 && v != 1 && v != 2)
+                    throw std::runtime_error(key + " is 0, 1, 2 or all");
                 if (key == "mintick")
                     symbol<decltype(&strategy_set_syminfo_mintick)>("strategy_set_syminfo_mintick")(
                         state, v);
@@ -1159,15 +1274,20 @@ std::int64_t chart_label(const Config& config, std::int64_t timestamp) {
     if (const auto early = early_bar(config, timestamp)) return early->open_ms;
     using Days = pineforge::internal::TradingCalendarScope;
     const auto slot = interval_at(config, *config.chart_clock, timestamp);
-    if (config.chart_clock->is_fixed()) return slot.eligible_open_ms;
+    // Hours that name their days can put a Monday's night on Friday's evening. This bar can show it on Sunday's.
+    const bool moved = pineforge::native_calendar::in_moved_night(*config.input_calendar, timestamp,
+                                                                  config.input_calendar_memo);
+    if (config.chart_clock->is_fixed()) return moved ? slot.open_ms : slot.eligible_open_ms;
     const auto& symbol = config.input_symbol;
     pineforge::internal::EarlyOpenings openings;
     openings.unit = pineforge::calendar_period_for(config.input_clock->literal());
     openings.width_ms = pineforge::native_calendar::fixed_bucket_ms(*config.input_clock);
     Days::note_early_opening(timestamp, symbol, openings);
     const Days days(nullptr, nullptr, &symbol, &openings);
-    return Days::first_traded_open(slot.eligible_open_ms, slot.next_period_open_ms, symbol.timezone,
-                                   symbol.session);
+    const auto opens = Days::first_traded_open(slot.eligible_open_ms, slot.next_period_open_ms, symbol.timezone,
+                                               symbol.session);
+    return moved ? pineforge::native_calendar::evening_by_row(*config.input_calendar, *config.input_clock, opens,
+                                                              timestamp, config.input_calendar_memo) : opens;
 }
 // Whether another input bar can come in the chart bar of the one at `timestamp`, by the usual hours,
 // the `listed` days and, if it was said, the time before which nothing traded. Where trading on a
@@ -1180,23 +1300,31 @@ bool chart_bar_goes_on(const Config& config, const pineforge::SymInfo& listed, s
     // Behind a day off the bars of the next trading day still come.
     const bool early = early_bar(config, timestamp).has_value();
     if (early && quiet <= opens) return true;
+    bool print = false;  // whether this input bar is itself a closing print that the feed has announced
     if (config.closing_prints) {
-        // A closing print ends its chart bar. Until it comes, or a time behind the close is said,
-        // the bar waits for it.
+        // The feed sends one at the last close of each trading day, and with prints_at_breaks at every end of
+        // trading. Until it comes, or a time behind that close is said, the bar waits for it.
         const auto ends = [&](std::int64_t at) {
-            return calendar::trading_ends_at(*config.input_calendar, listed, at, config.input_calendar_memo);
+            return calendar::trading_ends_at(*config.input_calendar, listed, at, config.input_calendar_memo)
+                && (config.prints_at_breaks || calendar::closes_trading_day(listed, config.trading_days, at));
         };
-        if (!early && ends(timestamp)) return false;
+        print = !early && ends(timestamp);
         const auto close = early ? interval_at(config, *config.chart_clock, opens).last_traded_close_ms
                                  : slot.next_period_open_ms;
-        if (quiet <= close && ends(close) && chart_open(config, close) == opens) return true;
+        if (!print && quiet <= close && ends(close) && chart_open(config, close) == opens) return true;
     }
-    if (!early && calendar::closed_until(*config.input_calendar, listed, slot.eligible_open_ms, timestamp, timestamp,
-                                         config.input_calendar_memo)) {
+    // Monday's night on Sunday's evening goes on as every other one, though the hours are closed there.
+    if (const auto due = early ? std::nullopt : calendar::due_in_night(*config.input_calendar, listed,
+            *config.input_clock, timestamp, config.input_calendar_memo, quiet))
+        return chart_open(config, *due) == opens;
+    if (!early && !print && calendar::closed_until(*config.input_calendar, listed, slot.eligible_open_ms, timestamp,
+                                                   timestamp, config.input_calendar_memo)) {
         const auto last = quiet == calendar::kNothingSaid ? std::nullopt : calendar::interval_containing(
             config.input_calendar->without_day_mask(), *config.input_clock, quiet - 1);
         return !last || chart_open(config, last->next_input_open_ms) == opens;
     }
+    // A print ends its chart bar only if the hours open again in another one. A day goes on behind noon, and a week
+    // behind each of its days.
     auto due = slot.next_input_open_ms;
     while (chart_open(config, due) == opens) {
         const auto next = calendar::next_open_with_bars(*config.input_calendar, listed, *config.input_clock, due,
@@ -1253,21 +1381,183 @@ double volume_of(const Json &event, const char *field) {
     return volume && volume->kind != Json::Kind::Null ? volume->real()
                                                       : std::numeric_limits<double>::quiet_NaN();
 }
-// The strategy doesn't see an input bar that came too late for its chart bar, and a backtest has it in
-// that one. So the runner names the first.
-void name_late_bar(const Config& config, std::int64_t opens) {
-    static bool named = false;
-    if (named) return;
-    named = true;
+// Whether trading ends at `timestamp` in front of a break inside the trading day.
+bool ends_at_a_break(const Config& config, std::int64_t timestamp) {
+    return pineforge::native_calendar::trading_ends_at(*config.input_calendar, config.input_symbol, timestamp,
+                                                       config.input_calendar_memo)
+        && !pineforge::native_calendar::closes_trading_day(config.input_symbol, config.trading_days, timestamp);
+}
+// The refusal of a history with a print there. It shows that the feed sends them, and a live run that hasn't been told
+// waits for none: a chart bar or a request that ends there would go without it, and a backtest has it.
+std::string print_at_a_break_text(const Config& config, std::int64_t opens) {
     std::tm local{};
     pineforge::decompose_ms_local(opens, config.input_symbol.timezone, local);
-    const char* const setting = config.native.present ? "closing_prints in the native config"
-                                                     : "--syminfo closing_prints=1";
-    std::cerr << "pineforge-live: notice: the bar of " << std::put_time(&local, "%Y-%m-%d %H:%M") << " ("
-              << config.input_symbol.timezone << ") came when its chart bar had gone to the strategy, at the end of "
-                 "the hours that session_corrections gives this date, so it is in none. If it is the closing print, "
-                 "set " << setting << '\n';
+    std::ostringstream text;
+    text << "the history's bar of " << std::put_time(&local, "%Y-%m-%d %H:%M") << " (" << config.input_symbol.timezone
+         << ") is a closing print in front of a break inside the trading day, but closing_prints says that prints come "
+            "at the last close of each trading day alone. If the feed sends one there, too, set "
+         << (config.native.present ? "closing_prints in the native config to \"all\"" : "--syminfo closing_prints=all")
+         << ", else leave such bars out of the history";
+    return text.str();
 }
+// Hours with a break leave open what closing_prints=1 says of it. So the start asks for one of the two words and names
+// the times at which such a day ends its trading. Empty for hours without a break. `at` is the time of a bar.
+std::string prints_question(const Config& config, std::int64_t at) {
+    namespace calendar = pineforge::native_calendar;
+    pineforge::SymInfo usual; // without the dates that the run lists
+    usual.timezone = config.input_symbol.timezone;
+    usual.session = config.input_symbol.session;
+    calendar::SessionDayMemo memo;
+    const auto clock = [&usual](std::int64_t ms) {
+        std::tm local{};
+        pineforge::decompose_ms_local(ms, usual.timezone, local);
+        std::ostringstream text;
+        text << std::put_time(&local, "%H:%M");
+        return text.str();
+    };
+    // Not each day of the week has to have the break.
+    for (std::int64_t ahead = 0; ahead < 7; ++ahead) {
+        const auto day = calendar::session_day_at(*config.input_calendar, at + ahead * 86'400'000, memo);
+        std::vector<std::int64_t> ends;
+        for (std::size_t part = 0; day && part < day->spans.size(); ++part)
+            if (const auto end = day->spans[part].second; part + 1 == day->spans.size()
+                || calendar::trading_ends_at(*config.input_calendar, usual, end, memo)) ends.push_back(end);
+        if (ends.size() < 2) continue;
+        auto last = ends.back();
+        std::string times;
+        for (const auto end : ends) {
+            times += (times.empty() ? "" : end == ends.back() ? " and at " : ", at ") + clock(end);
+            if (calendar::closes_trading_day(usual, {}, end)) last = end;
+        }
+        const auto close = clock(last);
+        const bool native = config.native.present;
+        return std::string(native ? "closing_prints true in the native config" : "closing_prints=1")
+            + " doesn't say enough on these hours: trading ends at " + times + " (" + usual.timezone + "), and " + close
+            + " is the day's last close. " + (native ? "Set it to \"last\"" : "Set --syminfo closing_prints=last")
+            + " if the feed sends a print at " + close + " alone, or " + (native ? "to \"all\"" : "closing_prints=all")
+            + " if it sends one at each of these times";
+    }
+    return {};
+}
+// What a run has to know of its feed's closing prints before it starts, unless they come at each end of trading. With a
+// wrong answer it makes other trades than its backtest. A feed of whole days' bars has none, one of trades can.
+void require_told_prints(const Config& config, const std::vector<pf_bar_t>& history) {
+    namespace calendar = pineforge::native_calendar;
+    const bool within_days = config.input_clock->is_fixed();
+    if (!config.closing_prints || config.prints_at_breaks || (config.mode == "bars" && !within_days)) return;
+    const auto& hours = *config.input_calendar;
+    auto& memo = config.input_calendar_memo;
+    for (const auto& bar : history)
+        if (within_days && !calendar::in_session(hours, bar.timestamp, memo)
+            && !calendar::in_extension(hours, bar.timestamp, memo) && ends_at_a_break(config, bar.timestamp))
+            throw std::runtime_error(print_at_a_break_text(config, bar.timestamp));
+    if (config.last_print) return;
+    if (const auto question = prints_question(config, history.back().timestamp); !question.empty())
+        throw std::runtime_error(question);
+}
+// The strategy doesn't see an input bar that came too late for its chart bar, and a backtest has it in
+// that one. So the runner names the first, and the first print in front of a break.
+void name_late_bar(const Config& config, std::int64_t opens, bool at_break) {
+    static std::set<bool> named;
+    if (!named.insert(at_break).second) return;
+    std::tm local{};
+    pineforge::decompose_ms_local(opens, config.input_symbol.timezone, local);
+    const std::string setting = config.native.present ? "closing_prints in the native config"
+                                                      : "--syminfo closing_prints=";
+    std::cerr << "pineforge-live: notice: the bar of " << std::put_time(&local, "%Y-%m-%d %H:%M") << " ("
+              << config.input_symbol.timezone << ") came when its chart bar had gone to the strategy, at the ";
+    if (!at_break)
+        std::cerr << "end of the hours that session_corrections gives this date, so it is in none. If it is the "
+                     "closing print, set " << setting << (config.native.present ? " to \"last\"" : "last");
+    else if (config.prints_at_breaks)
+        std::cerr << "time that was told behind a break inside the trading day, so it is in none";
+    else
+        std::cerr << "end of the hours in front of a break inside the trading day, so it is in none. If the feed "
+                     "sends one there each time, set " << setting << (config.native.present ? " to \"all\"" : "all")
+                  << ", else leave this one out of the feed";
+    std::cerr << '\n';
+}
+// The first announced closing print that didn't come is named once: by the engine with its next input, or by the runner
+// where it joins the chart from finer bars and the engine doesn't see it. Whether nobody has named one yet.
+bool first_missing_print() {
+    static bool named = false;
+    return !std::exchange(named, true);
+}
+// Follows a live feed that has announced closing prints.
+class AnnouncedPrints {
+    const Config& config_;
+    // The newest bar or trade, the end of that bar, when it came, and whether that was near its own time.
+    std::int64_t at_ = 0, until_ = 0;
+    std::chrono::steady_clock::time_point came_, looked_;
+    bool live_ = false;
+    // How late by the computer's clock a print may be before the screen says so. Its own bar comes when that is over.
+    // The print of a closing auction can take minutes more, and one that did shows it. `late_`: the last close named.
+    std::int64_t patience_, late_ = 0;
+
+    // The close at which the feed owes its next print.
+    std::optional<std::int64_t> owed() const {
+        if (!until_) return std::nullopt;
+        return pineforge::native_calendar::print_owed(*config_.input_calendar, config_.input_symbol,
+                                                      config_.trading_days, at_, until_, config_.prints_at_breaks,
+                                                      config_.input_calendar_memo);
+    }
+    std::tm clock_of(std::int64_t ms) const {
+        std::tm local{};
+        pineforge::decompose_ms_local(ms, config_.input_symbol.timezone, local);
+        return local;
+    }
+
+  public:
+    explicit AnnouncedPrints(const Config& config) : config_(config) {
+        const bool bars = config.mode == "bars";
+        patience_ = (bars ? pineforge::native_calendar::fixed_bucket_ms(*config.input_clock) : 60'000) + 120'000;
+    }
+    // Behind each new message of the feed.
+    void follow(const Json& record) {
+        const auto type = record.at("type").text();
+        if (type == "batch") {
+            for (const auto& event : record.at("events").items) follow(event);
+            return;
+        }
+        const bool bar = type == "bar", trade = type == "tick";
+        const auto time = (bar ? record.at("bar").at("ts_open") : record.at("ts")).integer<std::int64_t>();
+        const auto now = static_cast<std::int64_t>(wall_time_ms());
+        if (const auto close = owed()) {
+            // The trade of an auction can be stamped later in the minute of the close.
+            const auto minute = trade ? time - time % 60'000 : time;
+            if (minute > *close && first_missing_print()) {
+                const auto local = clock_of(*close);
+                std::cerr << "pineforge-live: warning: " << pineforge::native_calendar::kMissingPrint << ": "
+                          << pineforge::native_calendar::kMissingPrintHint
+                          << std::put_time(&local, " (first_day: %Y-%m-%d, first_time: %H:%M)") << '\n';
+            } else if (minute == *close && (bar || trade) && live_ && now - *close < 3'600'000) {
+                patience_ = std::max(patience_, now - *close);
+            }
+        }
+        if (!bar && !trade) return;
+        at_ = time;
+        until_ = bar ? interval_at(config_, *config_.input_clock, time).next_period_open_ms : time;
+        live_ = std::abs(now - until_) < 600'000;
+        came_ = std::chrono::steady_clock::now();
+    }
+    // While the feed is silent. Behind a burst of older inputs the next one can be the print.
+    void look() {
+        const auto clock = std::chrono::steady_clock::now();
+        if (!live_ || clock - came_ < std::chrono::seconds(5) || clock - looked_ < std::chrono::seconds(1)) return;
+        looked_ = clock;
+        const auto now = static_cast<std::int64_t>(wall_time_ms());
+        const auto close = owed();
+        if (!close || now <= *close + patience_ || std::exchange(late_, *close) == *close) return;
+        const auto local = clock_of(*close);
+        std::cerr << "pineforge-live: notice: the closing print of " << std::put_time(&local, "%Y-%m-%d %H:%M") << " ("
+                  << config_.input_symbol.timezone << ") hasn't come yet, " << (now - *close) / 60'000
+                  << " minutes behind that close. What ends there waits for it. A closing auction can take ten minutes "
+                     "and more, so don't hand in a print of your own while the feed can still send it: a second bar at "
+                     "the same close stops the run. If the feed sends none, hand one in before the next input comes: "
+                     "one more bar, or trade, stamped at the close, with the last price and volume 0, in the history "
+                     "file as well\n";
+    }
+};
 // Says each warning of the engine once on the screen, as soon as the run has it. A backtest has them in its report.
 class EngineWarnings {
     // The engine's text without the lists in it: one can have a row for each bar of the history.
@@ -1339,13 +1629,15 @@ class EngineWarnings {
                 const auto* const hint = args.find("hint");
                 const auto line = code + (hint ? ": " + hint->text() : "") + (facts.empty() ? "" : " (" + facts + ")");
                 args.members.erase("days");  // the engine goes on counting them
-                if (said_.insert(code + args.dump()).second)
+                if (said_.insert(code + args.dump()).second
+                    && (code != pineforge::native_calendar::kMissingPrint || first_missing_print()))
                     std::cerr << "pineforge-live: warning: " << line << '\n';
             }
         } catch (const std::runtime_error&) {}  // a text that nobody can read does not end the run
     }
 };
 void apply(Strategy &s, const Config &c, Cursor &cursor, const Json &frame) {
+    const LiveHeap::Work work;
     const auto give = [&](const pf_bar_t& whole) {
         // No finer bar is missing before this chart bar, so no chart bar is.
         if (c.chart_clock && cursor.quiet_until != pineforge::native_calendar::kNothingSaid)
@@ -1394,11 +1686,13 @@ void apply(Strategy &s, const Config &c, Cursor &cursor, const Json &frame) {
         b.volume = volume_of(j, "v");
         // The engine's calendar answers here as it did for the warmup.
         // A chart bar already handed to the strategy cannot take another input. One that comes beside
-        // the hours that a single date has of its own is in no chart bar.
+        // the hours that a single date has of its own is in no chart bar, nor is a print in front of a
+        // break inside the trading day.
         const bool over = c.chart_clock && !cursor.chart_bar &&
             chart_open(c, cursor.bar_timestamp) == chart_open(c, b.timestamp);
-        const bool in_none = over && pineforge::native_calendar::trades_beside_own_hours(
-            *c.input_calendar, b.timestamp, c.input_calendar_memo);
+        const bool at_break = over && c.closing_prints && ends_at_a_break(c, b.timestamp);
+        const bool in_none = at_break || (over && pineforge::native_calendar::trades_beside_own_hours(
+            *c.input_calendar, b.timestamp, c.input_calendar_memo));
         const bool handed = over && !in_none;
         const auto* const days = c.trading_days.empty() ? nullptr : &c.trading_days;
         const bool follows = !handed &&
@@ -1407,10 +1701,18 @@ void apply(Strategy &s, const Config &c, Cursor &cursor, const Json &frame) {
         const bool print = !follows && b.timestamp >= cursor.quiet_until &&
             pineforge::native_calendar::closing_print_follows(*c.input_calendar, c.input_symbol, *c.input_clock,
                 cursor.bar_timestamp, b.timestamp, c.input_calendar_memo, cursor.quiet_until, days);
-        if (!follows && (handed || !print || !c.closing_prints)) {
+        const bool second = b.timestamp == cursor.bar_timestamp && !in_none;
+        if (second || (!follows && (handed || !print || !c.closing_prints))) {
             std::string words = "input bar cadence must follow the configured input timeframe and session calendar";
+            if (second)
+                throw InputGap(pineforge::native_calendar::second_bar_text(
+                    words.c_str(), *c.input_calendar, c.input_symbol, b.timestamp, c.input_calendar_memo));
             const auto missing = pineforge::native_calendar::missing_bar(*c.input_calendar, c.input_symbol,
                 *c.input_clock, cursor.bar_timestamp, b.timestamp, c.input_calendar_memo, cursor.quiet_until, days);
+            if (!missing && c.input_clock->is_fixed()
+                && pineforge::native_calendar::in_extension(*c.input_calendar, b.timestamp, c.input_calendar_memo))
+                throw InputGap(pineforge::native_calendar::behind_close_text(words.c_str(), *c.input_calendar,
+                                                                             b.timestamp));
             if (!missing) {  // It came before the next bar is due.
                 const auto at = "timestamp " + std::to_string(b.timestamp);
                 words += pineforge::native_calendar::in_session(*c.input_calendar, b.timestamp, c.input_calendar_memo)
@@ -1418,11 +1720,9 @@ void apply(Strategy &s, const Config &c, Cursor &cursor, const Json &frame) {
                                                                                c.input_calendar_memo)
                     ? ": " + at + " does not follow " + std::to_string(cursor.bar_timestamp)
                     : ": the market is closed at " + at;
-                if (print && !c.closing_prints)
-                    words += std::string(". If the feed sends closing prints, set ") +
-                             (c.native.present ? "closing_prints in the native config" : "--syminfo closing_prints=1") +
-                             "; leave a print in front of a break inside the trading day, such as noon or the end of a"
-                             " night, out of the feed";
+                if (print && !c.closing_prints) words += closing_prints_advice(c.native.present);
+                if (!c.native.present && c.market_profile.empty())
+                    words += early_and_late_advice(c.session, c.timezone, b.timestamp);
             }
             throw InputGap(pineforge::native_calendar::gap_text(words.c_str(), *c.input_calendar, *c.input_clock, missing, c.input_calendar_memo));
         }
@@ -1432,7 +1732,7 @@ void apply(Strategy &s, const Config &c, Cursor &cursor, const Json &frame) {
             // The strategy can't refuse a bar that it doesn't see.
             if (b.high < std::max(b.open, b.close) || b.low > std::min(b.open, b.close) || b.volume < 0)
                 throw std::runtime_error("native confirmed bar has invalid OHLCV");
-            if (in_none) name_late_bar(c, b.timestamp);
+            if (in_none) name_late_bar(c, b.timestamp, at_break);
             else gather(c, c.input_symbol, cursor.chart_bar, cursor.bar_timestamp, b, waits, give);
         }
         cursor.bar_timestamp = b.timestamp;
@@ -1741,6 +2041,8 @@ bool admit_memory(const Config& c, Strategy& strategy, std::size_t receivers,
     }
     LiveRun run;
     run.history = c.warmup;
+    run.history_limit = ANY_SIZE;
+    if (auto directory = report_directory(c); !memory_filesystem(directory)) run.folder = std::move(directory);
     run.native = c.native.present;
     run.status_file = !c.status_file.empty();
     run.sender = receivers || !c.control_dir.empty();
@@ -1763,6 +2065,8 @@ bool admit_memory(const Config& c, Strategy& strategy, std::size_t receivers,
     } else if (!c.memory_plan) {
         throw std::runtime_error("the process memory limit requires strategy_memory_plan_v1");
     }
+    // Without a limit the plan says what `auto` gives, and that is the same with and without a disk.
+    if (c.process_limit || !c.memory_plan) memory->look_for_disk(report_directory(c));
     if (c.memory_plan) {
         std::cout << memory->document() << '\n' << std::flush;
         if (!std::cout) throw std::runtime_error("memory plan stdout write failed");
@@ -1822,7 +2126,7 @@ std::string symbol_currency(const Config& config) {
 // That day and later ones can turn out to be short or off while the deployment runs. The
 // library's state counts a listed day once a bar of a later day has come, and the replay
 // compares it.
-std::string run_identity(const Config& c, const ArtifactDigests& artifacts, std::int64_t warmup_end) {
+Json run_identity(const Config& c, const ArtifactDigests& artifacts, std::int64_t warmup_end) {
     namespace calendar = pineforge::native_calendar;
     const auto last = calendar::session_day_ordinal(*c.input_calendar, warmup_end);
     const auto coming = [&](std::int32_t date) {
@@ -1835,14 +2139,14 @@ std::string run_identity(const Config& c, const ArtifactDigests& artifacts, std:
         auto native = c.native;
         drop(native.session_corrections, [&](const auto& row) { return coming(row.first); });
         drop(native.session_holidays, coming);
-        return native_identity(native, c.mode, c.name, c.webhook, artifacts);
+        return native_identity_json(native, c.mode, c.name, c.webhook, artifacts);
     }
     auto fields = legacy_fields(c);
     drop(fields.syminfo, [&](const auto& row) {
         return (row.first == "session_corrections" || row.first == "session_holidays")
             && coming(pineforge::parse_session_date(std::string_view(row.second).substr(0, 8)));
     });
-    return identity(fields, artifacts);
+    return identity_json(fields, artifacts);
 }
 int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, SavedRun& saved) {
     c.routing = c.routes_path.empty()
@@ -1877,7 +2181,7 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
     }
     const bool counted = c.counts_memory();
     WarmupFile original;
-    if (!counted) original = read_warmup(c.warmup, MAX_ARTIFACT);
+    if (!counted) original = read_warmup(c.warmup, ANY_SIZE);
     ArtifactDigests artifacts{original.sha256, file_sha256(c.strategy, MAX_LIBRARY)};
     strategy.load(c.strategy, c.max_output_series, c.list_ends, c.memory_limit);
     if (file_sha256(c.strategy, MAX_LIBRARY) != artifacts.library)
@@ -1892,7 +2196,7 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
         // The number stands before the first bar is read.
         strategy.configure(c);
         if (!admit_memory(c, strategy, targets.size(), memory)) return 0;
-        original = read_warmup(c.warmup, MAX_ARTIFACT, static_cast<std::size_t>(memory->bars()));
+        original = read_warmup(memory->history(), ANY_SIZE, static_cast<std::size_t>(memory->bars()));
         artifacts.warmup = original.sha256;
     }
     if (original.refused) std::rethrow_exception(original.refused);
@@ -1916,8 +2220,14 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
     c.trading_days = listed_trading_days(c);
     c.input_calendar_memo.own_hours(*c.input_calendar, c.input_symbol.session_corrections);
     c.closing_prints = (c.native.optional_mask & PF_NATIVE_SPEC_OPTIONAL_CLOSING_PRINTS) != 0;
+    c.prints_at_breaks = (c.native.optional_mask & PF_NATIVE_SPEC_OPTIONAL_PRINTS_AT_BREAKS) != 0;
+    if (c.native.present) c.last_print = c.native.last_print;
     for (const auto& [key, value] : c.syminfo)
-        if (key == "closing_prints") c.closing_prints = parse_json(value).real() == 1;
+        if (key == "closing_prints") {
+            const double prints = parse_json(value).real();
+            c.closing_prints = prints > 0;
+            c.prints_at_breaks = prints == 2;
+        }
     // The events of a limited run may not grow with its inputs.
     if (counted && c.native.present) c.native_event_retention = pineforge::NativeEventRetention::Window;
     // The v1 native configuration keeps the kernel's whole event record: a row
@@ -1954,9 +2264,10 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
         return pineforge::session_grid_policy::opens_in_break(c.session, c.timezone, seconds * 1000);
     };
     if (!capabilities_receipt.empty()) {
+        // A script is worked out once on each whole chart bar, also where it joins the bar itself.
         require_close_only_capabilities(capabilities_receipt,
                                        confirmed_bar_receipt,
-                                       c.mode, c.input_tf, c.script_tf,
+                                       c.mode, c.native.present ? c.input_tf : c.script_tf, c.script_tf,
                                        c.overrides,
                                        strategy.tells_requested_periods(), ends_early);
         // A native configuration states its rate. Elsewhere the engine knows whether it was given one.
@@ -1977,8 +2288,21 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
     clock.session_corrections = c.input_symbol.session_corrections;
     clock.session_holidays = c.input_symbol.session_holidays;
     if (c.closing_prints) clock.optional_mask |= PF_NATIVE_SPEC_OPTIONAL_CLOSING_PRINTS;
-    require_native_warmup(clock, warmup);
-    std::string deployment = run_identity(c, artifacts, warmup.back().timestamp);
+    if (c.prints_at_breaks) clock.optional_mask |= PF_NATIVE_SPEC_OPTIONAL_PRINTS_AT_BREAKS;
+    require_native_warmup(clock, warmup, !c.native.present && c.market_profile.empty());
+    require_told_prints(c, warmup);
+    std::string deployment, parts;
+    {
+        const auto given = run_identity(c, artifacts, warmup.back().timestamp);
+        deployment = sha256_hex(given.dump());
+        // All that the identity takes in here and below, sorted by its parts. A new ledger keeps a sum for each.
+        parts = identity_parts(given, {
+            {"module", "capabilities", capabilities_receipt}, {"module", "confirmed_bars", confirmed_bar_receipt},
+            {"module", "settings", settings_receipt}, {"settings", "order_events", c.order_events ? "true" : "false"},
+            {"settings", "limit_fill_penetration_ticks", std::to_string(c.native_limit_fill_penetration_ticks)},
+            {"settings", "ratio_interval", std::to_string(c.ratio_interval)},
+            {"webhook", "routes", c.routing.routed ? c.routing.file_identity : ""}});
+    }
     if (c.native.present && c.native_limit_fill_penetration_ticks > 0)
         deployment = sha256_hex(deployment + ":limit-fill-penetration-ticks-v1:" +
                                 std::to_string(c.native_limit_fill_penetration_ticks));
@@ -2001,8 +2325,17 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
         usual.session = c.input_symbol.session;
         std::size_t whole = 0;
         auto before = warmup.front().timestamp;
-        for (const auto bar : warmup) {
-            gather(c, usual, cursor.chart_bar, before, bar, [] { return false; },
+        for (std::size_t i = 0; i < warmup.size(); ++i) {
+            const auto bar = warmup[i];
+            // The next row can belong to a chart bar that is over by the usual hours, as the print of a listed day that
+            // closes at noon does.
+            const auto goes_on = [&] {
+                if (i + 1 == warmup.size()) return false;
+                const auto next = warmup[i + 1].timestamp;
+                return same_chart_bar(c, cursor.chart_bar->timestamp, bar.timestamp, next)
+                    && !(c.closing_prints && ends_at_a_break(c, next));
+            };
+            gather(c, usual, cursor.chart_bar, before, bar, goes_on,
                    [&](const pf_bar_t& chart) { warmup[whole++] = chart; });
             before = bar.timestamp;
         }
@@ -2022,6 +2355,7 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
         // through prepare_native_begin.  Let that provider admit the stream
         // when the CLI uses ordinary source settings; strict native modules
         // still refuse at begin if no external configuration was supplied.
+        const LiveHeap::Work work;
         if (!saved.load(live, warmup, c.input_tf, c.script_tf)) strategy.begin(c, warmup);
     } catch (const std::runtime_error& error) {
         const std::string text = error.what();
@@ -2055,6 +2389,7 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
     // the first report was small enough to fit in one frame.
     const bool report_in_files = window_retention || counted;
     ledger_options.stream_large_checkpoints = report_in_files;
+    ledger_options.identity_parts = parts;
     // A spool file that later cannot be created or written (a full disk, a
     // file-size limit) keeps its rows in memory, as 1.13.0 kept them all; the
     // run goes on with the same bytes and says so once.
@@ -2071,7 +2406,21 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
         pineforge::live::report_spool_file_limit().store(std::stoull(text));
     }
 #endif
-    Ledger ledger(c.ledger, deployment, c.max_ledger_bytes, ledger_options);
+    // Where the ledger has noted the facts of its run, a refusal names those that this start has otherwise.
+    const auto with_other_facts = [&c](const std::string& text) {
+        const auto other = pineforge::runner::other_facts(facts_of(c), ledger_note(c));
+        return other.empty() ? text : text + "; this start has other facts than the ledger's run: " + other;
+    };
+    const auto open_ledger = [&]() -> Ledger {
+        try {
+            return Ledger(c.ledger, deployment, c.max_ledger_bytes, ledger_options);
+        } catch (const std::runtime_error& error) {
+            const std::string text = error.what();
+            if (text.find("deployment identity") == std::string::npos) throw;
+            throw std::runtime_error(with_other_facts(text));
+        }
+    };
+    Ledger ledger = open_ledger();
     ServiceFile service(c.status_file, c.status_interval * 1000);
     ledger.bind_routing(c.routing.stored_document());
     // All modes fold the same carried patches. Only cumulative output, legacy
@@ -2232,8 +2581,14 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
         const auto state_hash = strategy.state_hash();
         taken_hash = state_hash;
         if (row->state_hash != std::to_string(state_hash) ||
-            events.size() != row->events.size())
-            throw std::runtime_error("native replay state/action count mismatch");
+            events.size() != row->events.size()) {
+            const auto& listed = c.input_symbol;
+            const bool lists_days = !listed.session_holidays.empty() || !listed.session_corrections.empty();
+            throw std::runtime_error(with_other_facts(
+                std::string("native replay state/action count mismatch") + (lists_days
+                ? ". If session_holidays or session_corrections has a new day since the last start, it came too late "
+                  "for this ledger: begin a new one" : "")));
+        }
         for (std::size_t k = 0; k < events.size(); ++k)
             if (events[k].id != row->events[k].id || events[k].payload != row->events[k].payload ||
                 events[k].target_id != row->events[k].target_id || events[k].delivery_id != row->events[k].delivery_id)
@@ -2256,6 +2611,18 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
     EngineWarnings engine_warnings;
     engine_warnings.say(strategy);
     saved.go_on(live, recorded);
+    if (!c.facts_note.empty()) ledger.note_market_profile(c.facts_note);
+    // Says once that a profile's days off are missing: here, or when the run comes to the end of them.
+    bool days_off_said = c.market_profile.empty();
+    const auto say_days_off = [&](const Json* input) {
+        if (days_off_said) return;
+        const auto missing = pineforge::runner::days_off_missing(c.market_profile, c.days_off, c.days_off_until,
+            c.session, input ? std::max(warmup_end, input_time(*input)) : warmup_end);
+        days_off_said = !missing.empty();
+        if (days_off_said) std::cerr << "pineforge-live: warning: " << missing << '\n';
+    };
+    say_days_off(feed_inputs ? &last_feed_input : nullptr);
+    if (memory) memory->forget_history(); // from here on no start begins again
     // A run that has ended can't go on, so its state is of no use.
     if (!ledger_final) saved.save_now(live, recorded, whole_report);
     std::uint64_t feed_recorded = ledger_final ? recorded - 1 : recorded;
@@ -2301,12 +2668,14 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
     // Arrival age includes processing; it is independent of the stdin deadline clock.
     std::optional<std::chrono::steady_clock::time_point> feed_last_input;
     const auto note_feed_input = [&] { feed_last_input = std::chrono::steady_clock::now(); };
+    AnnouncedPrints announced_prints(c);
     LedgerObservability ledger_observability(c.ledger, c.ledger_warn_fraction);
     auto last_pulse = std::chrono::steady_clock::time_point{};
     std::string last_state;
     std::string last_storage_state;
     bool last_ready = false;
     const auto pulse = [&](bool force = false) {
+        announced_prints.look();
         const bool checkpoint_changed = note_checkpoint_diagnostic(ledger.checkpoint_diagnostic());
         if (!service.enabled() && !c.max_ledger_bytes) return;
         service.heartbeat();
@@ -2403,6 +2772,8 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
                 if (!std::cout) throw std::runtime_error("report-jsonl stdout write failed; committed input remains durable");
             }
             engine_warnings.say(strategy);
+            say_days_off(&frame);
+            if (c.closing_prints) announced_prints.follow(frame);
             saved.behind_input(live, index + 1, whole_report, calculation);
         }
         ++index;
@@ -2657,8 +3028,26 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
     return storage_stop ? 3 : 0;
 }
 
+// Whether a refusal says that the data don't fit the hours: with a bar off their grid and with one in the closed market
+// or, where `missing` is asked for, with one that is missing.
+bool about_hours(std::string_view refusal, bool missing) {
+    const auto has = [&](std::string_view words) { return refusal.find(words) != refusal.npos; };
+    const bool closed = has("market is closed at");
+    if (missing) return has("missing bar opens at") || (has("warmup bar is not aligned") && !closed);
+    return closed || has("is not aligned");
+}
+
 int run(int argc, char** argv) {
     auto c = args(argc, argv);
+    for (const auto& text : c.told) std::cerr << "pineforge-live: notice: " << text << '\n';
+    const auto chart = pineforge::native_calendar::parse_timeframe(c.script_tf);
+    const bool days = chart && chart->is_calendar();
+    const auto sister = c.sister;
+    const auto name_sister = [&](bool shown) {
+        const auto words = pineforge::runner::sister_fits(sister, days, shown);
+        if (!words.empty()) std::cerr << "pineforge-live: warning: " << words << '\n';
+    };
+    name_sister(false);
     if (c.counts_memory()) {
         pineforge::runner::steady_allocator();
         steady_threads();
@@ -2675,8 +3064,10 @@ int run(int argc, char** argv) {
             // At the limit the engine goes first: what is left to do needs memory.
             if (saved.on_trial) strategy.free_engine();
             if (saved.turn_down(error.what())) continue;
-            if (!ran_out_of_memory()) throw;
-            throw std::runtime_error(memory->failure(error.what()));
+            if (ran_out_of_memory()) throw std::runtime_error(memory->failure(error.what()));
+            // The data can be those of the market's other profile.
+            if (!days) name_sister(about_hours(error.what(), sister.extended));
+            throw;
         }
     }
 }
@@ -2825,6 +3216,7 @@ int main(int argc, char **argv) {
             help();
             return 0;
         }
+        if (const auto code = pineforge::runner::print_market_profiles(argc, argv, "pineforge-live")) return *code;
         const std::string command = argv[1];
         if (command == "probe") return probe_command(argc, argv);
         if (command == "actions" || command == "status" || command == "redeliver" || command == "report")

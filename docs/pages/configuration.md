@@ -197,8 +197,8 @@ times in Unix milliseconds:
 ```
 
 For the batch runner and the Docker image it stands among the symbol's other facts,
-in the file that `--syminfo` or `PINEFORGE_SYMINFO` names. The live runner takes the
-list itself, `--syminfo currency_rates='[...]'`.
+in the file that `--syminfo` or `PINEFORGE_SYMINFO` names. The live runner reads the same
+file, or takes the list itself, `--syminfo currency_rates='[...]'`.
 
 If a pair was handed in the other way round only, the engine divides by its rate.
 On TradingView the two directions are two pairs, whose rates differ in the last
@@ -207,6 +207,123 @@ own name. The engine never works a rate out over a third currency, as TradingVie
 doesn't: without the pair the script stops with
 `currency_conversion_rate_unavailable`, or gets na where it passes
 `ignore_invalid_currency = true`.
+
+## The facts of a market {#market_facts}
+
+The engine doesn't guess a market's hours, price step or days off from the name of a
+symbol. You say them: in a JSON file, by choosing a market profile, or with both.
+
+`--syminfo FILE` names the file, in `pineforge-run`, in `pineforge-live` and in
+`docker/run_json.py`; for the container it is `PINEFORGE_SYMINFO`. One file means the
+same to all of them. [Its names](../../docker/README.md#instrument-metadata-pineforge_syminfo)
+stand in the guide of the container.
+
+A market profile is such a file that comes with PineForge. It holds the facts of one
+kind of market and says on which day they were checked and how far its days off reach, if
+it has any.
+
+| You want to | Write |
+| --- | --- |
+| run with a profile | `--market-profile NAME`, in the three programs; `PINEFORGE_MARKET_PROFILE` for the container |
+| see which there are | `--list-market-profiles`, in `pineforge-run` and in `pineforge-live` |
+| see what one says | `--show-market-profile NAME`, in the same two |
+
+What the last one prints is a whole file for `--syminfo`: save it and change what you like.
+
+What you say yourself counts first, name by name. Then comes the profile, and last the
+engine's own value. `null` and an empty text say nothing.
+
+- With `pineforge-live` a pair `--syminfo NAME=VALUE` counts before the file, on either
+  side of it. `--session`, `--timezone` and `--symbol` count before the file's `session`,
+  `timezone` and `tickerid`.
+- Your own list of days off, `session_holidays`, takes the place of the profile's list; the
+  two are not joined.
+- The hours of single dates, `session_corrections`, are joined, date by date. What you say of a
+  date counts, and the other dates stay: a short day of your own takes none of the profile's
+  away. Those on the line of `pineforge-live` go before the ones in your file in the same way.
+  To be rid of a date, name it with the market's usual hours. An empty list takes none away.
+- A date that you name in one of these two lists leaves the profile's other one, too.
+- Your `session` without a `timezone` is meant in the profile's time zone. Without a profile
+  it is in UTC.
+
+Some names state one fact together. Say one of them, and the others of the profile that would
+speak against it go:
+
+| You say | The profile's own no longer count |
+| --- | --- |
+| `mintick` | `pricescale`, `minmove`, `variable_tick_size` |
+| `pricescale` and `minmove` | `mintick`, `variable_tick_size` |
+| one of these two, or `variable_tick_size` | `pricescale`, `minmove` |
+| `mincontract` | `qty_step` |
+| another `timezone` | `session`, `session_corrections`, `regular_hours`, `extended_hours` |
+| another `session` | `session_corrections` |
+| `symbol_calendar_days`, the list of all trading days | `session_holidays`, `session_corrections` |
+
+So with another `timezone` say the `session`, too: without it the run is refused. That goes for
+another spelling of the same zone as well, such as `US/Eastern` beside `America/New_York`.
+Round the clock the hours are the same in every zone, and they stay. `0930-1600:23456` is no
+other session than `0930-1600`.
+
+Where one price step is several units of the last decimal, as 0.05 is with two decimals, give
+`pricescale` and `minmove` (here 100 and 5) instead of `mintick`: the step alone doesn't tell
+them. Only then do a script's prices have the same last digit as on TradingView.
+
+On the line of `pineforge-live` a price step or a `mincontract` takes the same names away from
+your file, and another `--symbol` takes away its `ticker`, `pro_name`, `prefix` and `root`. The
+hours in your file stay as they are.
+
+A profile can come without days off. A live run counts each weekday as a trading day then; over
+history the bars show the days on most markets. They don't for the types `forex`, `cfd` and
+`crypto`, nor on hours that leave no close between two days, such as `1700-1700`. Name the days
+off in `session_holidays`: write `{"session_holidays": [20300101, 20300121]}` with the dates of
+your market into a file and give that beside the profile. Name all of them, those of the past,
+too: with one date named every other weekday counts as a trading day. An empty list says that
+there are none. The list of names says which profiles have no days off, and a run with one of
+them says it, too: in the report and on the screen, and `pineforge-live` with a warning at its
+start. When a profile's days off end ahead of the last bar, you read that in the same places,
+and a live run that comes to their end says it then.
+
+The report names the profile, its day and the sum of its file, the names that you have
+set over it, whose days off counted, and of each date with hours of its own whether it is the
+profile's or yours (`applied_runtime.market_profile`). `pineforge-live` says the same in one
+line at its start, of these dates only how many there are, and keeps all these facts in its
+ledger, those of your file among them. When a later version of PineForge has a changed
+profile, the ledger goes on by its own facts and takes the profile's days from that of its
+last bar on ([the runner's guide](../../runner/README.md) has the rules).
+
+For US shares there are two profiles:
+
+- `us-shares` is for a file with the regular hours alone, and for every chart of days, weeks
+  or months.
+- `us-shares-extended` is for a chart of minutes or hours whose file has early and late bars,
+  as TradingView's chart with extended hours has them. There the bars of an hour open at
+  4:00, 5:00 and so on. In a chart of days these bars would count, too, and in the days that
+  a script requests on TradingView they don't.
+
+  The profile names no days yet. On one that ends early, such as the day after Thanksgiving,
+  no bar of such a chart has `session.islastbar`, and the bars from 13:00 on count as regular
+  trading. Name the short day with its hours, such as `[20251128, "0400-1700"]` in
+  `session_corrections`, and your days off in `session_holidays`, both together: with a short
+  day alone every other weekday counts as a trading day.
+
+When your bars are those of the other profile, the run names it, in the report's notes and on
+the screen. `pineforge-live` refuses bars that don't fit the hours, so it names the other one
+ahead of the refusal. For its chart of days take the early and late bars out of the files.
+
+`binance-ethusdt-perpetual` has Binance's own smallest quantity for its contract on Ether.
+TradingView rounds the sizes of this contract to another step. So a size that your script works
+out from its equity can differ from TradingView's in the last digits, and now and then a later
+trade with it. To compare the two, read `syminfo.mincontract` in a script on your chart there
+and say that number yourself: as `mincontract` in your file, or as
+`--syminfo mincontract=NUMBER` on the line of `pineforge-live`.
+
+A profile knows neither your symbol nor your feed. Say `tickerid`, `closing_prints` and the
+rates between currencies yourself.
+
+A feed can pause where the hours go on, as many feeds for gold do from 17:00 to 18:00 each
+day. A live run stops on the first such evening then, because bars are missing. Put a
+`time` line in front of the next bar: it says that nothing traded up to that time, as
+[the runner's guide](../../runner/README.md#confirmed-ohlcv-mode) shows.
 
 ## Configuration is per-handle
 

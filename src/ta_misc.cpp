@@ -73,9 +73,9 @@ double linreg_value(const detail::RingSamples&, int, double);
 // always asked, so that no jump hangs on a price; a difference that is
 // infinite or missing lies outside the band by itself.
 double percent_rank(const detail::HeldSamples& window, int length) {
-    if (static_cast<long long>(window.size()) < static_cast<long long>(length) + 1) {
-        return na<double>();
-    }
+    // The wait goes by the chart's bars. One from before the site's first call
+    // shows no value and counts for none.
+    if (window.bars() <= length) return na<double>();
     const double current = window.back();
     int count = 0;
     auto value = window.begin();
@@ -146,9 +146,9 @@ double PercentRank::compute(double src) {
     // non-na count — even in the partial (na-lead) warmup window. TV tapes prove
     // ta.percentrank emits count/length there (Lab finding 315; trendmatrix pair
     // verified byte-exact 100.0/0/0). Dividing by the valid count (the PineTS model)
-    // mismatches TV as soon as count > 0. Once `length` values precede the bar, an
-    // na current value (nothing is at most it) and an all-na lookback both count
-    // none: 0, not na (tests/fixtures/percentile_window).
+    // mismatches TV as soon as count > 0. Once `length` bars of the chart precede
+    // this one, an na current value (nothing is at most it) and an all-na lookback
+    // both count none: 0, not na (tests/fixtures/percentile_window).
     //
     // A negative length has no lookback and no current slot: nothing is kept,
     // and the value is na on every bar. (A length of 0 needs no branch: it

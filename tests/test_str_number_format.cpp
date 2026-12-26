@@ -394,6 +394,17 @@ void pattern_rows() {
     row("exponent_pattern_of_three", str_tostring(big, "##0.##E0"), "1.2346E6");
     row("exponent_pattern_two_digits", str_tostring(12345, "00.#E00"), "12.3E03");
     row("exponent_pattern_negative", fmt1("{0,number,##0.###E0}", 0.00012345), "123.45E-6");
+    // Without a point nothing is rounded first (recorded): 0.7 keeps its digit and doesn't become 1.
+    row("exponent_pattern_without_a_point", str_tostring(0.7, "#E0"), ".7E0");
+    // The same without an exponent: 0.0678 is 67.8 per mille before it is rounded, and a number
+    // below zero that is written as zero keeps its sign beside a text. Nothing but a zero has none.
+    row("per_mille_without_a_point", str_tostring(0.0678, "#‰"), "68‰");
+    row("sign_beside_a_text", str_tostring(-0.3, "0 lots"), "-0 lots");
+    row("zero_by_itself", str_tostring(-0.3, "#"), "0");
+    row("zero_by_itself_three_places", str_tostring(-0.3, "000"), "000");
+    row("zero_by_itself_volume", str_tostring(-0.3, "volume"), "0");
+    // With an exponent, without a point and without any 0 a zero has no digit (recorded).
+    row("exponent_pattern_of_a_zero", str_tostring(0, "#E00"), "E00");
 
     // With a percent sign the number times 100 is rounded, by its exact value; a half goes up.
     // A number below zero then keeps its sign when it is written as zero.

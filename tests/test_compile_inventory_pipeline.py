@@ -899,11 +899,12 @@ def test_entrypoint_report_sink_fd_keeps_selected_and_provenance_argument_order(
         "PINEFORGE_CHART_TZ": "UTC",
         "PINEFORGE_MAGNIFIER_VOLUME_WEIGHTED": "true",
         "PINEFORGE_SYMINFO": str(box.indir / "symbol metadata.json"),
+        "PINEFORGE_MARKET_PROFILE": "made-up-shares",
         "PINEFORGE_SYMBOL_FEEDS": str(box.indir / "symbol feeds.json"),
     }
     runtime_flags = [
         "--trade-start-ms", "60000", "--chart-tz", "UTC", "--magnifier-volume-weighted",
-        "--syminfo", runtime_env["PINEFORGE_SYMINFO"],
+        "--syminfo", runtime_env["PINEFORGE_SYMINFO"], "--market-profile", "made-up-shares",
         "--symbol-feeds", runtime_env["PINEFORGE_SYMBOL_FEEDS"],
     ]
     result = run_entrypoint(box, dict(SELECTED_ENV, **runtime_env,

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "batch_memory.hpp"
+#include "symbol_file.hpp"
 #include <pineforge/detail/feed_projection.hpp>
 #include <pineforge/detail/heap_files.hpp>
 #include <pineforge/detail/live_memory.hpp>
@@ -39,6 +40,12 @@ constexpr std::uint64_t script_room = 16 * mib, store_room = 48 * mib;
 // What a run has to work in at the least, above the program and its bars. When it is full, the heap
 // goes to a work file and the run goes on. The largest matrices take 5 MB of it at once.
 constexpr std::uint64_t work_room = 12 * mib;
+// So much of that room the engine's stores get above their smallest sizes, also at the smallest limit. With
+// those alone they have no memory for the few rows of an open entry and of the waiting orders, and a run reads
+// and writes these in its files again, dozens of times for each trade. With 1 MiB a script with eight exits on
+// every bar still does so twice for each trade. 4 MiB also hold the names of a short run that gives every entry
+// a new one. In a long run no room of this size does, because the run keeps them all.
+constexpr std::uint64_t least_store_room = 4 * mib;
 // What a container holds beside the program: the shell that waits for it and the
 // system's own pages. A report channel adds the program that watches the run. The
 // files that the command names lie there too.
@@ -74,8 +81,8 @@ constexpr std::uint64_t least_area_bytes = 128 * mib;
 constexpr std::uint64_t spare_bytes = 2 * mib, spare_divisor = 50;
 // Kept back from the run, so that a failure can still be written.
 constexpr std::uint64_t reserve = 512 * kib;
-// The longest line of a CSV file that is counted.
-constexpr std::uint64_t longest_line = 64 * kib;
+// A line of a CSV file counts with this length, and a longer one with its own.
+constexpr std::uint64_t usual_line = 64 * kib;
 // The windows of the two columns beside a finer feed, in the engine and in the
 // script, and the lists that name the feeds.
 constexpr std::uint64_t finer_feed_bytes = 512 * kib;
@@ -165,32 +172,34 @@ constexpr FileKind chart_file{"--ohlcv: ", "chart_bars_unreadable", "io"},
     index_file{"--symbol-feeds: ", "symbol_feeds_refused", "feed_unreadable"},
     finer_file{"--aux-security-feed: ", "security_feed_refused", "aux_feed_shape"};
 
-struct FileSize { std::uint64_t rows = 0, bytes = 0; };
+struct FileSize { std::uint64_t rows = 0, bytes = 0, longest = 0; }; // the longest line of a CSV file
 // A number of bars stands for a binary file with so many.
-FileSize bars_alone(std::uint64_t rows) { return {rows, rows * bar_file_bytes}; }
+FileSize bars_alone(std::uint64_t rows) { return {rows, rows * bar_file_bytes, 0}; }
 
 // Rows from the size, or from one pass over a CSV file in small pieces.
-FileSize count_file(const FileKind& kind, const fs::path& path, bool binary) {
-    const auto refused = [&](const string& why) {
-        return Failure(kind.option + path.string() + ": " + why, kind.code, object({{"reason",kind.reason}}));
+FileSize count_file(const FileKind& kind, const string& path, bool binary) {
+    // The text begins with the path.
+    const auto refused = [&](const string& text) {
+        return Failure(kind.option + text, kind.code, object({{"reason",kind.reason}}));
     };
-    const auto uncounted = [&](const string& why) {
-        return Failure("the memory of a run can only be counted for " + why + ": " + path.string(),
-                       "run_request_invalid", object({{"option","arguments"}}));
-    };
+    string source;
+    try { source = bars_at(path); }
+    catch (const FeedInputError& lost) { throw refused(lost.what()); }
     std::error_code error;
-    const auto status = fs::status(path, error);
-    if (error) throw refused(error.message());
-    if (!fs::is_regular_file(status)) throw uncounted("regular bar files");
+    const auto status = fs::status(source, error);
+    if (error) throw refused(path + ": " + error.message());
+    if (!fs::is_regular_file(status))
+        throw Failure("the memory of a run can only be counted for regular bar files: " + path,
+                      "run_request_invalid", object({{"option","arguments"}}));
     FileSize size;
     if (binary) {
-        size.bytes = fs::file_size(path, error);
-        if (error) throw refused(error.message());
+        size.bytes = fs::file_size(source, error);
+        if (error) throw refused(path + ": " + error.message());
         size.rows = size.bytes / bar_file_bytes;
         return size;
     }
-    std::ifstream in(path, std::ios::binary);
-    if (!in) throw refused(std::strerror(errno));
+    std::ifstream in(source, std::ios::binary);
+    if (!in) throw refused(path + ": " + std::strerror(errno));
     std::array<char, 64 * kib> piece;
     std::uint64_t lines = 0, line = 0;
     while (in.read(piece.data(), piece.size()) || in.gcount()) {
@@ -199,8 +208,7 @@ FileSize count_file(const FileKind& kind, const fs::path& path, bool binary) {
             const bool ends = *at == '\n' || *at == '\r';
             lines += ends && line;
             line = ends ? 0 : line + 1;
-            if (line > longest_line)
-                throw uncounted("lines of up to " + std::to_string(longest_line) + " bytes");
+            size.longest = std::max(size.longest, line);
         }
     }
     lines += line != 0;
@@ -479,11 +487,20 @@ BarFiles::BarFiles(const Options& o, const Inputs& in, bool sizes)
         file_bytes += file.bytes;
         return file.rows;
     };
-    const auto count = [&](const FileKind& kind, const fs::path& path, bool binary) {
+    std::optional<string> folder; // for the files that keep pipes, empty where no disk is
+    const auto count = [&](const FileKind& kind, const fs::path& named, bool binary) {
+        const auto path = named.string();
+        std::error_code none;
+        // Where the caller has not asked for a number and only the sizes are wanted, a pipe is left to its loader.
+        if (!binary && (!sizes || o.counted()) && fs::is_fifo(path, none)) {
+            if (!folder) folder = disk_folder(o);
+            if (!folder->empty()) keep_pipe(path, *folder, o.work_limit);
+        }
         const auto file = count_file(kind, path, binary || sizes);
+        longest = std::max(longest, file.longest);
         if (binary) mapped_bytes += file.bytes;
-        else csv_rows[path.string()] = file.rows;
-        if (!o.disks.empty() && !lies_on_disk(path, o.disks)) memory_bytes += file.bytes;
+        else csv_rows[path] = file.rows;
+        if (!o.disks.empty() && !lies_on_disk(bars_at(path), o.disks)) memory_bytes += file.bytes;
         return file;
     };
     if (o.chart_bars) add(chart_bars, bars_alone(*o.chart_bars));
@@ -590,7 +607,9 @@ ProcessMemory::ProcessMemory(const Options& o, const Inputs& in, const BarFiles&
       named_files_(size_of(o.so) + size_of(o.cpp)),
       limited_(o.limited()), contained_(o.contained()), recorded_(o.outputs),
       channel_(o.channel || o.supervised), jailed_(o.jailed), in_memory_(o.in_memory),
-      on_disk_(!o.disks.empty()), keeps_text_(o.keeps_text()) {
+      on_disk_(!o.disks.empty()),
+      moves_(limited_ && can_stay_inside(o) && pineforge::detail::HeapFiles::found().bytes == UINT64_MAX),
+      keeps_text_(o.keeps_text()) {
     const auto settings = o.inputs.dump().size() + o.overrides.dump().size();
     const auto now = mapped();
     const auto all = now.data + now.other, files = program_files();
@@ -616,7 +635,10 @@ ProcessMemory::ProcessMemory(const Options& o, const Inputs& in, const BarFiles&
     // each file its record and the rest of the pages its rows end in.
     const auto file = 16 * kib + 4 * static_cast<std::uint64_t>(::getpagesize());
     auto& rest = parts_[report];
-    rest.fixed = mib + 2 * file + json_copies * (settings + std::max(facts_bytes, size_of(o.info)));
+    const auto told = size_of(o.info) + size_of(o.market.empty() ? string() : market_profile_file(o.market));
+    rest.fixed = mib + 2 * file + json_copies * (settings + std::max(facts_bytes, told));
+    // The converter's list is there once as values, beside its own text and the growing text of the report.
+    rest.fixed = sum({rest.fixed, product(json_values + 4, size_of(o.converter_warnings))});
     rest.each[feeds] = file;
     rest.each[symbols] = json_copies * facts_bytes;
     // Only the named inputs have these rows. The chart and extra columns are copied
@@ -654,7 +676,7 @@ ProcessMemory::ProcessMemory(const Options& o, const Inputs& in, const BarFiles&
     // What loading a CSV file takes beyond its rows, one file after the other: a
     // piece of the text. A long line needs a longer piece, held twice while it
     // grows, and a cell in quotes is copied.
-    parts_[reading].fixed = mib + 8 * longest_line;
+    parts_[reading].fixed = sum({mib, product(8, std::max(usual_line, longest))});
     parts_[arena].each[area_bytes] = 1;
 }
 
@@ -834,8 +856,9 @@ std::uint64_t ProcessMemory::stores() const {
     const auto above = limit() > minimum() ? limit() - minimum() : 0;
     // The script keeps half of it, and no more than its room.
     const auto kept = std::min(above - above / 2, script_room);
+    const auto more = std::max(above - kept, moves_ ? least_store_room : 0);
     // The engine names the total that is set, or the sum of its usual sizes.
-    return std::min(smallest_stores_ + above - kept, plan_->store_bytes);
+    return std::min(smallest_stores_ + more, plan_->store_bytes);
 }
 
 string ProcessMemory::open_places() const {

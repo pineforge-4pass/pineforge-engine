@@ -58,8 +58,8 @@ public:
                int qty_kind = -1);
     void order(const std::string& id, bool is_long, double limit, double stop, double qty,
                const std::string& comment, const std::string& group, int group_kind);
-    // place counts written closes from one in script order, even in a loop.
-    // Zero denotes a single written close, numbered zero for every entry id.
+    // place counts written closes from one in script order, even in a loop. With zero each entry has an
+    // order of its own, and the same entry again is the same order as long as that one waits.
     void close(const std::string& entry_id, const std::string& comment, double qty,
                double percent, bool immediately, std::uint64_t place);
     void close_all(const std::string& comment = {}, bool immediately = false);

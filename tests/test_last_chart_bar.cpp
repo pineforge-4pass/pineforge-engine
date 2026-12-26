@@ -85,6 +85,7 @@ struct Case {
     bool magnified = false;
     bool fills = false;           // whether the order fills there
     bool everywhere = false;      // over a range and by a C++ strategy, too
+    bool ranged = false;          // over a range, too, but not by a C++ strategy: its bars of two days are other pairs
 };
 
 // The opens of the bars that a C++ strategy calculates.
@@ -242,6 +243,18 @@ std::vector<Stamp> evenings() {
                   rows(60, at(9, 1800), at(10, 1700)));
 }
 
+// The half hours of the weekdays from one date to another, each with the night
+// in front of it: from 19:00 to 07:45, a Monday's on Sunday, and from 08:30 to
+// 13:20. The 5th is a Saturday.
+std::vector<Stamp> nights_and_days(int first, int last) {
+    std::vector<Stamp> stamps;
+    for (int date = first; date <= last; ++date)
+        if (date % 7 != 5 && date % 7 != 6)
+            stamps = joined(joined(stamps, rows(30, at(date - 1, 1900), at(date, 745))),
+                            rows(30, at(date, 830), at(date, 1320)));
+    return stamps;
+}
+
 // A live run goes on, and a range has an end of its own: neither reads the end
 // at the first of the two days.
 bool goes_on(const char* name, bool live) {
@@ -276,6 +289,7 @@ bool goes_on(const char* name, bool live) {
 int main() {
     const char* const all_day = "24x7";
     const char* const stock = "0930-1600";
+    const char* const corn = "1900-0745,0830-1320";
     const std::vector<Stamp> two_weeks{at(7, 930), at(14, 930)};
     const std::vector<Stamp> short_day{at(7, 930), at(7, 1030), at(7, 1130), at(7, 1230)};
     // The first days of January, February and March: 31 and 28 days lie between
@@ -325,6 +339,28 @@ int main() {
         // Trading ends at 16:00, and a row with that stamp is a bar of its own.
         {"a print at the close", "1", "15", stock, rows(1, at(7, 1530), at(7, 1601)),
          {at(7, 1530), at(7, 1545), at(7, 1600)}, false},
+        // These hours leave Friday's evening open and Sunday's, and both count for
+        // Monday. The rows show that the market trades on Sunday's, so Friday's is
+        // no time of a bar that ends with a Friday. The bars of two days begin on
+        // the 9th, the 11th, the 15th and the 17th, those of three days on the 4th
+        // and the 9th: the weekdays are counted from the 1st on.
+        {"two days that end with a Friday", "30", "2D", corn, nights_and_days(9, 18),
+         {at(8, 1900), at(10, 1900), at(14, 1900), at(16, 1900)}, false, {}, {}, 0, 0, false, false, false, true},
+        {"three days that end with a Friday", "30", "3D", corn, nights_and_days(4, 11),
+         {at(3, 1900), at(8, 1900)}, false, {}, {}, 0, 0, false, false, false, true},
+        {"two days from daily bars that end with a Friday", "1D", "2D", corn,
+         {at(8, 1900), at(9, 1900), at(10, 1900), at(13, 1900), at(14, 1900), at(15, 1900), at(16, 1900), at(17, 1900)},
+         {at(8, 1900), at(10, 1900), at(14, 1900), at(16, 1900)}, false},
+        {"two days that lack their Friday", "30", "2D", corn, nights_and_days(9, 17),
+         {at(8, 1900), at(10, 1900), at(14, 1900)}, false, {}, {}, 0, 0, false, false, false, true},
+        // Thursday the 10th and Friday the 18th are off. So the bars have the 9th and the 11th, the 14th and the 15th,
+        // the 16th and the 17th.
+        {"two days ahead of a Friday that is off", "30", "2D", corn,
+         joined(nights_and_days(9, 9), nights_and_days(11, 17)), {at(8, 1900), at(13, 1900), at(15, 1900)}, false,
+         {{10, 18}, {}, {}}, {}, 0, 0, false, false, false, true},
+        {"two days that lack their Thursday ahead of a Friday that is off", "30", "2D", corn,
+         joined(nights_and_days(9, 9), nights_and_days(11, 16)), {at(8, 1900), at(13, 1900)}, false,
+         {{10, 18}, {}, {}}, {}, 0, 0, false, false, false, true},
 
         // The days that the run was given. Friday the 18th is off, or it closes
         // at 13:00.
@@ -388,11 +424,12 @@ int main() {
         const bool own_dates = !c.days.off.empty() || !c.days.early.empty();
         // The days that a run was given end the last bar of a range as well.
         for (const bool in_range : {false, true}) {
-            if (in_range && !own_dates && !c.everywhere && c.days.calendar.empty()) break;
+            if (in_range && !own_dates && !c.everywhere && !c.ranged && c.days.calendar.empty()) break;
             failures += !run(c, false, in_range);
             if (c.every_tick) failures += !run(c, true, in_range);
             // A C++ strategy lists its days off and its short days too.
-            if ((own_dates || c.everywhere) && c.days.calendar.empty()) failures += !run_program(c, in_range);
+            if ((own_dates || c.everywhere) && !c.ranged && c.days.calendar.empty())
+                failures += !run_program(c, in_range);
         }
     }
     failures += !goes_on("an end set for a live run", true);

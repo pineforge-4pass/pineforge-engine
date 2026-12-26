@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "batch_memory.hpp"
+#include "market_facts.hpp"
 #include <pineforge/detail/waiting_pages.hpp>
 #include <pineforge/detail/work_files.hpp>
 #include <pineforge/timeframe.hpp>
@@ -486,7 +487,9 @@ Options options(int argc, char** argv, int output, bool supervised,
         else if (key == "--chart-tz") o.zone = arg();
         else if (key == "--generated-cpp") o.cpp = arg();
         else if (key == "--transpiled") o.transpiled = truth(arg());
+        else if (key == "--converter-warnings") o.converter_warnings = arg();
         else if (key == "--syminfo") o.info = arg();
+        else if (key == "--market-profile") o.market = filled("error: --market-profile requires a name");
         else if (key == "--symbol-feeds") o.index = arg();
         else if (key == "--aux-security-feed" || key == "--aux-security-input-tf") {
             if (equals == token.npos && i+1 == argc) invalid_request(aux_pair, 2);
@@ -760,6 +763,16 @@ Options options(int argc, char** argv, int output, bool supervised,
     return o;
 }
 } // namespace
+string disk_folder(const Options& o) {
+    if (o.jailed || o.in_memory || std::getenv("PF_SCRATCH_ARENA_FD")) return {};
+    string folder = o.directory;
+    if (folder.empty()) {
+        // The engine takes the same one by itself, and says so when there is none.
+        try { folder = scratch(); } catch (const Failure&) { return {}; }
+    }
+    const bool said = env(files_variable) == "disk";
+    return files_in_memory(folder).value_or(!said) ? string() : folder;
+}
 } // namespace pineforge::batch
 
 int main(int argc, char** argv) {
@@ -788,6 +801,7 @@ int main(int argc, char** argv) {
             return 2;
         }
     }
+    if (const auto printed = pineforge::runner::print_market_profiles(argc,argv,"pineforge-run")) return *printed;
     int output = -1;
     std::shared_ptr<SinkWriter> private_writer;
     if (supervised) {

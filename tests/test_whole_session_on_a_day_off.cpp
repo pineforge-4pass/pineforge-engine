@@ -78,7 +78,9 @@ bool says_once(Script& script, bool right, const std::string& wanted, const std:
         return found;
     };
     const int times = count("\"code\":\"whole_session_on_day_off\"");
-    if (times == (right ? 1 : 0) && (!right || count(wanted) == 1)) return true;
+    // A reader who learns of one case alone takes the date off the list in the other one, too.
+    const bool both_cases = count("take it off session_holidays") == 1 && count("leave the date there") == 1;
+    if (times == (right ? 1 : 0) && (!right || (count(wanted) == 1 && both_cases))) return true;
     std::cerr << "FAIL " << name << "expected " << (right ? "one warning with " + wanted : "none of the date")
               << ", got " << said << '\n';
     return false;

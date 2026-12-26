@@ -136,6 +136,7 @@ void test_bar_close_default() {
     stated.series_on_chart_grid = false;
     stated.series_wait_for_close = false;
     stated.closing_prints = false;
+    stated.prints_at_breaks = false;
     CHECK(native_run_spec_digest(stated) == kDefaultSpecDigest);
     auto bound_only = base;
     bound_only.max_recalculations_per_point = 3;
@@ -236,6 +237,10 @@ void test_bar_close_default() {
     DefaultHost takes_prints;
     CHECK(takes_prints.configure_native(prints).status == NativeSetupStatus::Applied);
     CHECK(takes_prints.native_continuation_hash() != ready_identity);
+    // The same words stand at prints_at_breaks.
+    auto at_breaks = prints;
+    at_breaks.prints_at_breaks = true;
+    CHECK(native_run_spec_digest(at_breaks) != native_run_spec_digest(prints));
 
     // "Part of run identity only in a batch that ends so"
     // (native_run_spec.hpp, calculate_unfinished_period).

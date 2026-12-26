@@ -357,10 +357,11 @@ private:
             slots.resize(n);
         }
     };
-    // Most scripts have a few rows. Their keys stand side by side and are looked through.
-    // Only more rows than that have the two indexes.
+    // Most scripts have a few rows, twenty for ten open trades with a limit and a stop each. Their keys
+    // stand side by side and are looked through. Only more rows than that have the two indexes: these lie
+    // in the pool, and to find out which rows are gone each row is taken out of one and put in again.
     struct Table {
-        static constexpr std::size_t few = 8;
+        static constexpr std::size_t few = 32;
         struct Keys { Ticket place = 0, incarnation = 0; };
         store::Rows<Record> rows;
         std::array<Keys, few> keys{};

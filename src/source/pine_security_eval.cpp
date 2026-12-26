@@ -273,8 +273,12 @@ bool source::PineStrategyHost::same_requested_bucket(
         const SecurityEvalState& state, const Bar& bar) {
     // A sparse first child can be stamped later than its bucket's open.
     const auto previous = state.current_bar.timestamp;
-    return previous == bar.timestamp
-        || state.aggregator.bucket_open_ms(previous) == state.aggregator.bucket_open_ms(bar.timestamp);
+    if (previous == bar.timestamp) return true;
+    // The bar that runs is found by its first input. Where a day opens at the close of the one before, its label can be
+    // the stamp of the closing print in front of a day off, and that print is of the bar before.
+    const auto& rows = state.aggregator;
+    const auto stamp = bar.timestamp == rows.current().timestamp ? rows.first_input_ms() : bar.timestamp;
+    return rows.bucket_open_ms(previous) == rows.bucket_open_ms(stamp);
 }
 
 void source::PineStrategyHost::scope_inner_requests(
@@ -898,11 +902,21 @@ std::optional<std::int64_t> source::PineStrategyHost::end_by_usual_opening(
 }
 
 std::optional<AggregatedBar> source::PineStrategyHost::feed_by_usual_opening(
-        TimeframeAggregator& aggregator, const Bar& row, const std::string& timeframe, std::int64_t until) const {
+        TimeframeAggregator& aggregator, const Bar& row, const std::string& timeframe, std::int64_t until,
+        std::optional<std::int64_t> next) const {
     if (!scheduler_.retains_stream() || foreign_context_ || symbol_calendar_.empty() || calling_request()
         || !is_chart_timeframe(timeframe)) return std::nullopt;
+    const auto& run = NativeExecutionConsumer::bound(*this);
+    // The list ends a bar with its day. Within the day the chart's goes on if its next input lies behind, as the print.
+    const auto* const day = next && calendar_period_for(script_tf_) == CalendarPeriod::NONE  // timeframe can be empty
+        ? dated_session(symbol_calendar_, row.timestamp) : nullptr;
+    if (day && day->second <= *next) {
+        const auto held = run.script_inputs(row.timestamp);
+        if (held && *next < held->next_period_open_ms)
+            return aggregator.feed(row, SessionPeriod{held->open_ms, held->next_period_open_ms}, row.timestamp);
+    }
     const auto end = end_by_usual_opening(row.timestamp, na<std::int64_t>());
-    const auto chart = end ? NativeExecutionConsumer::bound(*this).script_inputs(row.timestamp) : std::nullopt;
+    const auto chart = end ? run.script_inputs(row.timestamp) : std::nullopt;
     return chart ? std::optional(aggregator.feed(row, SessionPeriod{chart->open_ms, *end}, until)) : std::nullopt;
 }
 
@@ -1547,7 +1561,7 @@ AggregatedBar source::PineStrategyHost::take_request_input(
     if (!calling && scheduler_.retains_stream()) {
         auto until = std::max(row.timestamp + aggregator.input_seconds() * 1000, caller_close.value_or(row.timestamp));
         if (next && *next > row.timestamp) until = std::min(until, *next);
-        if (const auto bar = feed_by_usual_opening(aggregator, row, target, until)) return *bar;
+        if (const auto bar = feed_by_usual_opening(aggregator, row, target, until, next)) return *bar;
     }
     std::optional<NativeDayPartitionScope> by_hours;
     if (leaves_out_chart_days(aggregator, row.timestamp)) by_hours.emplace(nullptr);
@@ -1629,8 +1643,7 @@ bool source::PineStrategyHost::request_bar_ended(const TimeframeAggregator& aggr
     }
     // Over history one that straddles the chart's bars is read whole. A live run keeps it open for the closing print.
     if (scheduler_.retains_stream() && straddles_chart_bars(timeframe) && print_follows(until)
-        && native_calendar::closes_usual_day(syminfo_, &symbol_calendar_, until)
-        && aggregator.bucket_open_ms(until) == open) return false;
+        && ends_with_print(until) && aggregator.bucket_open_ms(until) == open) return false;
     if (const auto* const own = aggregator.own_period(open)) return own->second <= until;
     const auto close = calendar_period_for(timeframe) == CalendarPeriod::NONE ? own_close(open, timeframe)
         : timeframe_time_close(open, timeframe, "", "", timeframe, syminfo_.timezone, syminfo_.session);
@@ -1668,19 +1681,27 @@ bool source::PineStrategyHost::request_ends_without_row(
         NativeExecutionConsumer::bound(*this).pump_ambient(), days_of_rows(state.tf),
         !trading_days.daily_feed() || session_grid_policy::night_leg_first(
             chart_day_partition_.session, chart_day_partition_.tz, opening));
-    // A bar that opened behind an early close lasts to its own end.
+    // A bar that opened behind an early close lasts to its own end. Any other one is found by its first input, as in
+    // same_requested_bucket().
     const auto late = late_request_bar(aggregator, state.tf, opening);
-    if (!known || (late ? *known < late->close : requested_close_ahead(aggregator, state.tf, opening, *known)))
+    if (!known || (late ? *known < late->close
+                        : requested_close_ahead(aggregator, state.tf, aggregator.first_input_ms(), *known)))
         return false;
     // The print at the close belongs to its day, and to a bar within the day that goes on there. It can still come.
-    if (print_follows(*known) && (aggregator.calendar_period() != CalendarPeriod::NONE
-            || (native_calendar::closes_usual_day(syminfo_, &symbol_calendar_, *known)
-                && counts_for_request(aggregator, *known)
+    if (print_follows(*known, &aggregator) && (aggregator.calendar_period() != CalendarPeriod::NONE
+            || (ends_with_print(*known) && counts_for_request(aggregator, *known)
                 && aggregator.bucket_open_ms(*known) == opening))) return false;
     // The hours don't know every day with trading. While history holds a row of this bar behind the chart bar, such as
     // one of a weekend date in its week, the bar isn't over. Behind its warmup a live run has the hours alone.
     const auto* next = history_row_from(aggregator, chart_inputs_end(*known));
-    return !next || aggregator.bucket_open_ms(next->timestamp) != aggregator.bucket_open_ms(*known - 1);
+    const auto held = aggregator.bucket_open_ms(*known - 1);
+    if (next) return aggregator.bucket_open_ms(next->timestamp) != held;
+    // Hours with a night apart from the day can open a Monday on Friday's evening, and counted from there it ends with
+    // the Saturday, also where the market trades its night on Sunday's. The end of the chart bar lies on the day
+    // itself. On all other hours it says nothing: behind a print at Friday's close it can lie in the weekend.
+    const auto* const hours = native_calendar::kept_calendar(syminfo_.session, syminfo_.timezone);
+    return !hours || !native_calendar::has_split_night(*hours) || held != aggregator.bucket_open_ms(opening)
+        || !requested_close_ahead(aggregator, state.tf, *known - 1, *known);
 }
 
 const Bar* source::PineStrategyHost::history_row_from(
@@ -1718,10 +1739,11 @@ bool source::PineStrategyHost::behind_days_close(
     const auto behind = [&](std::int64_t at) {
         using Days = internal::TradingCalendarScope;
         const bool counts = Days::holds_chart_open(at, tz, session);
-        if (counts && !Days::closing_print(at, tz, session)) return false;
+        const auto print = counts ? Days::ended_by_print(at, tz, session) : std::nullopt;
+        if (counts && (!print || print->in_day)) return false;
         const auto own = Days::corrected_day(at, tz, session);
-        // The print at the close makes no element of its own. What trades on a day off goes on with the
-        // next date, also behind that print.
+        // The print at the close makes no element of its own, but one in front of a break does. What trades on a
+        // day off goes on with the next date, also behind that print.
         if (counts) return !(own && own->carried);
         // Only a close ahead of the usual one keeps what trades on behind it out of the array.
         const auto close = Days::passed_close(at, tz, session);
@@ -4278,7 +4300,7 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
     if (pine.no_loaded_bars || pine.uses_native_intrabar_feed() || pine.takes_chart_bar()) return;
     // The day of a live run can still wait for the print at its close. That one comes next then.
     if (in_days) {
-        if (const auto print = print_behind(input_bar.timestamp)) next_ms = print;
+        if (const auto print = print_behind(input_bar.timestamp, &state.aggregator)) next_ms = print;
     }
     using Rest = RequestInputs::Rest;
     request.site = &pine;
@@ -6022,8 +6044,9 @@ std::optional<source::PineStrategyHost::DatedOpening> source::PineStrategyHost::
         if (!site.with_days) site.with_days = begins_with_days(site);
         if (!*site.with_days) return std::nullopt;
     }
-    // The list of all trading days tells when each night opens.
-    const auto* const dates = trading_dates();
+    // The list of all trading days tells when each night opens, as the user gave it. In the one in force this file has
+    // put its own stamps.
+    const auto* const dates = site.facts ? site.facts->calendar.get() : nullptr;
     if (const auto* const listed = dates ? dated_session(*dates, stamp) : nullptr)
         return DatedOpening{listed->first, listed->first};
     if (!native_calendar::splits_overnight(*hours)) return DatedOpening{*opens, *opens};

@@ -27,7 +27,11 @@ struct CsvRead {
 // UTF-8, case-sensitive named timestamp/open/high/low/close/volume columns,
 // reordered/quoted columns and ignored extras. Duplicate names use the last
 // column, like DictReader. Quotes, doubled quotes and embedded newlines follow
-// its default, non-strict dialect. A chart BOM is not stripped from a name.
+// its default, non-strict dialect. A quotation mark that is opened and never
+// closed is a Syntax refusal with its line and column if a further row or a
+// cell of a named column stands behind it, as in pf_bars.py's price_rows. So is
+// one whose cell goes over a line end and has more text right behind its end.
+// A chart BOM is not stripped from a name.
 // Timestamp: ASCII int() spelling (outer whitespace, sign, decimal digits and
 // single underscores between digits), representable as int64 milliseconds.
 // OHLC and finite volume: [+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?
@@ -59,7 +63,7 @@ private:
     static constexpr int kInvalid = -3;
     static constexpr std::uint64_t kNoColumn = std::numeric_limits<std::uint64_t>::max();
     int read_byte(CsvRead& result, bool peek = false);
-    bool read_field(int& value, CsvRead& result);
+    bool read_field(int& value, std::uint64_t column, CsvRead& result);
     bool finish_line(int delimiter, CsvRead& result);
 
     std::istream& input_;
@@ -67,6 +71,10 @@ private:
     static_assert(ScratchSequence<char>::resident_capacity() == CacheDefaults::record_window_bytes);
     std::array<std::uint64_t, 6> columns_{
         kNoColumn, kNoColumn, kNoColumn, kNoColumn, kNoColumn, kNoColumn};
+    std::uint64_t names_ = 0;  // columns of the header, once it is read
+    std::uint64_t line_ = 1;   // the line that is being read
+    std::uint64_t ahead_ = 0;  // bytes of the record that are no character of that line
+    std::string refusal_;      // holds CsvRead::message where it names a place
     unsigned utf8_remaining_ = 0;
     unsigned utf8_min_ = 0x80;
     unsigned utf8_max_ = 0xbf;

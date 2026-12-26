@@ -58,6 +58,8 @@ licence() {  # <name in the archive> <its text>
     [[ -s "$2" ]] || fail "no licence text: $2"
     cp "$2" "${stage}/licenses/$1.txt"
 }
+# pineforge-live looks for the market profiles beside its own bin.
+cp -R share "${stage}/"
 curl_version="$(bash scripts/build_live_curl.sh --metadata | sed -n 's/^version=//p')"
 licence pineforge-engine-LICENSE LICENSE
 licence pineforge-engine-NOTICE NOTICE
@@ -91,6 +93,8 @@ bin/pineforge-live actions --ledger orders.sqlite3 --after 0 --follow
 - \`--script-tf 1\` is a one-minute chart. \`--input-tf 1 --script-tf 15\` makes a chart of 15
   minutes out of the same prices.
 - The third line prints the orders as they come; start it in a second window.
+- \`--market-profile NAME\` gives \`bin/pineforge-live run\` the hours, the days off and the other
+  facts of a market. \`bin/pineforge-live --list-market-profiles\` prints the names.
 
 The programs need a Linux with glibc 2.35 or newer (Ubuntu 22.04, Debian 12 and later) and
 the certificates in /etc/ssl/certs/ca-certificates.crt (package ca-certificates). A strategy

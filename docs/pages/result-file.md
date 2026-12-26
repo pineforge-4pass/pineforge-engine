@@ -54,6 +54,15 @@ python3 docker/pineforge_result_file.py run.pfr           # checks the file and 
 python3 docker/pineforge_result_file.py run.pfr trades    # prints that table as CSV
 ```
 
+With the image it needs no Python of your own. The image runs as a user of its own,
+so the file has to be readable for everybody (`chmod a+r run.pfr`):
+
+```bash
+docker run --rm -v "$PWD/run.pfr:/in/run.pfr:ro" \
+  --entrypoint python3 ghcr.io/pineforge-4pass/pineforge-release:latest \
+  /opt/pineforge/bin/pineforge_result_file.py /in/run.pfr
+```
+
 The rest of this page, up to the two examples at its end, is for whoever writes a
 reader of their own. `tests/fixtures/result_file/` has small files to try it on,
 and beside each the values that have to come out.

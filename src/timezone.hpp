@@ -53,6 +53,17 @@ const std::string& resolve_script_timezone(const std::string& timezone, const ch
 // on the same thread finds that zone in force and neither switches nor
 // restores, so a caller with many conversions in one zone holds one outer
 // guard and pays one switch and one restore for all of them.
+//
+// libc needs memory from malloc and a file descriptor to read a zone. Where one
+// of the two is missing, it tells nobody and takes UTC. The constructor throws
+// then, out_of_memory or the system's error, and leaves TZ as it was. The
+// restore can't throw, so it writes a line to standard error, and the next
+// guard, or the caller's next tzset(), has the zone read again.
+//
+// A caller can set TZ without tzset(), as os.environ does in Python, and libc
+// goes on with the zone from before. So a guard that finds its own zone in TZ
+// has libc look there all the same. Only one under another guard, or behind
+// another one of the same ZoneRestoreScope, does not.
 class ScopedTimezone {
 public:
     explicit ScopedTimezone(const std::string& tz);
@@ -131,6 +142,8 @@ public:
     static thread_local std::uint64_t timeframes_read_for_test, days_searched_for_test;
     // How often a request was asked where a bucket opens.
     static thread_local std::uint64_t buckets_asked_for_test;
+    // How often the clock of a zone was read for an instant about which nothing was kept (decompose_ms_local).
+    static thread_local std::uint64_t clocks_read_for_test;
 #endif
 
 private:

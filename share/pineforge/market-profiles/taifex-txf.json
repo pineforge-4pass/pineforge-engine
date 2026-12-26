@@ -1,0 +1,17 @@
+{
+  "profile": {
+    "name": "TAIEX futures (TXF), Taiwan Futures Exchange",
+    "checked": "2026-12-26",
+    "days_off_until": null,
+    "source": "Read on 26 December 2026 in the exchange's trading rules for the TAIEX futures contract, Articles 5, 6 and 8 (as of 1 August 2025; selaw.com.tw, LW10815534). No days off and no short days are listed in this file."
+  },
+  "syminfo": {
+    "type": "futures",
+    "timezone": "Asia/Taipei",
+    "session": "1500-0500,0845-1345:23456",
+    "mintick": 1,
+    "pointvalue": 200,
+    "mincontract": 1,
+    "currency": "TWD"
+  }
+}

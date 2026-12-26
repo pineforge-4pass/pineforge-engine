@@ -20,6 +20,10 @@
 #                                to stdout, then exit (no compile, no backtest,
 #                                no OHLCV needed).
 #
+# What the converter warns of in a script that it does convert goes to stderr with the transpile
+# step, one line for each thing that can move a value or a trade or that the run lacks, and one
+# for all that only draws. The report has all of it: diagnostics.converter_warnings.
+#
 # Optional env vars (parameter overrides — applied before backtest):
 #   PINEFORGE_INPUTS     JSON object of input.*() name -> value
 #                        e.g. '{"Fast Length": "8", "Slow Length": "21"}'
@@ -68,6 +72,8 @@
 #                        ignored. mincontract absent or null: no lot grid. Any other
 #                        mincontract that is not a positive finite number fails the run
 #                        (exit 4, one {"engine":"pineforge","error":...} line on stdout).
+#   PINEFORGE_MARKET_PROFILE  Name of a market profile of this image. It has the facts of a
+#                        market that the file above leaves open.
 #   PINEFORGE_AUX_SECURITY_FEED      Auxiliary OHLCV CSV for request.security on the
 #                                    chart symbol (/in/aux_security.csv).
 #   PINEFORGE_AUX_SECURITY_INPUT_TF  Timeframe of that CSV. Supply both or neither.
@@ -332,11 +338,25 @@ fi
 GEN="${WORK}/strategy.cpp"
 SO="${WORK}/strategy.so"
 
-# The Python that both transpile steps start with: advise(error) writes, under the error line,
+# The Python that both transpile steps start with. advise(error) writes, under the error line,
 # the code, the advice and the explanation that the converter has for its first three findings.
+# tell(findings, report) says what it warns of in a script that it did convert.
 advice_py() {
     cat <<'PY'
+import json
+import os
 import sys
+
+SCRIPT = "strategy.pine"  # the converter gets the script under this name
+
+
+def codes():
+    # What the converter has on each code; nothing, if it is one without a catalog.
+    try:
+        from pineforge_codegen import diagnostics_catalog
+        return diagnostics_catalog()["codes"]
+    except Exception:
+        return {}
 
 
 def advise(error):
@@ -344,11 +364,7 @@ def advise(error):
     # into another failure.
     try:
         findings = list(getattr(error, "diagnostics", None) or ())
-        try:
-            from pineforge_codegen import diagnostics_catalog
-            catalog = diagnostics_catalog()["codes"]
-        except Exception:
-            catalog = {}
+        catalog = codes()
         for finding in findings[:3]:
             code = getattr(finding, "code", None)
             if code:
@@ -364,20 +380,107 @@ def advise(error):
             sys.stderr.write(f"  {left} more finding{'s' if left > 1 else ''} not shown\n")
     except Exception:
         pass
+
+
+def listed(findings):
+    # All of them for the run's report, in the order of the script. A place in a library that the
+    # script imports names the library.
+    rows = []
+    for finding in findings:
+        at = finding.location
+        rows.append({"code": finding.code, "line": at.line, "column": at.col,
+                     "message": finding.message, "hint": finding.hint})
+        if at.file != SCRIPT:
+            rows[-1]["library"] = at.file
+    return sorted(rows, key=lambda row: (row.get("library", ""), row["line"], row["column"]))
+
+
+def screen_lines(rows):
+    # The lines for the screen, each with the number of rows that it stands for. Rows with the same
+    # words share a line, which names their places. What only draws comes with nearly every script,
+    # so all of it shares one line. The converter's catalog knows which rows these are.
+    catalog, drawn, places = codes(), [], {}
+    for row in rows:
+        if (catalog.get(row["code"]) or {}).get("visual_only"):
+            drawn.append(row["message"].partition("(")[0])  # it begins with the call: plot(...)
+            continue
+        words = " ".join(f"{row['message']} {row['hint'] or ''}".split())
+        places.setdefault((row["code"], row.get("library", SCRIPT), words), []).append(
+            f"{row['line']}:{row['column']}")
+    if drawn:
+        calls = ("calls that only draw or alert have" if len(drawn) > 1
+                 else "call that only draws or alerts has")
+        yield len(drawn), (f"{len(drawn)} {calls} no effect in a backtest: "
+                           + ", ".join(dict.fromkeys(drawn)))
+    for (code, file, words), at in places.items():
+        more = f" and {len(at) - 3} more" if len(at) > 3 else ""
+        yield len(at), f"warning {code} at {file}:{', '.join(at[:3])}{more}: {words}"
+
+
+def tell(findings, report):
+    # `findings` can be the error that kept the converter from listing them. `report` is the file
+    # from which the run's report takes the whole list, empty if no report follows. The screen gets
+    # 20 lines at most, and no more than a quarter of what a host allows the run to say in all.
+    # Nothing here may change how the step ends.
+    said, left = [], 0
+    try:
+        if isinstance(findings, Exception):
+            raise findings
+        rows = listed(findings)
+        most = os.environ.get("PINEFORGE_DIAGNOSTIC_MAX_BYTES", "")
+        room = min(16384, int(most) // 4) if most.isdecimal() and int(most) else 16384
+        for count, line in screen_lines(rows):
+            room -= len(f"[pineforge] {line}\n".encode("utf-8", "replace"))
+            if room < 0 or len(said) == 20:
+                left += count
+            else:
+                said.append(line)
+        if left:
+            said.append(f"{left} more warning{'s' if left > 1 else ''} not shown"
+                        + ("; the report has them all, in diagnostics.converter_warnings" if report else ""))
+        if rows and report:
+            with open(report, "w", encoding="ascii") as file:
+                json.dump(rows, file, separators=(",", ":"))
+    except Exception as error:
+        said.append(f"not all that the converter warns of could be listed: {error}")
+    try:
+        sys.stderr.write("".join(f"[pineforge] {line}\n" for line in said))
+        sys.stderr.flush()
+    except Exception:
+        sys.stderr = None  # a closed screen; what still waits in it would give another exit code
 PY
 }
 
-# Transpile Pine -> C++. $1 = pine path, $2 = output path ('-' for stdout).
-# Maps any transpile/parse error to exit 5 with a clean message on stderr.
+# Transpile Pine -> C++. $1 = pine path, $2 = output path ('-' for stdout), $3 = the file for what
+# the converter warns of, empty if no report follows. Maps any transpile/parse error to exit 5 with
+# a clean message on stderr. The C++ is that of the converter's transpile, byte for byte.
 run_transpile() {
-    { advice_py; cat <<'PY'; } | python3 - "$1" "$2"
+    { advice_py; cat <<'PY'; } | python3 - "$1" "$2" "$3"
 import sys
 from pineforge_codegen import transpile
 from pineforge_codegen.errors import CompileError
 
-pine, out = sys.argv[1], sys.argv[2]
+pine, out, report = sys.argv[1], sys.argv[2], sys.argv[3]
+
+
+def convert(source):
+    # transpile_full gives the C++ of transpile and the warnings beside it, and lists the inputs and
+    # the requests, too. A script that fails at such a list alone is converted all the same.
+    try:
+        from pineforge_codegen import transpile_full
+    except ImportError:  # an older converter
+        return transpile(source, filename=SCRIPT), []
+    try:
+        result = transpile_full(source, filename=SCRIPT)
+        return result["cpp"], result["diagnostics"]
+    except CompileError:
+        raise
+    except Exception as e:
+        return transpile(source, filename=SCRIPT), e
+
+
 try:
-    cpp = transpile(open(pine).read(), filename="strategy.pine")
+    cpp, findings = convert(open(pine).read())
 except CompileError as e:
     sys.stderr.write(f"[pineforge] transpile error: {e}\n"); advise(e); sys.exit(5)
 except Exception as e:  # syntax / unexpected — still a transpile failure
@@ -386,6 +489,7 @@ if out == "-":
     sys.stdout.write(cpp)
 else:
     open(out, "w").write(cpp)
+tell(findings, report)
 PY
 }
 
@@ -393,21 +497,21 @@ PY
 # primary_chart_timeframe (the inventory stays chart-unbound). Writes the generated C++ to
 # $2 as exact UTF-8 bytes (the inventory's source_sha256 is over those bytes) and the
 # source-bound inventory (artifact_sha256 null) to $3. The C++ is the one run_transpile
-# writes. Any failure, an installed codegen without the inventory API included, is exit 5
-# with a message on stderr: there is no fallback to run_transpile.
+# writes, and $4 is its $3. Any failure, an installed codegen without the inventory API
+# included, is exit 5 with a message on stderr: there is no fallback to run_transpile.
 run_transpile_with_inventory() {
-    { advice_py; cat <<'PY'; } | python3 - "$1" "$2" "$3"
+    { advice_py; cat <<'PY'; } | python3 - "$1" "$2" "$3" "$4"
 import json
 import sys
 
-pine, out, inventory_out = sys.argv[1], sys.argv[2], sys.argv[3]
+pine, out, inventory_out, report = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 try:
     from pineforge_codegen import transpile_with_request_inventory
     from pineforge_codegen.errors import CompileError
 except Exception as e:  # a codegen without the inventory API
     sys.stderr.write(f"[pineforge] transpile error: no request-feed inventory API: {e}\n"); sys.exit(5)
 try:
-    result = transpile_with_request_inventory(open(pine).read(), filename="strategy.pine")
+    result = transpile_with_request_inventory(open(pine).read(), filename=SCRIPT)
     cpp = result["cpp"]
     inventory = result["request_feed_inventory"]
     with open(out, "wb") as handle:
@@ -418,6 +522,7 @@ except CompileError as e:
     sys.stderr.write(f"[pineforge] transpile error: {e}\n"); advise(e); sys.exit(5)
 except Exception as e:  # syntax / unexpected — still a transpile failure
     sys.stderr.write(f"[pineforge] transpile error: {e}\n"); sys.exit(5)
+tell(result.get("diagnostics", ()), report)
 PY
 }
 
@@ -427,7 +532,7 @@ if [[ "${PINEFORGE_TRANSPILE_ONLY:-}" == "1" || "${PINEFORGE_TRANSPILE_ONLY:-}" 
         echo "error: transpile-only mode needs /in/strategy.pine (mount with -v path/to/strategy.pine:/in/strategy.pine:ro)" >&2
         exit 2
     fi
-    run_transpile "${PINE}" "-"
+    run_transpile "${PINE}" "-" ""
     exit 0
 fi
 
@@ -438,15 +543,21 @@ if [[ "${PINEFORGE_REPORT_POLICY:-}" == "selected-window/v1" ]]; then
 fi
 # The source-bound inventory the bind step will read; empty = none to bind.
 INVENTORY_IN=""
+# What the converter warns of, on its way into the run's report. A build that stays for a later run
+# (PINEFORGE_BUILD_ONLY) has it on the screen alone.
+CONVERTER_WARNINGS=""
+if [[ "${BUILD_ONLY}" != "true" ]]; then
+    CONVERTER_WARNINGS="${WORK}/converter_warnings.json"
+fi
 
 # --- Resolve the translation unit: prefer .pine, fall back to .cpp. --------
 if [[ -f "${PINE}" ]]; then
     echo "[pineforge] transpiling strategy.pine ..." >&2
     if [[ "${SELECTED}" == "true" ]]; then
         INVENTORY_IN="${WORK}/request_feed_inventory.source.json"
-        run_transpile_with_inventory "${PINE}" "${GEN}" "${INVENTORY_IN}" >&2   # set -e aborts (exit 5)
+        run_transpile_with_inventory "${PINE}" "${GEN}" "${INVENTORY_IN}" "${CONVERTER_WARNINGS}" >&2   # set -e aborts (exit 5)
     else
-        run_transpile "${PINE}" "${GEN}" >&2   # set -e aborts (exit 5) on failure
+        run_transpile "${PINE}" "${GEN}" "${CONVERTER_WARNINGS}" >&2   # set -e aborts (exit 5) on failure
     fi
     SRC="${GEN}"
     TRANSPILED=true
@@ -517,12 +628,23 @@ fi
 group_limit="$(cat /sys/fs/cgroup/memory.max 2>/dev/null || cat /sys/fs/cgroup/memory/memory.limit_in_bytes 2>/dev/null || true)"
 compiler_memory=()
 if [[ "${group_limit}" =~ ^[0-9]{1,18}$ && "${group_limit}" -lt 1073741824 ]]; then
-    # The compiler knows the memory of the machine, not of the container, and lets what it no longer
-    # needs lie until its heap has doubled. Here it clears up when the heap has grown by 5 per cent. That
-    # takes about twice as long, and the library is the same byte for byte.
-    compiler_memory=(--param ggc-min-expand=5 --param ggc-min-heapsize=8192)
+    # The compiler knows the memory of the machine, not of the container. If files lie on a disk here with
+    # 1 GiB of room, each of its programs holds itself to an eighth of the container, and the rest goes into
+    # files (docker/compile_heap.cpp). It never clears up then, for that would bring all of it back. Without
+    # such a disk it clears up when its heap has grown by 5 per cent, not when it has doubled, and takes
+    # about twice as long. The library is the same byte for byte either way.
+    compile_heap="${PREFIX}/lib/libpineforge_compile_heap.so"
+    if [[ ! "${PINEFORGE_COMPILE_AS_BYTES:-}" =~ [1-9] &&
+          "$(LD_PRELOAD="${compile_heap}" PINEFORGE_COMPILE_HEAP_ASK=1073741824 env true 2>/dev/null)" == "files" ]]; then
+        compiler_memory=(--param ggc-min-expand=100 --param ggc-min-heapsize=16777216
+            -wrapper "env,LD_PRELOAD=${compile_heap},PINEFORGE_COMPILE_HEAP_BYTES=$((group_limit / 8))")
+        compiling="so the compiler puts most of its memory into files, which takes longer"
+    else
+        compiler_memory=(--param ggc-min-expand=5 --param ggc-min-heapsize=8192)
+        compiling="and compiling needs about 384 MiB, for a long script more"
+    fi
     if [[ "${group_limit}" -lt 402653184 ]]; then  # said, not refused
-        echo "[pineforge] the container has $((group_limit / 1048576)) MiB, and compiling needs about 384 MiB, for a long script more; PINEFORGE_BUILD_ONLY=1 compiles in a step of its own, so that only this step needs a larger container" >&2
+        echo "[pineforge] the container has $((group_limit / 1048576)) MiB, ${compiling}; PINEFORGE_BUILD_ONLY=1 compiles in a step of its own, so that only this step needs a larger container" >&2
     fi
 fi
 echo "[pineforge] compiling strategy.cpp ..." >&2
@@ -1025,6 +1147,7 @@ fi
 #   PINEFORGE_CHART_TZ                  IANA tz for date builtins
 #   PINEFORGE_MAGNIFIER_VOLUME_WEIGHTED 1/true → vw magnifier (when the magnifier runs)
 #   PINEFORGE_SYMINFO                   path to a syminfo.json (see the header)
+#   PINEFORGE_MARKET_PROFILE            name of a market profile (see the header)
 #   PINEFORGE_AUX_SECURITY_FEED         auxiliary OHLCV CSV for the chart symbol
 #   PINEFORGE_AUX_SECURITY_INPUT_TF     timeframe of the auxiliary bars
 #   PINEFORGE_SYMBOL_FEEDS              path to other symbols' feed index (see the header)
@@ -1034,6 +1157,7 @@ extra=()
 [[ -n "${PINEFORGE_CHART_TZ:-}" ]]       && extra+=(--chart-tz "${PINEFORGE_CHART_TZ}")
 [[ "${PINEFORGE_MAGNIFIER_VOLUME_WEIGHTED:-}" =~ ^(1|true|yes|on)$ ]] && extra+=(--magnifier-volume-weighted)
 [[ -n "${PINEFORGE_SYMINFO:-}" ]]        && extra+=(--syminfo "${PINEFORGE_SYMINFO}")
+[[ -n "${PINEFORGE_MARKET_PROFILE:-}" ]] && extra+=(--market-profile "${PINEFORGE_MARKET_PROFILE}")
 [[ -n "${PINEFORGE_AUX_SECURITY_FEED:-}" ]] && extra+=(--aux-security-feed "${PINEFORGE_AUX_SECURITY_FEED}")
 [[ -n "${PINEFORGE_AUX_SECURITY_INPUT_TF:-}" ]] && extra+=(--aux-security-input-tf "${PINEFORGE_AUX_SECURITY_INPUT_TF}")
 [[ -n "${PINEFORGE_SYMBOL_FEEDS:-}" ]]   && extra+=(--symbol-feeds "${PINEFORGE_SYMBOL_FEEDS}")
@@ -1063,6 +1187,9 @@ if [[ -n "${PINEFORGE_REPORT_POLICY:-}" ]]; then
 fi
 if [[ -n "${BOUND_INVENTORY}" ]]; then
     extra+=(--request-feed-inventory "${BOUND_INVENTORY}")
+fi
+if [[ -s "${CONVERTER_WARNINGS}" ]]; then  # the converter had something to say
+    extra+=(--converter-warnings "${CONVERTER_WARNINGS}")
 fi
 
 readonly ENGINE_FAILURE_STATUS=4

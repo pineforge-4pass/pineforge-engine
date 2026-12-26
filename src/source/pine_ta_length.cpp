@@ -231,7 +231,7 @@ SeriesWindowExtreme::Result SeriesWindowExtreme::update(double src, long long le
                                                         const char* function) {
     check_lookback(length, function, max_lookback_);
     const auto result = history_.sample(src, length, 1, advance, want_max);
-    return {result.value, is_na(result.value) ? na<double>() : -static_cast<double>(result.bars_back)};
+    return {result.value, is_na(result.value) ? na<double>() : static_cast<double>(-result.bars_back)};
 }
 
 namespace {
@@ -329,12 +329,12 @@ double SeriesPercentileNearestRank::evaluate(double src, std::uint64_t length,
         return na<double>();
     }
     const auto size = static_cast<std::size_t>(length);
-    // The source still enters the window when there is no rank to select.
-    const auto select = [percentage](const ta::PercentileWindow::RankedView& ranked) {
-        return is_na(percentage) ? na<double>() : ranked.nearest_rank(percentage);
-    };
+    // The source enters the window whatever the percentage is. A missing one
+    // selects the smallest value, as on TradingView (recorded 15 December
+    // 2026).
     if (window_ && window_length_ == size)
-        return select(again ? window_->repush_paged(src) : window_->push_paged(src));
+        return (again ? window_->repush_paged(src) : window_->push_paged(src))
+            .nearest_rank(percentage);
 
     {
         const WindowCacheScope scope(cache_);
@@ -344,7 +344,7 @@ double SeriesPercentileNearestRank::evaluate(double src, std::uint64_t length,
     const std::size_t before = history_.size() - 1;
     for (std::size_t offset = history_.size() - size; offset != before; ++offset)
         window_->push_paged(history_[offset]);
-    return select(window_->push_paged(src));
+    return window_->push_paged(src).nearest_rank(percentage);
 }
 
 double SeriesPercentileNearestRank::compute(double src, double length, double percentage) {
