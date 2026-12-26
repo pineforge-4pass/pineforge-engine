@@ -83,17 +83,13 @@ bool stands_for_no_day(std::int64_t stamp, RowStamps how, const std::string& tz,
     return named && (!day || (day->date != *named && day->opens != stamp));
 }
 
-std::vector<std::int64_t> dates_of_openings(const std::vector<Bar>& rows, CalendarPeriod unit, int count,
-                                            const std::string& tz, const std::string& session, const FinerBars& run,
-                                            const std::vector<std::int64_t>& given, const std::vector<Bar>& dated) {
-    const auto begins = [&](std::int64_t date) {
-        return unit == CalendarPeriod::DAY ? date : joined_period(date, unit, count).first;
-    };
-    // Weeks and months can be made of the days' openings. They bear the dates of days that had opened on an evening in
-    // front of them, and they don't open with that evening. The rows of the run show it for most of them.
+bool made_of_openings(const std::vector<Bar>& rows, CalendarPeriod unit, int count, const std::string& tz,
+                      const std::string& session, const FinerBars& run) {
+    if (unit == CalendarPeriod::DAY) return false;
+    const auto begins = [&](std::int64_t date) { return joined_period(date, unit, count).first; };
     int made = 0;  // how many more of them than of the others
     for (const Bar& row : rows) {
-        const auto named = unit != CalendarPeriod::DAY ? by_clock(row.timestamp, tz).named : std::nullopt;
+        const auto named = by_clock(row.timestamp, tz).named;
         const auto day = named ? trading_day_of(*named, tz, session) : std::nullopt;
         const auto next = day ? trading_day_behind(*named, tz, session) : std::nullopt;
         if (!next || begins(next->date) != begins(*named)) continue;
@@ -105,6 +101,15 @@ std::vector<std::int64_t> dates_of_openings(const std::vector<Bar>& rows, Calend
         if (first == end || (first == run.bars && first->timestamp >= midnight)) continue;  // no rows from that time
         made += first->timestamp < midnight && first->open != row.open ? 1 : -1;
     }
+    return made > 0;
+}
+
+std::vector<std::int64_t> dates_of_openings(const std::vector<Bar>& rows, CalendarPeriod unit, int count,
+                                            const std::string& tz, const std::string& session, bool made,
+                                            const std::vector<std::int64_t>& given, const std::vector<Bar>& dated) {
+    const auto begins = [&](std::int64_t date) {
+        return unit == CalendarPeriod::DAY ? date : joined_period(date, unit, count).first;
+    };
     std::vector<std::int64_t> dates;
     std::int64_t in_front = 0;  // the date on which the row in front opens
     for (const Bar& row : rows) {
@@ -119,7 +124,7 @@ std::vector<std::int64_t> dates_of_openings(const std::vector<Bar>& rows, Calend
         const bool held = !dates.empty() && begins(dates.back()) >= begins(*named);  // by the row in front
         // Both days can begin there. The row of a week or a month that has both opens with the first one.
         const bool together = next && begins(next->date) == begins(*named);
-        const bool own = !held && made <= 0 && (together || !begins_there(next))
+        const bool own = !held && !made && (together || !begins_there(next))
             && begins_there(trading_day_of(*named, tz, session));
         auto date = own || !next ? *named + !own : next->date;
         // The day with the same stamp knows better, for the row behind it can have told its date as below.

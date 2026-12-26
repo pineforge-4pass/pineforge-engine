@@ -70,22 +70,26 @@ std::optional<std::int64_t> date_named(std::int64_t stamp, RowStamps how, const 
 // next day, which opens there then.
 bool stands_for_no_day(std::int64_t stamp, RowStamps how, const std::string& tz, const std::string& session);
 
+// Weeks can be made of days that are stamped at their openings, as pandas makes them from one Monday's midnight to the
+// next. Each of them bears that Monday then, and begins with the Tuesday, whose day opens on the evening. The rows of
+// the `run` tell it: on most of these Mondays the own day has some on an evening in front, and the week doesn't open
+// with them. So it is with months from one 1st to the next. Such a file holds other days than the weeks and months of
+// the exchange do.
+bool made_of_openings(const std::vector<Bar>& rows, CalendarPeriod unit, int count, const std::string& tz,
+                      const std::string& session, const FinerBars& run);
+
 // A file can date each day by its opening, and each week and month by that of its first day. That is the evening in front
 // of a day mostly, and the next day behind this date. But a day can also open in the morning of its own date, as all of
 // them do from a change of the hours on, and then no evening of the next day begins there. By the hours none begins in
 // front of days off either, but the row in front holds that date then, or is of the same week or month. Gives the
 // exchange's own midnight of each row's trading date. Empty if a stamp is no date, or if two rows would get one.
 //
-// Weeks can also be made of such days, as pandas makes them from one Monday's midnight to the next. Each of them bears
-// that Monday then, and begins with the Tuesday, whose day opens on the evening. The rows of the `run` tell it: on
-// nearly all of these Mondays the own day has some on an evening in front. So it is with months from one 1st to the
-// next.
-//
+// `made`: whether the rows are weeks or months that are made_of_openings().
 // `given`: the stamps of the days on file beside weeks or months, `dated`: the same days at the midnights of their
 // dates. A month can begin with a Saturday that trades without a word to the run. By the hours a Monday opens there.
 // But the file of days has a row for each of the two, and the month begins with the one that has its stamp.
 std::vector<std::int64_t> dates_of_openings(const std::vector<Bar>& rows, CalendarPeriod unit, int count,
-                                            const std::string& tz, const std::string& session, const FinerBars& run,
+                                            const std::string& tz, const std::string& session, bool made,
                                             const std::vector<std::int64_t>& given, const std::vector<Bar>& dated);
 
 // Whether a stamp is no more than the date on which its day `opens`.

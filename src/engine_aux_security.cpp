@@ -1410,6 +1410,7 @@ void BacktestEngine::open_native_feeds(const Bar* rows, int n, bool carry_on, bo
     std::optional<int64_t> apart;  // in minutes, from that midnight to a stamp, once a file is read so
     bool by_openings = false;
     const auto lay_by_dates = [&](NativeSecurityFeed& feed) {
+        feed.made_of_openings = false;
         lay(feed);
         if (row_unit != CalendarPeriod::NONE || calendar_period_for(feed.tf) == CalendarPeriod::NONE
             || feed.own_periods || feed.ends_at_stamps) return;
@@ -1426,8 +1427,12 @@ void BacktestEngine::open_native_feeds(const Bar* rows, int n, bool carry_on, bo
             const internal::TradingCalendarScope known(nullptr, &daily_stamp_calendar_, &syminfo_);
             const NativeDayPartitionScope by_hours(nullptr);
             const auto& days = filed ? *filed : feed;  // the days themselves have no such stamps yet
-            dates = internal::dates_of_openings(feed.bars, calendar_period_for(feed.tf), tf_multiplier(feed.tf),
-                                                syminfo_.timezone, syminfo_.session, finer, days.given, days.bars);
+            const auto unit = calendar_period_for(feed.tf);
+            const int count = tf_multiplier(feed.tf);
+            feed.made_of_openings = internal::made_of_openings(feed.bars, unit, count, syminfo_.timezone,
+                                                               syminfo_.session, finer);
+            dates = internal::dates_of_openings(feed.bars, unit, count, syminfo_.timezone, syminfo_.session,
+                                                feed.made_of_openings, days.given, days.bars);
         }
         // Such dates tell exactly which days a file lacks. On a chart of weeks these stay in the days in front of them.
         const bool tells_days = !dates.empty() && below_weeks

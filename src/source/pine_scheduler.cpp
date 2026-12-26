@@ -848,6 +848,20 @@ void PineStrategyHost::warn_of_days_cut_elsewhere(const std::string& timeframe) 
         const auto* const hours = native_calendar::kept_calendar(session, tz);
         const auto& bars = file->bars;
         const auto file_unit = calendar_period_for(file->tf);
+        if (file->made_of_openings) {
+            const std::string name = file_unit == CalendarPeriod::WEEK ? "week" : "month";
+            const auto stamp = file->given.empty() ? bars.front().timestamp : file->given.front();
+            const auto hint = "These results can't be trusted. The exchange's file of " + name + "s puts each " + name
+                + " together by the dates on which its days open, and not by their trading dates. The first day of a "
+                + name + " can open on an evening before, and the file has it in the " + name + " before then. So the"
+                  " script could see the close of a " + name + " too early or too late. Put each " + name + " together"
+                  " by the trading dates, or leave the file out, and the run makes days, weeks and months of the"
+                  " chart's own bars.";
+            NativeExecutionConsumer::bound(*this).record_live_run_warning(-1, "days_cut_elsewhere",
+                "{\"cut_at\":" + quoted(time_of_day(stamp, "UTC") + " UTC") + ",\"hint\":" + quoted(hint)
+                    + ",\"session\":" + quoted(session) + ",\"timeframe\":" + quoted(file->tf) + '}');
+            return;
+        }
         const bool by_volumes = file->cut == FileCut::by_volumes, untold = file->cut == FileCut::untold;
         const bool cuts = by_volumes || file->cut == FileCut::at_stamps;
         const auto at = std::lower_bound(bars.begin(), bars.end(), file->cut_stamp,

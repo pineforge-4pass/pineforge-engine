@@ -2347,7 +2347,8 @@ private:
     bool shows_by_stamps() const;  // whether a bar on the run's own chart can do so
     // Says once a run that the file from which a request of this timeframe takes its bars cuts its days, weeks or
     // months at another place's midnight, or writes their dates by that place's clock (internal::file_cut). The run
-    // dates each bar by the hours of its own market, so the request can show it before its last price was there.
+    // dates each bar by the hours of its own market, so the request can show it before its last price was there. And so
+    // it can with weeks and months of other days than the exchange's (NativeSecurityFeed::made_of_openings).
     void warn_of_days_cut_elsewhere(const std::string& timeframe) const noexcept;
     // The same of a file whose bars the run counts for another trading day than the one with whose first price they
     // open (NativeSecurityFeed::elsewhere).

@@ -1288,6 +1288,13 @@ A file of months, each stamped at the close of its first day, can show a month's
 early beside days that are cut elsewhere, mostly without a warning. Hand in days that begin where
 the hours open.
 
+Somebody can make weeks and months of the exchange's days by the dates on which these open, as
+pandas does from one Monday's midnight to the next. Where a day opens on the evening before its date,
+such a week begins with the Tuesday and ends with the next Monday. So its last price can come from
+behind the week for which it stands, and other weeks come late. Beside rows shorter than a day the
+run knows such a file by the prices with which its bars open, and it warns (`days_cut_elsewhere`).
+Put the weeks and months together by the trading dates, or leave them out.
+
 On hours with a night apart from the day a midnight inside or beside the night can cut the file. If
 its openings and closes aren't those of the rows, the run may not see it, and a price can show too
 early without a warning: mostly by some hours, for a week by up to three days. And if you gave one

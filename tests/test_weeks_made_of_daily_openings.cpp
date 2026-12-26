@@ -1,4 +1,5 @@
 #include <pineforge/native_calendar.hpp>
+#include <pineforge/pineforge.h>
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #include <array>
@@ -13,6 +14,9 @@
 // goes from one 1st to the next. Where a day opens on an evening in front of its date, that Monday's day has opened
 // already. So the week begins with the Tuesday and ends with the Monday behind it. By its date alone it looks like the
 // exchange's own week, whose first day has opened on that Monday, and which is over on the Friday.
+//
+// Beside days off such a week can come too early or too late, so the run warns of the file (`days_cut_elsewhere`,
+// docs/pages/report-schema.md). Weeks of the exchange's own with the same stamps give no warning.
 //
 // "With lookahead off, a chart bar sees the last period that has ended by the chart bar's end" (docs/pages/mtf.md). The
 // k-th row trades at k, so a close says with which row its period ends. The hours, the dates and the prices are made
@@ -70,14 +74,15 @@ struct Data {
     std::array<std::vector<Bar>, units.size()> files;
 };
 
-// `by_utc`: whether the Mondays and the 1sts are midnights by UTC or by the exchange's clock.
-Data made(const Market& market, bool by_utc) {
+// `by_utc`: whether the Mondays and the 1sts are midnights by UTC or by the exchange's clock. `own`: the exchange's own
+// weeks and months, by the trading dates.
+Data made(const Market& market, bool by_utc, bool own) {
     Data data;
     for (Stamp date = from, last = from - 3; date <= until; ++date) {
         if ((date + 3) % 7 > 4) continue;
-        const Stamp evening = market.night_on_friday ? last : date - 1;
-        const auto civil = native_calendar::native_civil_date(evening);
-        const Stamp monday = evening - (evening + 3) % 7;
+        const Stamp evening = market.night_on_friday ? last : date - 1, counted = own ? date : evening;
+        const auto civil = native_calendar::native_civil_date(counted);
+        const Stamp monday = counted - (counted + 3) % 7;
         const Numbers its{date, monday, civil.year * 12 + civil.month}, before = data.numbers.back();
         const Stamp first_of_month = native_calendar::native_civil_days(civil.year, civil.month, 1);
         const Stamp clock = by_utc ? 0 : market.ahead;
@@ -103,8 +108,8 @@ Data made(const Market& market, bool by_utc) {
 }
 
 // The weeks beside the chart alone, or with the months and the days as well.
-bool check(const Market& market, bool by_utc, bool with_days, const char* chart) {
-    const Data data = made(market, by_utc);
+bool check(const Market& market, bool by_utc, bool with_days, const char* chart, bool own = false) {
+    const Data data = made(market, by_utc, own);
     const auto asked = with_days ? units.size() : 2;
     Script script(market);
     bool ok = true;
@@ -113,7 +118,8 @@ bool check(const Market& market, bool by_utc, bool with_days, const char* chart)
                                                    static_cast<int>(data.files[unit].size()));
     if (ok) script.run(data.rows.data(), static_cast<int>(data.rows.size()), "60", chart);
     const std::string name = std::string("[") + market.hours + (by_utc ? ", midnights by UTC" : ", its own midnights")
-        + (with_days ? ", with months and days" : "") + ", a chart of " + chart + "] ";
+        + (with_days ? ", with months and days" : "") + (own ? ", the exchange's own" : "") + ", a chart of " + chart
+        + "] ";
     if (!ok || !script.last_error().empty() || script.looks.size() < 80) {
         std::cerr << "NOT COMPARED " << name << script.looks.size() << " chart bars, '" << script.last_error() << "'\n";
         return false;
@@ -134,7 +140,13 @@ bool check(const Market& market, bool by_utc, bool with_days, const char* chart)
             break;
         }
     }
-    return ok;
+    const std::string said = strategy_get_run_warnings(static_cast<BacktestEngine*>(&script));
+    const auto says = [&said](const char* words) { return said.find(words) != std::string::npos; };
+    if (says("\"days_cut_elsewhere\"") != own && says("each week together by the dates on which its days open") != own)
+        return ok;
+    std::cerr << "FAIL " << name << "expected " << (own ? "no word" : "one word") << " of the weeks' days, got " << said
+              << '\n';
+    return false;
 }
 }  // namespace
 
@@ -142,8 +154,10 @@ int main() {
     bool ok = true;
     for (const Market& market : markets)
         for (const bool by_utc : {true, false})
-            for (const bool with_days : {false, true})
-                for (const char* const chart : {"60", "1D"})
+            for (const char* const chart : {"60", "1D"}) {
+                ok &= check(market, by_utc, false, chart, true);
+                for (const bool with_days : {false, true})
                     if (market.night_on_friday || !with_days) ok &= check(market, by_utc, with_days, chart);
+            }
     return ok ? 0 : 1;
 }

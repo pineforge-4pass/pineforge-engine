@@ -961,7 +961,9 @@ script could see a price up to a day, a week or a month too early, and the resul
 trusted. The code appears, too, where most of the bars open at the first price of another trading
 day than the one for which the run counts them, or of the same day ahead of their stamp, and the
 run can't read them by their dates. Then a price can come too early or too late, and `hint` names
-the first such stamp, its opening and the hours between them. It also appears where no price and no
+the first such stamp, its opening and the hours between them. So it can with weeks or months that
+were put together by the dates on which their days open, and not by the trading dates: the code
+appears there, too, and `hint` says so. It also appears where no price and no
 volume shows which hours such a bar holds, as in a file from another source on a market that hardly
 moves. The results may be right then: `hint` says how the run reads the file, and if that is right,
 so are they. Leave the file out, or cut it where

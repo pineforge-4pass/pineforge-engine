@@ -389,7 +389,8 @@ weeks or months reads the exchange's own bars (#strategy_set_native_security_fee
 another place cuts them inside a trading date, or only their dates are written by that place's
 clock, and the run would show such a bar before its last price was there: up to a day, a week or a
 month too early. It appears, too, where the bars' opening prices show that the run counts them for
-another trading day, or from a stamp behind their opening on. It also appears where no price and no
+another trading day, or from a stamp behind their opening on, or that weeks or months were put
+together by the dates on which their days open. It also appears where no price and no
 volume shows which hours such a bar holds; `hint` says then how the run reads the file, and if that
 is right, so are the results. Leave the file out, or cut it where
 the hours open (@ref days_cut_elsewhere). It appears, too, where the run's own days are cut inside a

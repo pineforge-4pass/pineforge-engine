@@ -2577,6 +2577,9 @@ protected:
         // Whether each of them holds its rows from the opening on that it has in `opened`, although its stamp lies
         // hours behind that, as the midnight of another place. The prices of the run's rows tell it.
         bool ahead_of_stamps = false;
+        // Whether these weeks or months are put together by the dates on which the days open, and not by the trading
+        // dates (internal::made_of_openings).
+        bool made_of_openings = false;
         // The first of these bars that the run counts for another trading day than the one with whose first price it
         // opens, if most of those stamped at that time of the day are alike (opens_elsewhere).
         std::optional<internal::OtherOpening> elsewhere;
