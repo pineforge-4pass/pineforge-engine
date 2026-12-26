@@ -75,7 +75,7 @@ bool stands_for_no_day(std::int64_t stamp, RowStamps how, const std::string& tz,
         return day ? std::optional(day->date) : std::nullopt;
     }();
     const auto day = trading_day_of_row(stamp, how, tz, session);
-    return meant && (!day || day->date != *meant);
+    return meant && (!day || (day->date != *meant && day->opens != stamp));
 }
 
 }  // namespace pineforge::internal

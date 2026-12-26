@@ -1380,7 +1380,8 @@ void BacktestEngine::open_native_feeds(const Bar* rows, int n, bool carry_on, bo
     // A file can have a bar for a date on which nobody trades. It has no volume, and it is flat at the last price in front
     // of it, or it repeats the four prices of the bar in front of it, as in a table that somebody has filled up with
     // days. If the run was told that the date is off, or the hours leave it out, it is no day, and the run reads the file
-    // without this bar. Where the hours name the date and nobody has told it off, such a bar is its day.
+    // without this bar. Where the hours name the date and nobody has told it off, such a bar is its day. And one that
+    // is stamped where a day of the run opens is that day's.
     const auto leave_out_idle = [&](NativeSecurityFeed& feed) {
         const auto idle = [&bars = feed.bars](std::size_t at) {
             const Bar& bar = bars[at];
