@@ -9758,10 +9758,12 @@ std::optional<std::int64_t> source::PineStrategyHost::due_after(
         if (const auto opens = run.next_opening(at, any_time); opens != any_time) return opens;
     // The usual hours skip a date that they leave out, such as a Saturday. With hours of its own it opens all
     // the same.
-    const auto due = listed || syminfo_.session_corrections.empty() ? slot->next_input_open_ms
+    auto due = listed || syminfo_.session_corrections.empty() ? slot->next_input_open_ms
         : run.next_opening(at, slot->next_input_open_ms);
     const auto day = trading_days.corrected_day(due, syminfo_.timezone, syminfo_.session);
     const bool own_hours = day && !day->carried;
+    // A shorter bar can still come ahead of such hours, beside them. The bar of the day opens with them.
+    if (own_hours && !input->is_fixed()) due = std::max(due, day->bounds.open);
     // Such hours can go on for a moment behind their close, and no input opens there.
     const auto next = own_hours && run.extends_input(due)
         ? last_moment(due, syminfo_.timezone, syminfo_.session) : due;
