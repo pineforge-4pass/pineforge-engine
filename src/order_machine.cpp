@@ -8083,9 +8083,11 @@ std::size_t Machine::trade_batches(Round& round, Fills& fills, const AtTurn& rec
     }
 }
 
-// A stopped call takes only what the closes before it have left on each lot. Without this test a
-// shortage that lasts would add an exit at every look. Its place is in front of the first exit that
-// is no close (attach). A close that came with the lot can stand behind such an exit.
+// A stopped call takes only what the closes before it have left on each lot. Where the script's have left nothing it
+// stays all the same, for they can still give units back (recorded). The account's own calls give none back, so behind
+// those that have all of a lot a later one is forgotten: without this test a shortage that lasts would add an exit at
+// every look. Its place is in front of the first exit that is no close (attach). A close that came with the lot can
+// stand behind such an exit.
 bool Machine::keeps_nothing(const Order& call) const {
     if (call.terms.highest || !refuses(call.terms)) return false;
     const auto number = call.terms.call;
@@ -8093,7 +8095,7 @@ bool Machine::keeps_nothing(const Order& call) const {
         LotClaims claims{lot};
         for (const auto& x : lot.exits) {
             if (!is_close(x.legs)) break;
-            if (x.terms.call == number && !lot.spent_exit(x.number)) claims.take(x);
+            if (is_account_call(x.terms) && x.terms.call == number && !lot.spent_exit(x.number)) claims.take(x);
         }
         return !claims.take(number, 1);
     });

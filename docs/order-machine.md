@@ -809,7 +809,7 @@ Under ANY it is a close of its size on every lot, sent by the account, and works
 - The exits wait for the call's turn. A market order that takes a lot's units in the book puts the exit there to sleep, so it misses that turn.
 - A later call on the lot, or a cancel by id, makes the exit anew. It goes behind the orders already queued but keeps its claim ahead of a younger close.
 - Once the turn has come, an exit that is awake trades in the next round, like an immediate close. It keeps the name of its call.
-- The instruction stays on the cover list, so a new lot gets its own exit (rule 16). It ends when no lot is left.
+- The instruction stays on the cover list, so a new lot gets its own exit (rule 16). It ends when no lot is left. While a risk limit holds (rule 22), a call also stays that finds no unit left, because closes of the script in front of it have them all: when one of these is called with fewer, the call gets what comes free (recorded). Once the account's own calls have all units of every lot, a later one only takes its number.
 
 Trade in queue order in the next second round. At the chart close use rule 3a.
 If there was no second round, the call joins the first round at the next open.

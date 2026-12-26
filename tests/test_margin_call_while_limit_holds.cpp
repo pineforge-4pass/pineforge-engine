@@ -35,6 +35,12 @@ constexpr std::int64_t first_bar = 20'000LL * 6 * four_hours; // six bars make a
 // required. At 93 on bar 8, 58 are missing, 1.25 units. The new call finds all units kept, and
 // call 3 sells its 8. The 20 units left need 930 at 93 and have 1,224.
 //
+// In one row a close of the script for all 30 comes on bar 2, behind the calls 0 to 2. It takes the ten units that they
+// have left, so the calls 3 and 4 find none. They stay on the lot without a unit, and when the script lowers its close
+// to 3 on the next bar, call 3 gets the other 7 (recorded). After the limit the script's look at the lot gives them all
+// their orders, and the last one with units, call 3, sells its 7 at 110. The 23 left need 1,069.50 at 93 and have more.
+// Red before: the two calls were forgotten, and the script's close sold its 3.
+//
 // Without a limit, call 0 sells 4 at 100. The equity is then 1,415 + 26 * (p - 100), and 13 * p is
 // required: at 97 nothing is missing, at 89 28 are. That is less than a unit, so call 1 sells one.
 //
@@ -70,6 +76,7 @@ struct Row {
     int held;      // at the end
     Sale sales[3]; // from the lot of 30, in order
     bool left = false; // open by the script on the second day
+    bool lowers = false; // the script closes the lot in front of the later calls and lowers that close
 };
 
 constexpr std::string_view close_all = "Close position order";
@@ -77,6 +84,8 @@ constexpr Row rows[] = {
     // The three single units reach the limit, and its order sells them.
     {"three orders a day", true, Limit::FillsPerDay, 20,
      {{"Margin call 4", 2, 110}, {"Margin call 3", 8, 93}}},
+    {"three orders a day, a close that the script lowers", true, Limit::FillsPerDay, 23,
+     {{"Margin call 3", 7, 110}}, false, true},
     // The same. On the next day the loss at 109 reaches the limit again, for the lot.
     {"loss of the day", true, Limit::LossPerDay, 0, {{source::kIntradayLossComment, 30, 109}}},
     // The sale of the three units reaches the limit, which holds to the end.
@@ -92,9 +101,9 @@ constexpr Row rows[] = {
 };
 
 struct Book final : source::PineStrategyHost {
-    const bool left;
+    const bool left, lowers;
 
-    explicit Book(const Row& row) : left(row.left) {
+    explicit Book(const Row& row) : left(row.left), lowers(row.lowers) {
         source::PineStrategyConfig config;
         config.initial_capital = 1515;
         config.margin_long = 50;
@@ -119,6 +128,12 @@ struct Book final : source::PineStrategyHost {
             // First, while all the money is free: 1,515 pay for 30 units up to 101.
             strategy_order("lot", true, 30, none, 100);
             for (const char* id : {"first", "second", "third"}) strategy_order(id, true, 1);
+        }
+        if (lowers) {
+            // One written close, called twice.
+            if (bar == 2 || bar == 3) strategy_close("lot", "", bar == 2 ? 30 : 3, none, false, /*callsite_token=*/1);
+            if (bar == 7) strategy_cancel("unknown"); // brings a look at the lot
+            return;
         }
         if (bar == 1 || bar == 3 || (bar == 7 && !left)) strategy_close_all();
     }
