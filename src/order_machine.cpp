@@ -2727,13 +2727,15 @@ std::size_t Machine::row_of(Ticket ticket) const {
 std::pair<Steps, std::size_t> Machine::prepare_close(const Scope& scope) {
     Steps held = 0;
     std::size_t count = 0;
+    bool seen = false;
     each_named(scope.id, [&](std::size_t place, const Lot& lot) {
         if (!round_) sleep_exits(state_.lots[place]); // in one they have their turns before it
         held = wrapped_sum(held, lot.steps);
+        seen |= lot.seen;
         ++count;
     });
     // An accepted close that names an id looks it up at the call.
-    if (count && !scope.id.empty()) remember(scope.id);
+    if (count && !scope.id.empty()) remember_held(scope.id, seen);
     return {held, count};
 }
 
@@ -5780,6 +5782,7 @@ Due Machine::open(const Order& order, const Deal& deal, Round& round) {
     lot.size = deal.opened;
     lot.opened_at = deal.price;
     lot.below = below;
+    lot.seen = !lot.id.number();
     holdings_.add(steps, below);
     reset_book();
     // From here on only the new lot gets exits.
@@ -6186,7 +6189,7 @@ void Machine::trade_turn(Deal& deal, const Turn& due, Round& round, double raw, 
             ++emptied;
             front = std::min(front, i);
             back = std::max(back, i);
-            remember(lot.id);
+            remember_held(lot.id, lot.seen);
             if (lot.exits.capacity() || !state_.cover.empty()) end_exits(lot, before);
             return;
         }

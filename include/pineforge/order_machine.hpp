@@ -1800,6 +1800,7 @@ struct Lot {
     storage::Held<Ticket> spent = {};
     bool below = false; // it lies below zero, until an order of more units below zero turns it
     bool due = false; // Machine::due_looks_ has it
+    bool seen = false; // State::seen has its id since it opened here. That of one that was handed in can be missing
     std::size_t takers = 0;  // how many keys State::takers holds for it
     std::uint64_t arrival = 0; // rises from lot to lot in the order of the book, 0 while one opens
 
@@ -4801,6 +4802,12 @@ private:
     // A number is no name of the table.
     void remember(const Name& id) { if (!id.number()) remember_letters(id); }
     void remember_letters(const Name& id);
+    // The same for the id of a held lot (Lot::seen). The table has had it since the lot opened, so
+    // nobody looks for it. Only the question is left whether the table grows.
+    void remember_held(const Name& id, bool seen) {
+        if (!seen) remember(id);
+        else if (!id.number()) state_.seen_at.lookup(state_);
+    }
     Price trigger(Price price, Side side, const Instruction& terms) const;
     void reset_book();
     // Does the projected book show the lots as they are? Without rows the sum says so.

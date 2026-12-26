@@ -66,6 +66,7 @@ PF_SAVED(order_machine::Exit, number, terms, plan, made, legs, work, trail, asle
 PF_SAVED(order_machine::Lot, number, id, steps, size, opened_at, exits, spent, below, takers);
 PF_SAVED_NOT(order_machine::Lot, arrival, "worked out from the order of the lots");
 PF_SAVED_NOT(order_machine::Lot, due, "the first look behind a load asks every lot that has an exit");
+PF_SAVED_NOT(order_machine::Lot, seen, "only spares a look for its id; a loaded lot pays for it");
 PF_SAVED(order_machine::BookLot, id, steps, lot, below);
 PF_SAVED(order_machine::Order::Target, kind_, scope_);
 PF_SAVED(order_machine::Order, terms, side, steps, price, close, place, armed, margin, team, first_leg, no_side,
