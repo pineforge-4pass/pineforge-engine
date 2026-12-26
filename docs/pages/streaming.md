@@ -140,11 +140,14 @@ This is left; every case that we know stands in
   comes in time: with #strategy_stream_advance_time, in `pineforge-live` with an event of the type
   `time`. Tell no time on the day off itself: it lies behind the stamp of the feed's next bar, and
   the run stops there.
-- **A Saturday or a Sunday that trades, on a chart of weeks or months made of shorter bars:**
-  hours that name no days mean Monday to Friday, so a live week is over with Friday's close.
-  A backtest has the later bars in that week. Name such a date with its hours in
-  `session_corrections` before its week or month is over, then both have them there. Else the
-  run names the first of these bars in the warning `bars_in_no_chart_bar`.
+- A Saturday that trades and that nobody has named belongs to its week in a backtest; a live run
+  learns of it when its first bar comes, so on that Friday the two can differ. Name the day ahead,
+  and they don't: with its hours, such as `session_corrections=20350120=0915-1530`, before its week or
+  month is over. With that first bar or trade the run names the date in the warning
+  `bars_on_unnamed_day` (@ref report_schema), if the script asks for a day or longer. A Sunday is no
+  other. On a chart of weeks or months made of shorter bars hours that name no days mean Monday to
+  Friday, so the live week is over with Friday's close, and the run also names the first bar behind it
+  in the warning `bars_in_no_chart_bar`.
 - A closing print has to fit the feed's own bars: with bars of 15 minutes one at 13:20 stops
   the run, with bars of 1 or 5 minutes it goes through. Bars of an hour that count from 9:30
   have no place for one at 16:00: leave the prints out there, and `closing_prints` as well, or

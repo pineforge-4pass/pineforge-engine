@@ -5466,6 +5466,7 @@ void source::PineStrategyHost::scheduler_feed_security_input(
         note_live_close(opens);
         (void)note_live_date(input.timestamp);
         hear_of_untold_day(opens);
+        hear_of_unnamed_day(opens);
     }
     // A chart bar of a day or longer that came in is read from the opening of its trading on, and so is the next one.
     Bar bar = input;
@@ -6118,6 +6119,46 @@ void source::PineStrategyHost::hear_of_untold_day(std::int64_t ms) const noexcep
     }
 }
 
+// Over history the rows show such a date before anything counts by it. A live run learns of it with its first row, and a
+// week, a month or a bar of several days can have ended with the Friday in front of it by then.
+void source::PineStrategyHost::hear_of_unnamed_day(std::int64_t ms) const noexcept {
+    const auto rows = scheduler_.retained_input();
+    if (foreign_context_ || !(chart_clock_.asked_days || chart_clock_.asked_months) || rows.empty()
+        || ms <= rows.back().timestamp) return;
+    try {
+        namespace nc = native_calendar;
+        const auto &tz = syminfo_.timezone, &session = syminfo_.session;
+        const auto* const hours = nc::kept_calendar(session, tz);
+        if (!hours || !session_flag_calendar_) return;
+        auto& memo = nc::window_calendar_memo(*hours);
+        // By trades a day comes with its opening, as a shorter row does.
+        const bool of_days = calendar_period_for(input_tf_) == CalendarPeriod::DAY && !scheduler_.forming_row();
+        if (!of_days && nc::in_session(*hours, ms, memo)) return;
+        auto& run = NativeExecutionConsumer::bound(*this);
+        if (run.has_run_warning(-1, "bars_on_unnamed_day")) return;
+        // The date that the row had if every date had these hours. One of a day can be stamped ahead of its opening, as
+        // at a midnight, or at its own close.
+        const bool at_close = of_days && run.read_row_stamps(rows.data()) == internal::RowStamps::own_close;
+        const auto any_day = nc::hours_on_any_day(*hours, memo);
+        auto day = nc::session_day_at(any_day.calendar, at_close ? ms - 1 : ms, any_day.memo);
+        const bool inside = day && day->in_session_at(ms);
+        if (of_days && !at_close && !inside && day)
+            day = nc::session_day_at(any_day.calendar, day->next_origin_ms, any_day.memo);
+        if (!day || !(of_days || inside) || internal::named_by_hours(day->ordinal, tz, session)) return;
+        const auto civil = nc::native_civil_date(day->ordinal);
+        const auto date = static_cast<std::int32_t>(civil.year * 10000 + civil.month * 100 + civil.day);
+        const auto& off = told_days_off();
+        if (std::find(off.begin(), off.end(), date) != off.end()) return;
+        const internal::TradingCalendarScope told(nullptr, &symbol_calendar_, &syminfo_);
+        const NativeDayPartitionScope by_hours(nullptr);
+        if (internal::trading_day_of(day->ordinal, tz, session)) return;  // with hours of its own, or on the list
+        chart_clock_.unnamed_day = date;
+        warn_of_unnamed_day(true);
+    } catch (...) {
+        NativeExecutionConsumer::mark_run_warnings_unavailable(const_cast<PineStrategyHost&>(*this));
+    }
+}
+
 // The profile says up to which day its list is whole. It tells nothing of the years ahead of the first one in it.
 bool source::PineStrategyHost::profile_tells_of(std::int64_t date) const {
     const double until = get_syminfo_metadata("days_off_until");
@@ -6366,13 +6407,13 @@ bool source::PineStrategyHost::hears_of_unnamed_day(CalendarPeriod period) const
         || (period != CalendarPeriod::NONE && session_flag_calendar_ && session_flag_calendar_->dated());
 }
 
-void source::PineStrategyHost::warn_of_unnamed_day() const noexcept {
+void source::PineStrategyHost::warn_of_unnamed_day(bool live) const noexcept {
     const int date = chart_clock_.unnamed_day;
-    // Only a request hears of the date.
+    // Over history only a request hears of the date.
     const auto hears = [this](const auto& state) {
         return hears_of_unnamed_day(state.aggregator.calendar_period());
     };
-    if (!date || (!chart_clock_.picked_days
+    if (!date || (!live && !chart_clock_.picked_days
                   && std::none_of(security_eval_states_.begin(), security_eval_states_.end(), hears))) return;
     try {
         char first[48];
@@ -6396,7 +6437,21 @@ void source::PineStrategyHost::warn_of_unnamed_day() const noexcept {
               " on it, list it with its hours in session_corrections"
             : "the hours don't name this date, but it has bars, so it was taken as a trading day;"
               " list it with its hours in session_corrections to say so for good";
-        std::string args = std::string("{\"first_day\":\"") + first + "\",\"hint\":\"" + hint + "\",\"session\":";
+        std::string args = std::string("{\"first_day\":\"") + first + "\",\"hint\":\"" + hint;
+        if (live) {
+            args += ". A live run learns of such a date with its first bar alone, so a week, a month or a bar of"
+                    " several days can have ended without it: name the next one with its hours before it comes";
+            // The line to type, with the usual hours of the trading day in front of it: of several entries only one
+            // has these.
+            const internal::TradingCalendarScope text(nullptr, nullptr, nullptr);
+            const NativeDayPartitionScope by_hours(nullptr);
+            if (const auto before = internal::trading_day_before(ordinal, syminfo_.timezone, syminfo_.session)) {
+                const auto& entry = native_calendar::schedule_at(hours, before->closes - 1).literal();
+                args += ", such as session_corrections=" + std::to_string(date) + '=' + entry.substr(0, entry.find(':'))
+                    + " for this one";
+            }
+        }
+        args += "\",\"session\":";
         internal::canonical_json::append_json_string(args, syminfo_.session);
         NativeExecutionConsumer::bound(*this).record_live_run_warning(-1, "bars_on_unnamed_day", args + '}');
     } catch (...) {

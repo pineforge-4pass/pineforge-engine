@@ -447,7 +447,8 @@ from the day, or for none where the list of all trading days leaves it out, too 
 such a night it also appears if the data end on that date and a request with lookahead for weeks or
 months can show their last prices too early. With hours over midnight the date counts for the next
 trading day, too, where the run joins a chart of days from shorter bars and the date lies behind a
-day off that trades: the warning appears with the chart bar that holds both. A
+day off that trades: the warning appears with the chart bar that holds both. A live run raises it with
+the first live bar or trade on such a date if the script asks for a day or longer. A
 date in the list of single dates (#strategy_add_syminfo_session_correction) does not raise it.
 
 `chart_bars_from_usual_opening` appears once per historical or live run, at site -1, when the

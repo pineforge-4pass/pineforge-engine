@@ -2742,7 +2742,7 @@ private:
     // Keeps the first date with bars in the hours that these don't name, and warns of it once the
     // script requests a day or several, or with hours of several entries a week or a month, too.
     void note_unnamed_day(std::int64_t at);
-    void warn_of_unnamed_day() const noexcept;
+    void warn_of_unnamed_day(bool live = false) const noexcept;
     bool hears_of_unnamed_day(CalendarPeriod period) const noexcept;
     // Says the same code where the data end on such a date and a night stands apart from the day. No row tells yet for
     // which date its bars count. So a requested week or month that looks `ahead` can hold the last prices too early:
@@ -2786,6 +2786,8 @@ private:
     void warn_of_ended_list(std::optional<std::int64_t> live = std::nullopt) const noexcept;
     // A live row opens at `ms`. If it is the first one behind such a date, the run says so, unless it has already.
     void hear_of_untold_day(std::int64_t ms) const noexcept;
+    // Or on a date that the hours leave out, such as a Saturday, and nobody has said that it trades.
+    void hear_of_unnamed_day(std::int64_t ms) const noexcept;
     bool profile_tells_of(std::int64_t date) const;  // whether a market profile's list of days off reaches this date
     // The other way out where a warning asks for all days off. Nothing for a run that has the days of a profile.
     const char* or_by_profile() const {

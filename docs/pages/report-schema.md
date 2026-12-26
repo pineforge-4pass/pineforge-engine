@@ -1036,6 +1036,11 @@ early, because no bar tells yet for which week or month they count. On a chart o
 joins from shorter bars, with hours over midnight, such a date can also lie behind a day of
 `session_holidays` that trades. Both are in one bar with the next trading day then, and the date
 counts for that day.
+A live run says it with the first bar or trade on such a date, whether or not the hours name days, if
+the script asks for a day or longer, `W` and `M` included. It learns of the date only then, and a
+week, a month or a bar of several days can have ended with the day before. Name the next one with its
+hours before it comes: `hint` has the line that would have named this one, with the usual hours, such as
+`session_corrections=20350120=0915-1530`.
 `args` holds `first_day` (string, `yyyy-mm-dd`), the first such date;
 `hint` (string), what became of it and what to do; and `session` (string), the hours that
 the run used. With the date and its hours in `session_corrections` it does not appear.
