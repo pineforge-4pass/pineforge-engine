@@ -1594,6 +1594,8 @@ public:
     void tell(const Where& where, const std::string& asked, const Wrong& wrong) {
         if (!wrong.bars) return;
         ++values_;
+        bars_ += wrong.bars;
+        ahead_ += wrong.ahead;
         std::string by;
         for (const auto& [name, bars] : wrong.witnesses) {
             const bool on_all = bars == wrong.looked_at;
@@ -1644,10 +1646,13 @@ public:
                                   << found.all.second
                                   << (found.ahead ? ", " + std::to_string(found.ahead) : std::string()) << "},\n";
                 }
-        std::cerr << compared_ << " charts compared, " << values_ << " values wrong, " << rows << " rows in the list\n";
+        std::cerr << compared_ << " charts compared, " << rows << " rows in the list\n";
         for (const auto& [name, tally] : witnesses_)
             std::cerr << "  the text alone, " << name << ": the same wrong answer on every bar of " << tally.first
                       << " values, on some bars of " << tally.second << '\n';
+        // The last line, in a form that several prints can be added up by.
+        std::cerr << "SUM" << (words_.lent ? " with the market's own days" : "") << ": " << values_
+                  << " values wrong on " << bars_ << " bars, " << ahead_ << " of these a price from the future\n";
         return ok_;
     }
 
@@ -1708,7 +1713,7 @@ private:
     const Words words_;
     bool ok_ = true;
     std::set<std::string> played_;
-    std::size_t compared_ = 0, values_ = 0;
+    std::size_t compared_ = 0, values_ = 0, bars_ = 0, ahead_ = 0;
     std::map<std::string, Sum> witnesses_;                          // on all bars of so many values, and on some
     std::map<std::pair<std::size_t, std::string>, Found> found_;  // by the row of `known` and the market
 };
@@ -2402,11 +2407,11 @@ void check(const Kind& kind, Way way, const Happens& happens, bool lends, Report
 // Takes the name of a kind of hours, with a slash and the way in which it is asked. Without one, or with an empty one,
 // everything is asked. Behind it the word `each` prints every value that is wrong, also those of `known`, and `counts`
 // prints what belongs into `counts`, line by line. With `lent` the engine gets the market's own days, wherever it asks
-// for them in src/trading_day.hpp, and each row of `known` says whether it stays.
+// for them in src/trading_day.hpp. Then each row of `known` says whether it stays, and every value of it is printed.
 int main(int count, char** words) {
     const std::string only = count > 1 ? words[1] : "";
     const std::set<std::string> also(words + std::min(count, 2), words + count);
-    const Words how{also.count("each") > 0, also.count("counts") > 0, also.count("lent") > 0};
+    const Words how{also.count("each") + also.count("lent") > 0, also.count("counts") > 0, also.count("lent") > 0};
     Report report(how);
     bool found = false;
     for (const auto& kind : kinds)
