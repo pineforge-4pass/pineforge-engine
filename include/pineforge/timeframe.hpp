@@ -2616,8 +2616,11 @@ struct SessionsWithoutBar {
 // lies alone only if the prices and the volume of the bar are those of its first session. For the last bar its close
 // tells whether it holds the next one. On hours with a night apart from the day only the joined dates are found. There
 // the night with which the rows end is of the next bar on file, if there is none for the date that the hours give it.
+// `whole_dates`: by hours of several entries only the sessions of dates whose entry lies within the date itself, as a
+// Friday's 0800-2351 beside a Monday that opens on its Saturday.
 SessionsWithoutBar sessions_without_bar(const std::vector<Bar>& bars, const std::vector<Bar>& opened, bool ended,
-                                        const std::string& tz, const std::string& session, const Bar* rows, int n);
+                                        const std::string& tz, const std::string& session, const Bar* rows, int n,
+                                        bool whole_dates = false);
 // The dates that the hours name, on which something trades, and for which the exchange's own `days` have no bar,
 // between the first and the last one of these, where nobody has said which dates were off. All are written as 20300115.
 struct DatesWithoutBar {

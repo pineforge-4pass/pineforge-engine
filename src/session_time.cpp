@@ -4890,13 +4890,20 @@ static std::optional<internal::TradingCalendarScope::UsualDay> day_with_its_nigh
     return day;
 }
 
+// Whether the entry of hours that holds at `ms` opens ahead of its date: on the evening before, or as a Monday on its
+// Saturday.
+static bool opens_ahead(int64_t ms, const std::string& tz, const std::string& session) {
+    const auto* const hours = native_calendar::kept_calendar(session, tz);
+    return hours && native_calendar::extends_past_midnight(native_calendar::schedule_at(*hours, ms));
+}
+
 internal::SessionsWithoutBar internal::sessions_without_bar(
         const std::vector<Bar>& bars, const std::vector<Bar>& opened, bool ended, const std::string& tz,
-        const std::string& session, const Bar* rows, int n) {
+        const std::string& session, const Bar* rows, int n, bool whole_dates) {
     SessionsWithoutBar found;
     const auto* const hours = native_calendar::kept_calendar(session, tz);
     if (!hours || !rows || n <= 0) return found;
-    const bool night = native_calendar::has_split_night(*hours);
+    const bool night = !whole_dates && native_calendar::has_split_night(*hours);
     const NativeDayPartitionScope usual(nullptr);
     const auto* const end = rows + n;
     const auto row_from = [&](int64_t ms) { return std::lower_bound(rows, end, ms, stamped_before); };
@@ -4920,6 +4927,10 @@ internal::SessionsWithoutBar internal::sessions_without_bar(
         while (row < own) {
             const auto day = TradingCalendarScope::usual_day(row->timestamp, tz, session);
             if (!day) break;
+            if (whole_dates && opens_ahead(day->close - 1, tz, session)) {
+                row = row_from(day->until);
+                continue;
+            }
             const auto opening = std::max(before->until, day->from);
             // A date that the run was told to have hours of its own is a trading date by itself. What trades on one
             // that it was told to be off counts for the next date anyway.
@@ -4958,6 +4969,7 @@ internal::SessionsWithoutBar internal::sessions_without_bar(
     // The stamp of the last bar can say where it opens, and nothing how far it goes. If it holds the next session as
     // well, it closes with that one and not with its own.
     if (bars.empty() || ended || opened.back().timestamp != bars.back().timestamp
+        || (whole_dates && opens_ahead(bars.back().timestamp, tz, session))
         || TradingCalendarScope::corrected_day(bars.back().timestamp, tz, session)) return found;
     const Bar& last = bars.back();
     const auto day = day_with_its_night(last.timestamp, rows, end, tz, session);
@@ -5230,7 +5242,10 @@ std::shared_ptr<const SessionDates> internal::ends_of_joined_days(
         const std::vector<Bar>& bars, const std::vector<Bar>& opened, bool ended, const FinerBars& rows,
         const std::string& tz, const std::string& session, std::optional<int64_t> last_date) {
     const auto* const hours = native_calendar::kept_calendar(session, tz);
-    if (!hours || !rows.bars || rows.ms <= 0 || session_trading_date_shift_days(session) <= 0) return nullptr;
+    // Only where a date can open ahead of itself: on the evening before, or by one of several entries.
+    if (!hours || !rows.bars || rows.ms <= 0
+        || (session_trading_date_shift_days(session) <= 0 && !native_calendar::names_each_date(*hours))) return nullptr;
+    const bool several = hours->dated();
     const NativeDayPartitionScope usual(nullptr);
     const auto* const end = rows.bars + rows.count;
     const auto row_from = [&](int64_t ms) { return std::lower_bound(rows.bars, end, ms, stamped_before); };
@@ -5241,8 +5256,10 @@ std::shared_ptr<const SessionDates> internal::ends_of_joined_days(
         const auto next = i + 1 < bars.size() ? std::optional(opened[i + 1].timestamp) : std::nullopt;
         if (next && *next - opens <= longest_day_ms) continue;
         const auto first = day_at(opens);
-        // Trading on a day off that the run was told has no chart bar of its own.
-        if (!first || TradingCalendarScope::corrected_day(opens, tz, session)) continue;
+        // Trading on a day off that the run was told has no chart bar of its own. By several entries a night can be
+        // that of a later date than the bar which opens with it. So only a session within its own date is asked there.
+        if (!first || TradingCalendarScope::corrected_day(opens, tz, session)
+            || (several && opens_ahead(first->close - 1, tz, session))) continue;
         const auto own = !next && last_date ? day_at(*last_date)
             : day_of_bar_on_file(bars[i].timestamp, opens, ended, tz, session);
         const bool later = own && first->until < own->until;

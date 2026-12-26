@@ -1234,9 +1234,13 @@ void BacktestEngine::open_native_feeds(const Bar* rows, int n, bool carry_on, bo
                 && frame->count() == 1;
             if (untold)
                 open_left_out_dates(feed.bars, feed.opened, how, prices, syminfo_, report_scratch_directory());
-            if (untold && (evening || !below_weeks)) {
+            // By several entries a Monday can open on its Saturday. A Friday off in front of it that trades within its
+            // own date counts for that Monday then.
+            const auto* const hours = native_calendar::kept_calendar(syminfo_.session, syminfo_.timezone);
+            const bool whole_dates = !evening && below_weeks && hours && native_calendar::names_each_date(*hours);
+            if (untold && (evening || whole_dates || !below_weeks)) {
                 auto found = internal::sessions_without_bar(feed.bars, feed.rows(), feed.ends_at_stamps,
-                                                            syminfo_.timezone, syminfo_.session, rows, n);
+                                                            syminfo_.timezone, syminfo_.session, rows, n, whole_dates);
                 if (!below_weeks) leave_with_chart_bars(found, calendar_period_for(script_tf_), syminfo_);
                 if (feed.opened.empty() && !found.joined.empty()) feed.opened = feed.bars;
                 for (const auto& one : found.joined) feed.opened[one.bar].timestamp = one.opens;
@@ -2465,7 +2469,8 @@ void BacktestEngine::prepare_chart_day_partition(const Bar* input_bars,
             if (at < moved.size() && moved[at].timestamp == own) moved[at].timestamp = moved_file[at].timestamp = opens;
         }
         const auto &rows = moves ? moved : feed.rows(), &filed = moves ? moved_file : feed.bars;
-        {
+        const auto build_known = [&](NativeDayPartition& days, const std::vector<Bar>& opened,
+                                     const std::vector<Bar>& file) {
             // Hours of several entries give a Saturday Monday's date, also one with a bar of its own on file. The list
             // of trading days (trading_day.hpp) knows that by the file and by the rows, which show the days off. A
             // chart of days or longer has both in one bar, and that one has Monday's date (docs/pages/mtf.md).
@@ -2481,8 +2486,9 @@ void BacktestEngine::prepare_chart_day_partition(const Bar* input_bars,
                 known.emplace(nullptr, nullptr, &syminfo_, &files, nullptr, nullptr, nullptr, nullptr, nullptr, false,
                               nullptr, &shown);
             }
-            build(chart_day_partition_, rows, filed);
-        }
+            return build(days, opened, file);
+        };
+        build_known(chart_day_partition_, rows, filed);
         keep_late_opens_on_file(chart_day_partition_.late_opens, behind);
         if (feed.alone.empty()) return;
         // A day lasts over the session of a later date that has no bar. Its last row has that date then, and a week or
@@ -2501,7 +2507,7 @@ void BacktestEngine::prepare_chart_day_partition(const Bar* input_bars,
             file.push_back(filed[at]);
         }
         auto days = std::make_shared<NativeDayPartition>();
-        if (build(*days, opened, file)) feed.days_of_weeks = std::move(days);
+        if (build_known(*days, opened, file)) feed.days_of_weeks = std::move(days);
         return;
     }
     // No "D" feed: with a night apart from its day parts the chart's own bars date
