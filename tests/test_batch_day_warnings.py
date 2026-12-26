@@ -176,7 +176,8 @@ def lists(runner, module, work):
     # expectation corrected: 21 -> 20, because the engine no longer tells of days that stop ahead of the end of late
     # trading: that warning went with its rule
     # expectation corrected: 20 -> 21, because one more tells by which date a day counts whose night is written last
-    assert names[0] == names[1] and len(names[0]) == 21, names
+    # expectation corrected: 21 -> 22, because one more tells of bars that are stamped on another date than they open
+    assert names[0] == names[1] and len(names[0]) == 22, names
     engine = "".join(path.read_text(encoding="utf-8") for path in (ROOT / "src").rglob("*.[ch]pp"))
     assert [name for name in names[0] if f'"{name}"' not in engine] == []
 
