@@ -1347,8 +1347,8 @@ def check_abi(lib: ctypes.CDLL) -> None:
             {"reason": "abi_missing"}) from None
     if abi != EXPECTED_PF_ABI:
         raise StrategyLibraryError(
-            f"pineforge ABI mismatch: .so reports {abi}, harness expects "
-            f"{EXPECTED_PF_ABI}; rebuild.",
+            f"pineforge ABI mismatch: .so reports {abi}, harness expects {EXPECTED_PF_ABI}: the strategy's library was "
+            "built with another version of PineForge than this program. Compile the script again with this version",
             {"reason": "abi_mismatch", "abi": int(abi)})
 
 

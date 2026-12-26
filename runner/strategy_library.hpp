@@ -7,6 +7,15 @@
 
 namespace pineforge::runner {
 
+// What to do about a library that another version of PineForge built. docker/run_json.py has the same words.
+inline constexpr char compile_again[] = ": the strategy's library was built with another version of PineForge than this "
+                                        "program. Compile the script again with this version";
+// The same behind both numbers, for a live run. Its ledger belongs to one library.
+inline std::string other_version(long long module, long long runtime) {
+    return ": module=" + std::to_string(module) + " runtime=" + std::to_string(runtime) + compile_again
+        + " and give the run a new --ledger";
+}
+
 template<class Function>
 Function lookup(void* module, const char* name) {
     return reinterpret_cast<Function>(dlsym(module, name));

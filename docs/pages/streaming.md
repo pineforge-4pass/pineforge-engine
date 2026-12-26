@@ -516,7 +516,9 @@ any time.
 A ledger belongs to one build of the script and one set of settings. When you compile
 the script again, also for a new version of PineForge, or change a setting, the start
 ends with `native ledger deployment identity or schema mismatch`. Such a run needs a
-new ledger.
+new ledger. If you take a new version of PineForge and leave the script's library as it
+was, the start ends with `strategy engine layout mismatch`: compile the script again with
+the new version, too.
 
 The [runner guide](../../runner/README.md#the-saved-state) says when the state is
 written and what it costs.

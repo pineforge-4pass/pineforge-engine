@@ -278,7 +278,8 @@ warning about a missing stamp, except when `--native-event-retention` is given
 (see that option). A nonzero mismatched stamp is refused during module
 admission, before `strategy_create` or any C++ handle read. The runtime
 requires the stamp of its own `include/pineforge/pineforge.h`, which rises with
-each change of that layout, and the refusal names both numbers. Rebuild modules
+each change of that layout. The refusal names both numbers and says what to do
+([The saved state](#the-saved-state)). Rebuild modules
 declaring an older stamp with the exact paired engine headers and script-run epoch.
 
 The runner-owned accumulator carries trade-stat folds and the equity series
@@ -1903,6 +1904,14 @@ With another build of the script, or with other settings, the ledger refuses the
 start, whether there is a state or not. Such a run needs a new ledger. You can add a
 day off or a short day to the lists and keep the ledger. But the state was saved
 without that day, so the next start plays every input again, once.
+
+A new version of PineForge needs a new build of the script as well. With the library
+from before, the start ends at once and says what to do. The ledger from before stays
+as it is:
+
+```text
+pineforge-live: strategy engine layout mismatch: module=37 runtime=39: the strategy's library was built with another version of PineForge than this program. Compile the script again with this version and give the run a new --ledger
+```
 
 A new ledger also notes what it belongs to, part by part, each with a sum of its own.
 Compare the notes of two ledgers to see which part is another one:

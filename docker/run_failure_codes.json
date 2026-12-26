@@ -2269,7 +2269,7 @@
     "checked settings API mismatch: the strategy library must export strategy_settings_api_version() == 1, strategy_create_checked, strategy_set_input_checked and strategy_set_override_checked, or none of them; rebuild.",
     "incomplete compiled strategy currency declaration",
     "invalid compiled strategy currency declaration",
-    "pineforge ABI mismatch: .so reports {abi}, harness expects 10; rebuild.",
+    "pineforge ABI mismatch: .so reports {abi}, harness expects 10: the strategy's library was built with another version of PineForge than this program. Compile the script again with this version",
     "strategy .so predates pf_abi_version (ABI v1); rebuild it against the current pineforge runtime (pf_report_t grew).",
     "the strategy library has no strategy_set_syminfo_metadata, so syminfo.mincontract cannot be applied",
     "the strategy library has no {export}",

@@ -541,7 +541,7 @@ static Report produce(Options& o, Clock& clock, Phases& phases, Window& window,
     const int abi = PF_BATCH_API(lib, pf_abi_version)();
     if (abi != PF_ABI_VERSION)
         throw Failure("pineforge ABI mismatch: .so reports " + std::to_string(abi) +
-                      ", harness expects " + std::to_string(PF_ABI_VERSION) + "; rebuild.",
+                      ", harness expects " + std::to_string(PF_ABI_VERSION) + runner::compile_again,
                       "strategy_library_incompatible", object({{"reason","abi_mismatch"},{"abi",abi}}));
     for (auto key : {"strategy_create","strategy_set_input","strategy_set_override",
                      "run_backtest_full","strategy_free","report_free"})

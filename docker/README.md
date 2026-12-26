@@ -1029,7 +1029,9 @@ docker run --rm \
   that is stamped when its `session` opens ends with these hours, and a short day
   of `session_corrections` with its own. Its other bars can show too late, and
   one line on standard error names each such file. Bars before the
-  chart's first bar are delivered as history on it; bars after its last are
+  chart's first bar are delivered as history on it, from the start of the
+  requests on (midnight UTC of the chart's first date, or
+  `security_range_start_ms`); bars after its last are
   never read. A header-only feed installs the symbol without bars: its requests
   read na on every bar (a symbol with no bars in the window). If a symbol doesn't exist,
   give it such a feed, too.
