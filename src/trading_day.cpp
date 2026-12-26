@@ -342,6 +342,12 @@ private:
                 if (word.parts.empty() || word.parts.back().from < part.from) word.parts.push_back(part);
             return;
         }
+        // Only the night in front of it has traded. So the date is off, and its night counts for the next day.
+        if (!counts && rows.all_known && !rows.traded.empty() && !rows.by_day.value_or(true)) {
+            word.trades = false;
+            word.parts = rows.traded;
+            return;
+        }
         // Nobody has traded, and nobody has said that it is off. A week opens with it all the same.
         word.counts = counts || !rows.all_known || !rows.traded.empty() || trades_in_front(date);
     }

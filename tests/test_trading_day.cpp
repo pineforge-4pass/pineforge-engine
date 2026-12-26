@@ -309,6 +309,11 @@ void reads_the_rows_of_the_run() {
          {{25, 1500, 2900}, {26, 845, 1345}, {26, 1500, 2900}, {29, 845, 1345}},
          {{26, 20, By::hours, {{25, 1500, 2900}, {26, 845, 1345}}},
           {29, 21, By::hours, {{26, 1500, 2900}, {29, 845, 1345}}}}},
+        // Friday is off, and nobody has said so. The night in front of it counts for Monday.
+        {"a night in front of a Friday without a day", "1500-0500,0845-1345:23456", {},
+         {{24, 1500, 2900}, {25, 845, 1345}, {25, 1500, 2900}, {29, 845, 1345}},
+         {{25, 19, By::hours, {{24, 1500, 2900}, {25, 845, 1345}}},
+          {29, 20, By::hours, {{25, 1500, 2900}, {26, 1500, 2900}, {29, 845, 1345}}}}},
     };
     for (const auto& scene : shown) {
         SymInfo symbol;
