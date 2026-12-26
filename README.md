@@ -38,10 +38,16 @@ cd pineforge-engine
 bash tutorial/run.sh
 ```
 
-This builds the engine and our example strategy, and runs it on a week of
-15-minute Bitcoin prices. It prints the number of trades, the wins and losses, the
+This builds the engine and our example strategy, and runs it on a made-up week of
+15-minute prices. It prints the number of trades, the wins and losses, the
 net profit and the largest drawdown. The [tutorial](tutorial/README.md) goes on
 from there.
+
+**Which market is your file from?** [Say which market it is](https://github.com/pineforge-4pass/pineforge-release#say-which-market-it-is)
+before you run a file of your own. The prices here are made up, for a coin that
+trades round the clock, and a run takes every file for one until you say
+otherwise. A future's or a share's days, weeks and months can then be wrong, and
+beside a second price file too early.
 
 ## Validation scoreboard
 

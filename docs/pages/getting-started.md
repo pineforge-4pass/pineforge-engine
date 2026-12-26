@@ -92,6 +92,11 @@ That's it — you have a working install. Next steps:
 - **[Tutorial: MACD](@ref tutorial_macd)** — full backtest walkthrough
 - **[FFI from Python](@ref ffi_python)** — calling the runtime via ctypes
 
+**Which market is your file from?** [Say which market it is](https://github.com/pineforge-4pass/pineforge-release#say-which-market-it-is)
+before you run a price file of your own. Until you do, a run takes every file for a coin
+that trades round the clock. A future's or a share's days, weeks and months can then be
+wrong, and beside a second price file too early.
+
 ## Run the tests {#getting_started_tests}
 
 The test suite is more than two thousand programs of its own. Building them takes more
