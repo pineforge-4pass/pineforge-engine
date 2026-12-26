@@ -2342,24 +2342,24 @@ void Machine::look_with_position(double price, Steps position) {
     if (!money_) return;
     if (!calls_wait()) return money_->pass(price);
     auto due = money_->look(price, waiting()); // The account puts the print on its own tick.
-    // Where a limit leaves a call no units, none is made that is one order, and none beside the close
-    // of a limit. A count that is due has been found by this look, whether the program has heard of
-    // it or not.
-    const bool stopped = due.close
-        || (due.highest && limits_ && !limits_->left_to_call(limits_->due().empty()));
+    // Under ANY a call that a limit stops keeps its units of each lot, also beside the close of that limit.
+    const bool keeps = !due.highest && limits_ && !limits_->left_to_call(/*of_account=*/true);
+    // Otherwise none is made where a limit leaves it no units, and none beside the close of a limit. A count that is
+    // due has been found by this look, whether the program has heard of it or not.
+    const bool stopped = !keeps && (due.close
+        || (due.highest && limits_ && !limits_->left_to_call(limits_->due().empty())));
     // Every look at which money is missing, or at which a call found after a lot still waits, takes
     // the next number, made or not. A call that is made takes its number with its name, and that also
     // happens at its own turn, where nobody looks. A call that a limit holds back is never made, so
     // the look has to spend its number.
     if (stopped && finds_call(due, position)) ++state_.margin_calls;
-    if (due.close) return replace_call(*due.close);
     check_due(due);
     // Nothing held, or a new shortage, takes the waiting call away: a later one is a new call, with
     // a new place and the next number. It is made at every halt's look, also after a recovery.
     if (!position || due.sent || stopped) withdraw_call();
-    if (!position || stopped) return;
-    if (due.steps) update(due, position);
-    issue_waiting_call();
+    if (position && !stopped && due.steps) update(due, position);
+    if (position && !stopped) issue_waiting_call();
+    if (due.close) replace_call(*due.close);
 }
 
 // Send it for all that is held here, behind what waits already, and
