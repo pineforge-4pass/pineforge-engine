@@ -982,6 +982,10 @@ struct NativeRunSpec {
     /// soon as the time told reaches the close, and a bar stamped at the usual close that it
     /// would hold is refused. Only true affects run identity.
     bool closing_prints = false;
+    /// Whether that feed sends such a print in front of each break inside the trading day as
+    /// well, such as noon or the end of a night. True, with closing_prints: the chart's bar waits
+    /// for these, too. Only true affects run identity.
+    bool prints_at_breaks = false;
     /// The most unfilled orders the book may hold at once. An order counts
     /// as soon as it enters the book, even if its size is set at the fill.
     /// A child that waits for its parent does not count; a standing exit does.

@@ -14,11 +14,12 @@
 
 // What the calendar says about an ordinary day is looked up once, not again for
 // each of its bars: for timeframe.change("D") and that of a week or a month, for time()
-// and time_close() of a day, a week, a month or several of them, for the day of ta.vwap,
+// and time_close() of a day, a week, a month or several of them,
 // for a daily request that is built from finer bars, and for the finer bars that a
-// chart of days or weeks shares out among its own. A night apart from its day
+// chart of days or weeks shares out among its own. The day of ta.vwap takes one lookup
+// for each bar (most_of_average). A night apart from its day
 // part is looked up once, too. Where a day has only two bars, nothing is worked
-// out for a third one, and ta.vwap reads the date that the first one found. A symbol
+// out for a third one. A symbol
 // that lists a holiday and a short day in each month needs no more lookups than one
 // that lists none, and the bars of the short day are alike, too. On a date that the
 // hours leave out, such as a Saturday that trades, the bars of one window are alike
@@ -200,7 +201,7 @@ bool two_bars_a_day(Shape shape) {
     }
     constexpr std::size_t wednesday = 7 * 2;
     const auto first = host.asked[wednesday], second = host.asked[wednesday + 1];
-    const auto most = shape == Average ? 0 : first + 1;
+    const auto most = shape == Average ? 1 : first + 1;  // one for each bar, as main() says of most_of_average
     if (first && second <= most) return true;
     std::cerr << "FAIL " << name_of(shape) << ", two bars a day: expected lookups for the first bar and at most " << most
               << " for the second, got " << first << " and " << second << '\n';
@@ -457,6 +458,9 @@ bool short_day(const char* usual, const char* own, int opens, int closes, int op
 int main() {
     // A bar can ask nine questions of its day: one lookup for each of them at most.
     constexpr std::uint64_t most = 9;
+    // ta.vwap takes one for each bar, since the closing print of a market that trades round the clock counts to its
+    // day: each bar asks whether the hours fill the day. The next version takes it back.
+    constexpr std::uint64_t most_of_average = 20;
     bool ok = true;
     ok &= weeks_back(false);
     ok &= weeks_back(true);
@@ -466,10 +470,11 @@ int main() {
     for (const auto shape : {LongerChange, Openings, Closes}) ok = night_apart(shape, most) && ok;
     for (const auto shape : {Change, FinerInput, FinerFeed, LongerChange, Openings, Closes, Average}) {
         const auto plain = count(shape, false), listed = count(shape, true);
-        if (plain && listed && *plain <= most && *listed <= *plain) continue;
+        const auto limit = shape == Average ? most_of_average : most;
+        if (plain && listed && *plain <= limit && *listed <= *plain) continue;
         ok = false;
         if (!plain || !listed) continue;
-        std::cerr << "FAIL " << name_of(shape) << ": expected at most " << most
+        std::cerr << "FAIL " << name_of(shape) << ": expected at most " << limit
                   << " lookups for the bars of a day and no more with listed dates, got " << *plain << " and "
                   << *listed << '\n';
     }

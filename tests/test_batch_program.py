@@ -5,9 +5,11 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import struct
 import subprocess
 import sys
+import threading
 
 import pytest
 
@@ -271,3 +273,38 @@ def test_program_recorded_series(runner, tmp_path):
     doc["recorded"] = [dict(entry, file="")]
     refused(indexed_run(runner, tmp_path, doc),
             'recorded must be an array of {"key": STR, "file": CSV}', "symbol_feeds_refused", "entry_shape")
+
+
+def test_program_finds_every_file_that_came_through_a_pipe(runner, tmp_path, monkeypatch):
+    """With --work-file-limit auto the run counts all of its files before it loads the first. It reads each pipe
+    once, into a file, and every loader has to find it there, also one that writes the path in another way."""
+    monkeypatch.chdir(tmp_path)
+    chart, first, finer = (bars(tmp_path / f"{name}.csv", minutes, prices) for name, minutes, prices in (
+        ("ten", 10, range(100, 106)), ("first", 5, [7] * 12), ("finer", 1, range(1, 61))))
+    minutes, daily, other, series = (tmp_path / f"{name}.csv" for name in ("minutes", "daily", "other", "values"))
+    minutes.write_text(csv_text([(stamp + MINUTE, close, high, low, close, volume)
+                                 for stamp, _, high, low, close, volume in DAILY[:5]]))
+    daily.write_text(csv_text(DAILY[:5]))
+    other.write_text(csv_text([(*row, 1) for row in CHART], "timestamp,open,high,low,close,volume,delta"))
+    series.write_text(f"chart_open_ms,value\n{CHART[1][0]},8.5\n")
+    *indexed, index = indexed_run(runner, tmp_path, {
+        "symbols": {"SYN:OTHER": {"feeds": {"240": other.name}, "extras": {"240": ["delta"]}}},
+        "recorded": [{"key": "score", "file": series.name}]})
+    for files, args in (
+            ((chart, first, finer), [*command(runner, "TEST_AUX_SO", chart, "10"), "--aux-security-feed", first,
+                                     "--aux-security-input-tf", "5", "--aux-security-finer-feed", finer,
+                                     "--aux-security-finer-input-tf", "1"]),
+            ((minutes, daily), [*command(runner, "TEST_CASH_SO", minutes, "1", "1D"), "--bar-magnifier", "true",
+                                "--magnifier-chart", daily]),
+            ((other, series), [*indexed, f"./{index.name}", "--outputs", "--inputs", '{"recorded":"score"}'])):
+        said = []
+        for pipes in ((), files):
+            for file in pipes:  # each under the name of its file
+                data = file.read_bytes()
+                file.unlink()
+                os.mkfifo(file)
+                threading.Thread(target=file.write_bytes, args=(data,), daemon=True).start()
+            result = subprocess.run([*args, "--work-file-limit", "auto"], capture_output=True, timeout=60)
+            assert result.returncode == 0, (pipes, result)
+            said.append((re.sub(rb'"elapsed_seconds":[^,}]*', b"", result.stdout), result.stderr))
+        assert said[0] == said[1], files

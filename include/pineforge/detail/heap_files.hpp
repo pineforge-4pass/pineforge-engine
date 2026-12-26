@@ -38,6 +38,10 @@ public:
     // Whether the heap can go into files here, also before there is a limit: one thread, a disk with room, and
     // a system that maps its files. It reads 8 MiB of an empty file at most to know. The folder is as for place().
     static bool possible(const std::string& folder) noexcept;
+    // Behind a yes of possible(): the folder that it has found, and how many bytes may lie there. For a program that
+    // gives out its blocks in a file of its own.
+    struct Place { const char* folder = ""; std::uint64_t bytes = 0; };
+    static Place found() noexcept;
     // The limit is the program's own, and nobody has asked for it. So when nothing can go to files, and not for
     // a full disk, the soft limit goes back to this former one, once, and the program goes on without its own.
     static void own_limit(std::uint64_t former) noexcept;
@@ -45,7 +49,8 @@ public:
     // What has gone so far, and in how many moves.
     struct Moved { std::uint64_t bytes = 0, times = 0; };
     static Moved moved() noexcept;
-    // malloc has refused. Moves what the heap holds, and says whether it is worth asking malloc again.
+    // malloc has refused. Moves what the heap holds, or 8 MiB of it at a time where the disk has little room left,
+    // and says whether it is worth asking malloc again.
     static bool make_room() noexcept;
     // malloc has refused so many bytes. A block for them that free() takes, or null.
     static void* take(std::size_t bytes) noexcept;

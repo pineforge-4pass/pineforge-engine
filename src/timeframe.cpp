@@ -1237,6 +1237,7 @@ void SessionDates::admit(const std::string& directory, ScratchIoPolicy io) {
     next.prepare(size(), directory, io);
     if (!next.extent_ && !extent_) return;
     for (const auto& day : *this) next.emplace_back(day.first, day.second);
+    next.rows_ahead_ = rows_ahead_;
     *this = std::move(next);
 }
 
@@ -1440,13 +1441,18 @@ std::optional<SessionPeriod> dated_period(const SessionDates& dates, const Sessi
         const auto start = native_calendar::native_civil_days(year, 1, 1);
         if (session_close_date(dates.front().second, tz) > start)
             return std::nullopt;
-        const auto in_year = std::lower_bound(dates.begin(), dates.end(), start,
-            [&](const auto& row, int64_t d) { return session_close_date(row.second, tz) < d; });
-        const auto offset = day - &*in_year;
-        const auto first = in_year + offset - offset % tf.count();
-        const auto next_year = native_calendar::native_civil_days(year + 1, 1, 1);
-        const auto after_year = std::lower_bound(first, dates.end(), next_year,
-            [&](const auto& row, int64_t d) { return session_close_date(row.second, tz) < d; });
+        // The first row from `row` on whose day has this date or a later one. No zone is a whole day off UTC, so
+        // the zone's clock is asked only for the closes around the midnight with which that date begins.
+        const auto from_date = [&](const SessionDates::value_type* row, int64_t date) {
+            row = std::lower_bound(row, dates.end(), (date - 1) * kMsPerDay,
+                [](const auto& one, int64_t ms) { return one.second < ms; });
+            while (row != dates.end() && session_close_date(row->second, tz) < date) ++row;
+            return row;
+        };
+        const auto* const in_year = from_date(dates.begin(), start);
+        const auto offset = day - in_year;
+        const auto* const first = in_year + offset - offset % tf.count();
+        const auto* const after_year = from_date(first, native_calendar::native_civil_days(year + 1, 1, 1));
         const auto remaining = after_year - first;
         if (remaining < tf.count() && after_year == dates.end()) return std::nullopt;
         const auto last = first + std::min<std::ptrdiff_t>(remaining, tf.count()) - 1;
@@ -2390,6 +2396,13 @@ TimeframeAggregator::TimeframeAggregator(const std::string& target_tf,
     const native_calendar::CalendarUse use(calendar_, anchor_session_, anchor_tz_);
     if (session.find_first_of(native_calendar::window_separators) != std::string::npos)
         native_calendar::kept_calendar(anchor_session_, anchor_tz_);
+}
+
+bool TimeframeAggregator::hours_meet() const {
+    const native_calendar::CalendarUse use(calendar_, anchor_session_, anchor_tz_);
+    const auto* const hours = native_calendar::kept_calendar(anchor_session_, anchor_tz_);
+    days_meet_ = hours && native_calendar::fills_the_day(*hours);
+    return *days_meet_;
 }
 
 void TimeframeAggregator::reset_current(const Bar& bar, int64_t label) {
@@ -3528,15 +3541,18 @@ AggregatedBar TimeframeAggregator::feed(const Bar& input_bar,
 }
 
 int64_t TimeframeAggregator::input_instant_ms(int64_t ms) const {
-    if (!dates_inputs() || !periods_->input || periods_->input->is_fixed()) return ms;
+    if (!periods_ || !periods_->input || !(periods_->input->is_fixed() ? days_meet() : dates_inputs())) return ms;
     return input_instant_ms(ms, periods_->input->literal());
 }
 
 int64_t TimeframeAggregator::input_instant_ms(int64_t ms, const std::string& input_tf) const {
-    if (!dates_inputs()) return ms;
+    if (!dates_inputs() && !days_meet()) return ms;
     const auto input = calendar_period_for(input_tf);
     // A bar on file that lasts up to the next stamp has its inputs as they are stamped.
-    if (input == CalendarPeriod::NONE || own_period(ms)) return ms;
+    if (input == CalendarPeriod::NONE)
+        return days_meet() && !own_period(ms)
+            ? internal::TradingCalendarScope::instant_in_day(ms, anchor_tz_, anchor_session_) : ms;
+    if (!dates_inputs() || own_period(ms)) return ms;
     const native_calendar::CalendarUse use(calendar_, anchor_session_, anchor_tz_);
     const bool longer = cal_period_ >= CalendarPeriod::WEEK;
     const auto instant = internal::TradingPeriod::row_instant(ms, input, anchor_tz_, anchor_session_,
@@ -4212,9 +4228,20 @@ std::optional<int64_t> TimeframeAggregator::counted_day_close(
     };
     if (!calendar || calendar->every_schedule(continuous))
         return session_day_close_real_ms(next_day - 1, anchor_tz_, anchor_session_);
+    // Where a break splits a day from the night behind it, both trade by the date on which they open. Friday's day ends
+    // on a Saturday then, and none begins on a Sunday. The walk below goes by the date on which a day ends, so here the
+    // calendar says itself which days have trading.
+    const bool night_behind = !calendar->dated() && native_calendar::splits_overnight(*calendar)
+        && !native_calendar::first_day_part(*calendar);
     // The walk stops at this bar's own session-day, which closes the group
     // when no later day before the next group trades.
     const auto day = calendar_session_day(ms, anchor_tz_, anchor_session_);
+    for (auto last = next_day - 1; night_behind && last >= day; --last) {
+        const auto opens = session_day_stamp_real_ms(last, anchor_tz_, anchor_session_);
+        const auto& hours = *native_calendar::kept_calendar(anchor_session_, anchor_tz_);
+        const auto held = native_calendar::session_day_at(hours, opens, native_calendar::window_calendar_memo(hours));
+        if (held && !held->spans.empty()) return held->spans.back().second;
+    }
     if (const auto close = last_traded_close_before(next_day, day, anchor_tz_, anchor_session_))
         return *close;
     return session_day_close_real_ms(day, anchor_tz_, anchor_session_);

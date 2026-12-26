@@ -966,6 +966,7 @@ struct SuppliedSymbolFacts {
     bool mintick = false;
     bool pointvalue = false;
     bool currency = false;
+    bool session_kind = false;
 };
 
 // A text of the symbol's record by the name that callers use: its member and

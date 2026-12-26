@@ -2,18 +2,21 @@
 // A process with a limit for its private memory needs many times as much, and works on: the pages
 // of its heap go into files and stay at their addresses. Every value stays right, also beside a
 // block of C code that grows afterwards, a byte that changes there makes no more than its own page
-// wait for the disk, and a run makes the same trades as without a limit. Where nothing may go, a
-// block that is refused ends in std::bad_alloc as before, and never in a signal.
+// wait for the disk, and a run makes the same trades as without a limit. On a disk with little room
+// the heap takes the last of it only when nothing else helps. Where nothing may go, a block that is
+// refused ends in std::bad_alloc as before, and never in a signal.
 #include <pineforge/detail/heap_files.hpp>
 #include <pineforge/memory_plan.h>
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #include <array>
+#include <cerrno>
 #include <condition_variable>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <exception>
+#include <fcntl.h>
 #include <fstream>
 #include <iostream>
 #include <limits>
@@ -25,12 +28,36 @@
 #include <stdexcept>
 #include <string>
 #include <sys/resource.h>
+#include <sys/statvfs.h>
+#include <sys/vfs.h>
 #include <sys/wait.h>
 #include <thread>
 #include <tuple>
 #include <unistd.h>
 #include <utility>
 #include <vector>
+
+// A disk with so many bytes for the heap's files, where a scene says a number. Else it is the real one.
+std::size_t disk_bytes = 0, disk_used = 0;
+extern "C" int statvfs(const char* folder, struct statvfs* disk) noexcept {
+    struct statfs found{};
+    if (::statfs(folder, &found) != 0) return -1;
+    *disk = {};
+    disk->f_bsize = static_cast<unsigned long>(found.f_bsize);
+    disk->f_blocks = found.f_blocks;
+    disk->f_frsize = disk_bytes ? 1 : static_cast<unsigned long>(found.f_frsize);
+    disk->f_bavail = disk_bytes ? disk_bytes - disk_used : found.f_bavail;
+    return 0;
+}
+extern "C" int posix_fallocate(int file, off_t from, off_t bytes) {
+    const auto more = static_cast<std::size_t>(bytes);
+    if (disk_bytes && more > disk_bytes - disk_used) return ENOSPC;
+    // A system without that call gives the file its size alone.
+    if (::fallocate(file, 0, from, bytes) != 0 && (errno != EOPNOTSUPP || ::ftruncate(file, from + bytes) != 0))
+        return errno;
+    disk_used += more;
+    return 0;
+}
 
 namespace {
 using namespace pineforge;
@@ -197,6 +224,81 @@ void only_changed_pages_wait() {
     require(waiting >= 2 * page, "NOT COMPARED: the system does not count the two pages");
     // Beside them a few pages of the heap that this scene itself writes to.
     require(waiting <= 64 * page, "FAIL: more waits for the disk than what has changed");
+}
+
+// From here on the disk has so many bytes. The folder is known already, and looking for it takes none of them.
+void on_a_disk_of(std::size_t bytes) {
+    require(HeapFiles::possible(""), "NOT COMPARED: no folder for work files lies on a disk here");
+    disk_used = 0;
+    disk_bytes = bytes;
+}
+// So many blocks of 1 MiB, each full of one letter.
+std::vector<std::unique_ptr<char[]>> filled(int count) {
+    std::vector<std::unique_ptr<char[]>> blocks;
+    for (int i = 0; i < count; ++i) {
+        blocks.emplace_back(new char[mib]);
+        std::memset(blocks.back().get(), 'a' + i % 26, mib);
+    }
+    return blocks;
+}
+
+// The work files of a run and its report lie on the same disk, and on a full one the run ends. So a move leaves the
+// last 64 MiB alone while it brings enough without them, and then takes only what is wanted. A block that needs more
+// gets it: this one is larger than what the disk has left, so the heap has to make way for it.
+void the_last_room_of_a_disk_goes_last() {
+    on_a_disk_of(80 * mib);
+    const Limit limit(RLIMIT_DATA, private_bytes() + 64 * mib);
+    const auto blocks = filled(49);
+    const auto move = [] {
+        const auto before = HeapFiles::moved().bytes;
+        require(HeapFiles::make_room(), "NOT COMPARED: the heap does not go to files");
+        return HeapFiles::moved().bytes - before;
+    };
+    const auto first = move();
+    std::cout << first / mib << " MiB went to a disk with room for 80\n";
+    require(first >= 8 * mib && first <= 20 * mib, "FAIL: the heap takes the last room of a disk that others need");
+    const auto second = move();
+    std::cout << second / mib << " MiB more went there when they were wanted\n";
+    require(second >= 8 * mib && second <= 12 * mib, "FAIL: a move takes more of the last room than it needs");
+    std::unique_ptr<char[]> large(new (std::nothrow) char[60 * mib]);
+    require(large != nullptr, "FAIL: a block is refused although the heap can still make way for it");
+    std::memset(large.get(), 'x', 60 * mib);
+    std::size_t wrong = 0;
+    for (std::size_t i = 0; i < blocks.size(); ++i)
+        for (std::size_t at = 0; at < mib; ++at) wrong += blocks[i][at] != static_cast<char>('a' + i % 26);
+    for (std::size_t at = 0; at < 60 * mib; ++at) wrong += large[at] != 'x';
+    require(wrong == 0, "FAIL: a value is not what was written there");
+}
+
+// The heap can hold more in one piece than the user's number for the work files has left. In small steps it uses that
+// number to its end all the same, and no more.
+void small_steps_use_up_the_number_for_the_disk() {
+    const Setting files("PINEFORGE_WORK_FILE_LIMIT_BYTES", "41943040"); // 40 MiB
+    on_a_disk_of(72 * mib);
+    const Limit limit(RLIMIT_DATA, private_bytes() + 64 * mib);
+    std::list<std::array<char, 1000>> blocks; // each takes 1 KiB of the heap
+    try {
+        while (blocks.size() < 128 * 1024) blocks.emplace_back().fill('x');
+    } catch (const std::bad_alloc&) {}
+    const auto found = blocks.size() * 1024;
+    const auto gone = HeapFiles::moved().bytes;
+    blocks.clear(); // the words below need memory, too
+    std::cout << "small blocks have found " << found / mib << " MiB, " << gone / mib << " of them in files\n";
+    require(found >= 96 * mib, "FAIL: the heap stops although the user's number has room");
+    require(gone <= 40 * mib, "FAIL: the heap takes more than the user's number");
+}
+
+// C code asks malloc by itself and never comes here, so all the room that prepare() is asked for has to be there.
+void c_code_finds_the_room_that_was_named() {
+    const Limit limit(RLIMIT_DATA, private_bytes() + 64 * mib);
+    const HeapFiles::Run run("");
+    on_a_disk_of(72 * mib);
+    const auto blocks = filled(49);
+    HeapFiles::prepare(40 * mib);
+    void* const volatile block = std::malloc(40 * mib);
+    const bool found = block != nullptr;
+    std::free(block);
+    require(found && blocks.back()[mib - 1] == 'a' + 48 % 26, "FAIL: C code finds less room than was asked for");
 }
 
 // Asks for more than twice the room, and says whether that was refused.
@@ -416,9 +518,11 @@ int main() try {
     ::mallopt(M_TRIM_THRESHOLD, 128 * 1024);
     require(HeapFiles::possible(""), "NOT COMPARED: no folder for work files lies on a disk here");
     bool good = true;
-    for (const auto scene : {values_stay_right, blocks_of_c_code_grow, only_changed_pages_wait, only_where_it_may,
-                             an_own_limit_ends_nothing, only_a_limit_of_others_moves_at_the_end,
-                             c_functions_say_the_same, a_run_trades_the_same, a_run_without_room_trades_the_same})
+    for (const auto scene : {values_stay_right, blocks_of_c_code_grow, only_changed_pages_wait,
+                             the_last_room_of_a_disk_goes_last, small_steps_use_up_the_number_for_the_disk,
+                             c_code_finds_the_room_that_was_named, only_where_it_may, an_own_limit_ends_nothing,
+                             only_a_limit_of_others_moves_at_the_end, c_functions_say_the_same,
+                             a_run_trades_the_same, a_run_without_room_trades_the_same})
         good &= alone(scene);
     return good ? 0 : 1;
 } catch (const std::exception& error) {

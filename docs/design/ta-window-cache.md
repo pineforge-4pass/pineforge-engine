@@ -101,8 +101,10 @@ the backing wrapper; it excludes allocator and shared-ownership control-block
 overhead and any provider-owned arena directory. It is not a whole-process
 heap measurement.
 `page_looks` counts the reads and writes that went through the page table, none
-while a window lies in one block. `copied_values` counts the values copied so
-that two windows each have their own.
+while a window lies in one block. A walk over a whole window
+(`DynamicRingBuffer::oldest()`) looks once for each page in memory and then goes
+from value to value; on scratch backing it reads each value by itself.
+`copied_values` counts the values copied so that two windows each have their own.
 
 `WindowValues::read_cache_policy()` and `read_cache_stats()` expose the actual
 shared policy and statistics for adapter verification.

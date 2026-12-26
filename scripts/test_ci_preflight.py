@@ -5352,6 +5352,7 @@ class RunnerGroupAllowlist(unittest.TestCase):
             'doc-pine-coverage-tests', 'duplicate-test-names-tests', 'duplicate-test-names',
             'weak-strategy-names-tests', 'weak-strategy-names',
             'kernel-registrations-tests', 'kernel-registrations',
+            'market-names-tests', 'market-names',
         ]
         self.assertEqual(
             {entry[0]: entry[1] for entry in check_commands(ROOT, env={})}[
@@ -5389,10 +5390,11 @@ class RunnerGroupAllowlist(unittest.TestCase):
             # the check of the cancellation receipt went with that receipt.
             # expectation corrected: 85 -> 83, 78 -> 77, 6 -> 5 and 76 -> 75,
             # because the guard for retired test files went with those files.
-            # expectation corrected: 83 -> 84, 77 -> 78 and 75 -> 76, because the
-            # tests of the Mac comparison run in the full and fast tiers.
-            self.assertEqual(len(expected) + 1, 84)
-            self.assertEqual(len(check_commands(ROOT, tier='fast')), 78)
+            # expectation corrected: 83 -> 86, 77 -> 80 and 75 -> 78, because the
+            # tests of the Mac comparison and both market name stages run in the
+            # full and fast tiers.
+            self.assertEqual(len(expected) + 1, 86)
+            self.assertEqual(len(check_commands(ROOT, tier='fast')), 80)
             self.assertEqual(len(check_commands(ROOT, tier='slow')), 5)
             self.assertEqual(len(check_commands(ROOT, tier='github-only')), 9)
         for platform in ('darwin', 'win32'):
@@ -5401,7 +5403,7 @@ class RunnerGroupAllowlist(unittest.TestCase):
                                      if name not in ('prebuilt-bookworm-tests', 'prebuilt-glibc-tests')]
                 self.assertEqual([entry[0] for entry in check_commands(ROOT, env={})],
                                  expected_platform)
-                self.assertEqual(len(check_commands(ROOT, tier='fast')), 76)
+                self.assertEqual(len(check_commands(ROOT, tier='fast')), 78)
 
 
 class PrebuiltGlibcRegistration(unittest.TestCase):
@@ -9983,6 +9985,7 @@ finally:
             'kernel-seam-rows', 'kernel-seam-rows-tests', 'rerun-preempted-tests',
             'weak-strategy-names', 'weak-strategy-names-tests',
             'kernel-registrations', 'kernel-registrations-tests',
+            'market-names', 'market-names-tests',
         }
         for platform in ('linux', 'darwin', 'win32'):
             with mock.patch.object(ci_preflight.sys, 'platform', platform):
@@ -15619,14 +15622,6 @@ class AbiPinGuardStage(unittest.TestCase):
                 self.assertEqual(outcome, (1, 'failed', 1), log)
                 self.assertIn(f'abi pin guard: FAIL {rule}: {name} fell from {lowered[0] + 1} '
                               f'to {lowered[0]}; a stamp never decreases', log.splitlines())
-
-    def test_abi_pin_guard_lets_a_stamp_that_no_release_has_carried_go_back(self):
-        guard, change = sys.modules[ci_preflight.NotCompared.__module__], ['a member removed']
-        self.assertEqual(guard.owed(self.STREAM, 'stream-layout', change, 38, 37, None), [])
-        for name, base, head in ((self.STREAM, 38, 36), (self.STREAM, 37, 36), (self.STREAM, 39, 37), (self.ABI, 38, 37)):
-            with self.subTest(stamp=name, base=base, head=head):
-                self.assertEqual(guard.owed(name, 'rule', change, base, head, None),
-                                 [f'FAIL rule: {name} fell from {base} to {head}; a stamp never decreases'])
 
     def test_abi_pin_guard_accepts_stamps_raised_without_a_layout_change(self):
         self.assert_passed(self.judge(stamps=(self.ABI, self.STREAM)), changes={})

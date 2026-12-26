@@ -4523,7 +4523,8 @@ def prebuilt_hosted_diagnostic_findings(workflow: str) -> list[str]:
 # expectation corrected: dc2f8a2768eed52109d49d1d1098f22201710477 -> a7ecf38c891bc81424a89d8b97e35880cea9bd15, because the configure passes -DEigen3_DIR:PATH= so the cache line it checks is written with its type; the rest of the helper is unchanged.
 # expectation corrected: a7ecf38c891bc81424a89d8b97e35880cea9bd15 -> 8e411a2e2cc459bcc2b2631a3b9305318627096a, because the helper can compile the libraries from counts and then packs them only if every C++ test passes with them; without its new last argument it runs the same commands as before.
 # expectation corrected: 8e411a2e2cc459bcc2b2631a3b9305318627096a -> ec2086f6aeb42c3c5f1b1c1ab81ef62b47185f90, because with true the helper no longer runs the C++ tests, which take hours on the release's machine; with its further word, tested, it runs the same commands as with true before.
-RELEASE_BOOKWORM_HELPER_BLOB = 'ec2086f6aeb42c3c5f1b1c1ab81ef62b47185f90'
+# expectation corrected: ec2086f6aeb42c3c5f1b1c1ab81ef62b47185f90 -> a5e3daed82d0df5bbf7e578b830a13196a9a2e18, because an installed release has one library more, libpineforge_compile_heap.so, and the helper asks for it beside the other three; the rest of the helper is unchanged.
+RELEASE_BOOKWORM_HELPER_BLOB = 'a5e3daed82d0df5bbf7e578b830a13196a9a2e18'
 # The helper delegates the shipped-archive execution to this exact consumer.
 # This is a source contract, never a native-runtime verdict.
 RELEASE_BOOKWORM_CONSUMER_BLOB = 'd066968913c0d4ff7358e6fd4dde2a794e1be600'
@@ -7169,6 +7170,14 @@ def check_commands(source: Path, output: Path | None = None,
                      parallel=True),
         CheckCommand('kernel-registrations',
                      [sys.executable, str(source / 'scripts/check_kernel_registrations.py')],
+                     parallel=True),
+        # The settings of a run tell the time zone and the hours of its market.
+        # A rule that knows one market gives every other one other answers.
+        CheckCommand('market-names-tests',
+                     [sys.executable, str(source / 'scripts/test_check_market_names.py')],
+                     parallel=True),
+        CheckCommand('market-names',
+                     [sys.executable, str(source / 'scripts/check_market_names.py')],
                      parallel=True),
     ]
     if tier == 'github-only':

@@ -85,7 +85,8 @@ NativeRunSpec settings(const std::string& hours, const char* script) {
 // Bars of an hour: thirteen of a night and six of the day part behind it. Bars of
 // four hours: three of the night, one over the break and one of the day part.
 // Named days open each window on its own day, so Sunday's evening lies outside
-// them, and Monday begins with its day part.
+// them, and Monday begins with its day part. A stream takes the bars of that
+// evening all the same, and marks them as a batch does.
 void sundays_evening_opens_monday() {
     std::vector<Bar> bars;
     const auto add = [&](std::int64_t from, std::int64_t until) {
@@ -101,7 +102,7 @@ void sundays_evening_opens_monday() {
         const char *hours, *script;
         std::string friday, monday, other;
         const char* days;
-        bool named;  // a stream refuses a bar outside hours that name their days
+        bool named;  // whether they name their days
         // "Bars on the grid of a chart": there "a night apart from the day counts on every date"
         // under the word "regular", though the program's own bars of Sunday's evening lie outside.
         bool grid = false;
@@ -115,19 +116,22 @@ void sundays_evening_opens_monday() {
         {"1900-0745,0830-1320:23456", "60", "(----)", std::string(13, 'x') + "(----)", hourly,
          " 20 71 71 71 71 71 71", true, true},
     };
+    constexpr int over_a_weekend = 20 + 71;
     for (const Row& row : rows) {
-        for (const bool live : {false, true}) {
-            if (live && row.named) continue;
-            const auto name = std::string(row.hours) + ", bars of " + row.script + (live ? ", stream" : ", batch")
+        // With so many bars a stream begins: with one, or with the Friday and the Monday. Without any it is a batch.
+        for (const int history : {0, 1, over_a_weekend}) {
+            const auto name = std::string(row.hours) + ", bars of " + row.script
+                + (history ? ", stream behind " + std::to_string(history) : ", batch")
                 + (row.grid ? ", on the grid of a chart" : "");
             Program program;
             auto spec = settings(row.hours, row.script);
             spec.series_on_chart_grid = row.grid;
             bool ok = program.configure_native(spec).status == NativeSetupStatus::Applied;
-            if (ok && !live) program.run(bars.data(), static_cast<int>(bars.size()));
-            if (live) {
-                ok = ok && program.stream_begin(bars.data(), 1, spec.input_tf, spec.script_tf);
-                for (std::size_t k = 1; k < bars.size(); ++k) ok = ok && program.stream_push_bar(bars[k]);
+            if (ok && !history) program.run(bars.data(), static_cast<int>(bars.size()));
+            if (history) {
+                ok = ok && program.stream_begin(bars.data(), history, spec.input_tf, spec.script_tf);
+                for (auto k = static_cast<std::size_t>(history); k < bars.size(); ++k)
+                    ok = ok && program.stream_push_bar(bars[k]);
                 ok = ok && program.stream_end(false);
             }
             same(name + ", the run", ok ? program.last_error() : "stopped: " + program.last_error(), "");
@@ -138,6 +142,63 @@ void sundays_evening_opens_monday() {
                  row.named ? "[]" : "[{\"args\":{\"session\":\"1900-0745,U0830-1320\"},"
                                     "\"code\":\"session_days_not_named\"}]");
         }
+    }
+}
+
+// A bar of four hours opens in that night at 7:00 and goes on over the break into the
+// day. It is no gap, neither among the bars that a stream begins with nor later.
+void a_bar_goes_on_over_the_break() {
+    std::vector<Bar> bars{{100, 100, 100, 100, 1, at(0, 1100)}};
+    for (const int date : {3, 4}) {
+        for (const int time : {1900, 2300}) bars.push_back({100, 100, 100, 100, 1, at(date - 1, time)});
+        for (const int time : {300, 700, 1100}) bars.push_back({100, 100, 100, 100, 1, at(date, time)});
+    }
+    for (const bool history : {true, false}) {
+        Program program;
+        auto spec = settings("1900-0745,0830-1320:23456", "240");
+        spec.input_tf = "240";
+        bool ok = program.configure_native(spec).status == NativeSetupStatus::Applied;
+        const auto known = history ? bars.size() : std::size_t{1};
+        ok = ok && program.stream_begin(bars.data(), static_cast<int>(known), spec.input_tf, spec.script_tf);
+        for (auto k = known; k < bars.size(); ++k) ok = ok && program.stream_push_bar(bars[k]);
+        same(std::string("bars of four hours, ") + (history ? "in the history" : "live"),
+             ok ? "" : "stopped: " + program.last_error(), "");
+    }
+}
+
+// Bars are missing from 22:00 on, in the night before the Monday and in the one before the
+// Tuesday behind it. A stream says so in the same words, for the bars that it begins with
+// and for those that come later.
+void a_missing_bar_is_named_on_both_evenings() {
+    const std::string gap = "in-session gap: the first missing bar opens at ";
+    for (const bool history : {true, false}) {
+        const std::string name = history ? "a gap in the history" : "a gap in the stream";
+        std::string words[2];
+        for (const int date : {3, 4}) {
+            std::vector<Bar> bars;
+            const auto add = [&](std::int64_t from, std::int64_t until) {
+                for (auto time = from; time < until; time += quarter) bars.push_back({100, 100, 100, 100, 1, time});
+            };
+            add(at(0, 830), at(0, 1320));
+            for (int day = 3; day <= date; ++day) {
+                add(at(day - 1, 1900), day < date ? at(day, 745) : at(day - 1, 2200));
+                add(at(day, 830), at(day, 1320));
+            }
+            Program program;
+            const auto spec = settings("1900-0745,0830-1320:23456", "60");
+            bool ok = program.configure_native(spec).status == NativeSetupStatus::Applied;
+            const auto known = history ? bars.size() : std::size_t{1};
+            ok = ok && program.stream_begin(bars.data(), static_cast<int>(known), spec.input_tf, spec.script_tf);
+            for (auto k = known; k < bars.size(); ++k) ok = ok && program.stream_push_bar(bars[k]);
+            const auto text = program.last_error();
+            const auto place = text.find(gap);
+            const auto evening = date == 3 ? "2025-03-02" : "2025-03-03";
+            same(name + ", the run of " + evening, ok ? "goes on" : "stopped", "stopped");
+            const auto said = place == text.npos ? text : text.substr(place + gap.size());
+            same(name + ", the bar", said.substr(0, 16), evening + std::string(" 22:00"));
+            words[date - 3] = said.size() > 16 ? said.substr(16) : said;
+        }
+        same(name + ", the words behind it", words[0], words[1]);
     }
 }
 
@@ -262,6 +323,8 @@ void the_calendar_says_the_same() {
 
 int main() {
     sundays_evening_opens_monday();
+    a_bar_goes_on_over_the_break();
+    a_missing_bar_is_named_on_both_evenings();
     a_bar_opens_on_the_evening_that_trades();
     the_calendar_says_the_same();
     if (!failures) std::printf("test_native_evening_before_a_monday: ok\n");

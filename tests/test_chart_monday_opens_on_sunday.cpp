@@ -56,11 +56,7 @@ constexpr const char* ways[]{"", ", at every tick", ", live", ", the 11th withou
                              ", the 11th from 16:00 on", ", the 9th listed"};
 constexpr int sixteen = 960;
 
-bool plays(const Market& market, Way way) {
-    // A live run takes no row beside the evening that the hours give a Monday.
-    if (way == Live) return !market.named || !market.sunday;
-    return way < NoNight || market.sunday;
-}
+bool plays(const Market& market, Way way) { return way < NoNight || market.sunday; }
 
 // What a script reads on a bar of the chart.
 struct Seen {

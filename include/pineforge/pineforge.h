@@ -457,7 +457,7 @@ typedef enum pf_execution_contract_e {
 PF_API int strategy_execution_contract(pf_strategy_t s);
 
 /** The bits of #pf_native_run_spec_v1::optional_mask: each names the one
- *  optional field it makes meaningful, and the last seven each turn on a value of
+ *  optional field it makes meaningful, and the last eight each turn on a value of
  *  the C++ run spec. A bit outside this set is refused. */
 typedef enum pf_native_spec_optional_e {
     PF_NATIVE_SPEC_OPTIONAL_QUANTITY_GRID           = 1u << 0, /**< `quantity_grid`. */
@@ -484,9 +484,14 @@ typedef enum pf_native_spec_optional_e {
                                                                 *   declared series that the data of a day
                                                                 *   leave open waits for the next
                                                                 *   session. */
-    PF_NATIVE_SPEC_OPTIONAL_CLOSING_PRINTS          = 1u << 10 /**< `closing_prints`: the feed of a live
+    PF_NATIVE_SPEC_OPTIONAL_CLOSING_PRINTS          = 1u << 10, /**< `closing_prints`: the feed of a live
                                                                 *   run sends one more bar, or trades,
-                                                                *   stamped at the close itself. */
+                                                                *   stamped at the last close of each
+                                                                *   trading day. */
+    PF_NATIVE_SPEC_OPTIONAL_PRINTS_AT_BREAKS        = 1u << 11 /**< `prints_at_breaks`, beside the bit
+                                                                *   before it: the feed sends one in front
+                                                                *   of each break inside the day as
+                                                                *   well. */
 } pf_native_spec_optional_t;
 
 /** One supplied session override in the symbol's local time. */
@@ -1877,7 +1882,9 @@ PF_API void strategy_set_syminfo_pointvalue(pf_strategy_t s, double pointvalue);
  *  For each i from 0 to N - 1, set `symbol_calendar_open:<i>` and `symbol_calendar_close:<i>` in epoch
  *  ms. The Pine host installs the ascending, nonoverlapping intervals at run begin.
  *  `closing_prints` set to 1 says that the feed of a live run sends one more bar, or trades,
- *  stamped at the close itself. A feed that trades on behind an early close must not set it.
+ *  stamped at the last close of each trading day. Set to 2 it says that the feed sends one in front
+ *  of each break inside the day as well, such as noon or the end of a night. A feed that trades on
+ *  behind an early close must not set it.
  *  Instrument facts written during a run wait for the next one. Terminal
  *  report quotes belong to the report being sealed. */
 PF_API void strategy_set_syminfo_metadata(pf_strategy_t s, const char* key,
@@ -2480,7 +2487,8 @@ PF_API int strategy_set_aux_security_feed_borrowed_v1(
 /* Layout 35 takes unused members out of BacktestEngine and NativeExecutionConsumer. */
 /* Layout 36 makes NativeStrategyHost of a StrategyHandle and nine parts with fields of their own; there is no class below it. */
 /* Layout 37 keeps in the consumer the rows that a joined chart reads where others lie outside the hours. */
-#define PF_STREAM_ENGINE_LAYOUT_VERSION 37u
+/* No release has layout 38. Layout 39 also keeps in the engine whether somebody has set the session's kind, regular or extended. */
+#define PF_STREAM_ENGINE_LAYOUT_VERSION 39u
 
 /** Optional module declaration that its strategy handles point directly to
  *  a NativeStrategyHost with the returned #PF_STREAM_ENGINE_LAYOUT_VERSION.

@@ -1,0 +1,20 @@
+{
+  "profile": {
+    "name": "US shares, Nasdaq and NYSE, for a file with bars from 9:30 to 16:00 only, and for every chart of days or longer",
+    "checked": "2026-12-26",
+    "days_off_until": null,
+    "source": "Read on 26 December 2026: trading hours at nyse.com/trade/hours-calendars; price steps in 17 CFR 242.612 (ecfr.gov); one share as the unit of trading in SEC Release 34-62578 (govinfo.gov, FR Doc 2010-18895). No days off and no short days are listed in this file.",
+    "sister": "us-shares-extended"
+  },
+  "syminfo": {
+    "type": "stock",
+    "timezone": "America/New_York",
+    "session": "0930-1600:23456",
+    "extended_hours": "0400-2000",
+    "mintick": 0.01,
+    "variable_tick_size": "0.0001 1 0.01",
+    "pointvalue": 1,
+    "mincontract": 1,
+    "currency": "USD"
+  }
+}

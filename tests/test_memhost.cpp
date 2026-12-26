@@ -521,7 +521,7 @@ struct SourceHost : source::PineStrategyHost {
     static auto resident(const Table& t, int) -> decltype(t->capacity()) { return t->capacity(); }
     template<class Table>
     static auto resident(const Table& t, long) { return t.size(); }
-    auto announcement(std::size_t bytes) {
+    auto announcement(std::size_t bytes, bool in_threes = false) {
         CacheDefaults::NativeWindows w;
 #if __has_include(<pineforge/detail/native_rows.hpp>)
         w.calendar_window_bytes = bytes;
@@ -529,7 +529,11 @@ struct SourceHost : source::PineStrategyHost {
         CacheDefaults{}.apply_native(*this, w);
         constexpr int n = 97;
         set_syminfo_metadata("symbol_calendar_days", n);
-        for (int i = n; i-- > 0;) {
+        for (int told = 0; told < n; ++told) {
+            // All days backwards, or each three of them: then a day also lies between others in memory, behind days
+            // that are on file already.
+            const int first = in_threes ? told - told % 3 : 0;
+            const int i = first + (in_threes ? std::min(first + 2, n - 1) : n - 1) - told;
             set_syminfo_metadata("symbol_calendar_open:" + std::to_string(i), i * 86400000LL);
             set_syminfo_metadata("symbol_calendar_close:" + std::to_string(i), (i + 1) * 86400000LL);
         }
@@ -846,6 +850,7 @@ int main() {
     check("announcement", [] {
         // D6: compare every installed pair against a fully resident announcement.
         require(SourceHost{}.announcement(64) == SourceHost{}.announcement(65536), "calendar days");
+        require(SourceHost{}.announcement(64, true) == SourceHost{}.announcement(65536), "calendar days in threes");
     });
 #endif
     check("calendar_days", calendar_days);

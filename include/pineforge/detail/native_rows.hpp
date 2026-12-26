@@ -300,8 +300,15 @@ public:
         const auto pos = !end || (*this)[end - 1] < key ? end : lower_bound(key);
         if (unique && pos < end && (*this)[pos] == key) return;
         push_back(key);
+        if (pos >= prefix_.count) {
+            // The rows behind it stand in memory and move up at once. So thousands of rows can come in any order.
+            const auto at = tail_.begin() + static_cast<std::ptrdiff_t>(pos - prefix_.count);
+            std::move_backward(at, tail_.end() - 1, tail_.end());
+            *at = key;
+            return;
+        }
         for (auto i = end; i > pos; --i) set(i, (*this)[i - 1]);
-        if (pos < end) set(pos, key);
+        set(pos, key);
     }
 };
 
