@@ -7377,6 +7377,14 @@ int64_t first_session_open_ms(int64_t scheduled, CalendarPeriod unit, const std:
     }
     if (!Days::corrects_days(tz, session)) return on_file.value_or(scheduled);
     const auto day = Days::corrected_day(scheduled, tz, session);
+    // The evening on which the usual hours open the period can be that of a date in front of it, as Friday's is where a
+    // Saturday with hours of its own trades. Then the period opens with the first day that counts for it.
+    if (day && !day->carried) {
+        const auto first_of = [&](int64_t date) { return internal::joined_period(date, unit, 1).first; };
+        const auto first = first_of(recurring_date(scheduled, tz, session));
+        if (first_of(day->date) < first)
+            if (const auto its = internal::trading_day_behind(first - 1, tz, session)) return its->opens;
+    }
     const bool own = day && !day->carried && Period::charted_days(tz, session);
     if (day && day->bounds.open != scheduled && (own || !on_file)) {
         const auto open = session_period_open_ms(day->bounds.open, tz, session, CalendarPeriod::DAY);
