@@ -248,6 +248,15 @@ between the two, so that the account counts 1 to 1. Its arguments are
 `account_currency`, `symbol_currency` and `hint`. A rate of 1 and a rate that
 begins later are rates, too.
 
+`entries_not_paid_for` appears once at site -1 when the account couldn't pay for an entry
+or a plain order and refused it whole, at its call or at its fill. Its arguments are the
+integers `entries`, how many there were, and `of_entries`, how many had asked for their
+money; of the first one refused the integer `time_ms`, the opening time of its chart bar,
+`needed`, the money that it needed, and `available`, the money that was free for it; and
+`hint`. An order that loses only a part of its units or that another limit stops isn't
+refused so. A live run goes on counting, so a later read can give higher numbers. A native
+program gets it for its own requests.
+
 `request_ended_next_day` names a `request.security` site whose bar was still open
 after the chart's last bar of a day, so that its value came with the first bar of
 the next day. Its arguments are the integer `days`, on how many days that happened,

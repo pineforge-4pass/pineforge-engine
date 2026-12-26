@@ -135,6 +135,25 @@ void OrderLink::Run::warn_uncounted(const char* function, const std::string& id)
     }
 }
 
+void OrderLink::Run::count_asked(const std::optional<order_machine::Unpaid>& unpaid) {
+    auto& consumer = NativeExecutionConsumer::bound(host);
+    if (money_asked.calls.grows() && consumer.running()) consumer.count_asked();
+    if (unpaid) count_unpaid(*unpaid);
+}
+
+void OrderLink::Run::count_unpaid(const order_machine::Unpaid& order) {
+    auto& consumer = NativeExecutionConsumer::bound(host);
+    if (money_asked.refused.grows() && consumer.running()) consumer.count_unpaid(bar.time_ms, order);
+}
+
+void OrderLink::Run::look_at_refusal(const order_machine::Fill& fill) {
+    // A close and the account's own orders are no entries, and the driver counts the orders of the host.
+    const auto function = machine.sender(fill).function;
+    if (function != pine::orders::Function::Entry && function != pine::orders::Function::Order) return;
+    if (const auto order = account.unpaid(fill.refused, fill.side, fill.price, fill.left, fill.terms.highest))
+        count_unpaid(*order);
+}
+
 void OrderLink::Run::take_away(const ::pineforge::detail::Borrowed<void()>& ends) {
     if (!machine.in_round()) return ends();
     machine.trade_first([&] {

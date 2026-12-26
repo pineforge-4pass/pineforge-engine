@@ -521,6 +521,30 @@ reports this once, for the first such order, with `function` (`strategy.entry` o
 `strategy.order`) and `id` (strings) and `time_ms` (integer, the opening time of
 the chart bar in Unix milliseconds) in `args`.
 
+`entries_not_paid_for` warns that the account couldn't pay for an entry or a plain order, so
+that it was refused whole: at its call, or at its fill, where the price stood higher than the
+money at the call reaches. Without this warning a run with 0 trades looks as if the script had
+never found a moment. A run reports it once. `args` holds `entries` (integer), how many there
+were, and `of_entries` (integer), how many had asked for their money. Of the first one that was
+refused it holds `time_ms` (integer, the opening time of its chart bar in Unix milliseconds),
+`needed` (number), the money for the units that it would have opened, and `available` (number),
+the money that was free for them, both in the account's currency. `hint` (string) says what to
+do: use a smaller size, more `initial_capital` or, if the market has one, a lower margin rate. A
+size of 100 percent of equity leaves hardly any room for an opening above the price of the call.
+There more capital doesn't help, but a smaller percentage does. The report has this warning after
+the first such entry. The screen (stderr) of `pineforge-run` and `docker/run_json.py` says it only
+where more than half of the entries that asked were refused.
+
+An entry or a plain order asks for its money once, at its call or, in a native program without
+`money_at_call`, when it opens. A close never asks, nor does an order that something else stops:
+`pyramiding`, a limit of `strategy.risk`, or a margin of 0 on one side alone. A size in percent
+of equity or in cash that doesn't buy the smallest quantity sends no order, so it doesn't ask
+either. An entry that loses only a part of its units isn't refused, for the rest of them trades.
+Where a script calculates several times on one chart bar (`calc_on_order_fills`,
+`calc_on_every_tick`), it repeats its calls. The calculation with the most of them counts for
+that bar, and so does the one with the most refusals, together with the fills of its orders. A
+live run goes on counting. In a native program each request counts.
+
 `closes_count_as_one` comes from a C++ program built on `PineStrategyHost`, never from a
 converted script. Two of its calls of `strategy_close` without a number of their own, the
 last argument `callsite_token`, have named the same entry, and the first still waited for its
@@ -801,8 +825,8 @@ the screen (stderr) that tell of a wrong or untold day: `weekday_without_bars_co
 `other_symbol_beside_unlisted_day`, `other_symbol_stamped_early`, `other_symbol_stamped_late`
 and `whole_session_on_day_off`.
 The two about a C++ program's closes without a number, `closes_count_as_one` and
-`entry_served_by_earlier_close`, stand there, too, and so does
-`account_currency_rate_missing`. Each warning is one line with the code, the
+`entry_served_by_earlier_close`, stand there, too, and so do
+`account_currency_rate_missing` and `entries_not_paid_for`. Each warning is one line with the code, the
 `hint` and the other `args`, such as `(session: 0930-1600)`. The reports of `pineforge-live`
 have no such list. It says every warning on the screen, once, as soon as the run has it.
 

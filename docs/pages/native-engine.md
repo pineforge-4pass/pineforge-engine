@@ -1856,6 +1856,10 @@ shape that the host gives an order at its fill. A host that covers shortfalls
 itself (`AdmitWithHostMargin`) leaves the setting off, and its orders are asked
 at the fill as before.
 
+What is refused for want of money, at the call or at the fill, the run counts,
+closes apart, and says it in one warning, `entries_not_paid_for`
+(@ref report_schema).
+
 A zero initial fraction removes the opening requirement on that side.
 Omitting maintenance disables both the maintenance check and the liquidation
 level for that side. A side without any margin says so with an initial fraction

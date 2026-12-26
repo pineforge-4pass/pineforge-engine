@@ -34,6 +34,7 @@ struct NativeOrderQuote {
     bool target = false; // the steps include what a turn to a target closes
     order_machine::Outcome::Why why = order_machine::Outcome::Why::None;
     std::optional<double> highest = {}; // up to where the money reaches, if the call asks for it
+    std::optional<order_machine::Unpaid> unpaid = {}; // the money that is missing at the call
 };
 
 // One run. The request journal owns the public handles. Machine keys are
@@ -142,6 +143,8 @@ public:
     // this price, has to fit the limits and the money there. Every other one is asked later.
     // One that has its highest price from its quote has the answer of the money already.
     bool fits_at_call(const Request&, double signed_units, double price, std::optional<double> highest) const;
+    // One that doesn't fit there, if it is the money that is missing.
+    std::optional<order_machine::Unpaid> unpaid_at_call(const Request&, double signed_units, double price) const;
     // A cancel or a replace names one order and retires its prices and claims.
     // The other members of its group keep working. `goes_on`: with its number it keeps its turn
     // among the trails, too (Order::began).

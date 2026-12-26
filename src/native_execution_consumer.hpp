@@ -4351,6 +4351,12 @@ public:
                 && aggregator.current().timestamp != result.bar.timestamp))
             look_for_late_end(engine, site_id, timeframe, aggregator, stamp, previous);
     }
+    // An entry or a plain order asks for its money once, at its call or at its fill. One that the
+    // account can't pay is refused whole, there or behind a yes of its call at its fill. The run
+    // counts both in one warning, with what the first one refused needed and what was free for it.
+    // `bar_open_ms`: the opening of the chart bar.
+    void count_asked() noexcept;
+    void count_unpaid(std::int64_t bar_open_ms, const order_machine::Unpaid& unpaid) noexcept;
     // The instant a fixed clock observes an input at: its label `stamp_ms`, moved onto traded
     // time of this run's calendar and never past `horizon_ms`, the end of what the input is
     // accepted for. `eligible_open_ms` is the first traded instant of the input's slot. For a
@@ -4391,8 +4397,14 @@ private:
     void look_for_late_end(const BacktestEngine& engine, int site_id, const std::string& timeframe,
                            const TimeframeAggregator& aggregator, std::int64_t stamp,
                            std::optional<std::int64_t> previous) noexcept;
+    // Counts a call of the program so that was taken, or one that was refused, if it was for the money.
+    void count_asked_call(const std::optional<NativeOrderLink::Quote>& quoted) noexcept;
+    void count_unpaid_call(const std::optional<NativeOrderLink::Quote>& quoted,
+                           std::optional<native_order::RequestRejectReason> reason) noexcept;
     // Brings the list of warnings up to the counted dates before somebody reads it.
     void tell_late_ends();
+    // And up to the counted entries.
+    void tell_unpaid();
     // Starts the run's list of warnings with what its hours leave open.
     void begin_run_warnings() noexcept;
     std::uint64_t scratch_live_order_ids_limit_ = 0;

@@ -3024,10 +3024,17 @@ struct Asked {
     bool bought = false; // money has bought these units (Funding::Size::Money)
 };
 
+// An order that the money doesn't carry: what the units need that it would open, and what is free
+// for them. One that opens nothing needs the money for what it would leave.
+struct Unpaid {
+    double needed = 0, free = 0;
+};
+
 struct Allowed {
     Steps units = 0;
     bool refused = false;
     double highest = std::numeric_limits<double>::infinity();
+    std::optional<Unpaid> unpaid = {}; // the money leaves nothing of the order
 };
 
 struct Due {
@@ -3173,6 +3180,7 @@ public:
     struct Quote {
         Order order;
         Outcome::Why why = Outcome::Why::None;
+        std::optional<Unpaid> unpaid = {}; // the money alone has left it no units
     };
     // A client may address the slot already occupied by a different
     // member. Only the owner can correct an existing market projection.

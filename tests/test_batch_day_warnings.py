@@ -177,7 +177,8 @@ def lists(runner, module, work):
     # trading: that warning went with its rule
     # expectation corrected: 20 -> 21, because one more tells by which date a day counts whose night is written last
     # expectation corrected: 21 -> 22, because one more tells of bars that are stamped on another date than they open
-    assert names[0] == names[1] and len(names[0]) == 22, names
+    # expectation corrected: 22 -> 23, because one more tells of entries that the account can't pay
+    assert names[0] == names[1] and len(names[0]) == 23, names
     engine = "".join(path.read_text(encoding="utf-8") for path in (ROOT / "src").rglob("*.[ch]pp"))
     assert [name for name in names[0] if f'"{name}"' not in engine] == []
 
@@ -219,9 +220,30 @@ def closes(runner, module, work):
              code, words, facts)
 
 
+def money(runner, module, work):
+    """An account of 1,000,000 and two entries of 150,000.05 shares at 10, on the second bar and on the sixth. An order
+    has whole shares. Both are refused, and one line says so, with the money that the first one needed and the money
+    that was there."""
+    days = weekdays(6, 930)
+    said(both(runner, module, work, days, ("D", "D"), SHARE, told={"TEST_ENTRY_UNITS": "150000.05"}),
+         "entries_not_paid_for", "use a smaller size, more initial_capital",
+         f"available: 1000000, entries: 2, needed: 1500000, of_entries: 2, time_ms: {milliseconds(days[1])}")
+    # Entries of 600,000 on every second bar, and none is closed: the account takes the first one. Two of three are
+    # refused, so the screen says it. On two days less it is one of two, which many a script means so: there the
+    # report alone has it.
+    more, told = ("--overrides", '{"pyramiding":"3"}'), {"TEST_ENTRY_UNITS": "60000", "TEST_TRADE_STEP": "2"}
+    said(both(runner, module, work, days, ("D", "D"), SHARE, options=more, told=told),
+         "entries_not_paid_for", "use a smaller size, more initial_capital",
+         f"available: 400000, entries: 2, needed: 600000, of_entries: 3, time_ms: {milliseconds(days[3])}")
+    for screen, report in both(runner, module, work, days[:4], ("D", "D"), SHARE, options=more, told=told):
+        found, = (w["args"] for w in json.loads(report)["diagnostics"]["warnings"]
+                  if w["code"] == "entries_not_paid_for")
+        assert (found["entries"], found["of_entries"], "warning" in screen) == (1, 2, False), (found, screen)
+
+
 if __name__ == "__main__":
     case, program, library = sys.argv[1], *map(Path, sys.argv[2:])
     with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
         {"close": close, "hours": hours, "counted": counted, "failed": failed, "lists": lists,
-         "daily_bars": daily_bars, "bar_ends": bar_ends, "short_list": short_list, "closes": closes}[case](
-             program, library, Path(directory))
+         "daily_bars": daily_bars, "bar_ends": bar_ends, "short_list": short_list, "closes": closes,
+         "money": money}[case](program, library, Path(directory))

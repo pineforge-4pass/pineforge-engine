@@ -5841,18 +5841,18 @@ def _add_cache_diagnostics(lib, state, diagnostics):
 
 
 # The warnings that a day or its hours are wrong or were not told, that closes without a number of their own
-# close less than a C++ program asks for, and that the account counts another currency 1 to 1. The screen has
-# them, too, in the engine's own words (docs/pages/report-schema.md). runner/batch_report.cpp has the same list.
+# close less than a C++ program asks for, that the account counts another currency 1 to 1, and that it can't pay
+# for entries. The screen has them, too, in the engine's own words (docs/pages/report-schema.md).
+# runner/batch_report.cpp has the same list.
 _DAY_WARNINGS = frozenset((
     "account_currency_rate_missing",
     "bars_on_unlisted_day", "bars_on_unnamed_day", "bars_outside_named_hours", "bars_stamped_at_their_end",
     "bars_stamped_on_another_date", "chart_bars_stamped_ahead", "closes_count_as_one",
     "closing_print_before_day_off", "dates_named_by_day_session", "days_cut_elsewhere",
-    "days_stamped_at_a_close",
-    "entry_served_by_earlier_close", "exchange_bars_stamped_at_a_close",
-    "listed_days_begin_late", "no_bars_outside_regular_hours", "other_symbol_beside_daily_bars",
-    "other_symbol_beside_unlisted_day", "other_symbol_stamped_early", "other_symbol_stamped_late",
-    "weekday_without_bars_counted", "whole_session_on_day_off"))
+    "days_stamped_at_a_close", "entries_not_paid_for", "entry_served_by_earlier_close",
+    "exchange_bars_stamped_at_a_close", "listed_days_begin_late", "no_bars_outside_regular_hours",
+    "other_symbol_beside_daily_bars", "other_symbol_beside_unlisted_day", "other_symbol_stamped_early",
+    "other_symbol_stamped_late", "weekday_without_bars_counted", "whole_session_on_day_off"))
 
 
 def _say_day_warnings(warnings):
@@ -5860,9 +5860,12 @@ def _say_day_warnings(warnings):
         code, args = warning["code"], warning["args"]
         if code not in _DAY_WARNINGS or not isinstance(args.get("hint"), str):
             continue
+        # The report tells of every entry that wasn't paid for. The screen does only where most of them weren't.
+        if code == "entries_not_paid_for" and args["entries"] <= args["of_entries"] // 2:
+            continue
         facts = ", ".join(
             f"{name}: {json.dumps(value)[1:-1] if isinstance(value, str) else value}"
-            for name, value in args.items() if name != "hint" and type(value) in (str, int))
+            for name, value in args.items() if name != "hint" and type(value) in (str, int, float))
         with suppress(OSError, ValueError):  # a closed screen does not end the run
             sys.stderr.write(f"warning: {code}: {args['hint']}" + (f" ({facts})" if facts else "") + "\n")
             sys.stderr.flush()

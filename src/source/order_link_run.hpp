@@ -137,8 +137,10 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
         }
         void executed(const order_machine::Fill& fill) override {
             Desk::executed(fill);
-            if (!fill.refused) run.traded(fill);
+            if (fill.refused) run.look_at_refusal(fill);
+            else run.traded(fill);
         }
+        void asked_for_money(const std::optional<order_machine::Unpaid>& unpaid) override { run.count_asked(unpaid); }
         void calls_come() override { run.calls_come(); }
         // Behind the last order of a batch the host hears of its fills. Until then it can't send one
         // anew whose turn is still to come in that batch.
@@ -546,6 +548,27 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
     order_machine::Steps own_units(const order_machine::Order& entry) const;
     // The book can't count this order, so it is gone. The run names the first one.
     void warn_uncounted(const char* function, const std::string& id) const noexcept;
+    // An entry or a plain order of the script has asked for its money at its call. The run counts how many do, and
+    // how many are refused whole for it. A script that calculates several times on a chart bar makes its calls again
+    // each time, so the calculation with the most of them counts for the bar. A refused fill belongs to the last
+    // calculation, also behind the end of its bar.
+    struct MoneyAsked {
+        struct Count {
+            std::int64_t now = 0, most = 0; // of the last calculation, and the most of one on its bar
+            // One more. Is it more than the bar has had?
+            bool grows() noexcept {
+                if (++now <= most) return false;
+                most = now;
+                return true;
+            }
+        };
+        std::int64_t bar_ms = 0; // the opening of that bar
+        Count calls, refused;
+    } money_asked;
+    void count_asked(const std::optional<order_machine::Unpaid>& unpaid);
+    void count_unpaid(const order_machine::Unpaid& order);
+    void look_at_refusal(const order_machine::Fill& fill); // at its turn
+
     void withdrawn(order_machine::Ticket place, native_order::CancelReason reason);
     // The opening and the cover together identify one set of waiting legs.
     struct ChildKey {

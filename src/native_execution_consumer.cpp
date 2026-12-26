@@ -28,6 +28,7 @@
 #include <array>
 #include <atomic>
 #include <cerrno>
+#include <charconv>
 #include <cmath>
 #include <cassert> // assert
 #include <cstddef>
@@ -398,6 +399,8 @@ public:
             if (!cmp) {
                 if (!renew) return false;
                 old = known.end - known.object;
+                // Nothing lies behind it, so its new text takes its place: a count that goes on doesn't grow the file.
+                if (known.end == end_) end_ = known.key;
                 lo = hi = mid;
             } else if (cmp < 0) lo = mid + 1;
             else hi = mid;
@@ -872,6 +875,15 @@ struct LateEnds {
     std::int64_t days = 0, told = 0; // `told`: as the list of warnings has it
 };
 
+// The entries and plain orders that have asked for their money, and those that the account couldn't
+// pay, refused whole at their call or at their fill.
+struct UnpaidEntries {
+    std::int64_t asked = 0, count = 0;
+    std::int64_t told_asked = 0, told = 0; // as the list of warnings has them
+    std::int64_t first_bar_ms = 0;         // the opening of the chart bar of the first one refused
+    order_machine::Unpaid first;
+};
+
 // The listed days before one trading day as the hash holds them, empty while
 // none lies there. Clang can't make one inside the struct that keeps it.
 struct PastDays {
@@ -884,6 +896,7 @@ struct NativeExecutionWindows {
     std::unique_ptr<ReportDigest> digest; // from a run's first report point that the kernel records
     std::uint64_t opening_calls = 0;
     std::map<int, LateEnds> late_ends; // by the request's site
+    UnpaidEntries unpaid;
     std::optional<PastDays> past_days; // for the bars of that day (past_listed_days)
     OrderReadback order_reader;
     std::shared_ptr<ScratchRun> scratch = ScratchRun::current();
@@ -3091,6 +3104,7 @@ const char* NativeExecutionConsumer::run_warnings_of(const NativeStrategyHost& e
         try {
             const detail::ScratchRun::Scope scratch(binding->windows->scratch);
             consumer->tell_late_ends();
+            consumer->tell_unpaid();
             return binding->windows->warnings.text();
         } catch (...) {
             consumer->run_warnings_unavailable_ = true;
@@ -3113,6 +3127,7 @@ int NativeExecutionConsumer::write_run_warnings_of(const NativeStrategyHost& eng
     try {
         const detail::ScratchRun::Scope scratch(binding->windows->scratch);
         consumer->tell_late_ends();
+        consumer->tell_unpaid();
         binding->windows->warnings.hand_out([&](const char* text, std::uint64_t size) {
             answer = write(context, text, size);
             return answer == 0;
@@ -7189,9 +7204,14 @@ native_order::CommandContext NativeExecutionConsumer::make_command_context(
         // A size frozen here has to fit here, at the price it was worked out at, and again
         // at its fill. The host is asked at the fill alone.
         if (ctx.sizing_admissible && native_sized && ctx.sizing_units
-            && NativeOrderLink::can_quote(request.trigger))
+            && NativeOrderLink::can_quote(request.trigger)) {
             ctx.sizing_admissible = orders_->fits_at_call(request, units, price,
                                                           quoted ? quoted->highest : std::nullopt);
+            if (!ctx.sizing_admissible) {
+                if (!quoted) quoted = NativeOrderLink::Quote{};
+                quoted->unpaid = orders_->unpaid_at_call(request, units, price);
+            }
+        }
         // A close at a price stands without units until the limit lets go. One that has its units keeps
         // them, so nothing takes its place.
         ctx.sizing_admissible = ctx.sizing_admissible
@@ -9542,9 +9562,21 @@ std::size_t NativeExecutionConsumer::consume_matched_request(
         orders_->rate(execution_fx);
         orders_->settle(traded, take, books.takes, traded.fill, inspect.closed_units, resolved_price,
                         *highest);
-        // A refused turn leaves the book as it was and says what was in the way.
-        if (traded.fill.refused) return end_here(NativeOrderLink::reason(traded.fill.refused));
         const auto& account = orders_->account();
+        // Neither a close nor the account's own sale is an entry. One without a highest price from its
+        // call has asked for its money here.
+        const bool entry = !closes && !margin_sale, asked_here = entry && !*highest;
+        // A refused turn leaves the book as it was and says what was in the way.
+        if (traded.fill.refused) {
+            const auto& turn = traded.fill;
+            if (const auto unpaid = entry
+                    ? account.unpaid(turn.refused, turn.side, turn.price, turn.left, *highest) : std::nullopt) {
+                if (asked_here) count_asked();
+                count_unpaid(evaluation.cursor.point.open_ms, *unpaid);
+            }
+            return end_here(NativeOrderLink::reason(turn.refused));
+        }
+        if (asked_here && traded.fill.opened) count_asked();
         // Allocate before financial effects, with geometric growth rather than
         // recopying the complete observation/notification prefix on each fill.
         auto& windows = *requests_.instance_->windows;
@@ -18332,8 +18364,11 @@ native_order::SubmitResult NativeExecutionConsumer::submit_with_surface(
     catch_up_timeline();
     if (ok.result.status == native_order::SubmitStatus::Accepted) {
         ++engine.next_order_incarnation_;
+        count_asked_call(quoted);
         if (ok.result.handle)
             place_installed(engine, *ok.result.handle, 0, std::move(quoted));
+    } else {
+        count_unpaid_call(quoted, ok.result.reason);
     }
     return std::move(ok.result);
 }
@@ -18448,8 +18483,10 @@ native_order::ReplaceResult NativeExecutionConsumer::replace_with_surface(
     note_numbers();
     if (ok.result.status != native_order::ReplaceStatus::Replaced) {
         catch_up_timeline();
+        count_unpaid_call(quoted, ok.result.reason);
         return std::move(ok.result);
     }
+    count_asked_call(quoted);
     follow_replace(engine, target, ok.result.event_ordinal, at, options.keep_handle, [&] {
         const bool goes_on = options.keep_handle && start == start_of(requests_.live_.back().request());
         place_installed(engine, *ok.result.successor, target.incarnation, std::move(quoted), goes_on);
@@ -21329,6 +21366,79 @@ bool NativeExecutionConsumer::give_held_row(NativeStrategyHost& engine) {
     const Bar row = *std::exchange(late_rows_.held, std::nullopt);
     return take_live_row(engine, row, late_rows_.told_ms)
         && check_abort_or_projection(engine, NativeFailureOperation::Input);
+}
+
+void NativeExecutionConsumer::count_asked() noexcept {
+    const auto& run = requests_.instance_;
+    if (run && run->windows) ++run->windows->unpaid.asked;
+}
+
+void NativeExecutionConsumer::count_unpaid(std::int64_t bar_open_ms,
+                                           const order_machine::Unpaid& unpaid) noexcept {
+    const auto& run = requests_.instance_;
+    if (!run || !run->windows) return;
+    auto& known = run->windows->unpaid;
+    if (known.count++) return;
+    known.first_bar_ms = bar_open_ms;
+    known.first = unpaid;
+}
+
+void NativeExecutionConsumer::count_asked_call(const std::optional<NativeOrderLink::Quote>& quoted) noexcept {
+    // One that asks for its money at its fill has no highest price yet.
+    if (quoted && quoted->highest) count_asked();
+}
+
+void NativeExecutionConsumer::count_unpaid_call(
+        const std::optional<NativeOrderLink::Quote>& quoted,
+        std::optional<native_order::RequestRejectReason> reason) noexcept {
+    // Where a limit stops every call, no other money would help this one.
+    if (!quoted || !quoted->unpaid || !calls_have_units()
+        || reason != native_order::RequestRejectReason::PlacementAdmission) return;
+    count_asked();
+    // Between two callbacks a call belongs to the latest bar, and ahead of the first bar to the first input.
+    const auto open = callback_context_.coordinate.open_ms;
+    count_unpaid(open ? open : decision_floor_ms_, *quoted->unpaid);
+}
+
+// Ten digits are enough for whoever reads an amount.
+static double ten_digits(double amount) noexcept {
+    const double size = std::abs(amount);
+    if (!(size > 0)) return amount;
+    const double places = 9 - std::floor(std::log10(size));
+    const double scale = std::pow(10.0, std::abs(places));
+    const double cut = places < 0 ? std::round(amount / scale) * scale : std::round(amount * scale) / scale;
+    return std::isfinite(cut) ? cut : amount;
+}
+
+void NativeExecutionConsumer::tell_unpaid() {
+    auto& windows = *requests_.instance_->windows;
+    auto& unpaid = windows.unpaid;
+    if (!unpaid.count || (unpaid.told == unpaid.count && unpaid.told_asked == unpaid.asked)) return;
+    windows.warnings.add(-1, "entries_not_paid_for", [&](const auto& write) {
+        const auto put = [&](const char* name, auto... value) {
+            char digits[400]; // more than 300 of them can stand ahead of the point
+            const auto end = std::to_chars(digits, std::end(digits), value...).ptr;
+            write(name);
+            write(std::string_view(digits, static_cast<std::size_t>(end - digits)));
+        };
+        const auto money = [&](const char* name, double amount) {
+            if (std::isfinite(amount)) return put(name, ten_digits(amount), std::chars_format::fixed);
+            write(name);
+            write("null");
+        };
+        money("{\"available\":", unpaid.first.free);
+        put(",\"entries\":", unpaid.count);
+        write(",\"hint\":\"The account can't pay for these entries, so each was refused whole: use a smaller size,"
+              " more initial_capital or, if the market has one, a lower margin rate (margin_long and margin_short"
+              " in a script).\"");
+        money(",\"needed\":", unpaid.first.needed);
+        put(",\"of_entries\":", std::max(unpaid.asked, unpaid.count));
+        put(",\"time_ms\":", unpaid.first_bar_ms);
+        write("}");
+    }, /*renew=*/true);
+    windows.warnings.finish();
+    unpaid.told = unpaid.count;
+    unpaid.told_asked = unpaid.asked;
 }
 
 }  // namespace pineforge::engine_script_run_v23

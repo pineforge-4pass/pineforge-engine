@@ -42,7 +42,8 @@ SCRIPTS = {"first": ("", "bars"), "market": ("market", "bars"), "exits": ("exits
            "requests": ("requests", "bars"), "requests_killed": ("requests", "bars"),
            "requests_changed": ("requests", "bars"),
            "warnings": ("", "ticks", "--session", "0900-1700:23456",
-                        "--syminfo", "session_corrections=20250113=0900-1230")}
+                        "--syminfo", "session_corrections=20250113=0900-1230"),
+           "unpaid": ("unpaid", "bars")}
 NOT_SAVED = "pineforge-live: notice: the state of this run is not saved, "
 NOT_USED = "pineforge-live: notice: the saved state is not used, and every input is played again: "
 
@@ -515,11 +516,27 @@ def warnings(runner):
     assert said == [[], []], said
 
 
+def unpaid(runner):
+    """Every bar asks for an entry that the account can't pay. The engine counts them all, and the screen says it once,
+    with the number behind the history. A new start says it once with the number by then, and both runs end alike."""
+    def counts(said):
+        return [re.search(r"entries: (\d+)", line)[1] for line in said.splitlines()
+                if line.startswith("pineforge-live: warning: entries_not_paid_for: ")]
+
+    runner.orders = None  # nothing trades here
+    said, _ = runner.run("a")
+    assert counts(said) == [str(WARMUP)], said
+    in_parts = [counts(said) for _, _, said, _ in in_pieces(runner, "b", (10, 50))]
+    assert in_parts == [[str(WARMUP + begin)] for begin in (0, 10, 50)], in_parts
+    same_end(runner, "b")
+
+
 CASES = {**dict.fromkeys(SCRIPTS, stopped), "ratios": ratios, "limited": limited, "started": started,
          "quiet": quiet, "finer": finer, "weekend": weekend, "named_late": named_late, "older": older,
          "killed": killed, "not_written": not_written, "damaged": damaged, "foreign": foreign, "listed": listed,
          "changed": changed, "forgotten": forgotten, "pipe": history_from_a_pipe,
-         "requests_killed": killed, "requests_changed": requests_changed, "warnings": warnings}
+         "requests_killed": killed, "requests_changed": requests_changed, "warnings": warnings,
+         "unpaid": unpaid}
 
 
 def main(program, library, case="first"):

@@ -341,6 +341,8 @@ protected:
     void rested() override { delivery_.clear(); }
     std::uint64_t sends_in() const override { return batch; }
     bool limits_bind_orders() const override { return false; }
+    // An entry or a plain order has asked for its money at its call. With `unpaid` it is refused whole for it.
+    virtual void asked_for_money(const std::optional<om::Unpaid>&) {}
 
 private:
     om::Instruction instruction(const Call& call) const {
@@ -453,6 +455,10 @@ inline Desk::Results Desk::send(const Call& call, om::Side side, SizedOrder size
     auto quoted = quote(std::move(terms), side, size, price, cap, target, limit);
     auto sender = call.sender();
     label(sender, quoted.why, size.units);
+    // Where the call asks for the money, an order that gets units has its highest price from there. A barred
+    // entry has no units of its own.
+    if (quoted.unpaid || (quoted.order.steps && quoted.order.terms.highest && size.steps != om::Steps{0}))
+        asked_for_money(quoted.unpaid);
     if (quoted.why == Why::UnrepresentableQuantity)
         return place(std::move(quoted), target.place);
     // The entry quote includes the opposite book. Only the funds check

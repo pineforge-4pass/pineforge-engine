@@ -5,7 +5,8 @@
 // run, in one block or in numbered small ones, or ends the run with an error of its own.
 // Or it keeps as many waiting orders and open lots as the test names, and an exit for
 // each lot, all under names as long as it says. Or it names as many exits of its one entry anew on every
-// bar as the test says. Or it sends closes without a number of their own.
+// bar as the test says. Or it sends closes without a number of their own. Or its entries ask for as many units as the
+// test says.
 // Or it ends the run on its first bar and tells what this program has in files without a name then.
 #include <pineforge/source/pine_strategy_host.hpp>
 #include <pineforge/checked_settings.hpp>
@@ -48,6 +49,8 @@ const bool raw_orders = !given("TEST_RAW_ORDERS").empty();
 const int name_length = count("TEST_NAME_LENGTH");
 // The closing rule of a script whose closes have no number of their own.
 const std::string unnumbered_closes = given("TEST_CLOSES_WITHOUT_NUMBER");
+// The units of each entry, 0 for one and the requested closes.
+const double entry_units = given("TEST_ENTRY_UNITS").empty() ? 0 : std::stod(given("TEST_ENTRY_UNITS"));
 
 std::string made(char letter, int number) {
     auto name = letter + std::to_string(number);
@@ -172,6 +175,7 @@ public:
         // Every requested close is in the size of a trade.
         double quantity = 1;
         for (const double close : closes_) quantity += close;
+        if (entry_units > 0) quantity = entry_units;
         const double unset = std::numeric_limits<double>::quiet_NaN();
         // With step 1 the position turns on every bar, so a trade closes on every bar.
         const int phase = step_ == 1 ? 1 : pine_bar_index() % step_;

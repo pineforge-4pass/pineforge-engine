@@ -243,8 +243,9 @@ Value run_warnings(const Run& run, const string& directory, vector<Column>& list
     return result;
 }
 // The warnings that a day or its hours are wrong or were not told, that closes without a number of their own
-// close less than a C++ program asks for, and that the account counts another currency 1 to 1. The screen has
-// them, too, in the engine's own words (docs/pages/report-schema.md). docker/run_json.py has the same list.
+// close less than a C++ program asks for, that the account counts another currency 1 to 1, and that it can't pay
+// for entries. The screen has them, too, in the engine's own words (docs/pages/report-schema.md).
+// docker/run_json.py has the same list.
 void say_day_warnings(const Value& warnings) {
     for (const auto& warning : warnings.items) {
         const auto& code = warning.at("code").value;
@@ -254,8 +255,8 @@ void say_day_warnings(const Value& warnings) {
              && code != "bars_stamped_at_their_end" && code != "bars_stamped_on_another_date"
              && code != "chart_bars_stamped_ahead"
              && code != "closes_count_as_one" && code != "closing_print_before_day_off"
-             && code != "dates_named_by_day_session"
-             && code != "days_cut_elsewhere" && code != "days_stamped_at_a_close"
+             && code != "dates_named_by_day_session" && code != "days_cut_elsewhere"
+             && code != "days_stamped_at_a_close" && code != "entries_not_paid_for"
              && code != "entry_served_by_earlier_close"
              && code != "exchange_bars_stamped_at_a_close" && code != "listed_days_begin_late"
              && code != "no_bars_outside_regular_hours"
@@ -263,11 +264,14 @@ void say_day_warnings(const Value& warnings) {
              && code != "other_symbol_stamped_early" && code != "other_symbol_stamped_late"
              && code != "weekday_without_bars_counted" && code != "whole_session_on_day_off")
             || args.get("hint").kind != Value::Kind::String) continue;
+        // The report tells of every entry that wasn't paid for. The screen does only where most of them weren't.
+        if (code == "entries_not_paid_for"
+            && args.at("entries").integer() <= args.at("of_entries").integer() / 2) continue;
         string facts;
         for (std::size_t i = 0; i < args.items.size(); ++i) {
             const auto& fact = args.items[i];
             const bool words = fact.kind == Value::Kind::String;
-            if (args.keys[i] == "hint" || (!words && !fact.integral())) continue;
+            if (args.keys[i] == "hint" || (!words && fact.kind != Value::Kind::Number)) continue;
             const auto shown = fact.dump();
             facts += (facts.empty() ? " (" : ", ") + args.keys[i] + ": "
                 + (words ? shown.substr(1, shown.size() - 2) : shown);

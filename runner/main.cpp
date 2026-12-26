@@ -1470,7 +1470,7 @@ class EngineWarnings {
 
   public:
     // `last` behind the last input. The engine writes its text piece by piece, for it keeps each one that it hands over
-    // whole up to the end of the run, and one of its counts goes on with the days.
+    // whole up to the end of the run, and some of its counts go on with the days and the entries.
     void say(const Strategy& strategy, bool last = false) {
         if (!strategy.warnings) return;
         const auto now = std::chrono::steady_clock::now();
@@ -1488,7 +1488,8 @@ class EngineWarnings {
                 add_facts(args, facts);
                 const auto* const hint = args.find("hint");
                 const auto line = code + (hint ? ": " + hint->text() : "") + (facts.empty() ? "" : " (" + facts + ")");
-                args.members.erase("days");  // the engine goes on counting them
+                // The engine goes on counting these.
+                for (const char* count : {"days", "entries", "of_entries"}) args.members.erase(count);
                 if (said_.insert(code + args.dump()).second
                     && (code != pineforge::native_calendar::kMissingPrint || first_missing_print()))
                     std::cerr << "pineforge-live: warning: " << line << '\n';

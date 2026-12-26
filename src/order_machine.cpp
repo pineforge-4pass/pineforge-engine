@@ -3548,7 +3548,7 @@ Machine::Quote Machine::quote(Instruction terms, Side side, OrderSize size, Pric
     Quote answered{{std::move(terms), side, 0,
                     counts_from(price, side),
                     cap ? Order::Target{Order::Entry{}} : Order::Target{Order::Plain{}}}};
-    auto& [next, why] = answered;
+    auto& [next, why, unpaid] = answered;
     next.sent = price;
     if (next.terms.as_sent) next.price = price;
     name_distance(next, market_);
@@ -3618,6 +3618,8 @@ Machine::Quote Machine::quote(Instruction terms, Side side, OrderSize size, Pric
     if (cap && full(next.side, *cap) && !correction) {
         if (next.steps) why = Why::EntryLimit;
         next.steps = 0;
+    } else if (!next.steps) {
+        unpaid = answer.unpaid; // an entry without a place would open nothing with any money
     }
     if (next.steps) why = Why::None;
     return answered;
