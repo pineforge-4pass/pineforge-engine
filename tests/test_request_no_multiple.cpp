@@ -328,7 +328,7 @@ bool beside_another() {
 }  // namespace
 
 int main() {
-    std::vector<Bar> night, days, quarters, evens, short_morning, whole_morning, late_day;
+    std::vector<Bar> night, days, quarters, evens, short_morning, whole_morning, late_day, last_day;
 
     // Six hourly bars from 21:00 to 3:00. Midnight is minute 0.
     append(night, -180, 12, 30);
@@ -387,6 +387,15 @@ int main() {
                  {{540, 585}, {540, 585}, {585, 630}, {630, 675}, {630, 675}, {750, 795}, {750, 795},
                   {795, 840}}},
                 whole_morning);
+
+    // The day's last period opens at 13:30, 810, inside its last chart bar, and ends with it at 14:00. The data end
+    // there, too, so no later row tells that it is over.
+    append(last_day, 540, 10, 30);
+    ok &= check({"90 on 60, the data end with the day", "90", "0900-1400", 60, 30,
+                 {540, 600, 660, 720, 780},
+                 {none, {540, 630}, {630, 720}, {630, 720}, {810, 840}},
+                 {{540, 630}, {540, 630}, {630, 720}, {720, 810}, {720, 810}}},
+                last_day);
 
     // The market opens at 9:00 as a rule, and the run is told that it opens at 10:00, 600, on this day.
     // "Bars in minutes count from the day's own opening there" (docs/pages/timeframes.md).

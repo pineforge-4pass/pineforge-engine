@@ -1727,13 +1727,15 @@ std::size_t PineStrategyHost::read_request_periods(
     }
     // Whether the period of `at` is over by this chart bar's end. Mostly the next chart bar opens
     // there and tells it. Ahead of a break none does: a period that the break cuts short ends with
-    // this chart bar, once a later row shows that no more of it comes.
+    // this chart bar, once a later row shows that no more of it comes. The last chart bar of the data
+    // has no later row, and the hours alone tell.
     const auto over = [&](std::int64_t at) {
         if (periods.changes(at, chart.next_period_open_ms)) return true;
         const auto behind = next_inside();
-        if (!passed && chart.next_input_open_ms <= chart.next_period_open_ms) return false;
+        const bool ends = passed || !behind.bar;
+        if (!ends && chart.next_input_open_ms <= chart.next_period_open_ms) return false;
         const auto end = chart_bar_end(stamp);
-        return (passed || (behind.bar && periods.changes(at, behind.bar->timestamp)))
+        return (ends || periods.changes(at, behind.bar->timestamp))
             && end && end_of_bar(at, own_close(at, timeframe), timeframe) <= *end;
     };
     if (aggregator.has_pending_partial()) {
