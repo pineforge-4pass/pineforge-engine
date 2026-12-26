@@ -209,7 +209,9 @@ yet, and refuses it when it comes, because bars could have been lost before it. 
 give the list (`session_holidays`, `session_corrections`) before the stream begins. Name every
 day off in it: else a week that begins with one can show an earlier `time` than its first
 trading day. The list of all trading days (`symbol_calendar_days`, see @ref live_surface) says
-it as well.
+it as well. Only the check that `pineforge-live` makes of the warmup bars doesn't read that list.
+So name the days off and the short days for this program in any case, or it refuses a warmup that
+holds one with `native warmup has an in-session gap`.
 An exchange can have one daily bar for a holiday and the next trading date. This date can
 also bring a bar of its own, so a chart bar that ends with it waits for the next row, or
 for the time of the close (#strategy_stream_advance_time).
