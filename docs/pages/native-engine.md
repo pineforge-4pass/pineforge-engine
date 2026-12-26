@@ -3385,9 +3385,12 @@ with `authoritative_bars` holds it: it isn't over before the last bar that these
 that opens in a break of the hours and trades behind it counts as one inside them.
 So does the closing print: a bar that opens exactly at the close of its date, the usual
 one or an early one, or in front of a break, with no other behind it before the hours open
-again. Round the clock, as on `1700-1700`, only the bar in front of a date without trading
-is one, such as that of Friday's close. Once a batch has had another bar outside the hours,
-such a bar is late trading, and at an early close it is a print only behind a day that
+again. One that stands alone a good while later, such as at 14:30 behind the auction of
+13:30, changes nothing there, but it does behind an early close. Round the clock, as on
+`1700-1700`, only the bar in front of a date without trading is one, such as that of Friday's
+close. Once a batch has had an early bar, or two in a row behind a close (the first of them
+at it or later, the next one no more than an input bar behind), a bar at a close is late
+trading, and at an early close it is a print only behind a day that
 ended with one. With `closing_prints` neither matters. In a stream nobody knows yet what
 follows. There such a bar counts if `closing_prints` is set, and the day waits for the one
 at its close.

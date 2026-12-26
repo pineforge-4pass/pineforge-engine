@@ -17713,7 +17713,8 @@ bool NativeExecutionConsumer::print_at(const void* engine, std::int64_t close, s
     if (ms != close || !spec || !run.input_tf_.is_fixed()) return false;
     if (!run.subscription_input_bars_) return run.run_is_stream_ && spec->closing_prints;
     return internal::TradingCalendarScope::has_print(close, run.subscription_input_bars_,
-        static_cast<std::size_t>(run.subscription_input_n_), host.syminfo_, spec->closing_prints);
+        static_cast<std::size_t>(run.subscription_input_n_), native_calendar::fixed_bucket_ms(run.input_tf_),
+        host.syminfo_, spec->closing_prints);
 }
 
 std::int64_t NativeExecutionConsumer::row_before(const void* engine, std::int64_t ms) {

@@ -6442,11 +6442,13 @@ void source::PineStrategyHost::SessionFlags::update(
         const auto later = std::upper_bound(opening, bars.end(), ms,
             [](std::int64_t close, const Bar& bar) { return close < bar.timestamp; });
         if (later == opening || later[-1].timestamp != ms) return false;
-        // More bars before the next session mean the feed continues through
-        // the break, even on overnight markets with no post-market flag. Where
-        // the data end with this bar, the day before tells it, as for a requested day.
-        if (later != bars.end()) return !day->holds(later->timestamp) || pre(later->timestamp);
-        return own || extra_day || internal::TradingCalendarScope::closing_print(ms, tz, session);
+        // Another bar before the next session means that the feed goes on through the break, even on
+        // overnight markets with no post-market flag, unless it stands apart behind this one. Then, and
+        // where the data end with this bar, the other days tell it, as for a requested day.
+        const bool more = later != bars.end();
+        if (more && (!day->holds(later->timestamp) || pre(later->timestamp))) return true;
+        return (!more && (own || extra_day))
+            || internal::TradingCalendarScope::closing_print(ms, tz, session);
     };
     // The key of the daily limits names the session of an instant.
     const auto& text = extra_day ? extra_day->literal() : session;
@@ -9595,19 +9597,39 @@ bool closes_early(std::int64_t close, const SymInfo& symbol) {
     return day && close < day->close;
 }
 
+// Whether these rows have one at `ms`.
+bool has_row(source::PineScheduler::InputView rows, std::int64_t ms) {
+    const auto* const row = std::lower_bound(rows.begin(), rows.end(), ms,
+        [](const Bar& bar, std::int64_t at) { return bar.timestamp < at; });
+    return row != rows.end() && row->timestamp == ms;
+}
+
+// Whether the day before ended with its print: its last row opens at its close, or stands apart behind a usual
+// one that has a row. That one has come live, or it lies in `rows`, those of the warmup.
+bool ended_with_print(const LiveCloses& live, source::PineScheduler::InputView rows, const SymInfo& symbol) {
+    const auto last = live.day_before;
+    if (last == LiveCloses::none) return false;
+    if (Days::opens_at_close(last, symbol)) return true;
+    const auto day = Days::usual_day(last, symbol.timezone, symbol.session);
+    return day && day->close < last
+        && (std::binary_search(live.prints.begin(), live.prints.end(), day->close) || has_row(rows, day->close));
+}
+
 // Whether the feed of a live run is known to send the prints at its closes: it has announced
 // them, or the day before ended with one. A feed that trades outside its hours has none.
-bool sends_prints(const source::PineStrategyHost& host, const LiveCloses& live, const SymInfo& symbol) {
+bool sends_prints(const source::PineStrategyHost& host, const LiveCloses& live,
+                  source::PineScheduler::InputView rows, const SymInfo& symbol) {
     const auto* const spec = source::detail::run_spec(host);
     if (spec && spec->closing_prints) return true;
-    return !live.outside && live.day_before != LiveCloses::none && Days::opens_at_close(live.day_before, symbol);
+    return !live.outside && ended_with_print(live, rows, symbol);
 }
 
 // Whether the newest row, which lies at the close of its day, is the print there. Trading outside
 // the hours says no. A feed without any on its usual days can still go on behind an early close,
 // as recorded on TradingView for shares. So there it has to be known for its prints.
-bool newest_is_print(const source::PineStrategyHost& host, const LiveCloses& live, const SymInfo& symbol) {
-    return sends_prints(host, live, symbol) || (!live.outside && !closes_early(live.close, symbol));
+bool newest_is_print(const source::PineStrategyHost& host, const LiveCloses& live,
+                     source::PineScheduler::InputView rows, const SymInfo& symbol) {
+    return sends_prints(host, live, rows, symbol) || (!live.outside && !closes_early(live.close, symbol));
 }
 
 // Where trading ends at `ms` itself, if the feed has announced its prints. A live run can't know by then whether the
@@ -9641,12 +9663,12 @@ std::optional<Days::UsualDay> day_of_row(const source::PineStrategyHost& host, s
 
 // The record of a live run. It begins with what `rows`, those of its warmup, tell.
 LiveCloses* live_closes(const source::PineStrategyHost& host, source::PineScheduler::InputView rows,
-                        const SymInfo& symbol) {
+                        std::int64_t width, const SymInfo& symbol) {
     auto* const run = source::detail::timeframe_change_state(host);
     if (!run) return nullptr;
     auto& live = run->live_closes;
     if (live.newest != LiveCloses::none || rows.empty()) return &live;
-    const auto outside = Days::first_outside(rows.data(), rows.size(), symbol);
+    const auto outside = Days::first_outside(rows.data(), rows.size(), width, symbol);
     live.outside = outside <= rows.back().timestamp;
     const auto without_early = [&](const Bar* end) {
         while (end != rows.begin() && Days::traded_early(end[-1].timestamp, symbol)) --end;
@@ -9668,7 +9690,7 @@ LiveCloses* live_closes(const source::PineStrategyHost& host, source::PineSchedu
     if (live.newest == live.close && closes_early(live.close, symbol)) {
         // Early rows of the next date can stand behind it. They say nothing of it.
         live.outside = outside < live.newest;
-        if (sends_prints(host, live, symbol)) live.prints.push_back(live.close);
+        if (sends_prints(host, live, rows, symbol)) live.prints.push_back(live.close);
         live.outside = outside <= rows.back().timestamp;
     } else if (print_at_break(host, live.newest, symbol)) {
         live.prints.push_back(live.newest);
@@ -9705,14 +9727,21 @@ std::optional<bool> monday_on_friday(std::int64_t ms, const SymInfo& symbol, con
 
 }  // namespace
 
+std::int64_t source::PineScheduler::row_width(const PineStrategyHost& host) {
+    const auto& timeframe = host.foreign_context_ ? host.foreign_context_->tf
+        : host.scheduler_.retained_input_is_chart() ? host.script_tf_ : host.input_tf_;
+    return std::int64_t{1000} * internal::tf_to_clock_seconds(timeframe);
+}
+
 void source::PineStrategyHost::note_live_close(std::int64_t ms) const {
     const auto rows = scheduler_.retained_input();
     if (foreign_context_ || row_unit() != CalendarPeriod::NONE
         || (!rows.empty() && ms <= rows.back().timestamp)) return;
     const auto trading_days = scoped_trading_days();
-    auto* const live = live_closes(*this, rows, syminfo_);
+    const auto width = PineScheduler::row_width(*this);
+    auto* const live = live_closes(*this, rows, width, syminfo_);
     if (!live || ms <= live->newest) return;
-    if (ms > live->close && !live->outside) live->outside = Days::trades_outside(ms, syminfo_);
+    if (ms > live->close && !live->outside) live->outside = Days::trades_outside(live->newest, ms, width, syminfo_);
     if (ms > live->close && Days::traded_early(ms, syminfo_)) return;
     bool trades = true;  // the hours or an earlier row show that its date does
     const bool behind = ms >= live->until;
@@ -9739,7 +9768,8 @@ void source::PineStrategyHost::note_live_close(std::int64_t ms) const {
         live->close = day ? day->close : LiveCloses::none;
     }
     live->newest = ms;
-    if (trades && (ms == live->close ? newest_is_print(*this, *live, syminfo_) : print_at_break(*this, ms, syminfo_)))
+    if (trades && (ms == live->close ? newest_is_print(*this, *live, rows, syminfo_)
+                                     : print_at_break(*this, ms, syminfo_)))
         live->prints.push_back(ms);
 }
 
@@ -9750,36 +9780,36 @@ bool source::PineStrategyHost::print_at(const void* host, std::int64_t close, st
     if (by_day && (live || self.foreign_context_)) return false;
     const auto& symbol = self.syminfo_;
     auto rows = by_day ? PineScheduler::InputView{} : self.calendar_input();
+    auto width = PineScheduler::row_width(self);
     const bool early = closes_early(close, symbol);
     if (!live || (!rows.empty() && (early ? close < rows.back().timestamp : close <= rows.back().timestamp))) {
         if (ms != close) return false;
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
         // The chart's own bars can lack the print that a feed beside them has.
-        const auto has_row = [&] {
-            const auto* const row = std::lower_bound(rows.begin(), rows.end(), close,
-                [](const Bar& bar, std::int64_t at) { return bar.timestamp < at; });
-            return row != rows.end() && row->timestamp == close;
-        };
         const bool beside = !self.foreign_context_ && self.aux_security_feed_enabled();
-        if (beside && !has_row()) rows = {self.aux_security_bars_.data(), self.aux_security_bars_.size()};
-        if (beside && self.aux_security_finer_feed_enabled() && !has_row()) {
+        if (beside && !has_row(rows, close)) {
+            rows = {self.aux_security_bars_.data(), self.aux_security_bars_.size()};
+            width = std::int64_t{1000} * internal::tf_to_clock_seconds(self.aux_security_input_tf_);
+        }
+        if (beside && self.aux_security_finer_feed_enabled() && !has_row(rows, close)) {
             const auto& finer = self.aux_security_finer_feed_->rows();
             rows = {finer.data(), finer.size()};
+            width = std::int64_t{1000} * self.aux_security_finer_feed_->seconds();
         }
 #endif
-        return Days::has_print(close, rows.data(), rows.size(), symbol,
+        return Days::has_print(close, rows.data(), rows.size(), width, symbol,
                                self.get_syminfo_metadata("closing_prints") > 0)
             // Behind an early close a feed or a bar of the chart beside these rows can go on, too.
             && (!early || self.foreign_context_ || !self.goes_on_from(close + 1));
     }
     // A row that comes as trades has the time of its first one.
     if (ms - close >= std::int64_t{1000} * internal::tf_to_clock_seconds(self.input_tf_)) return false;
-    const auto* const known = live_closes(self, rows, symbol);
+    const auto* const known = live_closes(self, rows, width, symbol);
     if (!known) return false;
     if (std::binary_search(known->prints.begin(), known->prints.end(), close)) return true;
     // One that still has to come, at the close of the day or in front of a break in it.
     if (close <= known->newest) return false;
-    return close == known->close ? sends_prints(self, *known, symbol)
+    return close == known->close ? sends_prints(self, *known, rows, symbol)
         : close < known->close && sends_at_breaks(self) && print_at_break(self, close, symbol);
 }
 
@@ -9793,7 +9823,7 @@ std::int64_t source::PineScheduler::row_before(const void* host, std::int64_t ms
     const auto known = next == rows.begin() ? LiveCloses::none : next[-1].timestamp;
     if (next != rows.end() || !self.scheduler_.retains_stream() || self.foreign_context_) return known;
     // Behind its warmup a live run knows the newest day by its first row and its newest one.
-    const auto* const live = live_closes(self, rows, self.syminfo_);
+    const auto* const live = live_closes(self, rows, row_width(self), self.syminfo_);
     if (!live || live->newest <= known) return known;
     return live->newest < ms ? live->newest : live->first < ms ? live->first : live->day_before;
 }

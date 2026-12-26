@@ -704,17 +704,25 @@ day off: the requests count the evening for the date itself, and several days co
 A bar can open exactly where trading ends: at the close of a day, or in front of a break
 inside the day, such as noon or the end of a night. It is the print there if no other bar
 follows before the hours open again, and it belongs to the day that has traded up to
-there, to its week and to its month. If one follows, it is late trading and stays out. So
-does every such bar once the data have shown trading outside the hours: an early bar, or a
-second one behind a close. Requests, `time("D")` and a chart of days, weeks or months that
-the run joins go by this, and over history so does `session.islastbar` at the close of a
-day. A day that the list of all trading days names holds every bar up to its close, also
-one inside a break.
+there, to its week and to its month. A later one that stands alone changes nothing: where
+trading goes on behind a close there is no pause. Two bars in a row show that, the first of
+them at the close or behind it and the next one no more than one bar of the file later. So
+beside `0900-1330` a file of five minutes can have the closing auction at 13:30 and one more
+bar at 14:30, and each day has its auction. One bar is as long as those that are asked: the
+bars of the run, or those of a feed beside them that has the print. If the next bar comes
+within that time, the one at the close is late trading and stays out. So does every such bar
+once the data have shown trading outside the hours: an early bar, or two in a row behind a
+close. Requests, `time("D")` and a chart of days, weeks or months that the run joins go by
+this, and over history so does `session.islastbar` at the close of a day. A day that the
+list of all trading days names holds every bar up to its close, also one inside a break.
 
-One bar outside the hours is enough, such as a single one of 17:00. From there on each
-requested day ends with the last bar before its close, and a bar at a close or in front of
-a break is in none. Take that row out of the data, or announce the prints, and the later
-days have them again.
+One early bar is enough, such as a single one at 08:00, and so are two in a row behind a
+single close, such as 16:00 and 16:05 in a file of five minutes. From there on each requested
+day ends with the last bar before its close, and a bar at a close or in front of a break is
+in none. Take these bars out of the data, or announce the prints, and the later days have
+them again. A bar that stands alone behind a close does no such thing. If the auction of a
+single day comes at 13:33 in a file of one minute or of three, that day ends with its last
+bar inside the hours, and every other day has its own auction.
 
 Round the clock, as on `1700-1700`, each day opens where the one before it closes. So a
 bar is the print only in front of a date without trading, such as a Saturday: the one at
@@ -722,9 +730,10 @@ Friday's close belongs to Friday, to its week and to its month. A chart of singl
 gives it a bar of its own all the same, and so does a request for `"D"` on that chart.
 
 A live run can't know yet what follows. It takes a bar at the close of a day for the
-print. If the day before had one, the day waits for its own, and ends with the next bar if
-none comes. In front of a break, and at the end of a week round the clock, a bar is the
-print only if the feed has announced its prints (@ref streaming). Until then a requested
+print. If the day before had one, the day waits for its own, and ends with the next day's
+first bar if none comes. A day without its print costs the next one its own as well. In front
+of a break, and at the end of a week round the clock, a bar is the print only if the feed has
+announced its prints (@ref streaming). Until then a requested
 day, week or month of the live run lacks a print that its backtest has, and the run warns of
 the first one (`live_input_at_a_close`). If your feed sends one in front of each break, set
 `closing_prints` to 2, or `all`. With a feed that has announced its prints trading outside
@@ -732,8 +741,9 @@ the hours doesn't matter.
 
 A day that closes early goes by the same rule, with two differences. A feed without late
 trading can go on behind an early close. So the bar at that close is the print only if
-the day before ended with one or the feed has announced them. And where only the list of
-all trading days names the close, `session.islastbar` stays on the bar before it.
+no other one follows before the hours open again, however late it comes, and if the day
+before ended with one or the feed has announced them. And where only the list of all
+trading days names the close, `session.islastbar` stays on the bar before it.
 
 On a day that closes early, bars can come behind that close while the usual hours
 still run. The length of a requested bar says which of them it holds (*Holidays and

@@ -309,9 +309,10 @@ that one stands for the chart bar: a `"D"` inside a `"60"` ends at the early clo
 every chart, and a `"15"` there reads only bars from before it.
 
 A bar stamped at the close itself is the print there if no other bar follows it before
-the next session, as at the usual close (@ref mtf), and if the day before ended with one
-or the feed has announced such prints (@ref streaming). Otherwise it is trading behind
-the close like any other. The print belongs to the day that ends, on every chart, and to
+the next session, and if the day before ended with one or the feed has announced such
+prints (@ref streaming). Otherwise it is trading behind the close like any other. At the
+usual close a bar that comes a good while later changes nothing (@ref mtf). The print
+belongs to the day that ends, on every chart, and to
 its week and its month. A bar of whole hours holds it like every other bar of its hours,
 such as the `"60"` bar of 12:30. One of `"30"`, `"45"` or `"90"` has it only where the
 chart's own bar does. A live run can't know whether another bar comes, and takes this

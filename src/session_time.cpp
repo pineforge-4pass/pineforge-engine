@@ -7029,10 +7029,11 @@ std::optional<internal::RowStretches> internal::rows_in_hours(
     struct Given {
         const Bar* rows;
         std::size_t count;
+        int64_t width;
         const SymInfo& symbol;
         bool announced;
     };
-    const Given given{rows, count, symbol, closing_prints};
+    const Given given{rows, count, seconds * 1000, symbol, closing_prints};
     EarlyOpenings openings;
     openings.hours = &hours;
     openings.width_ms = seconds * 1000;
@@ -7040,7 +7041,7 @@ std::optional<internal::RowStretches> internal::rows_in_hours(
     Days::find_early_openings(symbol, rows, count, openings);
     const Days::AskPrint print = [](const void* all, int64_t close, int64_t at) {
         const auto& of = *static_cast<const Given*>(all);
-        return at == close && Days::has_print(close, of.rows, of.count, of.symbol, of.announced);
+        return at == close && Days::has_print(close, of.rows, of.count, of.width, of.symbol, of.announced);
     };
     const Days days(nullptr, &trading_days, &symbol, &openings, nullptr, print, &given);
     native_calendar::SessionDayMemo memo;
@@ -9732,6 +9733,14 @@ bool internal::TradingCalendarScope::traded_early(int64_t row, const SymInfo& sy
     return session_in_premarket(symbol.session, symbol.timezone, row, {}, symbol.extended_hours);
 }
 
+// The midnight that ends the date of a close. From there on the next date can trade early.
+static int64_t midnight_behind(int64_t close, const std::string& tz) {
+    std::tm closed{};
+    decompose_ms_local(close - 1, tz, closed);
+    const auto date = native_calendar::native_civil_days(closed.tm_year + 1900, closed.tm_mon + 1, closed.tm_mday);
+    return wall_minute_ms((date + 1) * 1440, tz);
+}
+
 std::optional<int64_t> internal::TradingCalendarScope::late_alone_until(
         int64_t before, int64_t ms, const std::string& tz, const std::string& session) {
     const auto* const hours = native_calendar::kept_calendar(session, tz);
@@ -9741,10 +9750,7 @@ std::optional<int64_t> internal::TradingCalendarScope::late_alone_until(
     const auto day = usual_day(ms, tz, session);
     if (!day || ms < day->close || (day->from <= before && before <= day->close)) return std::nullopt;
     // From midnight on it is early trading of the next date.
-    std::tm closed{};
-    decompose_ms_local(day->close - 1, tz, closed);
-    const auto date = native_calendar::native_civil_days(closed.tm_year + 1900, closed.tm_mon + 1, closed.tm_mday);
-    const auto midnight = wall_minute_ms((date + 1) * 1440, tz);
+    const auto midnight = midnight_behind(day->close, tz);
     return ms < midnight ? std::optional<int64_t>(midnight) : std::nullopt;
 }
 
@@ -9827,14 +9833,21 @@ bool internal::TradingCalendarScope::opens_at_close(int64_t row, const SymInfo& 
     return ended && !ended->in_day && row == ended->close;
 }
 
-bool internal::TradingCalendarScope::trades_outside(int64_t row, const SymInfo& symbol) {
-    const auto day = usual_day(row, symbol.timezone, symbol.session);
+bool internal::TradingCalendarScope::trades_outside(
+        int64_t before, int64_t row, int64_t width, const SymInfo& symbol) {
+    const auto &tz = symbol.timezone, &session = symbol.session;
+    const auto day = usual_day(row, tz, session);
     if (!day || row <= day->close) return false;
-    const auto own = corrected_day(row, symbol.timezone, symbol.session);
-    return !own || own->carried || (row != own->bounds.close && !own->trades_at(row, symbol.timezone));
+    const auto own = corrected_day(row, tz, session);
+    const bool dated = own && !own->carried;
+    if (dated && (row == own->bounds.close || own->trades_at(row, tz))) return false;
+    // The hours that a date has of its own can close behind the usual ones.
+    const auto close = dated ? std::max(day->close, own->bounds.close) : day->close;
+    return width <= 0 || (close <= before && row - before <= width) || row >= midnight_behind(close, tz);
 }
 
-int64_t internal::TradingCalendarScope::first_outside(const Bar* rows, std::size_t count, const SymInfo& symbol) {
+int64_t internal::TradingCalendarScope::first_outside(
+        const Bar* rows, std::size_t count, int64_t width, const SymInfo& symbol) {
     auto* const answers = trading_calendar ? trading_calendar->kept_answers() : nullptr;
     KeptAnswers::Outside* kept = nullptr;  // a place for these rows
     if (answers)
@@ -9853,8 +9866,10 @@ int64_t internal::TradingCalendarScope::first_outside(const Bar* rows, std::size
         const auto* const next = day ? from(row + 1, day->until) : row + 1;
         // Nearly every day has no row there, and the last one of a day tells it.
         if (day && next[-1].timestamp > day->close) {
-            row = std::find_if(from(row, day->close), next,
-                               [&](const Bar& bar) { return trades_outside(bar.timestamp, symbol); });
+            row = std::find_if(from(row, day->close), next, [&](const Bar& bar) {
+                const auto before = &bar == rows ? std::numeric_limits<int64_t>::min() : (&bar)[-1].timestamp;
+                return trades_outside(before, bar.timestamp, width, symbol);
+            });
             if (row != next) found = row->timestamp;
         }
         row = next;
@@ -9864,7 +9879,7 @@ int64_t internal::TradingCalendarScope::first_outside(const Bar* rows, std::size
 }
 
 bool internal::TradingCalendarScope::has_print(
-        int64_t ms, const Bar* rows, std::size_t count, const SymInfo& symbol, bool announced) {
+        int64_t ms, const Bar* rows, std::size_t count, int64_t width, const SymInfo& symbol, bool announced) {
     const auto* const end = rows + count;
     const auto from = [&](int64_t at) {
         return std::lower_bound(rows, end, at, [](const Bar& bar, int64_t t) { return bar.timestamp < t; });
@@ -9874,12 +9889,20 @@ bool internal::TradingCalendarScope::has_print(
     const auto ended = ended_trading(ms, symbol.timezone, symbol.session);
     const auto day = usual_day(ms - 1, symbol.timezone, symbol.session);
     if (!ended || !day || (!day->trades && (row == rows || row[-1].timestamp < day->from))) return false;
-    if (row + 1 != end && row[1].timestamp < ended->until && !traded_early(row[1].timestamp, symbol)) return false;
+    const bool early = !ended->in_day && ms < day->close;
+    const auto next = row + 1 != end ? row[1].timestamp : ended->until;
+    const bool apart = !early && width > 0 && next - ms > width;
+    if (next < ended->until && !apart && !traded_early(next, symbol)) return false;
     if (announced) return true;
-    if (first_outside(rows, count, symbol) < ms) return false;
-    if (ended->in_day || ms >= day->close) return true;
+    if (first_outside(rows, count, width, symbol) < ms) return false;
+    if (!early) return true;
     const auto* const today = from(day->from);
-    return today != rows && opens_at_close(today[-1].timestamp, symbol);
+    if (today == rows) return false;
+    const auto last = today[-1].timestamp;
+    if (opens_at_close(last, symbol)) return true;
+    // The last row of the day before can stand apart behind its print.
+    const auto before = usual_day(last, symbol.timezone, symbol.session);
+    return before && before->close < last && has_print(before->close, rows, count, width, symbol, announced);
 }
 
 // Whether a row inside the hours by the clock shows that its date trades, also one that they leave out. It

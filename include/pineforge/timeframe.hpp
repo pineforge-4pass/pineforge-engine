@@ -1985,20 +1985,24 @@ public:
     static std::size_t rows_up_to_listed_close(int64_t stamp, const Bar* rows, std::size_t count,
                                                const std::string& tz, const std::string& session,
                                                const SessionDates& listed);
-    // Whether `rows` have the print at the close `ms`, where trading ends (ended_trading): the last row
-    // before the hours open again. A later one shows that the market trades on, so the row at the close is a
-    // late one. Early trading of the next date shows nothing of this. A file that has traded outside its hours
-    // before has no prints (first_outside). The usual hours go on behind an early close, and the file can, too.
-    // So there the day before has to end with its print as well. A feed that has `announced` its
-    // prints needs only the last row. On a date that the hours leave out, such as a Saturday, the
-    // row at the close alone doesn't show that it traded.
-    static bool has_print(int64_t ms, const Bar* rows, std::size_t count, const SymInfo& symbol, bool announced);
+    // Whether `rows`, each `width` milliseconds long, have the print at the close `ms`, where trading ends
+    // (ended_trading). Where the market trades on there is no pause, so a next row within one width shows that the
+    // row at the close is a late one. One that comes later stands apart and shows nothing, such as a trade at the
+    // closing price an hour behind the auction. Nor does early trading of the next date. A file that has traded
+    // outside its hours before has no prints (first_outside). The usual hours go on behind an early close, and the
+    // file can, too. So there no row may follow before the hours open again, and the day before has to end with its
+    // print as well. A feed that has `announced` its prints needs only the pause. On a date that the hours leave
+    // out, such as a Saturday, the row at the close alone doesn't show that it traded.
+    static bool has_print(int64_t ms, const Bar* rows, std::size_t count, int64_t width, const SymInfo& symbol,
+                          bool announced);
     // The first of `rows` that shows trading outside the hours, far in the future without one. It is
     // looked for once in a run.
-    static int64_t first_outside(const Bar* rows, std::size_t count, const SymInfo& symbol);
-    // Whether a row shows it: one behind the usual close and before the next opening. Not so the
-    // one at a close, nor any in hours that its date has of its own.
-    static bool trades_outside(int64_t row, const SymInfo& symbol);
+    static int64_t first_outside(const Bar* rows, std::size_t count, int64_t width, const SymInfo& symbol);
+    // Whether a row shows it. Behind the usual close it takes two in a row: this one and the one `before` it, which
+    // opens at the close or behind it and no more than one `width` ahead. From the midnight behind that close on
+    // one is enough, ahead of the next opening. Not so one that stands alone behind the close, nor one at a close,
+    // nor any in hours that its date has of its own.
+    static bool trades_outside(int64_t before, int64_t row, int64_t width, const SymInfo& symbol);
     // Whether a row opens at the close of its day (closing_day).
     static bool opens_at_close(int64_t row, const SymInfo& symbol);
     // Whether a row lies in the early trading before the hours of its date.
