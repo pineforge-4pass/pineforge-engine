@@ -1927,14 +1927,26 @@ struct BookLot {
 struct LotBalance {
     Steps net = 0;
     std::size_t buys = 0, sells = 0;
-    void add(Steps steps, bool below = false) {
+    // What projected openings have of the net, and how many of the lots they are.
+    Steps opened = 0;
+    std::size_t openings = 0;
+    void add(Steps steps, bool below = false, bool opening = false) {
         net = wrapped_sum(net, steps);
         if (steps) ++(lot_side(steps, below) == Side::Buy ? buys : sells);
+        if (!opening || !steps) return;
+        opened = wrapped_sum(opened, steps);
+        ++openings;
     }
-    void remove(Steps steps, bool below = false) {
+    void remove(Steps steps, bool below = false, bool opening = false) {
         net = wrapped_difference(net, steps);
         if (steps) --(lot_side(steps, below) == Side::Buy ? buys : sells);
+        if (!opening || !steps) return;
+        opened = wrapped_difference(opened, steps);
+        --openings;
     }
+    // The held lots alone: their net, and whether there is one.
+    Steps held() const { return wrapped_difference(net, opened); }
+    bool holds() const { return live() != openings; }
     // Can the net still be counted after this change?
     bool counts(Steps change) const {
         constexpr Steps most = std::numeric_limits<Steps>::max();
@@ -2000,7 +2012,7 @@ class ProjectedBook {
     }
     void pop_front() {
         const auto row = slot(vacant_++);
-        balance_.remove(row.steps, row.below);
+        balance_.remove(row.steps, row.below, !row.lot);
     }
     // Drop the spent lots. None stands among the rows [from, to), and those
     // stay in place. Returns how many have left before them.
@@ -2056,7 +2068,7 @@ public:
     // A balance query needs no owning copies of the stored lot ids.
     Steps total_steps() const;
     BookLot operator[](std::size_t i) const {
-        const auto row = rows_[vacant_ + i];
+        const auto row = slot(vacant_ + i);
         return {row.id.read(*pool()), row.steps, row.lot, row.below};
     }
     BookLot at(std::size_t i) const { return (*this)[i]; }
@@ -2066,7 +2078,7 @@ public:
         if (!first.index) return clear();
         while (size() > first.index) {
             const auto row = rows_.back();
-            balance_.remove(row.steps, row.below);
+            balance_.remove(row.steps, row.below, !row.lot);
             rows_.pop_back();
         }
     }
@@ -2080,15 +2092,15 @@ public:
             vacant_ = 0;
         }
         rows_.push_back(reuse(rows_.recycled_slot(), lot));
-        balance_.add(lot.steps, lot.below);
+        balance_.add(lot.steps, lot.below, !lot.lot);
     }
     void set_steps(std::size_t i, Steps steps) {
         auto row = slot(vacant_ + i);
-        balance_.remove(row.steps, row.below);
+        balance_.remove(row.steps, row.below, !row.lot);
         row.below = lies_below(row.side(), steps);
         row.steps = steps;
         rows_.set(vacant_ + i, row);
-        balance_.add(row.steps, row.below);
+        balance_.add(row.steps, row.below, !row.lot);
     }
     void remove_spent() { close_up(0, 0); }
     void clear() { rows_.clear(); vacant_ = 0; balance_ = {}; }

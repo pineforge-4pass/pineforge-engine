@@ -76,8 +76,7 @@ std::pair<std::int32_t, std::int64_t> book_position(const order_machine::Machine
     if (!shown) return {static_cast<std::int32_t>(PositionSide::FLAT), 0};
     const auto side =
         static_cast<std::int32_t>(shown > 0 ? PositionSide::LONG : PositionSide::SHORT);
-    for (const auto& lot : machine.book())
-        if (lot.lot) return {side, held_cycle};
+    if (machine.book().balance().holds()) return {side, held_cycle};
     order_machine::Steps position = machine.held();
     std::int64_t openings = 0;
     for (const auto& order : machine.orders()) {
@@ -226,14 +225,8 @@ OrderLink::Run::Run(PineStrategyHost& owner, const PineStrategyConfig& config, P
                 && settings.size_kind != pine::orders::SizeKind::Units)
                 origin.frozen_units = own;
             // Earlier closes have spent part of the book. Projected openings
-            // stand behind the held lots and carry nothing into this call.
-            const auto& book = machine.book();
-            auto carried = book.total_steps();
-            for (auto i = book.size(); i-- > 0;) {
-                const auto last = book[i];
-                if (last.lot) break;
-                carried -= last.steps;
-            }
+            // carry nothing into this call.
+            const auto carried = machine.book().balance().held();
             origin.carry = order_action::step_units(std::abs(carried), market.step);
         } else {
             origin.carry = order_action::step_units(std::abs(machine.held()), market.step);

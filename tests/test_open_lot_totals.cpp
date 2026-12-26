@@ -60,15 +60,21 @@ void check_book(const om::Machine& desk) {
     CHECK(desk.held() == net);
     CHECK(desk.exit_count() == exits);
     net = 0;
-    std::size_t buys = 0, sells = 0;
+    om::Steps held = 0; // without the openings that are only called
+    std::size_t buys = 0, sells = 0, lots = 0;
     for (const auto& row : desk.book()) {
         net += row.steps;
         buys += row.steps > 0;
         sells += row.steps < 0;
+        if (!row.lot) continue;
+        held += row.steps;
+        ++lots;
     }
     CHECK(desk.projected() == net);
     CHECK(desk.book().balance().buys == buys);
     CHECK(desk.book().balance().sells == sells);
+    CHECK(desk.book().balance().held() == held);
+    CHECK(desk.book().balance().holds() == (lots != 0));
 }
 
 void script_book() {
