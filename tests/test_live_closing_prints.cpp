@@ -327,6 +327,21 @@ bool finished_at(const char* chart, Stamp close) {
                   << "]: the run waits for a print. " << usual.last_error() << announced.last_error() << '\n';
     return ok;
 }
+
+// A Monday's own hours can begin with Friday's day. Here that Friday has hours of its own, too, so two dates have its
+// rows, and they needn't say which one comes next. The live run takes all of them, with requests in it. Its bars aren't
+// compared: a finished run counts them otherwise there.
+bool goes_on(const char* chart) {
+    const Market grain{"1900-0745U0830-1320", {{-300, 465, false}, {510, 800}}, 30};
+    const std::vector<Part> whole_day{{-300, 1140}};
+    const Play play{grain, chart, {"240", "1D", "1W"}, false, at(live_day, 510), false,
+                    {"", {{11, whole_day}, {14, whole_day}}, {{11, "0800-1800"}, {14, "0700F3-1900F3,0700-1900"}}}};
+    Script live(play, false);
+    if (live.taken && taken_live(live, rows_of(play), play)) return true;
+    std::cerr << "FAIL [" << grain.hours << ", a Monday that begins with Friday's day, chart \"" << chart
+              << "\"]: the live run stops: " << live.last_error() << '\n';
+    return false;
+}
 }  // namespace
 
 int main() {
@@ -434,6 +449,7 @@ int main() {
     std::cout << plays << " live runs beside their finished runs, " << unlike << " unlike\n";
 
     bool ok = unlike == 0;
+    ok &= goes_on("1D") & goes_on("1W");
     for (const char* const chart : {"15", "30"})
         for (const int close : {noon, 960}) ok &= finished_at(chart, at(live_day, close));
     return ok ? 0 : 1;
