@@ -4967,23 +4967,23 @@ std::shared_ptr<const SessionDates> internal::ends_of_joined_days(
 
 std::shared_ptr<const internal::DaysOnFile> internal::days_on_file(
         const Bar* bars, std::size_t count, const Bar* opened, RowStamps how, FileCut cut, const FinerBars& rows,
-        const std::string& tz, const std::string& session) {
+        const std::string& tz, const std::string& session, const std::string& directory) {
     const bool next_date = cut == FileCut::next_date;
     if (!count || (cut != FileCut::none && !next_date) || !native_calendar::kept_calendar(session, tz)) return nullptr;
     auto file = std::make_shared<DaysOnFile>();
     file->how = how;
     file->dates = how == RowStamps::plain && (next_date || stamps_are_dates(bars, count, tz, session));
-    std::vector<int64_t> stamps;
-    stamps.reserve(count);
+    auto stamps = std::make_shared<PeriodStamps>();
+    stamps->reserve(count, directory);
     for (std::size_t i = 0; i < count; ++i) {
         const auto stamp = bars[i].timestamp, opens = std::max(stamp, opened[i].timestamp);
         const auto named = file->dates && !next_date ? date_by_label(stamp, tz) : std::nullopt;
-        stamps.push_back(named ? *named : file->dates ? recurring_date(opens, tz, session)
-                             : how == RowStamps::plain ? opens : last_day_close(stamp, tz, session, how));
+        stamps->push_back(named ? *named : file->dates ? recurring_date(opens, tz, session)
+                              : how == RowStamps::plain ? opens : last_day_close(stamp, tz, session, how));
     }
-    auto own = std::make_shared<const PeriodStamps>(std::move(stamps));
-    if (!own->ordered()) return nullptr;
-    file->stamps = std::move(own);
+    if (!stamps->ordered()) return nullptr;
+    stamps->discard_pages();
+    file->stamps = std::move(stamps);
     if (rows.ms <= 0 || !rows.count) return file;
     file->rows_from = rows.bars->timestamp;
     if (file->dates || how != RowStamps::plain) return file;

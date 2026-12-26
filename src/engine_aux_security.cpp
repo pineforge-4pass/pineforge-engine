@@ -1324,7 +1324,7 @@ void BacktestEngine::open_native_feeds(const Bar* rows, int n, bool carry_on, bo
             feed.on_file = internal::days_on_file(
                 feed.bars.data(), feed.bars.size(),
                 row_unit == CalendarPeriod::NONE ? feed.rows().data() : feed.bars.data(), stamps, feed.cut, prices,
-                syminfo_.timezone, syminfo_.session);
+                syminfo_.timezone, syminfo_.session, report_scratch_directory());
         }
     };
     // Where a file has whole trading days and the run counts them from elsewhere, its stamps are midnights of another

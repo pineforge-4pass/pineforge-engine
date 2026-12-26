@@ -4826,7 +4826,8 @@ void source::PineStrategyHost::lend_days_on_file() {
         const auto how = NativeExecutionConsumer::bound(*this).read_row_stamps(rows.data());
         if (auto own = internal::days_on_file(rows.data(), rows.size(), rows.data(),
                                               how.value_or(internal::RowStamps::plain), internal::FileCut::none, {},
-                                              syminfo_.timezone, syminfo_.session)) files.push_back(std::move(own));
+                                              syminfo_.timezone, syminfo_.session, report_scratch_directory()))
+            files.push_back(std::move(own));
     }
     std::stable_partition(files.begin(), files.end(), [](const auto& file) {
         return file->dates || file->how != internal::RowStamps::plain;
