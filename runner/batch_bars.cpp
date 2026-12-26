@@ -2,6 +2,7 @@
 #include "batch.hpp"
 #include "bar_csv.hpp"
 #include "open_quote.hpp"
+#include "row_cells.hpp"
 #include "stamp_units.hpp"
 #include "twin_columns.hpp"
 #include <pineforge/detail/heap_files.hpp>
@@ -142,6 +143,36 @@ public:
     }
 };
 
+// Whether each of these rows, which the library has read up to the cell number `read`, has a cell for every name of the
+// header and none that the header doesn't have.
+bool whole_rows(string_view text, uint64_t rows, std::size_t read, const RowCells& header) {
+    const auto commas = [](string_view part) {
+        return static_cast<uint64_t>(std::count(part.begin(), part.end(), ','));
+    };
+    // None has fewer cells than were read. So if that is the whole header, all commas together tell.
+    if (read == header.cells() && commas(text) == rows * (read - 1)) return true;
+    while (!text.empty()) {
+        const auto end = std::min(text.find('\n'), text.size());
+        auto line = text.substr(0, end);
+        text.remove_prefix(std::min(end + 1, text.size()));
+        if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+        if (line.empty()) continue;
+        if (line.find('\r') != line.npos) return false;  // rows with other line ends go one by one
+        uint64_t cells = 1;
+        if (line.find('"') == line.npos) {
+            cells += commas(line);
+        } else {
+            bool quoted = false;
+            for (const char c : line) {
+                if (c == '"') quoted = !quoted;
+                cells += c == ',' && !quoted;
+            }
+        }
+        if (cells < header.names() || cells > header.cells()) return false;
+    }
+    return true;
+}
+
 // The rows of one CSV file, read in pieces of 64 KiB. Of the text only the part
 // not yet used is kept. Field views point at it except when quotes must be
 // unescaped. `refuse` gets the words for a file in which a quotation mark hides
@@ -230,12 +261,19 @@ public:
             fill();
         }
     }
-    // Every row of the text at hand, up to one that is left to next().
-    int bars(pf_bar_csv_v1& piece) {
+    // Every row of the text at hand, up to one that is left to next(). A row of another length than the header leaves
+    // all rows from here on to next(): the library doesn't look at what stands behind the cells that it reads.
+    int bars(pf_bar_csv_v1& piece, const RowCells& header) {
         piece.text = input_.data();
         piece.text_size = input_.size();
         piece.text_ends = end_;
         const int result = read_bar_csv(piece);
+        const auto read = 1 + *std::max_element(std::begin(piece.column), std::end(piece.column));
+        if (piece.rows && !whole_rows({piece.text, piece.text_used}, piece.rows, read, header)) {
+            piece.rows = 0;
+            piece.column[0] = -1;
+            return PF_BAR_CSV_UNKNOWN_ROW;
+        }
         input_.remove_prefix(piece.text_used);
         line += static_cast<int64_t>(piece.lines);
         return result;
@@ -248,6 +286,15 @@ public:
             if (end && !row--) return at;  // not a blank one
             text.remove_prefix(end + (text.substr(end, 2) == "\r\n" ? 2 : 1));
         }
+    }
+    // Whether more than line ends follows. The row at hand is gone then.
+    bool goes_on() {
+        while (input_.find_first_not_of("\r\n") == input_.npos) {
+            if (end_) return false;
+            input_ = {};
+            fill();
+        }
+        return true;
     }
     bool has_row() const { return !input_.empty() || !end_; }
     bool more() {
@@ -492,10 +539,17 @@ Bars csv_bars(const string& path, std::size_t expected, const string& frame, Csv
         index[k] = places[k].empty() ? string::npos : places[k].back();
         twins.add(by_time && k == 5 ? "time" : names[k], std::move(places[k]));
     }
+    RowCells cells;
     for (std::size_t k = 0; k < index.size(); ++k)
         if (aux && k != 4 && k != 6 && index[k] == string::npos)
             throw Failure(string("no column ") + names[k], "symbol_feeds_refused",
                           object({{"reason","feed_columns_missing"}}));
+    // Without one of the columns that it needs, a file has nothing to count.
+    if (std::max({index[0], index[1], index[2], index[3], index[5]}) != string::npos) {
+        auto named = header.size();
+        while (trim(header[named - 1]).empty()) --named;
+        cells = RowCells(header.size(), named, index[4] == named - 1);
+    }
     if (extras) extras->find(header, expected);
     Array<pf_bar_t> rows(expected);
     Array<int64_t> closes(aux ? expected : 0);
@@ -528,8 +582,11 @@ Bars csv_bars(const string& path, std::size_t expected, const string& frame, Csv
         piece.bars = rows.end();
         piece.time_close = piece.column[6] < 0 ? nullptr : closes.end();
         piece.room = rows.room();
-        const int result = csv.bars(piece);
-        if (piece.rows && !first_line) first_line = csv.line_of(piece, 0);
+        const int result = csv.bars(piece, cells);
+        if (piece.rows) {
+            if (const auto row = cells.wrong_behind_whole()) refuse(cells.text(*row, false));
+            if (!first_line) first_line = csv.line_of(piece, 0);
+        }
         for (std::size_t i = 0; i < piece.rows; ++i) {
             const auto stamp = piece.bars[i].timestamp;
             if (StampUnits::too_late(stamp)) refuse_unit(label + path, "line", csv.line_of(piece, i), stamp, aux);
@@ -552,6 +609,11 @@ Bars csv_bars(const string& path, std::size_t expected, const string& frame, Csv
         }
         const auto& row = csv.next();
         if (row.empty()) continue;
+        const RowCells::Row at{static_cast<uint64_t>(csv.line), row.size()};
+        const bool beyond = std::any_of(row.begin() + std::min(row.size(), cells.cells()), row.end(),
+                                        [](string_view cell) { return !trim(cell).empty(); });
+        if (const auto wrong = cells.wrong(at, beyond))
+            refuse(cells.text(*wrong, wrong->line == at.line && !csv.goes_on()));
         if (const auto why = twins.part(row, csv.line); !why.empty()) refuse(why);
         if (!first_line) first_line = csv.line;
         // The programs in Python ask this ahead of the prices, too.

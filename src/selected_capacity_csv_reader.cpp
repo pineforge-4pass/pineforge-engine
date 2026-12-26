@@ -364,6 +364,12 @@ bool CsvReader::finish_line(int delimiter, CsvRead& result) {
     return false;
 }
 
+// Whether the file ends behind the row at hand. Nothing behind it is read.
+bool CsvReader::last_row() {
+    CsvRead unread;
+    return ended_ || read_byte(unread, true) == kEnd;
+}
+
 CsvRead CsvReader::read_header() {
     CsvRead result;
     if (header_read_) {
@@ -371,8 +377,10 @@ CsvRead CsvReader::read_header() {
         return result;
     }
     int value = read_byte(result);
+    std::uint64_t named = 0;  // the columns up to the last one with a name
     for (std::uint64_t column = 0;; ++column) {
         if (!read_field(value, column, result)) return result;
+        if (!std::all_of(field_.begin(), field_.end(), numeric_space)) named = column + 1;
         for (std::size_t i = 0; i < columns_.size(); ++i) {
             const std::string_view name(kColumns[i]);
             if (field_.size() != name.size() || !std::equal(field_.begin(), field_.end(), name.begin())) continue;
@@ -398,6 +406,7 @@ CsvRead CsvReader::read_header() {
         }
     }
     std::sort(twins_.begin(), twins_.end(), [](const Twin& a, const Twin& b) { return a.column < b.column; });
+    cells_ = RowCells(names_, named, columns_[5] + 1 == named);
     header_read_ = true;
     return result;
 }
@@ -456,11 +465,15 @@ CsvRead CsvReader::next() {
         return result;
     }
     unsigned seen = 0;
-    const char* bad = nullptr;  // why a cell holds no value, if that waits for the other columns of its name
+    const char* bad = nullptr;  // why the first such cell holds no value; the row as a whole goes ahead of it
+    RowCells::Row row{line_, 0};
+    bool beyond = false;  // whether a text stands in a cell that the header doesn't have
     auto twin = twins_.begin();
     for (auto& other : twins_) other.says.reset();
     for (std::uint64_t column = 0;; ++column) {
         if (!read_field(value, column, result)) return result;
+        ++row.cells;
+        beyond = beyond || (column >= names_ && !std::all_of(field_.begin(), field_.end(), numeric_space));
         if (twin != twins_.end() && twin->column == column) {
             if (!number_text(field_, result)) return result;
             const auto token = decimal_token(field_, twin->name == 0);
@@ -473,15 +486,10 @@ CsvRead CsvReader::next() {
             if (!number_text(field_, result)) return result;
             const auto token = decimal_token(field_, i == 0);
             if (!assign_field(result.bar, i, token.data(), token.size())) {
-                const char* const why = i == 0
+                if (!bad) bad = i == 0
                     ? "CSV timestamp must be an int64 integer count of Unix milliseconds"
                     : i == 5 ? "CSV chart volume must be nonnegative finite or NaN, never missing"
                              : "CSV OHLC price must be a finite decimal double";
-                if (twins_.empty()) {
-                    format_error(result, CsvReason::Value, why);
-                    return result;
-                }
-                if (!bad) bad = why;
                 continue;
             }
             seen |= 1u << i;
@@ -490,6 +498,12 @@ CsvRead CsvReader::next() {
         value = read_byte(result);
     }
     if (!finish_line(value, result)) return result;
+    row.line = line_;
+    if (const auto wrong = cells_.wrong(row, beyond)) {
+        refusal_ = "CSV" + cells_.text(*wrong, wrong->line == row.line && last_row());
+        format_error(result, CsvReason::Value, refusal_.c_str());
+        return result;
+    }
     if (!twins_.empty() && !twins_agree(seen, result)) return result;
     if ((seen & 1u) != 0 && StampUnits::too_late(result.bar.timestamp)) {
         refuse_unit(line_, result.bar.timestamp, result);

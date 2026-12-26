@@ -380,8 +380,8 @@ class SelectedStages(HelperCase):
             self.assertIs(doc["custody_complete"], False)
         for extra in (0, 1):
             total = 2 * CHUNK + extra
-            data = HEADER + prefix + b"a" * (total - len(HEADER) - len(prefix) - 1) + b"\n"
-            cap = len(data) - len(HEADER)
+            data = note_header + prefix + b"a" * (total - len(note_header) - len(prefix) - 1) + b"\n"
+            cap = len(data) - len(note_header)
             process, doc = self.selected([("source", SOURCE), ("primary", data)],
                                          {"source_rows": 4, "primary_rows": 1}, cap=cap)
             self.assertEqual(process.returncode, 0)
@@ -392,7 +392,7 @@ class SelectedStages(HelperCase):
             process, doc = self.selected([("source", SOURCE), ("primary", data)],
                                          {"source_rows": 4, "primary_rows": 1}, cap=cap - 1)
             self.assertEqual(process.returncode, 31)
-            self.assertEqual(int(doc["streams"][1]["bytes_read"]), len(HEADER) + cap - 1)
+            self.assertEqual(int(doc["streams"][1]["bytes_read"]), len(note_header) + cap - 1)
             for offset in (100, CHUNK + 34464, len(data) - 1):
                 process, doc = self.selected([("source", SOURCE), ("primary", data)],
                                              {"source_rows": 4, "primary_rows": 1}, cap=cap,
@@ -410,14 +410,14 @@ class SelectedStages(HelperCase):
             self.assertEqual(doc["reason"], "helper:identity_mismatch")
             self.assertIs(doc["custody_complete"], False)
         for terminator in (b"\r\n", b"\r"):
-            first = prefix + b"a" * (CHUNK - len(HEADER) - len(prefix) - 1) + terminator
-            data = HEADER + first + b"60000,31,33,29,32,103\n"
+            first = prefix + b"a" * (CHUNK - len(note_header) - len(prefix) - 1) + terminator
+            data = note_header + first + b"60000,31,33,29,32,103,x\n"
             for cap in (len(first), len(first) - 1):
                 process, doc = self.selected([("source", SOURCE), ("primary", data)],
                                              {"source_rows": 4, "primary_rows": 2}, cap=cap)
                 self.assertEqual(process.returncode, 0 if cap == len(first) else 31)
                 self.assertEqual(int(doc["streams"][1]["bytes_read"]),
-                                 len(data) if cap == len(first) else len(HEADER) + cap)
+                                 len(data) if cap == len(first) else len(note_header) + cap)
                 if cap == len(first):
                     self.assertEqual(doc["coverage"]["primary_rows"], "2")
                     self.assertEqual(doc["sink"]["bars"], "2")
@@ -687,9 +687,9 @@ class SourceStages(HelperCase):
             (note_header + quoted + b"60000,31,33,29,32,103,x\n", len(quoted), 1, len(note_header)),
         ]
         for terminator in (b"\r\n", b"\r"):
-            first = prefix + b"a" * (CHUNK - len(HEADER) - len(prefix) - 1) + terminator
-            cases.append((HEADER + first + b"60000,31,33,29,32,103\n",
-                          len(first), 1, len(HEADER)))
+            first = prefix + b"a" * (CHUNK - len(note_header) - len(prefix) - 1) + terminator
+            cases.append((note_header + first + b"60000,31,33,29,32,103,x\n",
+                          len(first), 1, len(note_header)))
         for data, longest, row, before in cases:
             for cap in (longest, longest - 1):
                 result, doc, output = self.source(data, {"source_rows": 4}, cap=cap)

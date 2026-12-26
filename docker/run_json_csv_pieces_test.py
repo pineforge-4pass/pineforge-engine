@@ -35,12 +35,13 @@ FEEDS = {
     "volume-unknown": (HEADER + b"1000,1,2,0.5,1.5,\n61000,1.5,2.5,1,2,nan\n", None),
     "no-volume-column": (b"timestamp,open,high,low,close\n1000,1,2,0.5,1.5\n", None),
     "close-times": (CLOSES + b"1000,1,2,0.5,1.5,3,31000\n61000,1.5,2.5,1,2,4,\n", None),
-    "more-cells-than-columns": (HEADER + b"1000,1,2,0.5,1.5,3,x,y\n", None),
+    # expectation corrected: ",x,y" -> ", ,", because a text behind the last column is refused (tests/test_row_cells.py).
+    "more-cells-than-columns": (HEADER + b"1000,1,2,0.5,1.5,3, ,\n", None),
+    "the-volume-in-no-row": (HEADER + b"1000,1,2,0.5,1.5\n61000,1.5,2.5,1,2\n", None),
     "header-only": (HEADER, None),
     "empty": (b"", "feed_columns_missing"),
     "missing-columns": (b"timestamp,open,low,volume\n1000,1,0.5,3\n", "feed_columns_missing"),
     "not-a-number": (HEADER + b"\n" + GOOD + b"61000,x,2,0.5,1.5,3\n", "feed_value_not_number"),
-    "short-row": (HEADER + b"1000,1,2\n", "feed_value_not_number"),
     "negative-volume": (HEADER + b"1000,1,2,0.5,1.5,-3\n", "feed_value_invalid"),
     "infinite-price": (HEADER + b"1000,1,inf,0.5,1.5,3\n", "feed_value_invalid"),
     # expectation corrected: 2**53 -> -2**53, because a time behind 2099 has words that the frozen reader doesn't know.

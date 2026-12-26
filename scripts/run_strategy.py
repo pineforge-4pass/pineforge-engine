@@ -6482,12 +6482,31 @@ def _stamp_units():
     return StampUnits()
 
 
+def _full_rows(stream):
+    """Whether each line of a price file is a row as long as its header (full_rows in the harness folder's
+    pf_bars.py). True if that folder has no such function."""
+    try:
+        from pf_bars import full_rows
+    except ImportError:
+        return True
+    try:
+        return full_rows(stream)
+    except (csv.Error, UnicodeDecodeError):  # csv meets it again, and the program has the words for it
+        return False
+    finally:
+        stream.seek(0)
+
+
 def _each_line_a_row(pieces, stream, lines):
     """The pieces of _numpy_ohlcv. If they hold fewer rows than the file has ``lines`` (0: not known), a cell
     has swallowed some. It can be a cell of several lines, or a quotation mark is open; NumPy does not tell,
-    but csv does. Or the times are in another unit than milliseconds, and _price_rows has the words for it. So
-    the last piece is None then, with the stream at its start again, and csv reads the file."""
+    but csv does. Nor does it tell of a row that is longer than the header, or shorter behind the columns that it
+    reads. Or the times are in another unit than milliseconds. _price_rows has the words for all of these. So the
+    last piece is None then, with the stream at its start again, and csv reads the file."""
     units = _stamp_units()
+    if units and stream.seekable() and not _full_rows(stream):
+        yield None
+        return
     try:
         for rows in pieces:
             yield rows

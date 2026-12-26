@@ -3,6 +3,7 @@
 #include "capabilities.hpp"
 #include "transport.hpp"
 #include "../src/open_quote.hpp"
+#include "../src/row_cells.hpp"
 #include "../src/timezone.hpp"
 #include "../src/trading_day_of_row.hpp"
 
@@ -454,6 +455,7 @@ bool no_volume(std::string_view cell) {
 class WarmupRows {
     std::size_t columns_ = 0;  // of the header, which comes first
     std::uint64_t line_ = 0;
+    bool ends_ = false;  // whether the file ends in the line at hand
     std::string begun_;
     std::vector<pf_bar_t> bars_;
 
@@ -478,7 +480,8 @@ class WarmupRows {
             begin = end + 1;
         }
         if (count != columns_)
-            throw std::runtime_error("warmup requires " + std::to_string(columns_) + " CSV columns");
+            throw std::runtime_error("warmup"
+                + pineforge::RowCells(columns_, columns_, false).text({line_, count}, ends_));
         auto stamp = parse_json(cells[0]).integer<std::int64_t>();
         pf_bar_t b{};
         b.timestamp = stamp;
@@ -536,8 +539,10 @@ public:
         }
     }
     std::vector<pf_bar_t> finish() {
-        if (!begun_.empty())
+        if (!begun_.empty()) {
+            ends_ = true;
             line(begun_);
+        }
         if (!columns_)
             throw std::runtime_error("empty warmup");
         if (bars_.empty())

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "row_cells.hpp"
 #include "stamp_units.hpp"
 
 #include <pineforge/bar.hpp>
@@ -31,7 +32,9 @@ struct CsvRead {
 // UTF-8, case-sensitive named timestamp/open/high/low/close/volume columns,
 // reordered/quoted columns and ignored extras. Duplicate names use the last
 // column, like DictReader. A row in which they differ is a Value refusal with
-// its line and both columns, as in pf_bars.py's price_rows. Quotes, doubled
+// its line and both columns, as in pf_bars.py's price_rows. So is a row of
+// another length than the header, with its line and both lengths, ahead of what
+// is wrong with its cells (row_cells.hpp). Quotes, doubled
 // quotes and embedded newlines follow its default, non-strict dialect. A
 // quotation mark that is opened and never closed is a Syntax refusal with its
 // line and column if a further row or a cell of a named column stands behind
@@ -74,6 +77,7 @@ private:
     int read_byte(CsvRead& result, bool peek = false);
     bool read_field(int& value, std::uint64_t column, CsvRead& result);
     bool finish_line(int delimiter, CsvRead& result);
+    bool last_row();
     bool twins_agree(unsigned seen, CsvRead& result);
     void refuse_unit(std::uint64_t line, std::int64_t stamp, CsvRead& result);
 
@@ -91,6 +95,7 @@ private:
         kNoColumn, kNoColumn, kNoColumn, kNoColumn, kNoColumn, kNoColumn};
     std::vector<Twin> twins_;  // in the order of the header
     std::uint64_t names_ = 0;  // columns of the header, once it is read
+    RowCells cells_;           // counts the cells of each row against them
     std::uint64_t line_ = 1;   // the line that is being read
     std::uint64_t ahead_ = 0;  // bytes of the record that are no character of that line
     std::string refusal_;      // holds CsvRead::message where it names a place

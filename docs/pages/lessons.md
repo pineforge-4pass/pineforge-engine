@@ -40,6 +40,13 @@ Two joined tables can give a file two columns with one name, such as `close`. Th
 last one, and refuses the file if the two differ. It names both columns and the first line in which
 they do. Take one of them out, or give it another name.
 
+Each row needs a cell for every name in the first line. A download that broke off ends in the
+middle of a row, and half a number would be its last close. A price with a comma for the thousands,
+such as 1,234.50, makes two cells, and those behind it stand in the wrong columns. So the run
+refuses a file with a row that is shorter or longer than the first line, and names the row and both
+numbers. The volume may be missing in every row, if its name is the last one. Empty cells behind
+the last name do no harm.
+
 `timestamp` has to hold milliseconds. Some exchanges write microseconds, and many programs write
 seconds. An exchange can also have changed its unit, so that a file joined from several months
 begins in one and goes on in the other. The run refuses such a file, names the first line in the

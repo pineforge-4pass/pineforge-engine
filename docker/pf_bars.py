@@ -487,17 +487,73 @@ def price_rows(stream, refusal, time_refusal=None, tf=""):
     Several columns can answer to one of our names, as two joined tables give them. The last one is read. So a file
     is refused, too, at the first row in which they differ. src/twin_columns.hpp has the words for the C++ programs.
 
-    And it is refused where `timestamp` holds other than milliseconds (StampUnits). time_refusal: as `refusal`, where
-    such a file has a reason of its own. tf: the timeframe, if the program was told one."""
+    It is refused at the first row of another length than the header (RowCells), and where `timestamp` holds other than
+    milliseconds (StampUnits). time_refusal: as `refusal`, where such a file has a reason of its own. tf: the
+    timeframe, if the program was told one."""
     rows = csv.DictReader(())
     rows.reader = _PriceRows(stream, refusal, StampUnits(tf), time_refusal or refusal)
     return rows
 
 
-def _twin_columns(header):
-    """Our names to which several columns of this header answer alike, each with the places of these columns. A file
-    with `time` and no `timestamp` is TradingView's. There other capitals answer as well, but the name itself goes
-    before them."""
+_BLANKS = " \t\r\n\v\f"
+
+
+class RowCells:
+    """Whether each row of a price file has a cell for every name of its header.
+
+    A download that broke off ends in the middle of a row, and half a number would be the last close. A comma too
+    many, as in 1,234.50, moves each cell behind it into the next column. So the file is refused at the first such row.
+    Two kinds of files are read all the same: one that has the volume in no row, where that is the header's last name,
+    and one with empty cells behind the last name, as spreadsheets write them. src/row_cells.hpp has the same rule and
+    the same words for the C++ programs."""
+
+    def __init__(self, header, volume=None):
+        """volume: the place of the column that is read as the volume."""
+        self.cells = len(header)
+        self.names = max((at for at, name in enumerate(header, 1) if name.strip(_BLANKS)), default=0)
+        self._volume_last = volume is not None and volume == self.names - 1
+        self._whole = False  # whether a row had a cell for each name
+        self._without_volume = None  # the first such row
+
+    def wrong(self, line, row):
+        """The line and the length of the row for which the file is refused, if this row shows it: its own, or those of
+        an earlier one without the volume that this one has."""
+        if len(row) < self.names:
+            if not self._volume_last or self._whole or len(row) != self.names - 1:
+                return line, len(row)
+            self._without_volume = self._without_volume or (line, len(row))
+            return None
+        if any(cell.strip(_BLANKS) for cell in row[self.cells:]):
+            return line, len(row)
+        self._whole = True
+        return self._without_volume
+
+    def text(self, line, cells, last):
+        """The refusal, to stand behind the file's name. last: only line ends stand behind this row."""
+        why = ("a column has no name, or there is a comma too many, as in 1,234.50" if cells >= self.names
+               else "the file ends in the middle of a row, or a comma is missing" if last else "a comma is missing")
+        return (f" line {line} has {cells} cell{'s' * (cells != 1)} and the header has {self.names} "
+                f"name{'s' * (self.names != 1)}: {why}")
+
+    def fit(self, lines):
+        """Whether each of these lines is a row with a cell for every name and none beyond the header, as far as that
+        shows without the rows around it. False sends a file to price_rows, which has the rule and the words."""
+        for line in lines:
+            cells = line.count(",") + 1 if '"' not in line else len(next(csv.reader((line,)), ()))
+            if not self.names <= cells <= self.cells and line.strip("\r\n"):
+                return False
+        return True
+
+
+def full_rows(stream):
+    """RowCells.fit for a whole file, whose first line is the header."""
+    header = next(csv.reader((next(stream, ""),)), ())
+    return RowCells(header).fit(stream)
+
+
+def _places(header):
+    """The columns of this header that answer to each of our names, by their places. A file with `time` and no
+    `timestamp` is TradingView's. There other capitals answer as well, but the name itself goes before them."""
     titles = [title if at else title.removeprefix("\ufeff") for at, title in enumerate(header)]
     theirs = "timestamp" not in header and "time" in titles
     if not theirs:
@@ -507,7 +563,7 @@ def _twin_columns(header):
         places = [at for at, title in enumerate(titles) if title == name]
         if theirs and not places:
             places = [at for at, title in enumerate(titles) if title.lower() == name]
-        if len(places) > 1:
+        if places:
             found[name] = places
     return found
 
@@ -529,6 +585,7 @@ class _PriceRows:
         self._lines = []  # of the row that csv reads; append() returns None, so each line goes on to csv
         self._csv = csv.reader(chain(filterfalse(self._lines.append, stream), self._end()))
         self._ended, self._names, self._twins, self.line_num = False, None, {}, 0
+        self._cells = None  # what counts the cells of the rows, in a file with all columns that a run needs
         self._time, self._first_line = None, 0  # the place of `timestamp`, and the line of the first row
 
     def _end(self):
@@ -565,10 +622,18 @@ class _PriceRows:
             if mark and (end or self._loses(row, *mark)):
                 raise self._refused(mark, end)
         if header:
-            self._twins = _twin_columns(row)
+            places = _places(row)
+            self._twins = {name: columns for name, columns in places.items() if len(columns) > 1}
+            if len(places.keys() - {"volume", "time_close"}) == 5:
+                self._cells = RowCells(row, places.get("volume", (None,))[-1])
             # The last of equal names is read. TradingView's `time` has rules of its own.
             self._time = len(row) - 1 - row[::-1].index("timestamp") if "timestamp" in row else None
         elif row:
+            if self._cells:
+                if wrong := self._cells.wrong(self.line_num, row):
+                    last = wrong[0] == self.line_num and not any(line.strip("\r\n") for line in self._stream)
+                    raise self._refusal(self._cells.text(*wrong, last))
+                del row[self._cells.cells:]  # nothing stands in them
             if self._twins:
                 self._compare(row)
             if self._time is not None:
@@ -660,8 +725,9 @@ def read_csv_bars(library, file, timestamp, *, marked=False, whole=None, room=0,
     it doesn't know goes to csv, and its time to `timestamp`, the program's own function for that.
     None means that the program has to read the file by its own rules, and it stands at its start
     again: the library has no such function, the file is a pipe, a column is missing or there twice,
-    the library doesn't know the very first row, a row is refused, the times are in another unit than
-    milliseconds (StampUnits), or there is no row at all.
+    the library doesn't know the very first row, a row is refused or has another length than the
+    header (RowCells), the times are in another unit than milliseconds (StampUnits), or there is no
+    row at all.
 
     marked: a byte order mark can stand at the start. whole: a hasher that gets the file's bytes.
     room: the number of rows where it is known, so that the array has that size from the start.
@@ -719,12 +785,19 @@ def _read_csv_pieces(read, file, timestamp, marked, whole, room, first_ms, last_
             if names is None:
                 return None
             piece.column[:] = [*map(names.index, _CSV_COLUMNS), -1]
+            cells, commas = RowCells(names), len(names) - 1
+            # The library takes no row that ends before the last of these columns, and doesn't look behind it.
+            to_the_end = max(piece.column) == commas
         piece.text_ends, result = not more, None
         while result != _CSV_READ:
             piece.text, piece.text_size = text_at + at, size - at
             result = read(ctypes.byref(piece))
+            taken = text[at:at + piece.text_used]
             at += piece.text_used
             if piece.rows:
+                if not (to_the_end and taken.count(b",") == piece.rows * commas
+                        or cells.fit(taken.decode("ascii").splitlines())):
+                    return None
                 add(rows_view[:piece.rows * BAR_RECORD.size], piece.first_time, piece.last_time)
                 known = True
             if result == _CSV_UNKNOWN_ROW and known:
@@ -772,5 +845,7 @@ def _csv_unknown_rows(text, names, timestamp):
     the end is an error here, because its cell goes on in the lines behind."""
     lines = (line.decode("utf-8") for line in text.splitlines(keepends=True))
     for row in csv.DictReader(lines, names, strict=True):
+        if None in row or None in row.values():
+            raise ValueError("a row of another length than the header")  # price_rows judges it
         time = timestamp(row["timestamp"])
         yield BAR_RECORD.pack(*(float(row[name]) for name in _CSV_COLUMNS[:5]), time), time

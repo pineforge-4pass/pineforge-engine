@@ -720,7 +720,9 @@ def test_help_is_not_a_failure(monkeypatch):
     ("open,high,low,volume,timestamp\n1,2,0.5,10,1000\n", "columns", ": no column close"),
     ("open,high,low,close,volume,timestamp\n1,2,0.5,x,10,1000\n", "value",
      " line 2: not a number"),
-    ("open,high,low,close,volume,timestamp\n1,2,0.5,1.5,10\n", "value", " line 2: not a number"),
+    # expectation corrected: "not a number" -> both lengths, because src/row_cells.hpp names what is wrong with the row.
+    ("open,high,low,close,volume,timestamp\n1,2,0.5,1.5,10\n", "value",
+     " line 2 has 5 cells and the header has 6 names: the file ends in the middle of a row, or a comma is missing"),
     (b"open,high,low,close,volume,timestamp\n1,2,0.5,1.5,10,1000\xff\n", "value",
      ": not a UTF-8 CSV ("),
     ("open,high,low,close,volume,timestamp\n", "empty", ": no bars"),

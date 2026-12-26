@@ -92,7 +92,8 @@ def rows(runner, work):
                         '"1000","1",2,"0.5",1.5,"3"\n61000,1.5,"2.5",1,"2",4\n',
         "spaces, a sign and digit separators":
             HEADER + " 1_000 , +1,2 ,\t0.5,1.5,3\n61000,1.5,2.5,1,2,0_4\n",
-        "cells behind the last column": HEADER + "1000,1,2,0.5,1.5,3,x,\n" + NEXT,
+        # expectation corrected: ",x," -> ", ,", because a text behind the last column is refused (test_row_cells.py).
+        "empty cells behind the last column": HEADER + "1000,1,2,0.5,1.5,3, ,\n" + NEXT,
         "another order, and a column of any text":
             "note,volume,close,low,high,open,timestamp\n"
             '"a ""b"",\r\nc",3,1.5,0.5,2,1,1000\n,4,2,1,2.5,1.5,61000\n',
@@ -182,8 +183,11 @@ def refusals(runner, work):
                                    " line 3: not a number", "value"),
         "a time beyond 64 bits": (HEADER + "9223372036854775808,1,2,0.5,1.5,3\n",
                                   " line 2: not a number", "value"),
+        # expectation corrected: "not a number" -> both lengths, because src/row_cells.hpp names what is wrong here.
         "a short row behind blank lines and a cell of two lines": (
-            HEADER + '\n\r\n"1000\n",1,2,0.5,1.5,3\n61000,1\n', " line 6: not a number", "value"),
+            HEADER + '\n\r\n"1000\n",1,2,0.5,1.5,3\n61000,1\n',
+            " line 6 has 2 cells and the header has 6 names: the file ends in the middle of a row, or a comma is "
+            "missing", "value"),
         "a date without a time": (
             "time,open,high,low,close,Volume\n2024-01-02,1,2,0.5,1.5,3\n",
             " line 2: time is a date without a time, which does not say when the bar opened; "

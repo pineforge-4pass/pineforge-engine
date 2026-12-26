@@ -262,6 +262,10 @@ docker/pf_bars.py:69).
 | Ordering | Opens must strictly increase. | Opens must strictly increase, each close must be after its open and no later than the next open; final close must be after final open. | `check_order` docker/pf_bars.py:344; `_feed_pair_error` docker/pf_bars.py:284; `previous` docker/pf_bars.py:354 |
 | Empty input | Refused as `empty`, including a zero-byte chart. | Header-only feed refused as `empty`; a zero-byte feed lacks required columns. | `first` docker/pf_bars.py:314; `BarsError` docker/pf_bars.py:316; `missing` docker/pf_bars.py:184 |
 
+A file with a row that has fewer cells than the header has names, or a text
+behind the header's last cell, is refused (`RowCells` docker/pf_bars.py:501).
+The volume may be missing in every row, if its name is the last one.
+
 A file whose times are in another unit than milliseconds is refused, not
 converted (`StampUnits` docker/pf_bars.py:391).
 There is no ISO-date parsing or sorting in

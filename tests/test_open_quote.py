@@ -49,8 +49,9 @@ def opened(line, cell):
 
 
 def file(changed, count=8, end="\n"):
-    """The names and so many bars, each on a line of its own. Bar k stands on line k + 2."""
-    lines = [NAMES, *map(row, range(count))]
+    """The names and so many bars, each on a line of its own with a cell for each name. Bar k stands on line k + 2."""
+    more = "," * (changed.get(1, NAMES).count(",") - NAMES.count(","))
+    lines = [NAMES, *(row(k) + more for k in range(count))]
     for number, line in changed.items():
         lines[number - 1] = line
     return "".join(line + end for line in lines)
