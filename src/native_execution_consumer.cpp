@@ -6562,11 +6562,11 @@ bool NativeExecutionConsumer::preflight_bars(NativeStrategyHost& engine, const B
         const bool at_close = hours && native_calendar::in_session(*hours, at - 1)
             && !native_calendar::in_session(*hours, at);
         timestamped(at_close && !spec->closing_prints
-                        ? " lies at the close itself. If the feed sends closing prints, set closing_prints in "
-                          "the run's settings: 1 for one at the last close of each trading day, 2 if it sends one in "
-                          "front of each break inside that day as well, such as noon or the end of a night"
-                        : warmup_gap_text(" follows an in-session gap", " lies outside the trading hours", *spec,
-                                          bars[result.index - 1].timestamp, at).c_str(), "in_session_gap");
+            ? " lies at the close itself. If the feed sends closing prints, set closing_prints in the run's settings: "
+              "1 (in pineforge-live the word last) for one at the last close of each trading day, 2 if it sends one in "
+              "front of each break inside that day as well, such as noon or the end of a night"
+            : warmup_gap_text(" follows an in-session gap", " lies outside the trading hours", *spec,
+                              bars[result.index - 1].timestamp, at).c_str(), "in_session_gap");
         break;
     }
     case NativeInputPreflightError::CalendarFailure:
@@ -13580,11 +13580,11 @@ void NativeExecutionConsumer::name_input_at_a_close(const NativeStrategyHost& en
     // A day on the list of all trading days can go on there, too.
     if (dated_session(days, at)) return;
     name_live_input("live_input_at_a_close",
-                    "If this is a closing print, set closing_prints in the run's settings: 1 if the feed sends one at"
-                    " the last close of each trading day, 2 if it sends one in front of each break inside that day as"
-                    " well. If the feed stamps each bar at its end, stamp it at its opening. If trading goes on behind"
-                    " this close, leave out what comes then or give the run the longer hours. Otherwise requested bars,"
-                    " and with them trades, can differ from those of a run over history.", at);
+        "If this is a closing print, set closing_prints in the run's settings: 1 (in pineforge-live the word last) if"
+        " the feed sends one at the last close of each trading day, 2 if it sends one in front of each break inside"
+        " that day as well. If the feed stamps each bar at its end, stamp it at its opening. If trading goes on behind"
+        " this close, leave out what comes then or give the run the longer hours. Otherwise requested bars, and with"
+        " them trades, can differ from those of a run over history.", at);
 }
 
 void NativeExecutionConsumer::name_missing_print(const NativeStrategyHost& engine, std::int64_t now) {
@@ -14697,9 +14697,9 @@ std::optional<Bar> NativeExecutionConsumer::series_bar(std::size_t subscription)
 // Why a bar behind the end of trading is refused, after the words of every bar off the grid.
 static constexpr char kUnannouncedPrint[] =
     "native confirmed bar timestamp is out of order or off the input grid: it lies at the close "
-    "itself. If the feed sends closing prints, set closing_prints in the run's settings: 1 for one at the "
-    "last close of each trading day, 2 if it sends one in front of each break inside that day as well, such "
-    "as noon or the end of a night";
+    "itself. If the feed sends closing prints, set closing_prints in the run's settings: 1 (in pineforge-live "
+    "the word last) for one at the last close of each trading day, 2 if it sends one in front of each break "
+    "inside that day as well, such as noon or the end of a night";
 static constexpr char kEndedBar[] =
     "native confirmed bar timestamp is out of order or off the input grid: by the run's hours and "
     "listed dates the trading of the chart's bar that holds it was over";

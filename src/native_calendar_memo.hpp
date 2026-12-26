@@ -804,8 +804,9 @@ inline constexpr char kMissingPrint[] = "closing_print_missing";
 inline constexpr char kMissingPrintHint[] =
     "closing_prints is set, but no print came at this close. What ends there comes one bar late, and the strategy can"
     " make other trades than its backtest. If the feed sends none there, say so with closing_prints: 0 if it sends no"
-    " prints, 1 if it sends one at the last close of each trading day alone. If one is missing, hand it in: one more"
-    " bar, stamped at the close, with the last price and volume 0, in the feed and in the history file.";
+    " prints, 1 (in pineforge-live the word last) if it sends one at the last close of each trading day alone. If one"
+    " is missing, hand it in: one more bar, stamped at the close, with the last price and volume 0, in the feed and in"
+    " the history file.";
 // Whether `ms` lies behind a close that the hours extend, as in 0845-1345E0845-1346. The last minute
 // trades on there.
 bool in_extension(const SessionCalendar& calendar, int64_t ms, SessionDayMemo& memo);

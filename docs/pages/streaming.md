@@ -426,8 +426,8 @@ follows the same rule as every other chart: bars of the closed market are refuse
 
   `--syminfo closing_prints=all`, the file with the facts of a symbol and a native config
   take the numbers and the words. On hours with a break `pineforge-live` takes no 1 and no
-  `true`: they leave open what the feed sends there, so it names the times and asks for one of
-  the two words. In a program of your own it is the number:
+  `true` for a chart of minutes or hours: they leave open what the feed sends there, so it names
+  the times and asks for one of the two words. In a program of your own it is the number:
   `strategy_set_syminfo_metadata(s, "closing_prints", 2)`.
 
   The chart's last bar in front of such a close then waits for the print, a later input or
@@ -442,8 +442,8 @@ follows the same rule as every other chart: bars of the closed market are refuse
   Say what the feed sends, not more and not less. With 1 nothing waits in front of a break.
   If a print comes there all the same, the run names the first in the warning
   `live_input_at_a_close` (@ref report_schema): set 2 if the feed sends one there each time,
-  else leave it out, of the history file as well. `pineforge-live` refuses a history with such
-  a print and names its time.
+  else leave it out, of the history file as well. For a chart of minutes or hours
+  `pineforge-live` refuses a history with such a print and names its time.
 - Without that setting a bar stamped at the usual close that belongs to the chart's bar just
   ended is refused, and the refusal names the setting. A trade that is stamped at a close,
   and such a bar of the chart's own timeframe, the run takes. It names the first one in the

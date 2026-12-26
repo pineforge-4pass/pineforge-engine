@@ -1127,17 +1127,17 @@ at the close itself, such as 16:00. Say what the feed sends, not more and not le
   well, such as noon or the end of a night.
 
 `1` and `true` mean `last`, and `2` means `all`. On hours with a break `1` and `true` leave open
-what the feed sends there, so the run doesn't start with them: it names the times at which
-trading ends and asks for one of the two words. Only a feed of bars of a day or longer isn't
-asked, because no print can come in it.
+what the feed sends there, so a chart of minutes or hours doesn't start with them: the run names
+the times at which trading ends and asks for one of the two words. A chart of days, weeks or
+months isn't asked, because none of its bars ends at a break.
 
 The runner then takes these prints in the warmup and in the feed, each as a bar of its own on
 the chart. With `last` nothing waits for a print in front of a break: leave it out of the feed. If
-one comes all the same, the first is named on the screen. If the history has one, the run doesn't
-start, because a feed that sends them needs `all`. Without the setting the refusal of
-a bar at a close names it. With `--mode ticks`, and on hours such as `1700-1700`, no refusal
-comes: the run takes what is stamped at the close, and the warning `live_input_at_a_close`
-names the first one.
+one comes all the same, the first is named on the screen. If the history has one, a chart of
+minutes or hours doesn't start, because a feed that sends them needs `all`. Without the setting
+the refusal of a bar at a close names it. With `--mode ticks`, and on hours such as `1700-1700`,
+no refusal comes: the run takes what is stamped at the close, and the warning
+`live_input_at_a_close` names the first one.
 
 **If you aren't sure about closing prints, leave every one out, of the feed and of the
 history file, and don't set `closing_prints`.** With a feed of finished bars

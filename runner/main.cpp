@@ -1422,38 +1422,38 @@ std::string prints_question(const Config& config, std::int64_t at) {
         for (std::size_t part = 0; day && part < day->spans.size(); ++part)
             if (const auto end = day->spans[part].second; part + 1 == day->spans.size()
                 || calendar::trading_ends_at(*config.input_calendar, usual, end, memo)) ends.push_back(end);
-        if (ends.size() < 2) continue;
+        if (ends.empty()) continue;
         auto last = ends.back();
+        for (const auto end : ends) if (calendar::closes_trading_day(usual, {}, end)) last = end;
+        // Hours can go on for a while behind a break. What trades there belongs to the bar before it, whatever is said.
+        if (std::all_of(ends.begin(), ends.end(), [&](std::int64_t end) {
+                return end == last || calendar::in_extension(*config.input_calendar, end, memo); })) continue;
         std::string times;
-        for (const auto end : ends) {
-            times += (times.empty() ? "" : end == ends.back() ? " and at " : ", at ") + clock(end);
-            if (calendar::closes_trading_day(usual, {}, end)) last = end;
-        }
+        for (const auto ms : ends) times += (times.empty() ? "" : ms == ends.back() ? " and at " : ", at ") + clock(ms);
         const auto close = clock(last);
         const bool native = config.native.present;
         return std::string(native ? "closing_prints true in the native config" : "closing_prints=1")
             + " doesn't say enough on these hours: trading ends at " + times + " (" + usual.timezone + "), and " + close
             + " is the day's last close. " + (native ? "Set it to \"last\"" : "Set --syminfo closing_prints=last")
             + " if the feed sends a print at " + close + " alone, or " + (native ? "to \"all\"" : "closing_prints=all")
-            + " if it sends one at each of these times";
+            + " if it sends one at each of these times, and leave closing_prints out if it sends none";
     }
     return {};
 }
 // What a run has to know of its feed's closing prints before it starts, unless they come at each end of trading. With a
-// wrong answer it makes other trades than its backtest. A feed of whole days' bars has none, one of trades can.
+// wrong answer it makes other trades than its backtest. No bar of days, weeks or months ends at a break.
 void require_told_prints(const Config& config, const std::vector<pf_bar_t>& history) {
     namespace calendar = pineforge::native_calendar;
-    const bool within_days = config.input_clock->is_fixed();
-    if (!config.closing_prints || config.prints_at_breaks || (config.mode == "bars" && !within_days)) return;
+    const auto chart = calendar::parse_timeframe(config.script_tf);
+    if (!config.closing_prints || config.prints_at_breaks || !chart || !chart->is_fixed()) return;
     const auto& hours = *config.input_calendar;
     auto& memo = config.input_calendar_memo;
     for (const auto& bar : history)
-        if (within_days && !calendar::in_session(hours, bar.timestamp, memo)
-            && !calendar::in_extension(hours, bar.timestamp, memo) && ends_at_a_break(config, bar.timestamp))
+        if (!calendar::in_session(hours, bar.timestamp, memo) && !calendar::in_extension(hours, bar.timestamp, memo)
+            && ends_at_a_break(config, bar.timestamp))
             throw std::runtime_error(print_at_a_break_text(config, bar.timestamp));
-    if (config.last_print) return;
-    if (const auto question = prints_question(config, history.back().timestamp); !question.empty())
-        throw std::runtime_error(question);
+    const auto question = config.last_print ? std::string() : prints_question(config, history.back().timestamp);
+    if (!question.empty()) throw std::runtime_error(question);
 }
 // The strategy doesn't see an input bar that came too late for its chart bar, and a backtest has it in
 // that one. So the runner names the first, and the first print in front of a break.
