@@ -15,6 +15,9 @@ class Sha256 {
 public:
     Sha256() noexcept;
     void update(std::string_view bytes);
+    // The same as one.update(bytes) and then other.update(others), in less time than both. In one digest each step waits
+    // for the last one. x86 processors with the SHA instructions take the steps of the other digest meanwhile.
+    static void update_both(Sha256& one, std::string_view bytes, Sha256& other, std::string_view others);
     std::array<std::uint8_t, 32> digest() const noexcept;
     std::string hex_digest() const;
 

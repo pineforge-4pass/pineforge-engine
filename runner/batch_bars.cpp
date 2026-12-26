@@ -196,7 +196,8 @@ class Csv {
         const auto number = errno;
         throw FeedInputError(path_ + ": " + std::strerror(number), "feed_unreadable");
     }
-    void fill() {
+    // Reads on. The new text goes into the digest of the file, and with it `rows` into another one.
+    void fill(Sha256* hash = nullptr, string_view rows = {}) {
         const auto kept = input_.size();
         if (kept) std::memmove(text_.data(), input_.data(), kept);
         // Doubling keeps the work for a very long row in proportion to its length.
@@ -205,7 +206,10 @@ class Csv {
         if (in_.bad()) unreadable();
         end_ = in_.eof();
         const auto got = static_cast<std::size_t>(in_.gcount());
-        if (raw_) raw_->update({text_.data() + kept, got});
+        const string_view fresh(text_.data() + kept, got);
+        if (raw_ && hash) Sha256::update_both(*raw_, fresh, *hash, rows);
+        else if (raw_) raw_->update(fresh);
+        else if (hash) hash->update(rows);
         input_ = {text_.data(), kept + got};
     }
     // A row in which a quotation mark can hide others: one with a line end in a cell, and the last one of the file,
@@ -303,9 +307,13 @@ public:
         return true;
     }
     bool has_row() const { return !input_.empty() || !end_; }
-    bool more() {
-        if (end_) return false;
-        fill();
+    // Reads on if the file does. `rows`, the last ones that were read, go into their digest in either case.
+    bool more(Sha256& hash, string_view rows) {
+        if (end_) {
+            hash.update(rows);
+            return false;
+        }
+        fill(&hash, rows);
         return true;
     }
 private:
@@ -661,8 +669,11 @@ Bars csv_bars(const string& path, std::size_t expected, const string& frame, Csv
             continue;
         }
         if (result == PF_BAR_CSV_READ) {
-            flush();
-            if (csv.more()) continue;
+            // The digest of bars without closes takes them as they are, together with the next text (hash_rows).
+            if (aux) flush();
+            const auto last = bytes(rows.data() + hashed, (rows.size - hashed) * sizeof(pf_bar_t));
+            hashed = rows.size;
+            if (csv.more(hash, last)) continue;
             break;
         }
         const auto& row = csv.next();
