@@ -15,9 +15,10 @@
 // dirs: 2712
 // The series-origin tape reader also requires its feed and bounds, which
 // adds two files and two paths. So do the feeds of the two rows that read the
-// tapes under qty_step_mincontract/btc60 and requested_bar_grid/btc60.
-// files: 10251
-// paths: 12963
+// tapes under qty_step_mincontract/btc60 and requested_bar_grid/btc60. The list
+// of samebar_pyramiding_entries, tapes.hpp, adds one of each.
+// files: 10252
+// paths: 12964
 D tests/fixtures/add_sibling_margin
 D tests/fixtures/add_sibling_margin/tailb-adds-mkt-c0s0
 D tests/fixtures/add_sibling_margin/tailb-adds-mkt-c10s2
@@ -11736,6 +11737,7 @@ F tests/fixtures/samebar_pyramiding_entries/p7-explicit-order/meta.json
 F tests/fixtures/samebar_pyramiding_entries/p7-explicit-order/metrics.json
 F tests/fixtures/samebar_pyramiding_entries/p7-explicit-order/strategy.pine
 F tests/fixtures/samebar_pyramiding_entries/p7-explicit-order/tv_trades.csv
+F tests/fixtures/samebar_pyramiding_entries/tapes.hpp
 F tests/fixtures/script_cpp_abi/base149/README.md
 F tests/fixtures/script_cpp_abi/base149/headers.json.gz
 F tests/fixtures/script_cpp_abi/base149/manifest.json

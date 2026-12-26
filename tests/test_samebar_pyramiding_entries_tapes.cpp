@@ -1,6 +1,6 @@
 #include <pineforge/source/pine_strategy_host.hpp>
 
-#include "samebar_pyramiding_entries_tapes.hpp"
+#include "fixtures/samebar_pyramiding_entries/tapes.hpp"
 #include "samebar_pyramiding_fallback_cases.hpp"
 
 #include <cmath>

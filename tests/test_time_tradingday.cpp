@@ -160,28 +160,28 @@ static void test_empty_session_fallback() {
     CHECK(td == expected);
 }
 
-// TradingView's time_tradingday on TAIFEX 15-minute bars (Asia/Taipei, UTC+8;
-// day session 08:45-13:45, night session 15:00-05:00), from
-// a list of trades there: each entry's Signal is
-// "R|<chart bar open>|<1440 open>|<1440 close>|<D open>|<time_tradingday>|<n>",
-// times in Asia/Taipei, and every time_tradingday is 08:00 Asia/Taipei, 00:00
-// UTC of a date. The night session belongs to the day it ends on, and a session
-// of two windows trades Monday to Friday, so Friday's night session is Monday's.
-// The export has no T row (time_tradingday changing between two R rows), so a
-// night's 03:00 bar reads the value of that night's 15:00 row.
+// time_tradingday on 15-minute bars of Taiwan's index futures, as on TradingView:
+// 00:00 UTC of a date. A night session belongs to the next trading day, and a
+// session of two windows trades Monday to Friday, so Friday's night session is
+// Monday's. The hours are those of the exchange's trading rules for the contract,
+// in Asia/Taipei (UTC+8): day session 08:45-13:45, night session 15:00-05:00.
+// The dates are ordinary days of the public calendar for 2026, with no day off
+// between a night and its day, so each expected date follows from these rules.
+// A night's 03:00 bar has the value of its 15:00 bar: both belong to one session.
+// The days off are in test_time_tradingday_calendar.cpp, with their sources.
 static void test_taifex_night_session_trading_day() {
     std::printf("test_taifex_night_session_trading_day\n");
     for (const char* session : {"1500-0500,0845-1345", "1500-0500,0845-1345:23456"}) {
-        // Row R|2026-09-21 08:45|...|2026-09-21 08:00: Monday's day session.
+        // Monday 2026-09-21 08:45: the day session is Monday's own.
         CHECK(pine_time_tradingday(utc_ms(2026, 9, 21, 0, 45, 0), session, "Asia/Taipei")
               == utc_ms(2026, 9, 21, 0, 0, 0));
-        // Row R|2026-09-21 15:00|...|2026-09-22 08:00: Monday's night session is Tuesday's.
+        // Monday 2026-09-21 15:00: the night session is Tuesday's.
         CHECK(pine_time_tradingday(utc_ms(2026, 9, 21, 7, 0, 0), session, "Asia/Taipei")
               == utc_ms(2026, 9, 22, 0, 0, 0));
         // Tuesday 2026-09-22 03:00, the same night past midnight.
         CHECK(pine_time_tradingday(utc_ms(2026, 9, 21, 19, 0, 0), session, "Asia/Taipei")
               == utc_ms(2026, 9, 22, 0, 0, 0));
-        // Row R|2026-10-02 15:00|...|2026-10-05 08:00: Friday's night session is Monday's.
+        // Friday 2026-10-02 15:00: the night session is Monday's.
         CHECK(pine_time_tradingday(utc_ms(2026, 10, 2, 7, 0, 0), session, "Asia/Taipei")
               == utc_ms(2026, 10, 5, 0, 0, 0));
         // Saturday 2026-10-03 03:00, the same night past midnight.
