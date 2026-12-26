@@ -2944,6 +2944,12 @@ int64_t internal::TradingPeriod::row_instant(int64_t stamp, CalendarPeriod unit,
         const auto* const listed = day_on_list(*date, tz, session);
         if (listed && stamp < listed->first) return listed->first;
     }
+    // So can a date with hours of its own.
+    if (const auto date = stamps == RowStamps::plain && TradingCalendarScope::corrects_days(tz, session)
+            ? date_by_label(stamp, tz) : std::nullopt) {
+        const auto own = TradingCalendarScope::corrected_day(stamp, tz, session, *date);
+        if (own && !own->carried && stamp < own->bounds.open) return own->bounds.open;
+    }
     const auto instant = labelled(stamp, unit, tz, session, stamps);
     return stamps == RowStamps::own_close ? instant : std::max(stamp, instant);
 }
@@ -10530,8 +10536,15 @@ std::optional<internal::TradingPeriod> internal::TradingPeriod::at(
     if (!period) return seen;
     if (!charted) {
         period->open = opened_by_hours(period->first_date, period->open);
-        if (period->next_open) period->next_open = TradingCalendarScope::behind_own_dates(
-            std::numeric_limits<int64_t>::max(), *period->next_open, tz, session);
+        // If the usual hours open the next one for a date that has hours of its own, these say when it opens. A Monday
+        // can open on its morning, although its night is usually Friday's evening, and up to then a Saturday that
+        // trades lies in this week.
+        if (const auto usual = period->next_open) {
+            const auto own = !TradingCalendarScope::corrects_days(tz, session) ? std::nullopt
+                : TradingCalendarScope::corrected_day(ms, tz, session, recurring_date(*usual, tz, session));
+            period->next_open = own && !own->carried ? own->bounds.open : TradingCalendarScope::behind_own_dates(
+                std::numeric_limits<int64_t>::max(), *usual, tz, session);
+        }
         return period;
     }
 
