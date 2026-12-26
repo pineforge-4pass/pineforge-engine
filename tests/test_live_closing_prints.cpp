@@ -44,10 +44,9 @@
 // - A print in front of a break inside the day, for which nothing waits.
 // - A print on a day that the list of all trading days opens off the usual grid. A finished run counts it from the
 //   usual opening there, and the day's rows from its own.
-// - The time of a requested day on a chart of days, where that list opens the day later than the hours do. A live run
-//   has the list's opening, and a finished one that of the chart's bar.
 // - The time of a fill in a chart's bar that opens ahead of its day's first trade. Live it is that trade's, and in a
-//   finished run the bar's. So the evening of that list opens with a bar of each chart.
+//   finished run the bar's. So the evening of that list opens with a bar of each chart, and by single trades a chart of
+//   days makes no request there.
 //
 // The rows are of 15 minutes, of 5 or of one, and the dates are made up. The prices jump, so that a wrong bar shows in
 // the trades.
@@ -421,7 +420,7 @@ int main() {
             for (const bool prints : {false, true})
                 count({share, chart, requests_on(chart), prints, at(live_day, 570), trades, listed_late});
             auto requests = requests_on(chart);
-            if (chart == std::string("1D")) requests.clear();  // see NOT ASKED YET
+            if (trades && chart == std::string("1D")) requests.clear();  // see NOT ASKED YET
             for (const Odd& days : {listed_evening, listed_later})
                 count({share, chart, requests, false, at(live_day, 570), trades, days});
         }
@@ -445,7 +444,7 @@ int main() {
         for (const char* const chart : {"15", "60", "240", "1D", "1W"})
             for (const Part& hours : {Part{570, 765}, Part{570, 1020}, Part{1050, 1140}}) {
                 std::vector<std::string> requests{"1D", "1W"};
-                if (chart == std::string("1D")) requests.erase(requests.begin());  // see NOT ASKED YET
+                if (trades && chart == std::string("1D")) requests.erase(requests.begin());  // see NOT ASKED YET
                 count({share, chart, requests, false, at(live_day, 570), trades,
                        {"that list with a Saturday, day 12", {{12, {hours}}}, {}, true}});
             }
@@ -487,6 +486,10 @@ int main() {
     const Odd first{"that list, and a Saturday that opens a month", {{26, {{570, 960}}}}, {}, true};
     for (const char* const chart : {"60", "2D", "1W"})
         count({by_date, chart, {"1W", "1M"}, false, at(23, 570), false, first, 30});
+    // The live run begins inside that Saturday. A request in the chart's own length has the chart's bar there, too.
+    for (const bool trades : {false, true})
+        for (const char* const chart : {"1D", "1M"})
+            count({by_date, chart, {chart}, false, at(26, 750), trades, first, 30});
     // The last bar of these charts holds the print. By trades a run has to begin where a chart bar opens.
     const std::vector<const char*> wide{"45", "60", "240"};
     odd(share, wide, listed);
