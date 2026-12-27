@@ -274,10 +274,13 @@ out the orders and writes them down. It sends them to nobody unless you name an 
 
 **This lesson hands in closed bars (`--mode bars`), which is right for trying it out and wrong for
 real orders: with 2.0.0 and 2.0.2 every market order leaves one chart bar late,** on an hourly chart
-an hour, on a daily chart a day. For real orders feed single trades (`--mode ticks`). Or let the
-strategy trade on the close, with `--override process_orders_on_close=true`, and test it with the
-same setting: then a market order leaves in time, but a stop, a limit or a target still waits for
-the end of its chart bar.
+an hour, on a daily chart a day. For real orders feed single trades (`--mode ticks`); a script with
+`request.security` or `varip` is refused there. Or let the strategy trade on the close, with
+`--override process_orders_on_close=true`, and test it with the same setting: then a market order
+leaves in time, but a stop, a limit or a target still waits for the end of its chart bar.
+
+**A script that has `request.security` or `varip` AND a stop, a limit or a target can't trade in time
+with 2.0.0 or 2.0.2 in either way: don't let it send real orders.**
 
 **Give your inputs and settings to this program as options, such as `--input "Fast length=5"`, or
 `--override default_qty_type=fixed --override default_qty_value=1` for orders of one contract.** It
