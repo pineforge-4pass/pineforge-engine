@@ -1,5 +1,8 @@
 # Native live runner
 
+**We have tested live runs with made-up and recorded prices, and never with an order at a real
+broker.**
+
 **Don't let 2.0.0 or 2.0.2 send real orders from closed bars (`--mode bars`): every market order
 leaves one chart bar late,** on an hourly chart an hour, on a daily chart a day. Finer bars don't
 change that, and a stop or a target leaves when its chart bar is over at the earliest. Feed single

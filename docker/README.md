@@ -1264,8 +1264,9 @@ values the strategy declares:
   failed later with a text-only run-spec error;
 - an input this compiled strategy cannot honour (a default the transpiler could
   not resolve): `setting_unsupported` (the legacy getter took the value);
-- a title two inputs share: `setting_rejected`, `reason` `ambiguous_key` (the
-  legacy setter set both). Give the inputs unique titles in the Pine source;
+- a title two inputs share: it names the first of them alone, and nothing says so
+  (the legacy setter set both). Write `Length#2` for the second and `Length#3` for
+  the third, or give the inputs unique titles in the Pine source;
 - a color input given as text: `setting_rejected` with an integer-parse
   reason. The measured `"color.blue"` request reports `expected_integer`;
   source inspection gives `invalid_integer_or_trailing_bytes` for `"#FF0000"`,

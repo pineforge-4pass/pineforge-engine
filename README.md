@@ -1,7 +1,7 @@
 > [!IMPORTANT]
 > **The public test corpus is closed. Reason: TradingView's Terms of Use.**
 >
-> **Check PineForge with your own strategy instead:** run it in your TradingView account, export the list of trades, run the same strategy in PineForge, and compare the two, trade by trade.
+> **Check PineForge with your own strategy instead:** run it in your TradingView account, export the list of trades (a paid plan can), run the same strategy in PineForge, and compare the two, trade by trade.
 
 # PineForge
 
