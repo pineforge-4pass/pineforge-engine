@@ -4,8 +4,8 @@
 leaves one chart bar late,** on an hourly chart an hour, on a daily chart a day. Finer bars don't
 change that, and a stop or a target leaves when its chart bar is over at the earliest. Feed single
 trades (`--mode ticks`). Or let the strategy trade on the close, with
-`--override process_orders_on_close=true`, and test it with the same setting: then the order leaves
-in time.
+`--override process_orders_on_close=true`, and test it with the same setting: then a market order
+leaves in time, but a stop, a limit or a target still waits for the end of its chart bar.
 
 **Before you start a live run, give your inputs and settings to the program as options, such as
 `--input "Length=9" --override default_qty_type=fixed --override default_qty_value=1`.**
