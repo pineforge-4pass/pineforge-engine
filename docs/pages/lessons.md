@@ -272,6 +272,13 @@ In a backtest all bars are there from the start. In a live run the strategy firs
 and then gets each new bar when that bar is over. The program `pineforge-live` does this. It works
 out the orders and writes them down. It sends them to nobody unless you name an address.
 
+**This lesson hands in closed bars (`--mode bars`), which is right for trying it out and wrong for
+real orders: with 2.0.0 and 2.0.2 every market order leaves one chart bar late,** on an hourly chart
+an hour, on a daily chart a day. For real orders feed single trades (`--mode ticks`). Or let the
+strategy trade on the close, with `--override process_orders_on_close=true`, and test it with the
+same setting: then a market order leaves in time, but a stop, a limit or a target still waits for
+the end of its chart bar.
+
 **Give your inputs and settings to this program as options, such as `--input "Fast length=5"`, or
 `--override default_qty_type=fixed --override default_qty_value=1` for orders of one contract.** It
 doesn't read `PINEFORGE_INPUTS` and `PINEFORGE_OVERRIDES` from lesson 4, and it doesn't say so yet:
