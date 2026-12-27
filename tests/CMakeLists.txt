@@ -1902,6 +1902,10 @@ add_test(NAME test_request_feed_inventory_admission
 add_test(NAME test_selected_window_plan_python
     COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_selected_window_plan_python.py)
 
+# examples/receiver.py: each order goes out once and in turn, whatever ends or fails.
+add_test(NAME test_example_receiver
+    COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_example_receiver.py)
+
 # Selected-window files that use pytest: Python3 -B -m pytest on the literal
 # path, from the repository root. No check that pytest is installed: the test
 # environment must provide it, and a missing pytest fails these rows.
