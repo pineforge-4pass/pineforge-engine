@@ -283,6 +283,11 @@ them says it, too: in the report and on the screen, and `pineforge-live` with a 
 start. When a profile's days off end ahead of the last bar, you read that in the same places,
 and a live run that comes to their end says it then.
 
+A holiday on which your market still trades for some hours is a short day if the exchange has a
+daily bar of that date: give its hours in `session_corrections`, too. By its date alone a week
+can show its close before it is over. If the exchange counts such hours for the next trading
+day, the date stays a day off.
+
 The report names the profile, its day and the sum of its file, the names that you have
 set over it, whose days off counted, and of each date with hours of its own whether it is the
 profile's or yours (`applied_runtime.market_profile`). `pineforge-live` says the same in one
