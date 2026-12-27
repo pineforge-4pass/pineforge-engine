@@ -1,5 +1,12 @@
 # Native live runner
 
+**Don't let 2.0.0 or 2.0.2 send real orders from closed bars (`--mode bars`): every market order
+leaves one chart bar late,** on an hourly chart an hour, on a daily chart a day. Finer bars don't
+change that, and a stop or a target leaves when its chart bar is over at the earliest. Feed single
+trades (`--mode ticks`). Or let the strategy trade on the close, with
+`--override process_orders_on_close=true`, and test it with the same setting: then the order leaves
+in time.
+
 **Before you start a live run, give your inputs and settings to the program as options, such as
 `--input "Length=9" --override default_qty_type=fixed --override default_qty_value=1`.**
 `pineforge-live` doesn't read `PINEFORGE_INPUTS` and `PINEFORGE_OVERRIDES`, the settings that the
@@ -649,6 +656,10 @@ position is valued at every finer bar. No report field is silently excluded from
 the confirmed-bar E2E comparison.
 
 ## Service operation
+
+**This command sends orders from closed bars, so with 2.0.0 and 2.0.2 a market order leaves one
+chart bar late. For real orders hand in single trades and write `--mode ticks`, as the top of this
+page says.**
 
 ```sh
 pineforge-live run --strategy strategy.so --warmup history-15m.csv --script-tf 15 \
