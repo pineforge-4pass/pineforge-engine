@@ -129,7 +129,7 @@ Three things help you to read it right:
 - Times are in UTC.
 - A position that is still open at the last bar stands in the list of trades, with the last
   price as its exit. It doesn't count among the closed trades.
-- The drawdown on the page counts open profit, too. The one in the line above counts closed
+- The drawdown on the page counts open losses, too. The one in the line above counts closed
   trades only, so the page can show a deeper one.
 
 [Trading metrics](@ref metrics) explains each statistic, and [Report schema](@ref report_schema)
