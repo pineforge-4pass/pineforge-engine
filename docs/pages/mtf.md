@@ -1101,7 +1101,9 @@ If an order can fill in the same bar, as with `process_orders_on_close` or
 
 So name each day off in `session_holidays` and each short day with its hours in
 `session_corrections`. Name all of them: on daily bars, a run that was told of one day doesn't
-warn of the others.
+warn of the others. A holiday on which the market still trades for some hours is a short day,
+too, if the exchange has a daily bar of that date: by its date alone a week can show its close
+before it is over.
 
 A date in `session_holidays` names the trading day whose last part ends on it. For a market that was
 shut on Thursday, 10 October 2024, that is `20241010` with the night first, as in

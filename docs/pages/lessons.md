@@ -19,8 +19,10 @@ strategy that the [MACD tutorial](@ref tutorial_macd) explains:
 
 ```bash
 mkdir -p lessons && cd lessons
-curl -fsSL -o strategy.pine https://raw.githubusercontent.com/pineforge-4pass/pineforge-engine/main/tutorial/macd/strategy.pine
+[ -e strategy.pine ] || curl -fsSL -o strategy.pine https://raw.githubusercontent.com/pineforge-4pass/pineforge-engine/main/tutorial/macd/strategy.pine
 ```
+
+A file of that name that is there already stays as it is.
 
 Put your own bars beside it, under the name `ohlcv.csv`. The file can have one of two forms:
 
@@ -37,10 +39,11 @@ and names the line and the column of the mark, unless it stands in the last cell
 hides nothing. It can't see a missing mark if the next cell in marks begins with a comma or a
 line end, spaces aside.
 
-If you have no prices at hand, this fetches a made-up week of them:
+If you have no prices at hand, this fetches a made-up week of them, unless there is an
+`ohlcv.csv` already:
 
 ```bash
-curl -fsSL -o ohlcv.csv https://raw.githubusercontent.com/pineforge-4pass/pineforge-engine/main/tutorial/data/made_up_15m_7d.csv
+[ -e ohlcv.csv ] || curl -fsSL -o ohlcv.csv https://raw.githubusercontent.com/pineforge-4pass/pineforge-engine/main/tutorial/data/made_up_15m_7d.csv
 ```
 
 Then say which market the bars come from, in a file with the name `market.json`. This one
