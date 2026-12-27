@@ -1,5 +1,13 @@
 # Native live runner
 
+**Before you start a live run, give your inputs and settings to the program as options, such as
+`--input "Length=9" --override default_qty_type=fixed --override default_qty_value=1`.**
+`pineforge-live` doesn't read `PINEFORGE_INPUTS` and `PINEFORGE_OVERRIDES`, the settings that the
+image takes for a backtest, and it doesn't say so yet: it then trades with the script's own values
+and sizes ([known issues of live runs](https://github.com/pineforge-4pass/pineforge-engine/issues/1810)).
+Before you name an address for the orders, run it once without one, and look at the size in the
+first order, under `contracts`: `pineforge-live actions --ledger L --after 0`.
+
 ## In 2.0.0 and 2.0.2, a price of 0 in your feed can send out real orders
 
 **`pineforge-live` takes a price of 0 for a real price, and no warning says so: in our test, with a long position and a stop at 95, it sent out a sell order at 0, and two bars later a new buy order.** This happens if your feed writes zeros while trading is halted, or for a minute without a trade. Unless your market can really trade at 0, as a spread can, put these three lines today where your own program sends its events to `pineforge-live`:

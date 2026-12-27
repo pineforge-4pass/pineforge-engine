@@ -272,6 +272,12 @@ In a backtest all bars are there from the start. In a live run the strategy firs
 and then gets each new bar when that bar is over. The program `pineforge-live` does this. It works
 out the orders and writes them down. It sends them to nobody unless you name an address.
 
+**Give your inputs and settings to this program as options, such as `--input "Fast length=5"`, or
+`--override default_qty_type=fixed --override default_qty_value=1` for orders of one contract.** It
+doesn't read `PINEFORGE_INPUTS` and `PINEFORGE_OVERRIDES` from lesson 4, and it doesn't say so yet:
+it then trades with the script's own values and sizes. Before you name an address, look at the size
+in the first order, under `contracts`. The command for that stands further down.
+
 The program takes a strategy as a compiled library. The image can make it and leave it in a folder
 of yours. That folder has to be empty:
 
