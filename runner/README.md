@@ -3,9 +3,13 @@
 **Don't let 2.0.0 or 2.0.2 send real orders from closed bars (`--mode bars`): every market order
 leaves one chart bar late,** on an hourly chart an hour, on a daily chart a day. Finer bars don't
 change that, and a stop or a target leaves when its chart bar is over at the earliest. Feed single
-trades (`--mode ticks`). Or let the strategy trade on the close, with
-`--override process_orders_on_close=true`, and test it with the same setting: then a market order
-leaves in time, but a stop, a limit or a target still waits for the end of its chart bar.
+trades (`--mode ticks`); a script with `request.security` or `varip` is refused there. Or let the
+strategy trade on the close, with `--override process_orders_on_close=true`, and test it with the
+same setting: then a market order leaves in time, but a stop, a limit or a target still waits for
+the end of its chart bar.
+
+**A script that has `request.security` or `varip` AND a stop, a limit or a target can't trade in time
+with 2.0.0 or 2.0.2 in either way: don't let it send real orders.**
 
 **Before you start a live run, give your inputs and settings to the program as options, such as
 `--input "Length=9" --override default_qty_type=fixed --override default_qty_value=1`.**
