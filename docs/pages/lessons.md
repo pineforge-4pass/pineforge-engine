@@ -227,7 +227,8 @@ bash backtest.sh \
 
 What you don't name keeps its value from the script. The report page shows what you have set, under
 "Set for this run". A title that the script doesn't have stops the run, and `report.json` then says
-`unknown input key`.
+`unknown input key`. If two inputs share a title, the title names the first one alone, and nothing
+says so: write `Length#2` for the second and `Length#3` for the third.
 
 To compare some values, let the terminal try them one after the other:
 
@@ -279,6 +280,9 @@ and then gets each new bar when that bar is over. The program `pineforge-live` d
 out the orders and writes them down. It sends them to nobody unless you name an address. Before you
 name one, go through the six steps at the top of
 [the list on live runs](https://github.com/pineforge-4pass/pineforge-engine/issues/1810).
+
+**We have tested live runs with made-up and recorded prices, and never with an order at a real
+broker.**
 
 **This lesson hands in closed bars (`--mode bars`), which is right for trying it out and wrong for
 real orders: with 2.0.0 and 2.0.2 every market order leaves one chart bar late,** on an hourly chart
@@ -399,9 +403,10 @@ says. One build makes the program, `build-live/bin/pineforge-live`, and your lib
 ## Lesson 7: a stream of your own {#lesson_own_stream}
 
 In lesson 6 the new bars came out of a file. Here they come from a program of yours, trade by
-trade, while the run goes on. That is also the way for real orders: from trades a market order leaves
-in time. Where the program gets its trades is up to you: an exchange, your broker, a database. As in
-lesson 6, the run sends its orders to nobody unless you name an address, and before that come
+trade, while the run goes on. That is also the way for real orders, for from trades a market order
+leaves in time; we have never tried it with an order at a real broker. Where the program gets its
+trades is up to you: an exchange, your broker, a database. As in lesson 6, the run sends its orders
+to nobody unless you name an address, and before that come
 [the six steps](https://github.com/pineforge-4pass/pineforge-engine/issues/1810).
 
 Between the two stands a file, `trades.csv`. Your program, the source, adds one line to it for

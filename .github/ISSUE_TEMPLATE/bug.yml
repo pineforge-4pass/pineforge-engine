@@ -36,10 +36,12 @@ body:
       label: Market, timeframe and period
       description: Only if a result differs from TradingView.
       placeholder: EXCHANGE:SYMBOL, 15 minutes, 1 to 7 May 2026
-  - type: textarea
-    id: trades
+  - type: input
+    id: first-trade
     attributes:
-      label: TradingView's list of trades
+      label: The first trade that differs
       description: >-
-        Only if a result differs. Export the list from TradingView and drop the file here.
-        It is the quickest way to the cause.
+        Only if a result differs from TradingView. One line is enough: the first trade that
+        isn't the same, with its number, its time and its price in both. The exported list
+        isn't needed.
+      placeholder: "Trade 14, 5 May 2026, 10:15: 101.25 in TradingView, 101.50 here"
