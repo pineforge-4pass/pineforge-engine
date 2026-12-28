@@ -42,7 +42,7 @@ DEFAULT_IMAGE = os.environ.get(
 # release that has the auxiliary feed. A released one stays here for good, for people run
 # a newer tree with that image. An older producer could ignore BUILD_ONLY and execute bars.
 _BUILD_ONLY_ENTRYPOINTS = (
-    "345b1f19e071b2547336ea172029ef46d86a008e6857cc59ec3d3d9941d1090e",  # this tree
+    "89193d5bc764aea1e4233528897ac99b92106a1b58f231ea2d6242dba2185fd1",  # this tree
     "a4464c433bf3690e44d024b915dcbacfab2d7ad084b05da4efe8b5886dcb0f58",  # 2.0.2
 )
 # Earlier producers support build-only, but omit the auxiliary feed flags.

@@ -633,7 +633,7 @@ group_limit="$(cat /sys/fs/cgroup/memory.max 2>/dev/null || cat /sys/fs/cgroup/m
 # image measurements in memory-management.md fit a fixed header cost plus
 # roughly one MiB per 780 square KiB of generated code. Beyond 2 MiB continue
 # at the last slope, rather than squaring arbitrarily large files.
-compile_estimate=""
+compile_estimate="" compile_takes=""  # the second is said if the system ends the compiler
 if cpp_bytes=$(wc -c < "${SRC}") && [[ ${cpp_bytes} =~ ^[[:space:]]*[0-9]+$ ]]; then
     cpp_kib=$((cpp_bytes / 1024))
     if (( cpp_kib <= 2048 )); then
@@ -641,6 +641,7 @@ if cpp_bytes=$(wc -c < "${SRC}") && [[ ${cpp_bytes} =~ ^[[:space:]]*[0-9]+$ ]]; 
     else
         compile_estimate=$((552 + (4096 * (cpp_kib - 1024) + 390) / 780))
     fi
+    compile_takes=" Compiling this strategy takes about ${compile_estimate} MiB."
 fi
 compiler_memory=()
 compiler_disk=""
@@ -668,6 +669,10 @@ if [[ "${group_limit}" =~ ^[0-9]{1,18}$ ]]; then  # a container without a limit 
     # Round the recommended size up to whole MiB. This is advice, not a guard.
     if [[ -n "${compile_estimate}" ]]; then
         compile_room=$(((compile_estimate * 11 + 9) / 10))
+        # The estimate goes by the length alone. Where there was more and it wasn't enough, it would help nobody.
+        if (( group_limit / 1048576 >= compile_estimate )); then
+            compile_takes=" Compiling this strategy takes more than the $((group_limit / 1048576)) MiB of this container."
+        fi
         if (( group_limit / 1048576 < compile_room )); then
             spill=""
             if [[ -z "${compiler_disk}" ]]; then
@@ -737,7 +742,7 @@ PY
     fi
 fi
 
-# The Python that both compile paths start with: our_fault(prefix, first_error, estimate) is what the user
+# The Python that both compile paths start with: our_fault(prefix, first_error, takes) is what the user
 # reads when the compiler names an error in C++ that our converter wrote. A full folder and a
 # compiler killed for want of memory are nobody's fault, and there it says what helps.
 our_fault_py() {
@@ -748,7 +753,7 @@ import sys
 from pathlib import Path
 
 
-def our_fault(prefix, first_error, estimate):
+def our_fault(prefix, first_error, takes):
     if "No space left on device" in first_error:
         folder = os.environ.get("TMPDIR") or "/tmp"
         helps = ("start the container with --shm-size=256m" if folder == "/dev/shm"
@@ -756,9 +761,8 @@ def our_fault(prefix, first_error, estimate):
         return ("[pineforge] The compiler found no space for a file. Its own files lie in"
                 f" {folder}: {helps}.\n")
     if "Killed signal" in first_error:
-        need = f" Compiling this strategy takes about {estimate} MiB." if estimate else ""
         return ("[pineforge] The compiler was stopped because the container has no memory left."
-                f"{need} Give it more memory, or compile elsewhere with PINEFORGE_BUILD_ONLY=1"
+                f"{takes} Give it more memory, or compile elsewhere with PINEFORGE_BUILD_ONLY=1"
                 " and bring the library here."
                 + ("" if os.environ.get("COMPILER_DISK") != "missing" else
                    " With a disk for its files the compiler needs less: start the container with"
@@ -815,7 +819,7 @@ if [[ "${TRANSPILED}" == "true" ]]; then
         fi
         if [[ -n "${first_error}" ]]; then
             { our_fault_py; echo 'sys.stderr.write(our_fault(*sys.argv[1:]))'; } \
-                | COMPILER_DISK="${compiler_disk}" python3 - "${PREFIX}" "${first_error:0:4000}" "${compile_estimate}" || true
+                | COMPILER_DISK="${compiler_disk}" python3 - "${PREFIX}" "${first_error:0:4000}" "${compile_takes}" || true
         fi
         exit 3
     fi
@@ -851,7 +855,7 @@ else
     if [[ "${SELECTED}" == "true" && -n "${INVENTORY_IN}" ]]; then
         BOUND_INVENTORY="${WORK}/request_feed_inventory.json"
     fi
-    { our_fault_py; cat <<'PY'; } | COMPILER_DISK="${compiler_disk}" python3 - "${PREFIX}" "${SRC}" "${SO}" "${BOUND_INVENTORY}" "${INVENTORY_IN}" "${TRANSPILED}" "${compile_estimate}" ${compiler_memory[@]+"${compiler_memory[@]}"} || exit "$?"
+    { our_fault_py; cat <<'PY'; } | COMPILER_DISK="${compiler_disk}" python3 - "${PREFIX}" "${SRC}" "${SO}" "${BOUND_INVENTORY}" "${INVENTORY_IN}" "${TRANSPILED}" "${compile_takes}" ${compiler_memory[@]+"${compiler_memory[@]}"} || exit "$?"
 import ctypes
 import errno
 import fcntl
@@ -1110,7 +1114,7 @@ class CompileGuard:
 
 
 def main():
-    prefix, source, shared_object, bound_inventory, inventory, transpiled, estimate, *compiler_memory = sys.argv[1:]
+    prefix, source, shared_object, bound_inventory, inventory, transpiled, takes, *compiler_memory = sys.argv[1:]
     guard = CompileGuard()
     try:
         guard.capture()
@@ -1130,7 +1134,7 @@ def main():
                 if first is None and guard.killed:  # g++ itself, so it could not say so
                     first = b"Killed signal"
                 if first is not None:
-                    guard.message(our_fault(prefix, first.decode("utf-8", "replace"), estimate))
+                    guard.message(our_fault(prefix, first.decode("utf-8", "replace"), takes))
             return status
         if bound_inventory:
             guard.message("[pineforge] binding request-feed inventory ...\n")

@@ -107,6 +107,8 @@ NO_MEMORY = (
     "[pineforge] The compiler was stopped because the container has no memory left."
     " Compiling this strategy takes about 552 MiB. Give it more memory, or compile elsewhere"
     " with PINEFORGE_BUILD_ONLY=1 and bring the library here.\n")
+# In a container with more than the estimate the number would send nobody anywhere.
+MORE_THAN = NO_MEMORY.replace("takes about 552 MiB", "takes more than the {} MiB of this container")
 A_DISK = (" With a disk for its files the compiler needs less: start the container with"
           " --mount type=volume,dst={}.\n")
 
@@ -226,7 +228,7 @@ def test_a_compiler_killed_without_a_disk_is_told_of_one(tmp_path, limit, disk, 
     (box.indir / "strategy.pine").write_text("//@version=6\nstrategy('x')\n")
     result = box.run({"STUB_GXX_SAYS": KILLED, "STUB_LIMIT": limit, **guard})
     assert result.returncode == 3, result.stderr
-    below = NO_MEMORY[:-1] + A_DISK.format(box.root / "tmp") if disk else NO_MEMORY
+    below = MORE_THAN.format(1024)[:-1] + A_DISK.format(box.root / "tmp") if disk else NO_MEMORY
     assert result.stderr.endswith(f"[pineforge] compile failed\n{below}"), result.stderr
 
 
