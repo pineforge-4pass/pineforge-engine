@@ -618,8 +618,12 @@ These rules keep the run right:
   older to give. Don't write it by the clock on your wall alone: a trade can still be on its way.
   **On a market that closes, as shares and futures do, write that line at every close,** before the
   first trade that is stamped at the close or later: else a position that your script closes at the
-  end of the day (`immediately = true`) can stay open until the next morning. Ask your broker first
-  what becomes of an order that comes behind the close: if it refuses it, leave this line out.
+  end of the day (`immediately = true`) can stay open until the next morning. On a day that closes
+  early it is that day's close, and the run has to know the day's hours before it comes
+  (`--syminfo session_corrections=20261224=0930-1300`): else `session.islastbar` is true on no bar of
+  that day. **Leave out the trades from outside the hours that you have named:** the run makes chart
+  bars of them and sends orders on them. For real orders ask your broker first what becomes of an order
+  that comes behind the close: if it refuses it, leave this line out.
 - If you don't have the quantity, leave its place empty: `1777486500000,1000.25,`. The bars then
   have no volume.
 

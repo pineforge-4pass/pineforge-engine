@@ -15,7 +15,10 @@ the end of its chart bar.
 with `pineforge-live` 2.0.0 or 2.0.2 in either way: don't let it send real orders.**
 
 **On a market that closes, as shares and futures do, a program that feeds single trades should hand
-in each close as well:** `{"type":"time","ts":1798491600000}`, with the close in milliseconds. Send it
+in each close as well:** `{"type":"time","ts":1798491600000}`, with the close in milliseconds. On a day
+that closes early take that day's close, and name the day with its hours to the run before it comes
+(`--syminfo session_corrections=20261224=0930-1300`): else `session.islastbar` is true on no bar of that
+day, and an exit that waits for it doesn't come at all. Send it
 before the first trade that is stamped at the close or later, and only when no earlier trade can still
 come: otherwise the run stops. With trades alone a last chart bar that the close cuts short, such as
 15:30 to 16:00 on an hourly chart of a US share, isn't over at the close but with the first trade
@@ -26,6 +29,15 @@ broker first what becomes of an order that comes behind the close: if it refuses
 out, else your account keeps the position.** More in
 [the list on live runs](https://github.com/pineforge-4pass/pineforge-engine/issues/1810), in the row
 on the day's last bar.
+
+**Such a program should also leave out the trades from outside the hours that you have named, before it
+numbers them,** such as a US share's before 9:30 and from 16:00 on with `0930-1600`: the run makes chart
+bars of them and sends orders on them, in the evening and early in the morning. Then it has to hand in
+each close as said above: without these trades the day's last bar is over only the next morning, also on
+a chart of 5, 15 or 30 minutes. If your run has had such trades already, leaving them out from now on
+isn't enough: begin anew. How, says
+[the list on live runs](https://github.com/pineforge-4pass/pineforge-engine/issues/1810), in the row on
+these trades.
 
 **Before you start a live run, give your inputs and settings to the program as options, such as
 `--input "Length=9" --override default_qty_type=fixed --override default_qty_value=1`.**
