@@ -103,9 +103,14 @@ def test_it_answers_whether_a_disk_has_the_room(tmp_path, room, setting, answer)
 @pytest.mark.parametrize("guard", [{}, {"PINEFORGE_COMPILE_WALL_MS": "9007199254740990"}], ids=["plain", "guarded"])
 @pytest.mark.parametrize("size,setting,files,said", [
     (256 * MIB, {}, True, "into files, which takes longer"), (1024 * MIB - 1, {}, True, None),
-    (256 * MIB, {"PINEFORGE_HEAP_FILES": "off"}, False, "needs about 384 MiB"),
-    (256 * MIB, {"PINEFORGE_COMPILE_AS_BYTES": str(1 << 40)}, False, "needs about 384 MiB"),
-], ids=["256-MiB", "less-than-1-GiB", "no-files", "a-limit-for-the-compiler"])
+    (1024 * MIB, {}, True, None), (64 * 1024 * MIB, {}, True, None),
+    (256 * MIB, {"PINEFORGE_HEAP_FILES": "off"}, False, "takes about 552 MiB"),
+    (1024 * MIB, {"PINEFORGE_HEAP_FILES": "off"}, False, None),
+    (256 * MIB, {"PINEFORGE_COMPILE_AS_BYTES": str(1 << 40)}, False, "takes about 552 MiB"),
+    (2048 * MIB, {"PINEFORGE_COMPILE_AS_BYTES": str(1 << 40)}, False, None),
+    ("max", {}, False, None), (9223372036854771712, {}, False, None),
+], ids=["256-MiB", "less-than-1-GiB", "1-GiB", "64-GiB", "no-files", "1-GiB-no-files", "a-limit-for-the-compiler",
+        "2-GiB-a-limit-for-the-compiler", "no-limit", "older-no-limit"])
 def test_the_script_takes_files_where_they_lie_on_a_disk(tmp_path, size, setting, files, said, guard):
     box = Box(tmp_path)
     shows_a_container(box)
@@ -114,8 +119,9 @@ def test_the_script_takes_files_where_they_lie_on_a_disk(tmp_path, size, setting
     result = assert_full_control(box, {"STUB_NEWER": str(size), **setting, **guard})
     told = [line for line in result.stderr.decode().splitlines() if "MiB" in line]
     assert len(told) == (said is not None) and all(said in line for line in told), told
+    small = size != "max" and size < 1024 * MIB
     words = (["--param", "ggc-min-expand=100", "--param", "ggc-min-heapsize=16777216", "-wrapper",
-              f"env,LD_PRELOAD={library},PINEFORGE_COMPILE_HEAP_BYTES={size // 8}"] if files else
-             ["--param", "ggc-min-expand=5", "--param", "ggc-min-heapsize=8192"])
+              f"env,LD_PRELOAD={library},PINEFORGE_COMPILE_HEAP_BYTES={size // (8 if small else 4)}"] if files else
+             ["--param", "ggc-min-expand=5", "--param", "ggc-min-heapsize=8192"] if small else [])
     arguments = box.compiled.read_text().splitlines()
     assert arguments[4:6 + len(words)] == ["-shared", *words, f"-I{box.prefix}/include"]

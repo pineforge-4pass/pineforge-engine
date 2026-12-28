@@ -141,6 +141,9 @@ release `X.Y.Z`, `engineX.Y.Z-codegenX.Y.Z`.
 docker pull ghcr.io/pineforge-4pass/pineforge-release:latest
 ```
 
+When setting Docker's `--memory`, compare the [measured compiler peaks](@ref memory_compile)
+with the memory needed for the run and allow the larger amount.
+
 Run the tutorial MACD strategy entirely inside the container; the image
 transpiles the `.pine` with its own codegen:
 
