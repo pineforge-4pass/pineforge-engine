@@ -18,11 +18,13 @@
 #include <orders/risk.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cassert>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <initializer_list>
 #include <limits>
 #include <optional>
 #include <stdexcept>
@@ -99,8 +101,16 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
 
         // The host supplies the trade-list owners at the start of calculate().
         void start() override { start_book(); }
+        using Desk::Changes;
+        using Desk::SameExit;
+        using Desk::Stood;
+        using Desk::account_as;
+        using Desk::account_close_waits;
+        using Desk::begin_changes;
         using Desk::bind_trails;
         using Desk::book_revision;
+        using Desk::call_anew;
+        using Desk::changes_;
         using Desk::comes_to_start;
         using Desk::count_here;
         using Desk::counts_every_lot;
@@ -109,18 +119,22 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
         using Desk::each_trail;
         using Desk::end_collected;
         using Desk::end_moved_exits;
+        using Desk::exit_from;
         using Desk::first_place;
         using Desk::follows;
+        using Desk::go_back;
         using Desk::halts_at_starts;
         using Desk::in_round;
         using Desk::legs_left;
         using Desk::match_pool;
+        using Desk::note;
         using Desk::note_opener;
         using Desk::play_calls;
         using Desk::play_waiting;
         using Desk::release_lot;
         using Desk::retire;
         using Desk::sees_opening;
+        using Desk::send_at;
         using Desk::sends_in;
         using Desk::show_new;
         using Desk::slot_of;
@@ -137,6 +151,7 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
         }
         void executed(const order_machine::Fill& fill) override {
             Desk::executed(fill);
+            if (!requested(fill.terms)) run.end_calls(); // their orders have their turns now
             if (!fill.refused) run.traded(fill);
         }
         void calls_come() override { run.calls_come(); }
@@ -334,6 +349,116 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
         std::optional<order_machine::Fill> traded_; // until it is written, with all that it opens
     } requests{*this};
 
+    // The calls that the script has made in its last calculation, as long as the orders that they have sent have had
+    // no turn yet. An order that the host sends beside them can trade ahead of these, at once or at a turn of its own.
+    // Then the calls are made again on the position that it leaves (docs/order-machine.md, rule 6).
+    struct Calls {
+        // The door that a call has come through. The host's own checks belong to HostExit and Bracket. A SameExit has
+        // come again in words that stood in the machine, see JournalDesk::SameExit.
+        enum class Door : std::uint8_t {
+            Entry, Order, Close, CloseAll, Exit, HostExit, Bracket, Cancel, CancelAll, SameExit
+        };
+        // One call in the script's words. A script calls on every bar, and mostly no call is made again. So it is one
+        // row that is written, and its texts stand in `letters`, one behind the other. A call for exits that comes
+        // again, in the same words or at other prices, has no row: its words stand in the machine, which writes down
+        // the step (`before`). It gets one here when the calls are taken back.
+        struct Call {
+            struct Text {
+                static constexpr std::uint32_t none = std::numeric_limits<std::uint32_t>::max(); // it says nothing here
+                std::uint32_t at, size;
+            };
+            Door door;
+            bool buys = false, immediately = false;
+            bool thrown = false;   // its program has caught what it threw
+            bool has_step = false; // the machine has written one for it
+            int group_kind = 0, qty_kind = -1;
+            std::uint64_t place = 0; // of a close, see OrderLink::close; of a SameExit in `same`
+            std::array<Text, 11> texts;
+            std::array<double, 9> numbers;
+            std::size_t steps;    // so many had been written ahead of it
+            std::size_t declared; // see Declared
+            std::uint64_t batch;
+            // A size in cash or percent is worked out for this one. Each gets it when they are taken back first.
+            std::optional<pine::orders::Moment> moment;
+            std::int32_t bar; // see CallOrigin
+        };
+        template<class T> using Rows = std::vector<T, ::pineforge::detail::Live<T>>;
+        using Repeated = Rows<std::optional<JournalDesk::SameExit>>;
+        std::basic_string<char, std::char_traits<char>, ::pineforge::detail::Live<char>> letters;
+        Rows<Call> made;
+        std::size_t used = 0; // only this prefix belongs to the calculation; reuse the other rows
+        Rows<JournalDesk::SameExit> same;
+        // What the script had declared. The first row is written ahead of its first new word since these calls began.
+        // Without one all of them have what stands in the run.
+        struct Declared {
+            std::size_t steps; // see Call::steps
+            pine::orders::Settings settings;
+            pine::orders::RiskLimits limits;
+        };
+        Rows<Declared> declared;
+        // A converted script sends nothing beside its calls. So its run keeps none, unless its host does.
+        bool kept = false;
+        bool open = false;   // the calculation is on
+        bool looked = false; // the look behind it is over
+        bool begun = false;  // there is one of them, with a row or a step
+        bool lost = false;   // there was no room for one, so none of them can be made again
+        JournalDesk::Changes before; // what they have changed
+        // Tests can enable assertions when the library doesn't. Keep the same layout in both.
+        JournalDesk::Stood all; // populated only by assertion builds
+        double here = 0;             // the price at which they were made
+        double price = 0, rate = 1;  // for the moment of those that have none yet
+        std::int32_t bar = 0;
+        const Call* again = nullptr; // the one that is made again
+        // The batch that had its turn last. The calls up to this one have had theirs as well.
+        std::optional<std::uint64_t> turn;
+        // While an order of the host trades ahead of them: the script's orders as they waited before it, and the last
+        // ticket given until then.
+        struct Waited {
+            order_machine::Name id;
+            order_machine::Ticket place;
+        };
+        Rows<Waited> waited;
+        order_machine::Ticket previous = 0;
+        bool taken_back = false;
+        bool made_again = false; // since the orders were published last
+    } calls;
+    bool keeps_calls() const noexcept { return calls.kept && calls.open && !calls.again && !machine.in_round(); }
+    void begin_calls();
+    // A named close or exit with no target needs an earlier call to give it one on replay.
+    bool can_come_to_stand() const noexcept { return calls.begun && calls.used != 0; }
+    // Null for a text that the call doesn't have. `rest` writes what else it says.
+    Calls::Call& keep_call(Calls::Door door, std::initializer_list<const std::string*> texts);
+    template<class Rest>
+    Kept keep(Calls::Door door, std::initializer_list<const std::string*> texts, const Rest& rest) {
+        if (!calls.begun) begin_calls();
+        try {
+            rest(keep_call(door, texts));
+        } catch (...) {
+            calls.lost = true;
+            throw;
+        }
+        ++calls.used;
+        return Kept(*this);
+    }
+    void keep_exit(Calls::Door door, const ExitWords& call, const ExitAlertTexts* alerts);
+    void make(const Calls::Call& call);
+    void end_calls() noexcept { calls.begun = false; }
+    // The script declares something else, about its orders or about the risk.
+    template<class Change>
+    void declares(const Change& change) {
+        const auto row = [&](std::size_t steps) { calls.declared.push_back({steps, settings, risk.limits()}); };
+        if (calls.begun && calls.declared.empty()) row(0);
+        change();
+        if (calls.begun) row(calls.before.steps.size());
+    }
+    // Each call that has only a step gets a row, in its place among the others.
+    void write_steps(Calls::Repeated said);
+    static bool as_before(const JournalDesk::Stood& then, const JournalDesk::Stood& now, bool account_closes);
+    // Around the trade of such an order.
+    void take_calls_back();
+    void make_calls_again();
+    void make_again(std::size_t from, std::size_t to);
+
     // order_machine::Host and Money, for an order of either kind.
     void at_turn(const order_machine::Order&, double raw, double price,
                  const order_machine::Machine::Preferred&, const order_machine::Machine::Take&,
@@ -450,6 +575,7 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
     // one before is asked first. One-based as well.
     std::array<std::size_t, 16> note_behind{};
     std::size_t last_note = 0;
+    std::pair<std::size_t, std::size_t> default_leg{}; // exit note and its default comment number
     // With none of its lots open a close makes no order and changes nothing
     // in the machine. Its words need no number: nothing would use them.
     bool nothing_to_close(const std::string& entry_id) const;

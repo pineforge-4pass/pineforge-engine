@@ -1575,10 +1575,9 @@ Machine::Machine(const Machine& held, const order_action::SizeStep& unit) : Mach
     restore(std::move(state));
 }
 
-void Machine::restore(State state) {
+void Machine::index_names(State& state, std::size_t places) {
     // Replaying first appearances puts each split before the same new id.
     // Only a repeat after the last insertion can have split the table again.
-    const auto saved = state.name_places;
     state.seen_at = State::Names(state.seen.pool());
     state.name_places = State::first_places;
     for (std::size_t i = 0; i < state.seen.size(); ++i) {
@@ -1586,7 +1585,11 @@ void Machine::restore(State state) {
         const auto name = state.seen[i];
         state.seen_at.add(state, name_hash(name), state.seen.rows_[i], name);
     }
-    state.name_places = std::max(state.name_places, saved);
+    state.name_places = std::max(state.name_places, places);
+}
+
+void Machine::restore(State state) {
+    index_names(state, state.name_places);
     changed_orders();
     state_ = std::move(state);
     told_ = state_.tail;
@@ -1656,17 +1659,18 @@ bool Machine::may_have_exit(const std::string& key) const {
     return found;
 }
 
-template<class Self, class Use>
-void Machine::each_count(Self& self, Use use) {
-    constexpr bool reads = std::is_const_v<Self>;
-    // Of the calls only one of the account's keeps a count, for the lots that open later.
-    const auto wished = [&](auto& wish) {
-        auto steps = wish.steps();
-        if (!steps) return;
-        use(*steps);
-        if constexpr (!std::is_const_v<std::remove_reference_t<decltype(wish)>>)
-            wish = QuantityIntent::counted(*steps, wish.units());
-    };
+// The counts of a call, an exit and an order. Of a const one they are only read.
+// Of the calls only one of the account's keeps one, for the lots that open later.
+template<class Wish, class Use>
+static void counts_of_wish(Wish& wish, const Use& use) {
+    auto steps = wish.steps();
+    if (!steps) return;
+    use(*steps);
+    if constexpr (!std::is_const_v<Wish>) wish = QuantityIntent::counted(*steps, wish.units());
+}
+
+template<class Exit, class Use>
+static void counts_of_exit(Exit& x, const Use& use) {
     const auto each_price = [&](auto& prices) {
         for (auto& price : prices) {
             use(price.steps);
@@ -1674,28 +1678,35 @@ void Machine::each_count(Self& self, Use use) {
             if (price.last_call) use(price.last_call->units);
         }
     };
+    counts_of_wish(x.wish, use);
+    use(x.plan);
+    use(x.made);
+    if constexpr (std::is_const_v<Exit>) {
+        each_price(x.work);
+    } else {
+        const auto own = x.work.edit();
+        each_price(own);
+    }
+}
+
+template<bool reads, class Order, class Use>
+static void counts_of_order(Order& order, const Use& use) {
+    use(order.steps);
+    use(order.lowered);
+    if constexpr (!reads) use(order.spare); // what a limit has left over has no say in the unit
+}
+
+template<class Self, class Use>
+void Machine::each_count(Self& self, Use use) {
+    constexpr bool reads = std::is_const_v<Self>;
     auto& state = self.state_;
-    for (auto& call : state.cover) wished(call.wish);
+    for (auto& call : state.cover) counts_of_wish(call.wish, use);
     for (auto& lot : state.lots) {
         use(lot.steps);
         use(lot.size);
-        for (auto& x : lot.exits) {
-            wished(x.wish);
-            use(x.plan);
-            use(x.made);
-            if constexpr (reads) {
-                each_price(x.work);
-            } else {
-                const auto own = x.work.edit();
-                each_price(own);
-            }
-        }
+        for (auto& x : lot.exits) counts_of_exit(x, use);
     }
-    const auto both = [&](auto& order) {
-        use(order.steps);
-        use(order.lowered);
-        if constexpr (!reads) use(order.spare); // what a limit has left over has no say in the unit
-    };
+    const auto both = [&](auto& order) { counts_of_order<reads>(order, use); };
     for (auto& order : state.orders) both(order);
     for (auto& row : state.at_market) use(row.steps);
     auto& book = state.book;
@@ -1725,6 +1736,7 @@ void Machine::each_count(Self& self, Use use) {
 }
 
 void Machine::count_in(const order_action::SizeStep& unit) {
+    changes_more();
     each_count(*this, [&](Steps& steps) { steps = recount(steps, market_.step, unit); });
     holdings_ = {};
     for (const auto& lot : lots()) holdings_.add(lot.steps, lot.below);
@@ -2821,7 +2833,11 @@ std::pair<Steps, std::size_t> Machine::prepare_close(const Scope& scope) {
     std::size_t count = 0;
     bool seen = false;
     each_named(scope.id, [&](std::size_t place, const Lot& lot) {
-        if (!round_) sleep_exits(state_.lots[place]); // in one they have their turns before it
+        if (!round_) { // in one they have their turns before it
+            // The order itself comes only behind this, and what is taken back then stands as it did before the call.
+            if (!lot.exits.empty()) changes_more();
+            sleep_exits(state_.lots[place]);
+        }
         held = wrapped_sum(held, lot.steps);
         seen |= lot.seen;
         ++count;
@@ -3368,6 +3384,289 @@ void Machine::trade_first(const detail::Borrowed<bool()>& trade,
     if (!here && taken && (moved || (waits && exits_)) && !account_waits()) call_again();
 }
 
+void Machine::note(Stood& stood) const {
+    stood.orders.clear();
+    stood.calls.clear();
+    stood.lots.clear();
+    stood.groups.clear();
+    // Only the group that has the name now. An older one under it can still have members.
+    const auto name = [&](const Instruction& terms, Ticket team) {
+        if (team && state_.groups.find(group_key(terms.group)) == std::optional{team})
+            stood.groups.push_back({terms.group, team});
+    };
+    for (const auto& order : orders()) {
+        if (order.terms.key.number()) continue;
+        stood.orders.push_back(order);
+        name(order.terms, order.team);
+    }
+    for (const auto& call : cover()) stood.calls.push_back(call);
+    for (const auto& lot : lots()) {
+        if (lot.exits.empty()) continue;
+        stood.lots.push_back({lot.number, lot.exits, lot.spent});
+        for (const auto& x : lot.exits) name(x.terms, x.team);
+    }
+    stood.step = market_.step;
+}
+
+// The orders of the account and then its calls, as they stand in their lists.
+template<class Visit>
+static void each_of_account(const Machine& machine, OrderQueue::const_iterator first, Visit visit) {
+    for (; first != machine.orders().end(); ++first)
+        if (first->margin) visit(first->place);
+    for (const auto& call : machine.cover())
+        if (is_account_call(call.terms)) visit(call.number);
+}
+
+void Machine::begin_changes(Changes& changes) const {
+    changes.steps.clear();
+    changes.levels.clear();
+    changes.prices.clear();
+    changes.orders.clear();
+    changes.added.clear();
+    changes.unit = market_.step;
+    changes.whole = false;
+    changes.account.clear();
+    each_of_account(*this, first_possible_call(), [&](Ticket own) { changes.account.push_back(own); });
+    changes.names = state_.seen.size();
+    changes.places = state_.name_places;
+    changes.margin_calls = state_.margin_calls;
+}
+
+bool Machine::account_as(const Changes& changes) const {
+    std::size_t count = 0;
+    bool same = true;
+    each_of_account(*this, first_possible_call(), [&](Ticket own) {
+        same = same && count < changes.account.size() && changes.account[count] == own;
+        ++count;
+    });
+    return same && count == changes.account.size();
+}
+
+bool Machine::account_close_waits() const {
+    if (std::any_of(first_possible_call(), orders().end(), [](const Order& o) { return o.margin && o.close; })) return true;
+    for (const auto* round = round_; round; round = round->outer)
+        for (const auto* rows : {&round->turn, &round->later, &round->calls})
+            if (std::any_of(rows->begin(), rows->end(), [](const Queued& row) { return row.account && row.waits(); }))
+                return true;
+    return false;
+}
+
+Machine::Changes::Renewal::Renewal(const Order& order, bool moves) noexcept
+    : steps(order.steps), lowered(order.lowered), spare(order.spare), sent(order.sent),
+      batch(order.terms.batch), call(order.terms.call), opened(order.terms.opened), rank(order.terms.rank),
+      highest(order.terms.highest), subgroup(order.terms.group.subgroup), ticks_through(order.terms.ticks_through),
+      from(order.terms.from), side(order.side), funding(order.terms.funding), once_per_lot(order.terms.once_per_lot),
+      account_call(order.terms.account_call), as_sent(order.terms.as_sent) {
+    if (moves) moved = Moved{order.price, order.first_leg, order.armed, order.start_ahead, order.no_side};
+}
+
+void Machine::Changes::Renewal::restore(Order& order, Ticket before) const noexcept {
+    auto& terms = order.terms;
+    terms.batch = batch;
+    terms.call = call;
+    terms.opened = opened;
+    terms.rank = rank;
+    terms.highest = highest;
+    terms.group.subgroup = subgroup;
+    terms.ticks_through = ticks_through;
+    terms.from = from;
+    terms.funding = funding;
+    terms.once_per_lot = once_per_lot;
+    terms.account_call = account_call;
+    terms.as_sent = as_sent;
+    order.side = side;
+    order.steps = steps;
+    order.lowered = lowered;
+    order.spare = spare;
+    order.sent = sent;
+    // One that kept its place goes on as prices have left it since then.
+    if (!moved) return;
+    order.place = before;
+    order.price = moved->price;
+    order.first_leg = moved->first_leg;
+    order.armed = moved->armed;
+    order.start_ahead = moved->start_ahead;
+    order.no_side = moved->no_side;
+}
+
+void Machine::take_back(const Changes& changes, std::size_t index) {
+    const auto& step = changes.steps[index];
+    if (step.order) {
+        const auto slot = std::find_if(state_.orders.begin(), state_.orders.end(),
+                                       [&](const Order& order) { return order.place == step.now; });
+        assert(slot != state_.orders.end());
+        auto& order = *slot;
+        auto old = changes.orders[step.levels];
+        // An order that has come since then can have given the book another unit.
+        if (changes.unit != market_.step)
+            counts_of_order</*reads=*/false>(old, [&](Steps& steps) { steps = recount(steps, changes.unit, market_.step); });
+        assert(step.moved == old.moved.has_value());
+        old.restore(order, step.before);
+        return;
+    }
+    const auto standing = std::find_if(state_.cover.begin(), state_.cover.end(),
+                                       [&](const Cover& call) { return call.number == step.now; });
+    assert(standing != state_.cover.end());
+    auto& call = *standing;
+    call.number = step.before;
+    if (step.moved) {
+        auto level = changes.levels.begin() + static_cast<std::ptrdiff_t>(step.levels);
+        for (auto& leg : call.legs.edit()) leg.level = *level++;
+    }
+    auto price = changes.prices.begin() + static_cast<std::ptrdiff_t>(step.prices);
+    each_named(call.scope.id, [&](std::size_t place, const Lot&) {
+        for (auto& x : state_.lots[place].exits) {
+            if (x.cover != step.now) continue;
+            x.cover = step.before;
+            if (!step.moved) continue;
+            x.legs = call.legs;
+            for (auto& order : x.work.edit()) {
+                order.place = price->place;
+                order.level = price->level;
+                order.leg = price->leg;
+                order.first_leg = price->first_leg;
+                ++price;
+                order.client_terms = x.legs[order.leg].client_terms;
+                // As the call had left them (as_called()).
+                if (order.reservation) order.reservation = order.last_call = Grant{order.level, order.steps, order.client_terms};
+            }
+        }
+    });
+    assert(!step.moved || price == (index + 1 < changes.steps.size()
+        ? changes.prices.begin() + static_cast<std::ptrdiff_t>(changes.steps[index + 1].prices) : changes.prices.end()));
+}
+
+void Machine::put_back(const Stood& stood) {
+    if (!state_.at_market.empty()) write_out();
+    // An order that has come since then can have given the book another unit.
+    const bool recounts = stood.step != market_.step;
+    const auto in_its_unit = [&](Steps& steps) { steps = recount(steps, stood.step, market_.step); };
+    const auto leaves = [&](const Instruction& terms, Ticket team, Ticket number) {
+        if (!team) return;
+        members_.erase(std::pair{team, number});
+        state_.groups.erase(group_key(terms.group));
+    };
+    for (const auto& order : orders())
+        if (!order.terms.key.number()) leaves(order.terms, order.team, order.joined);
+    state_.orders.erase_if(0, [](const Order& order, std::size_t) { return !order.terms.key.number(); });
+    for (auto order : stood.orders) {
+        if (recounts) counts_of_order</*reads=*/false>(order, in_its_unit);
+        if (!order.close && !order.margin) awaited_ += book_units(std::abs(order.steps), market_.step);
+        state_.orders.emplace_back(std::move(order));
+    }
+    state_.orders.sort_by_place();
+    state_.cover.clear();
+    for (auto call : stood.calls) {
+        if (recounts) counts_of_wish(call.wish, in_its_unit);
+        state_.cover.push_back(std::move(call));
+    }
+    calls_by_name_.clear();
+    new_exit_key();
+    exits_ = 0;
+    auto next = stood.lots.begin();
+    for (auto& lot : state_.lots) {
+        for (const auto& x : lot.exits) leaves(x.terms, x.team, x.number);
+        if (next == stood.lots.end() || next->lot != lot.number) {
+            lot.exits.clear();
+            lot.spent = {};
+            continue;
+        }
+        lot.exits = next->exits;
+        if (recounts)
+            for (auto& x : lot.exits) counts_of_exit(x, in_its_unit);
+        lot.spent = next->spent;
+        exits_ += lot.exits.size();
+        ++next;
+    }
+    assert(next == stood.lots.end());
+    // Each group has its name again, and then its members.
+    for (const auto& [group, team] : stood.groups) state_.groups.claim(group_key(group), team);
+    ++names_;
+}
+
+void Machine::gone_back(const Changes& changes) {
+    if (!state_.at_market.empty()) write_out();
+    if (!changes.added.empty()) {
+        state_.orders.erase_if(0, [&](const Order& order, std::size_t) {
+            return std::binary_search(changes.added.begin(), changes.added.end(), order.place);
+        });
+    }
+    if (!changes.orders.empty()) state_.orders.sort_by_place();
+    closes_ = 0;
+    for (std::size_t slot = 0; slot < orders().size(); ++slot) {
+        const auto& order = orders()[slot];
+        closes_ += order.ends_with_lots();
+        if (order.trailing()) trails_.add(order.place, slot);
+        if (order.team) members_[{order.team, order.joined}] = {Member::Kind::Order, 0, slot};
+    }
+    for (auto& lot : state_.lots) {
+        for (const auto& x : lot.exits) enter(lot, x);
+        if (!lot.exits.empty()) ask_again(lot);
+    }
+    if (state_.seen.size() != changes.names || state_.name_places != changes.places) {
+        while (state_.seen.size() > changes.names) state_.seen.pop_back();
+        index_names(state_, changes.places);
+    }
+    named_ = {};
+    known_ = {};
+    state_.margin_calls = changes.margin_calls;
+    earlier_.clear();
+    ++legs_left_;
+    ++book_revision_; // an exit can have more units than it had, so this is no loss
+    changed_orders();
+    tickets_moved();
+    reset_book();
+}
+
+void Machine::call_anew(double price, bool looked, const detail::Borrowed<void()>& calls) {
+    const Ticket before = state_.tail;
+    {
+        // They are calls of a calculation, whatever is on here.
+        struct Beside {
+            Machine& machine;
+            Round* const round;
+            const double here;
+            ~Beside() {
+                machine.round_ = round;
+                machine.state_.here = here;
+            }
+        } beside{*this, std::exchange(round_, nullptr), std::exchange(state_.here, price)};
+        if (beside.round && !closes_wait()) {
+            // A fill in a round leaves the projected book as the calculation has left it. Closes that wait have
+            // played into it anew behind this one (trade_first).
+            reset_book();
+            play_waiting();
+        }
+        calls();
+        if (looked && exits_) {
+            // As closing_look(), for the exits that have come with these calls. All others have seen this price.
+            stands(mark(price), 0, !market_.trail_counts_call);
+            Round round{match_, mark(price), price, From::NextPoint, Visit::AfterClose};
+            for (auto& lot : state_.lots)
+                for (std::size_t i = 0; i < lot.exits.size(); ++i) {
+                    auto& x = lot.exits[i];
+                    if (x.trail.place > before && (x.trail.best || market_.trail_counts_call))
+                        advance(lot, x, round, price);
+                }
+        }
+    }
+    if (!round_) return;
+    // Whoever has the turn here asks for what has waited since before its round.
+    const auto waits = [&](Ticket place) {
+        for (auto* round = round_; place > before && round; round = round->outer)
+            if (place > round->through) round->tickets.set(place, round->through);
+    };
+    for (const auto& order : orders())
+        if (!order.terms.key.number()) waits(order.place);
+    for (const auto& call : cover()) waits(call.number);
+    for (const auto& lot : lots())
+        for (const auto& x : lot.exits) {
+            waits(x.cover);
+            for (const auto& own : x.work) waits(own.place);
+        }
+    tickets_moved();
+}
+
 bool Machine::account_waits() const {
     return std::any_of(cover().begin(), cover().end(), [](const Cover& call) { return is_account_call(call.terms); })
         || std::any_of(orders().begin(), orders().end(), [](const Order& order) { return order.margin; });
@@ -3624,7 +3923,7 @@ Machine::Quote Machine::quote(Instruction terms, Side side, OrderSize size, Pric
 }
 
 Outcomes Machine::place(Quote&& next, Ticket replace) {
-    return submit(std::move(next), {replace, 0}, 0);
+    return submit_at(std::move(next), {replace, 0}, 0, previous(replace), false);
 }
 
 Outcomes Machine::amend(Address target, Quote&& next) {
@@ -3632,18 +3931,24 @@ Outcomes Machine::amend(Address target, Quote&& next) {
     check(old != state_.orders.end(), "ticket", "a working order", target.place);
     // Only the same order can stay when this call gets no units. A call of
     // another kind of price or another group takes the older one away.
-    if (!member(target, *old, next.order))
-        return submit(std::move(next), {target.place, 0}, 0);
-    const Ticket continuing = next.order.steps ? target.place : 0;
-    return submit(std::move(next), target, continuing);
+    const bool same = member(target, *old, next.order);
+    if (!same) target.owner = 0;
+    const Ticket continuing = same && next.order.steps ? target.place : 0;
+    return submit_at(std::move(next), target, continuing, old, same);
 }
 
 Outcomes Machine::submit(Quote&& quote, Address target, Ticket continuing) {
+    const auto old = previous(target.place);
+    const bool same = old != state_.orders.end() && member(target, *old, quote.order);
+    return submit_at(std::move(quote), target, continuing, old, same);
+}
+
+Outcomes Machine::submit_at(Quote&& quote, Address target, Ticket continuing, OrderQueue::iterator old,
+                            bool same_member) {
     auto& orders = state_.orders;
     auto& next = quote.order;
     const auto why = quote.why;
     const Ticket before = target.place;
-    const auto old = previous(before);
     const bool found = old != orders.end();
     check(found == (before != 0), "ticket", "a working order or zero", before);
     const bool amend = found && target.owns(*old, next);
@@ -3662,7 +3967,7 @@ Outcomes Machine::submit(Quote&& quote, Address target, Ticket continuing) {
     // The same order called again keeps its turn. Compare the working ticks,
     // not the raw call prices. Another size, tick, function or group takes a
     // new turn, also in the calculation that sent the first one.
-    const bool keep_place = amend && next.steps && member(target, *old, next)
+    const bool keep_place = same_member && next.steps
         && old->price.level == next.price.level && old->price.limit == next.price.limit
         && old->steps == next.steps;
     const auto keep_earlier = [&](bool corrected) {
@@ -3683,12 +3988,53 @@ Outcomes Machine::submit(Quote&& quote, Address target, Ticket continuing) {
             earlier_.push_back({*old, state_.tail, corrected});
         }
     };
+    // The undo record and the move itself must agree on whether the slot stays.
+    const bool moves = !keep_place && continuing && next.steps && next.price.kind != Price::Market
+        && !next.close && !round_ && same_member && may_move(*old);
+    Changes* renewal = nullptr;
+    bool added = false;
+    if (changes_ && !changes_->whole && (found || next.steps || waits)) {
+        // Arming a stop-limit assigns a new ticket before a program order
+        // can trade. As for a new stop-limit, restore the whole snapshot:
+        // a renewal step alone cannot undo against a ticket that has moved.
+        const bool again = found && !round_
+            && (old->price.kind == Price::Limit || old->price.kind == Price::Stop)
+            && (keep_place || (moves && (old->terms.group.kind == Group::None || stays_member(*old))));
+        // member() establishes the target and group, but neither of the other names.
+        if (again && !old->close && !old->margin && !next.margin && !old->terms.key.number()
+            && old->terms.key == next.terms.key && old->terms.lot_id == next.terms.lot_id) {
+            // Grow both tables before publishing either row or announcing a departure.
+            const auto room = [](auto& rows) {
+                const auto size = rows.size();
+                if (size < rows.capacity()) return;
+                if (size == rows.max_size()) throw std::length_error("too many order renewals");
+                rows.reserve(size ? size + std::min(size, rows.max_size() - size) : 1);
+            };
+            room(changes_->steps);
+            room(changes_->orders);
+            renewal = changes_;
+        } else if (!found && !round_ && next.steps && !next.close && !next.margin
+                   && !next.terms.key.number() && next.terms.group.kind == Group::None
+                   && (next.price.kind == Price::Limit || next.price.kind == Price::Stop)) {
+            // This only appends a row. Neither the existing orders nor their
+            // groups change. A stop-limit, in contrast, can get a new place.
+            added = true;
+        } else {
+            changes_more();
+        }
+    }
+    const auto remember = [&] {
+        renewal->steps.push_back({before, before, sends_in(), renewal->orders.size(),
+                                  renewal->prices.size(), !keep_place, true});
+        renewal->orders.emplace_back(*old, !keep_place);
+    };
     if (keep_place) {
         keep_earlier(correction);
-        if (old->terms.key != next.terms.key) changed_orders();
+        if (renewal) remember();
+        if (!renewal && old->terms.key != next.terms.key) changed_orders();
         else if (old->side != next.side) changed_prices();
         else changed_queue();
-        if (old->terms.lot_id != next.terms.lot_id) orders_by_name_.clear();
+        if (!renewal && old->terms.lot_id != next.terms.lot_id) orders_by_name_.clear();
         next.terms.batch = old->terms.batch; // its turn among the batches too
         old->terms = std::move(next.terms);
         standing_.last_call = std::max(standing_.last_call, old->terms.call);
@@ -3724,16 +4070,17 @@ Outcomes Machine::submit(Quote&& quote, Address target, Ticket continuing) {
     // The same order at another price or with other units. Only its row goes behind the
     // others, but the client hears first that the old place is given up. In a round that would
     // still be the older order, see called_here().
-    if (continuing && next.steps && next.price.kind != Price::Market && !next.close
-        && !round_ && member(target, *old, next) && may_move(*old)) {
+    if (moves) {
         auto& order = *old;
         const std::size_t slot = old - orders.begin();
         removing_order(order);
+        if (renewal) remember();
         order.terms = std::move(next.terms);
         order.spare = next.spare;
         [[maybe_unused]] const bool moved = move_order(slot, 0, order.terms.call, order.terms.batch,
                                                        next.side, next.sent, next.steps);
         assert(moved);
+        if (renewal) renewal->steps.back().now = order.place;
         join_round(order.terms.from, order.place);
     } else {
         // What it has played stays in the book, also when the fills of this round are counted anew (trade_first()).
@@ -3745,6 +4092,7 @@ Outcomes Machine::submit(Quote&& quote, Address target, Ticket continuing) {
         if (found) displace(old, continuing, result);
         if (!next.steps && !waits) return result;
         put_last(std::move(next));
+        if (added) changes_->added.push_back(state_.tail);
         if (round_) round_->called = true;
         if (round_ && correction) round_->corrected.push_back(state_.tail);
     }
@@ -4932,6 +5280,7 @@ Outcomes Machine::remove_selected(const storage::Index<>& tickets, const Targets
         look_at_lots();
         return result;
     }
+    changes_more();
     changed_queue();
     Withdrawals withdrawals{result, state_.here};
     struct Removal { Group::Kind kind; storage::SavedName name; Ticket team; };
@@ -5035,6 +5384,7 @@ void Machine::look_at_lots(Ticket through) {
 #ifdef NDEBUG
     if (settled) return;
 #endif
+    if (!settled) changes_more();
     const auto before = book_revision_;
     Round round{match_, mark(state_.here), state_.here, From::NextPoint, Visit::Calculation};
     round.look_at = through;
@@ -5098,6 +5448,7 @@ Outcomes Machine::cancel_all(const Stays& stays) {
     Outcomes result(output_);
     Withdrawals withdrawals{result, state_.here};
     if (!state_.at_market.empty()) write_out();
+    if (!orders().empty() || !cover().empty() || exits_) changes_more();
     const auto goes = [&](const Order& order) { return !stays || !stays(order); };
     for (const auto& order : orders()) {
         if (!goes(order)) continue;
@@ -5592,6 +5943,7 @@ Outcome Machine::reserve_cover(Cover&& next, Ticket replace) {
         // It can have been a call for other lots.
         if (old == state_.cover.end()) old = std::find_if(state_.cover.begin(), state_.cover.end(), wanted);
     }
+    changes_more();
     if (old == state_.cover.end()) admit_working_order(true);
     const bool at_once = at_market(next.legs);
     if (at_once) {
@@ -5700,6 +6052,7 @@ What Machine::move_exits(const Cover& call, Ticket before) {
     const bool by_lot = std::any_of(legs.begin(), legs.end(), [](const Leg& leg) { return leg.from_opening; });
     auto& band = standing_.band;
     bool bounded = band && band->revision == book_revision_;
+    auto* const noted = changes_ && !changes_->whole ? &changes_->prices : nullptr;
     std::optional<Side> side;
     std::array<Working, 2> made{};
     std::size_t count = 0, exits = 0, moved = 0;
@@ -5722,6 +6075,8 @@ What Machine::move_exits(const Cover& call, Ticket before) {
             }
             assert(count == x.work.size());
             const auto work = x.work.edit();
+            if (noted)
+                for (const auto& order : work) noted->push_back({order.place, order.level, order.leg, order.first_leg});
             const auto orders_before = orders;
             bool told = false;
             for (std::size_t i = 0; i < count; ++i) {
@@ -5778,8 +6133,9 @@ What Machine::move_exits(const Cover& call, Ticket before) {
     return what;
 }
 
-std::optional<Outcome> Machine::repeated(Ticket ticket, const Cover& next, bool may_move) {
-    const auto standing = find_call(next.scope, [ticket](const Cover& c) { return c.number == ticket; });
+std::optional<Outcome> Machine::repeated(Ticket ticket, const Cover& next, bool may_move, std::size_t standing) {
+    if (standing >= state_.cover.size() || state_.cover[standing].number != ticket)
+        standing = find_call(next.scope, [ticket](const Cover& c) { return c.number == ticket; });
     if (standing == state_.cover.size()) return {};
     auto* const cover = &state_.cover[standing];
     bool moves = false;
@@ -5812,6 +6168,12 @@ std::optional<Outcome> Machine::repeated(Ticket ticket, const Cover& next, bool 
     // question whether the table grows comes with every call.
     if (!cover->scope.id.letters().empty()) state_.seen_at.lookup(state_);
     cover->number = ++state_.tail;
+    if (changes_ && !changes_->whole) {
+        auto& levels = changes_->levels;
+        changes_->steps.push_back({ticket, cover->number, sends_in(), levels.size(), changes_->prices.size(), moves});
+        if (moves)
+            for (const auto& leg : cover->legs) levels.push_back(leg.level);
+    }
     auto what = What::Nothing;
     if (moves) {
         cover->legs = next.legs;

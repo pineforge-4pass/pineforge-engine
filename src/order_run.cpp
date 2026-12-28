@@ -431,10 +431,12 @@ void Run::carried_open(double price, bool quiet) {
 
 void Run::rest(bool calculates) {
     // Since the last time at most the stops of trails have gone along, and nobody
-    // has used the workspaces, so all that waits rests already.
+    // has used the workspaces, so all that waits rests already. Behind a print of a live
+    // bar it does so before the next calculation begins. What the last one has replaced
+    // counts no more then.
     const auto touched = [this] { return machine_.book_revision_ - machine_.pushes_; };
     if (rested_ == touched() && !machine_.workspaces_used()
-        && (!calculates || machine_.shows_lots())) return;
+        && (!calculates || (machine_.shows_lots() && machine_.earlier_.empty()))) return;
     machine_.rest_limits();
     if (calculates) machine_.start();
     else machine_.rest(false);

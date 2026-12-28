@@ -81,11 +81,11 @@ const std::vector<Scene> scenes{
         if (bar == 0) h.enter("a", 3);
         if (bar == 1) { h.send("own", Host::reduce(1)); h.strategy_close("a"); }
     }, "1 a 0/3@110, 2 own 1/0@120, 2 close 2/0@120, holds 0, 1 a 110>120 own 2=10, 2 a 110>120 close 2=20"},
-    // Half of the 4 that are held at the call.
+    // Half of the 3 that the host's order leaves, in whole units: behind that order the call is made again.
     {"a part, then the script closes half", {}, steps, [](Host& h, int bar) {
         if (bar == 0) h.enter("a", 4);
         if (bar == 1) { h.send("own", Host::reduce(1)); h.strategy_close("a", "", none, 50); }
-    }, "1 a 0/4@110, 2 own 1/0@120, 2 close 2/0@120, holds 1, 1 a 110>120 own 2=10, 2 a 110>120 close 2=20"},
+    }, "1 a 0/4@110, 2 own 1/0@120, 2 close 1/0@120, holds 2, 1 a 110>120 own 2=10, 1 a 110>120 close 2=10"},
     {"a part, then the script closes all", {}, steps, [](Host& h, int bar) {
         if (bar == 0) h.enter("a", 3);
         if (bar == 1) { h.send("own", Host::reduce(1)); h.strategy_close_all(); }
@@ -186,13 +186,13 @@ const std::vector<Scene> scenes{
         if (bar == 0) h.enter("a", 4);
         if (bar == 1) { h.strategy_close("a", "", 2); h.send("own", Host::reduce(3)); h.at_once("own"); }
     }, "1 a 0/4@110, 1 own 3/0@110, 2 close 1/0@120, holds 0, 3 a 110>110 own 1=0, 1 a 110>120 close 2=10"},
-    // Its three units go on into the next entry.
+    // Two of `a` are left behind the host's order, so the close has two units, and `b` stays whole.
     {"the script closes one of two entries, then a part at once", {}, steps, [](Host& h, int bar) {
         if (bar == 0) h.enter("a", 3);
         if (bar == 1) h.enter("b", 2);
         if (bar == 2) { h.strategy_close("a"); h.send("own", Host::reduce(1)); h.at_once("own"); }
-    }, "1 a 0/3@110, 2 b 0/2@120, 2 own 1/0@120, 3 close 3/0@130, holds 1, 1 a 110>120 own 2=10, "
-       "2 a 110>130 close 3=40, 1 b 120>130 close 3=10"},
+    }, "1 a 0/3@110, 2 b 0/2@120, 2 own 1/0@120, 3 close 2/0@130, holds 2, 1 a 110>120 own 2=10, "
+       "2 a 110>130 close 3=40"},
     {"a close and an entry of the script, then all at once, any", {true}, steps, [](Host& h, int bar) {
         if (bar == 0) h.enter("a", 3);
         if (bar == 1) { h.strategy_close("a"); h.enter("t", -2); h.send("own", Host::flatten()); h.at_once("own"); }

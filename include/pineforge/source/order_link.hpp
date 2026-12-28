@@ -4,6 +4,7 @@
 #include <pineforge/run_failure.hpp>
 
 #include <cstdint>
+#include <exception>
 #include <functional>
 #include <limits>
 #include <memory>
@@ -13,7 +14,7 @@
 #include <type_traits>
 #include <vector>
 
-namespace pine::orders { struct Settings; }
+namespace pine::orders { struct Settings; struct Moment; }
 
 namespace pineforge {
 struct ClosedLotExcursion; // engine.hpp
@@ -225,10 +226,49 @@ private:
     };
     // The alert texts are shown nowhere. They only tell an order from the last one made.
     void exit_on_target(const ExitWords& call, const ExitAlertTexts* alerts = nullptr);
+    struct Run; // src/source/order_link_run.hpp
+    // Can an order that the host sends beside the script still trade ahead of what is called now? Then the call is
+    // kept, since it is made again on the position that this one leaves. An exit that has no target now can have one
+    // there. Where the call throws, its program has heard of it and hears no more of it.
+    bool keeps_calls() const;
+    // It stands beside a call while that is made, and both arguments of an exit outlive it: their words are written
+    // behind the call, if they don't stand in the machine by then. A script calls its exits on every bar.
+    class Kept {
+    public:
+        enum class Door : std::uint8_t { Host, Bracket, Link }; // whose own checks an exit has passed
+        Kept() noexcept = default;
+        explicit Kept(Run& run, const ExitWords* words = nullptr, const ExitAlertTexts* alerts = nullptr,
+                      Door door = Door::Host) noexcept;
+        Kept(const Kept&) = delete;
+        Kept& operator=(const Kept&) = delete;
+        ~Kept() { if (run_) end(); }
+        // A successful exit may already have recorded everything in the machine. A failed
+        // one needs its own row even when it threw after changing an order.
+        void exit_done() noexcept { exit_done_ = true; }
+        // The size of an entry can go by the equity of this moment.
+        void came_at(const pine::orders::Moment& moment) noexcept { if (run_) write(moment); }
+    private:
+        void write(const pine::orders::Moment& moment) noexcept;
+        void end() noexcept;
+        Run* run_ = nullptr;
+        const ExitWords* words_ = nullptr;
+        const ExitAlertTexts* alerts_ = nullptr;
+        std::size_t steps_ = 0;
+        int thrown_ = 0;
+        Door door_ = Door::Host;
+        bool exit_done_ = false;
+    };
+    // For an exit, by any door. `target`: has_exit_target(call.from_entry).
+    Kept keep_exit(const ExitWords& call, const ExitAlertTexts* alerts, Kept::Door door, bool target);
 
     static int losing_day_count(double days);
     const pine::orders::Settings& sizing_settings() const;
     void bind();
+    // The class that a converter has made, by its table of functions. Such a script sends nothing beside its calls.
+    // A program that has made a class of its own from it can.
+    void generated_class(const void* functions) noexcept {
+        generated_ = static_cast<const unsigned char*>(functions);
+    }
 
     // Settlement notifies the host before the walk leaves the piece.
     int source_index() const;
@@ -243,9 +283,9 @@ private:
     enum class LivePoint { State, BarEnd, RunEnd };
     void live_prices(const Bar& bar, LivePoint point);
     void finish_bar();
-    struct Run; // src/source/order_link_run.hpp
 
     PineStrategyHost& host_;
+    const unsigned char* generated_ = nullptr;
     std::unique_ptr<Run> run_;
 };
 

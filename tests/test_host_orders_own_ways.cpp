@@ -335,17 +335,22 @@ const std::vector<Scene> scenes{
         if (bar == 0) h.send("own", Host::order(no::Transact{2}));
         if (bar == 1) h.leave("x", "", 125, none);
     }, "1 own 0/2@110, 3 x 2/0@130, holds 0, 2 own 110>130 x 3=40"},
-    // Five entries on one side are all that this script may have. Those that are held count at its
-    // call. Those that still wait there do not.
+    // Five entries on one side are all that this script may have. Those that are held count at its call. Those that
+    // still wait there do not, but behind each that trades ahead of the entry's turn the call is made again.
     {"the host's openings count for the limit on entries", fifo, steps, [](Host& h, int bar) {
         if (bar == 0) for (int i = 0; i < 5; ++i) h.send("own", Host::order(no::Transact{1}));
         if (bar == 1) h.enter("a", 1);
     }, "1 own 0/1@110, 1 own 0/1@110, 1 own 0/1@110, 1 own 0/1@110, 1 own 0/1@110, holds 5"},
-    {"the host's openings that still wait don't count for it", fifo, steps, [](Host& h, int bar) {
+    {"so do the host's openings that trade ahead of the entry's turn", fifo, steps, [](Host& h, int bar) {
         if (bar != 0) return;
         for (int i = 0; i < 5; ++i) h.send("own", Host::order(no::Transact{1}));
         h.enter("a", 1);
-    }, "1 own 0/1@110, 1 own 0/1@110, 1 own 0/1@110, 1 own 0/1@110, 1 own 0/1@110, 1 a 0/1@110, holds 6"},
+    }, "1 own 0/1@110, 1 own 0/1@110, 1 own 0/1@110, 1 own 0/1@110, 1 own 0/1@110, holds 5"},
+    {"the host's openings that still wait behind the entry's turn don't", fifo, steps, [](Host& h, int bar) {
+        if (bar != 0) return;
+        for (int i = 0; i < 5; ++i) h.send("own", Host::order(no::Transact{1}, Limit{50}));
+        h.enter("a", 1);
+    }, "1 a 0/1@110, holds 1"},
     // Bar 2 ends the one day that this script may lose. From then on its calls get no units. The host's do.
     {"the host opens behind a limit that stops the script", each_day, steps, [](Host& h, int bar) {
         h.set_pine_risk_max_cons_loss_days(1);
@@ -1023,8 +1028,9 @@ int play_twice() {
 }
 
 // Under the rule "any" a close closes each lot by itself. On bar 1 orders of the host go to the queue ahead of the
-// script's calls. So the script trades as it does alone when it holds from the start what they leave: "measure the
-// script's calls that still wait again, as if it had come before them" (docs/order-machine.md, *Into the book*).
+// script's calls. So the script trades as it does alone when it holds from the start what they leave: "make the script's
+// calls of that calculation again, all of them and in their order, on the position that it leaves"
+// (docs/order-machine.md, *Into the book*).
 struct Ahead {
     const char* name;
     double held; // by `a`, from bar 1 on
@@ -1070,10 +1076,6 @@ const std::vector<Ahead> ahead{
     {"three long, five are sold, then a close", 3, trades_own(-5), close_all, holds("own", -2),
      "2 close 2/0@120, holds 0, ", turned, "3 a 110>120 own 2=30, -2 own 120>120 close 2=0",
      two_short, "-2 own 110>120 close 2=-20"},
-    {"three long, one is bought, then a close", 3, trades_own(1), close_all,
-     [](Host& h) { h.enter("a", 3); h.enter("own", 1); }, "2 close 3/0@120, 2 close 1/0@120, holds 0, ",
-     "1 a 0/3@110, 2 own 0/1@120, ", "3 a 110>120 close 2=30, 1 own 120>120 close 2=0",
-     "1 a 0/3@110, 1 own 0/1@110, ", "3 a 110>120 close 2=30, 1 own 110>120 close 2=10"},
     // The entry reverses what is there at its turn, so nothing is left for the close behind it.
     {"three long, five are sold, then an entry of two and a close", 3, trades_own(-5), enter_then_close(2),
      holds("own", -2), "2 b 2/2@120, holds 2, ", turned, "3 a 110>120 own 2=30, -2 own 120>120 b 2=0",
@@ -1197,8 +1199,7 @@ const std::vector<Ahead> ahead{
      "-1 a 110>120 own 2=-10, 1 own 120>120 b 2=0, 1 own 120>120 c 2=0",
      "1 own 0/2@110, ", "1 own 110>120 b 2=10, 1 own 110>120 c 2=10", fifo},
     // A limit on the position. At the calls more is held than it allows, so they get units below zero there. Behind the
-    // host's order "it opens the units that its call asked for, as far as the limit on the position leaves room for
-    // them from there" (the same page).
+    // host's order they are made again, and there the limit leaves them room.
     {"all is closed, then a purchase under a limit of one", 3, closes_all,
      [](Host& h) { h.set_pine_risk_max_position_size(1); h.enter("b", 1); }, [](Host&) {},
      "2 b 0/1@120, holds 1", all_closed, ", 3 a 110>120 flat 2=30", "", "", fifo},
@@ -1240,6 +1241,18 @@ const std::string takes_that_lot =
 
 // The same close where the host's orders trade at different times. It has its turn at the opening of bar 2.
 const std::vector<Scene> ahead_twice{
+    // A close of all goes first to the lots without a name, and such a one the host has opened. Also where that lot
+    // comes at the opening itself, since the close is called again behind it.
+    {"three long, one is bought at once, then a close", any, steps, [](Host& h, int bar) {
+        if (bar == 0) h.enter("a", 3);
+        if (bar == 1) { h.send("own", Host::order(no::Transact{1})); h.at_once("own"); h.strategy_close_all(); }
+    }, "1 a 0/3@110, 1 own 0/1@110, 2 close 1/0@120, 2 close 3/0@120, holds 0, 1 own 110>120 close 2=10, "
+       "3 a 110>120 close 2=30"},
+    {"three long, one is bought, then a close", any, steps, [](Host& h, int bar) {
+        if (bar == 0) h.enter("a", 3);
+        if (bar == 1) { h.send("own", Host::order(no::Transact{1})); h.strategy_close_all(); }
+    }, "1 a 0/3@110, 2 own 0/1@120, 2 close 1/0@120, 2 close 3/0@120, holds 0, 1 own 120>120 close 2=0, "
+       "3 a 110>120 close 2=30"},
     // One sells behind the calls at once, and one that is older has its turn at that opening, too.
     {"a close and an entry, and two sales of the host", any, steps, [](Host& h, int bar) {
         if (bar == 0) { h.enter("a", 3); h.send("two", Host::order(no::Transact{-1}, Limit{120})); }

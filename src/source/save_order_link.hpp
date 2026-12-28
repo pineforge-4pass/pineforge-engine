@@ -40,6 +40,7 @@ PF_SAVED(::pine::orders::Desk, records_, delivery_, withdrawals_, departed_, end
          balance_, repeats_, batch);
 PF_SAVED_NOT(::pine::orders::Desk, call_origin, "a function that the run gives its desk");
 PF_SAVED_NOT(::pine::orders::Desk, funding, "a rule of the run");
+PF_SAVED_NOT(::pine::orders::Desk, had_batch, "nothing between two inputs");
 PF_SAVED_NOT(::pine::orders::Desk, first_ticket_, "worked out from the queue");
 PF_SAVED_NOT(::pine::orders::Desk, indexed_, "worked out from the queue");
 PF_SAVED_NOT(::pine::orders::Desk, indexed_revision_, "worked out from the queue");
@@ -123,8 +124,9 @@ PF_SAVED(source::OrderLink::Run, account, settings, risk, walk, opening_starts,
          exit_intent_digest, bar, source_time_ms, source_index, so_far, here, phase, destination, closing,
          long_names, rate, checked_position, at_point, entry_lots, last_opening, closed, openings, requests);
 PF_SAVED_NOT(source::OrderLink::Run, quarter, "history ticks alone read it, and a live bar has none");
-PF_SAVED_NONE(source::OrderLink::Run, "a guess where a search begins", note_behind, last_note);
+PF_SAVED_NONE(source::OrderLink::Run, "a guess where a search begins", note_behind, last_note, default_leg);
 PF_SAVED_NOT(source::OrderLink::Run, call_point, "nothing between two calculations");
+PF_SAVED_NOT(source::OrderLink::Run, calls, "for an order of the host, and a run whose host has sent one is refused");
 PF_SAVED_NOT(source::OrderLink::Run, windows, "the memory rule of the run");
 PF_SAVED_NOT(source::OrderLink::Run, note_pool, "the memory of the run");
 PF_SAVED_NOT(source::OrderLink::Run, order_pool, "the memory of the run");
@@ -143,6 +145,7 @@ PF_SAVED_NOT(source::OrderLink::Run, rows, "nothing between two inputs");
 PF_SAVED_NOT(source::OrderLink::Run, positions, "nothing between two inputs");
 PF_SAVED_NOT(source::OrderLink::Run, next_excursion, "a guess where a search begins");
 PF_SAVED(source::OrderLink, run_);
+PF_SAVED_NOT(source::OrderLink, generated_, "from the start: the script's class");
 
 template<>
 struct Kind<::pine::orders::Desk> {
@@ -321,6 +324,7 @@ void read_words(Reader& in, Run& run) {
     }
     save::read(in, std::get<0>(tie_members(run.text_numbers)));
     const auto& room = run.machine.match_pool();
+    run.default_leg = {};
     run.text_numbers.sweep(run.borrowed, *room, [&used](std::size_t number) { return bool(used[number]); });
     run.borrowed.clear();
 

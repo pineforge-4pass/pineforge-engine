@@ -9,6 +9,7 @@
 // made up. The rows with a "*" were red before, beside the script: there these orders went by its rules.
 #include <pineforge/source/pine_strategy_host.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <iostream>
@@ -16,6 +17,7 @@
 #include <sstream>
 #include <string>
 #include <type_traits>
+#include <variant>
 #include <vector>
 
 namespace {
@@ -45,6 +47,7 @@ struct Row {
 
 const Order buys{"a", no::Transact{1}, no::Market{}}, sells{"a", no::Transact{-1}, no::Market{}};
 const no::Reduce one{no::ExplicitUnits{1}};
+const no::HostSized the_list{no::HostSizedKind::Close, std::nullopt}; // the lots of all other orders of the row
 const Prices falls{{2, 2, 2, 2}, {2, 2, -3, -3}}, rises{{-2, -2, -2, -2}, {-2, 3, -2, 3}};
 const Prices jumps{{2, 2, 2, 2}, {2, -3, -3, -3}};
 
@@ -70,6 +73,13 @@ const Row rows[] = {
      {sells, {"own", one, Trail{1, 0.0}, 1}}, "1 a 0/-1@3, 2 own 1/0@-1, holds 0"},
     {"* a trail of a long that starts at 0", {{-3, -3, -3, -3}, {-3, -3, -3, -3}, {-3, 2, -3, 0}},
      {buys, {"own", one, Trail{1, 0.0}, 1}}, "1 a 0/1@-3, 2 own 1/0@1, holds 0"},
+    // The same for the lots of a list, sent before the first of them is there.
+    {"* a trail of a list, three behind its best price of 3", {{3, 3, 3, 3}, {3, 3, 3, 3}, {3, 3, -3, -2}},
+     {buys, {"own", the_list, Trail{3, std::nullopt}}}, "1 a 0/1@3, 2 own 1/0@0, holds 0"},
+    {"* a trail of a list whose best price is 0", {{-3, -3, -3, -3}, {-3, -3, -3, -3}, {-3, 0, -3, -2}},
+     {buys, {"own", the_list, Trail{1, std::nullopt}}}, "1 a 0/1@-3, 2 own 1/0@-1, holds 0"},
+    {"* a trail of a list that starts at 0", {{-3, -3, -3, -3}, {-3, -3, -3, -3}, {-3, 2, -3, 0}},
+     {buys, {"own", the_list, Trail{1, 0.0}}}, "1 a 0/1@-3, 2 own 1/0@1, holds 0"},
 
     // From one single trade to the next. The order that was sent first goes first.
     {"* a stop at 0 ahead of a limit", jumps,
@@ -87,15 +97,27 @@ template<class Engine>
 struct Player : Engine {
     const Row& row;
     std::ostringstream log;
+    std::optional<no::CohortHandle> list;
 
     explicit Player(const Row& played) : row(played) {}
 
+    static bool closes_list(const Order& order) { return std::holds_alternative<no::HostSized>(order.intent); }
     void send(const Order& order) {
         no::Request request;
         request.intent = order.intent;
         request.trigger = order.trigger;
         request.label = order.label;
-        if (!this->submit(request).handle) log << order.label << " rejected, ";
+        if (!list && std::any_of(row.orders.begin(), row.orders.end(), closes_list)) list = this->cohort_open();
+        if (closes_list(order)) request.owner = no::BindCohort{*list};
+        const auto answer = this->submit(request);
+        if (!answer.handle) log << order.label << " rejected, ";
+        else if (list && !closes_list(order)) this->cohort_add(*list, *answer.handle);
+    }
+    no::ExecutionTerms resolve_execution_terms(const NativeExecutionTermsFacts& facts) const override {
+        auto terms = Engine::resolve_execution_terms(facts);
+        if (std::holds_alternative<no::BindCohort>(facts.definition->request.owner))
+            terms.units = facts.scope_exposure_units;
+        return terms;
     }
     void calculates(int bar) {
         for (const auto& order : row.orders)

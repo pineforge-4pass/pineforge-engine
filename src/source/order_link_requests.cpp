@@ -3,13 +3,18 @@
 // move its account. The walk over the bar gives them their turns, the driver decides there, and
 // their fills are written like those of the script's calls.
 #include "order_link_run.hpp"
+#include "pine_host_reads.hpp"
 #include "../native_execution_consumer.hpp"
 
 #include <algorithm>
+#include <cassert>
 #include <cmath>
+#include <cstddef>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace pineforge::source {
 namespace {
@@ -81,6 +86,7 @@ void OrderLink::Run::at_turn(const Order& order, double raw, double price,
                              const order_machine::Machine::Preferred& first,
                              const order_machine::Machine::Take& take, std::size_t) {
     const bool own = requested(order.terms);
+    if (calls.begun) calls.turn = std::max(calls.turn.value_or(0), order.terms.batch);
     requests.shows(raw);
     // Of all others only the account's can belong to a batch of the host's, and these are closes.
     if (!requests.whole_batch)
@@ -304,6 +310,7 @@ void OrderLink::Run::Requests::give_turn(const order_machine::Instruction& terms
     const double print = current && at.provenance == NativePriceProvenance::ObservedPrint ? current->price
         : way ? run.destination : raw;
     consumer.take_turn(run.host, {at, print, run.so_far.close, way}, order, raw, price, take);
+    run.make_calls_again();
     if (!requested(terms) && !whole_batch) tell_turns(); // a request's turn is told behind its batch
 }
 
@@ -329,6 +336,7 @@ void OrderLink::Run::Requests::catch_up() {
     // What has traded before the host's first word is told first.
     run.walk.tell_rest();
     run.walk.ask();
+    run.calls.kept = true;
     if (!std::exchange(in_turn, true)) arrived(); // all that it sends is newer than what stands here
     run.machine.halts_at_starts = true; // an exit's trail doesn't ask for this, only one that is an order
     counts_lots();
@@ -407,8 +415,278 @@ std::shared_ptr<order_machine::Openings> OrderLink::Run::Requests::open_roster()
 }
 
 void OrderLink::Run::Requests::traded_at_once() {
+    // One that has found nothing has begun the book anew all the same (Machine::trade_at_once).
+    run.take_calls_back();
     // Behind a round the next calculation starts a book of its own. In one it goes on with this.
     if (!run.machine.in_round()) run.machine.play_waiting();
+    run.make_calls_again();
+}
+
+// The script's calls on the position that an order of the host has left (Calls).
+
+#ifndef NDEBUG
+// Is each row there again, and no other, with its number, its units and its price? What a price has done to one since
+// then stays with it: a trail goes on, and a stop-limit that has met its stop is armed. So does the sleep into which a
+// close of the account's has put an exit, as long as that one waits (`account_closes`).
+bool OrderLink::Run::as_before(const JournalDesk::Stood& then, const JournalDesk::Stood& now, bool account_closes) {
+    if (then.step != now.step) return true; // an order that has come since then has given the book another unit
+    const auto all_of = [](const auto& a, const auto& b, const auto& same) {
+        return std::equal(a.begin(), a.end(), b.begin(), b.end(), same);
+    };
+    const auto same_number = [](double a, double b) { return a == b || (std::isnan(a) && std::isnan(b)); };
+    const auto same_origin = [&](const auto& a, const auto& b) {
+        const auto& x = a.origin;
+        const auto& y = b.origin;
+        return a.sender == b.sender
+            && x.bar == y.bar && x.position_side == y.position_side && x.position_cycle_seq == y.position_cycle_seq
+            && same_number(x.equity, y.equity) && same_number(x.mark, y.mark) && same_number(x.rate, y.rate)
+            && same_number(x.requested_units, y.requested_units) && same_number(x.frozen_units, y.frozen_units)
+            && same_number(x.granted_units, y.granted_units) && same_number(x.carry, y.carry)
+            && x.close_only == y.close_only && same_number(x.sizing_price, y.sizing_price)
+            && same_number(x.requested_percent, y.requested_percent);
+    };
+    const auto same_label = [&](const auto& a, const auto& b) {
+        return a.first == b.first && same_origin(a.second, b.second);
+    };
+    const auto same_leg = [&](const order_machine::Leg& a, const order_machine::Leg& b) {
+        return a.kind == b.kind && same_number(a.level, b.level) && a.client_terms == b.client_terms;
+    };
+    const auto same_price = [](const order_machine::Working& a, const order_machine::Working& b) {
+        return a.kind == b.kind && a.level == b.level && a.leg == b.leg && a.place == b.place && a.steps == b.steps
+            && a.client_terms == b.client_terms && a.reservation == b.reservation && a.last_call == b.last_call;
+    };
+    const auto same_exit = [&](const order_machine::Exit& a, const order_machine::Exit& b) {
+        const bool by_account = account_closes && b.asleep && !a.asleep;
+        return a.number == b.number && a.cover == b.cover && a.plan == b.plan && a.made == b.made
+            && (a.asleep == b.asleep || by_account) && all_of(a.legs, b.legs, same_leg)
+            && (a.trail.place || by_account || all_of(a.work, b.work, same_price));
+    };
+    // An order that has met its stop has a new ticket where it stands (arm_limit()), and put_back() lays the rows by their
+    // tickets. A turn goes by the ticket, so their sequence says nothing here: each order is asked for by itself.
+    const auto label = [&](const auto& labels, order_machine::Ticket place) {
+        return std::find_if(labels.begin(), labels.end(), [&](const auto& row) { return row.first == place; });
+    };
+    const auto stands = [&](const order_machine::Order& a) {
+        const auto b = std::find_if(now.orders.begin(), now.orders.end(), [&](const order_machine::Order& order) {
+            return order.place == a.place
+                || (order.terms.key == a.terms.key && order.armed && !a.armed && order.place > a.place);
+        });
+        if (b == now.orders.end()) return false;
+        const auto x = label(then.order_labels, a.place), y = label(now.order_labels, b->place);
+        const bool labelled = x != then.order_labels.end();
+        return a.terms.key == b->terms.key && a.terms.batch == b->terms.batch && a.steps == b->steps
+            && a.lowered == b->lowered && same_number(a.sent.level, b->sent.level)
+            && labelled == (y != now.order_labels.end()) && (!labelled || same_origin(x->second, y->second));
+    };
+    return then.orders.size() == now.orders.size() && std::all_of(then.orders.begin(), then.orders.end(), stands)
+        && all_of(then.calls, now.calls, [&](const order_machine::Cover& a, const order_machine::Cover& b) {
+               return a.number == b.number && a.terms.key == b.terms.key && a.scope.id == b.scope.id
+                   && a.waiting == b.waiting && all_of(a.legs, b.legs, same_leg);
+           })
+        && all_of(then.lots, now.lots, [&](const auto& a, const auto& b) {
+               return a.lot == b.lot && all_of(a.exits, b.exits, same_exit);
+           })
+        && all_of(then.call_labels, now.call_labels, same_label)
+        && all_of(then.exit_labels, now.exit_labels, [&](const auto& a, const auto& b) {
+               return same_label(a, b) && a.second.work == b.second.work;
+           });
+}
+#endif
+
+void OrderLink::Run::begin_calls() {
+#ifndef NDEBUG
+    machine.note(calls.all);
+#endif
+    machine.begin_changes(calls.before);
+    calls.used = 0;
+    calls.same.clear();
+    calls.letters.clear();
+    calls.declared.clear();
+    calls.turn.reset();
+    calls.looked = calls.lost = false;
+    calls.here = machine.state().here;
+    calls.price = here;
+    calls.rate = rate;
+    const auto* const point = detail::callback_point(host);
+    calls.bar = point ? point->decision.coordinate.input_interval_index : bar.index;
+    calls.begun = true;
+}
+
+OrderLink::Run::Calls::Call& OrderLink::Run::keep_call(Calls::Door door,
+                                                       std::initializer_list<const std::string*> texts) {
+    // Give the first calculation room for several calls. A converted run and a
+    // renewal recorded entirely in the machine do not need this storage.
+    if (calls.used == calls.made.size()) {
+        if (!calls.made.capacity()) {
+            calls.made.reserve(8);
+            calls.letters.reserve(128);
+        }
+        calls.made.emplace_back();
+    }
+    auto& call = calls.made[calls.used];
+    call.moment.reset();
+    call.thrown = call.has_step = false;
+    call.door = door;
+    auto own = call.texts.begin();
+    for (const auto* const text : texts) {
+        own->at = static_cast<std::uint32_t>(calls.letters.size());
+        own->size = text ? static_cast<std::uint32_t>(text->size()) : Calls::Call::Text::none;
+        if (text && !text->empty()) calls.letters.append(text->data(), text->size());
+        ++own;
+    }
+    call.steps = calls.before.steps.size();
+    call.declared = calls.declared.empty() ? 0 : calls.declared.size() - 1;
+    call.batch = machine.batch;
+    call.bar = calls.bar;
+    return call;
+}
+
+void OrderLink::Run::write_steps(Calls::Repeated said) {
+    const double price = order_action::nearest_tick(calls.price, market.tick, 0, market.unit).mark;
+    const pine::orders::Moment moment{price, account.equity(price), calls.rate};
+    Calls::Rows<Calls::Call> all;
+    all.reserve(calls.made.size() + said.size());
+    std::size_t step = 0;
+    const auto write_until = [&](std::size_t end) {
+        for (; step < end; ++step) {
+            auto& call = all.emplace_back();
+            call.door = Calls::Door::SameExit;
+            call.place = calls.same.size();
+            calls.same.push_back(std::move(*said[step]));
+            for (std::size_t i = 1; i < calls.declared.size() && calls.declared[i].steps <= step; ++i) call.declared = i;
+            call.batch = calls.before.steps[step].batch;
+            call.bar = calls.bar;
+        }
+    };
+    for (auto& call : calls.made) {
+        write_until(call.steps);
+        step += call.has_step;
+        all.push_back(std::move(call));
+    }
+    write_until(said.size());
+    for (auto& call : all)
+        if (!call.moment) call.moment = moment;
+    for (auto& row : calls.declared) row.steps = 0; // all calls until here have a row
+    calls.made = std::move(all);
+    calls.used = calls.made.size();
+}
+
+void OrderLink::Run::take_calls_back() {
+    if (calls.taken_back || !calls.begun || calls.lost) return;
+    // Has the account sent an order since then? Then what waits is measured as it stands (trade_first).
+    if (!machine.account_as(calls.before)) return;
+    if (calls.used < calls.made.size()) calls.made.resize(calls.used);
+    // Those ahead of it have had their turn, and what they have sent waits on.
+    const auto waits = [&](const auto& call) { return !calls.turn || call.batch > *calls.turn; };
+    const auto& steps = calls.before.steps;
+    bool any = false;
+    std::size_t next = 0; // of the steps. That of a call with a row is asked by its row.
+    const auto ask_until = [&](std::size_t end) {
+        for (; next < end; ++next) any = any || waits(steps[next]);
+    };
+    for (const auto& call : calls.made) {
+        ask_until(call.steps);
+        next += call.has_step;
+        any = any || waits(call);
+    }
+    ask_until(steps.size());
+    if (!any) return;
+    calls.waited.clear();
+    for (const auto& order : machine.orders())
+        if (!order.margin && !order.close && !requested(order.terms))
+            calls.waited.push_back({order.terms.key, order.place});
+    calls.previous = machine.state().tail;
+    calls.taken_back = true;
+    Calls::Repeated said(steps.size());
+    machine.go_back(calls.before, [&](std::size_t step, JournalDesk::SameExit&& words) { said[step] = std::move(words); });
+#ifndef NDEBUG
+    JournalDesk::Stood now;
+    machine.note(now);
+    assert(as_before(calls.all, now, machine.account_close_waits()));
+#endif
+    write_steps(std::move(said));
+    const auto first = std::find_if(calls.made.begin(), calls.made.end(), waits);
+    make_again(0, static_cast<std::size_t>(first - calls.made.begin()));
+    calls.made.erase(calls.made.begin(), first);
+    calls.used = calls.made.size();
+}
+
+void OrderLink::Run::make_again(std::size_t from, std::size_t to) {
+    if (from == to) return;
+    struct Now {
+        Run& run;
+        const pine::orders::Settings settings = run.settings;
+        const pine::orders::RiskLimits limits = run.risk.limits();
+        ~Now() {
+            run.settings = settings;
+            run.risk.declare(limits);
+            run.machine.had_batch.reset();
+            run.machine.changes_ = nullptr;
+            run.calls.again = nullptr;
+        }
+    } now{*this};
+    machine.call_anew(calls.here, calls.looked, [&] {
+        for (; from != to; ++from) {
+            auto& call = calls.made[from];
+            calls.again = &call;
+            if (!calls.declared.empty()) {
+                settings = calls.declared[call.declared].settings;
+                risk.declare(calls.declared[call.declared].limits);
+            }
+            machine.had_batch = call.batch;
+            call.steps = calls.before.steps.size();
+            try {
+                make(call);
+            } catch (const std::exception&) {
+                if (!call.thrown) throw;
+            }
+            call.has_step = calls.before.steps.size() != call.steps;
+        }
+        machine.changes_ = nullptr; // the look behind them is no call
+    });
+}
+
+void OrderLink::Run::make_calls_again() {
+    if (!std::exchange(calls.taken_back, false)) return;
+#ifndef NDEBUG
+    machine.note(calls.all);
+#endif
+    machine.begin_changes(calls.before);
+    machine.changes_ = &calls.before;
+    // For the calls that the script still makes in this calculation. These here have their own.
+    calls.price = here;
+    calls.rate = rate;
+    make_again(0, calls.made.size());
+    calls.made_again = true;
+    auto& accepted = machine.accepted_orders;
+    accepted.cancelled();
+    // In the journal an order that is called again under its id is the same one.
+    auto& consumer = NativeExecutionConsumer::bound(host);
+    if (!consumer.running()) return;
+    for (const auto& order : machine.orders()) {
+        if (order.margin || order.close || requested(order.terms)) continue;
+        const auto same = std::find_if(calls.waited.begin(), calls.waited.end(),
+            [&](const Calls::Waited& old) { return old.place && old.id == order.terms.key; });
+        const auto old = same == calls.waited.end() ? 0 : std::exchange(same->place, 0);
+        if (old == order.place) continue;
+        NativeExecutionConsumer::OrderSource source{};
+        if (old && accepted.count(old)) {
+            accepted.requeue(old, order.place);
+        } else if (const auto kept = old ? consumer.take_order_acceptance(host, old, &source) : nullptr) {
+            accepted.set(order.place, kept, source.label, source.steps);
+        } else if (const auto ref = machine.sender(order).ref; order.place > calls.previous) {
+            consumer.stage_order_acceptance(placement(order, ref), {ref, order.steps});
+        } else {
+            // The calls have taken this older one away the first time, and now they don't. It is a new one there.
+            const auto anew = placement(order, ref);
+            anew->handle.incarnation = anew->request.call_ordinal = machine.reserve_ticket();
+            consumer.publish_accepted_order(host, anew);
+            accepted.set(order.place, anew, ref, order.steps);
+        }
+    }
+    for (const auto& old : calls.waited)
+        if (old.place) withdrawn(old.place, native_order::CancelReason::User);
+    if (!calls.open) publish_orders(calls.previous);
 }
 
 // Which lots a request takes. By id the machine spends the very lots of the trade list. Oldest
@@ -524,6 +802,8 @@ void OrderLink::Run::Requests::trade(const order_machine::Machine::Take& take, c
     } booking{naming_};
     if (scope.names_openings() && !run.settings.close_by_id) naming_ = &scope;
     told = nullptr; // in a notice of the script's fill, too: the row of a request has its own price
+    // The calls whose orders have had no turn yet are made again behind it.
+    run.take_calls_back();
     // What the script has called and what still waits sees it now.
     run.machine.trade_first([&] {
         return !traded_.emplace(take(amount, price, first, highest, affected)).refused;
@@ -616,9 +896,10 @@ std::size_t OrderLink::Run::Requests::withdraw(const Wanted& wanted) {
         if (!exit) accepted.push_back(order.place);
         return true;
     }, -1);
-    if (!wanted) run.machine.cancel_all(true);
-    else if (gone) run.machine.remove(tickets);
-    else return 0;
+    if (wanted && !gone) return 0; // it is an order of the host's own, or there is none
+    run.end_calls(); // made again, they would bring back what goes here
+    if (wanted) run.machine.remove(tickets);
+    else run.machine.cancel_all(true);
     run.machine.accepted_orders.cancelled();
     for (const auto place : accepted) run.withdrawn(place, native_order::CancelReason::User);
     return gone;
