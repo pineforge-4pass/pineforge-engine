@@ -14,14 +14,16 @@ the end of its chart bar.
 **A script that has `request.security` or `varip` AND a stop, a limit or a target can't trade in time
 with `pineforge-live` 2.0.0 or 2.0.2 in either way: don't let it send real orders.**
 
-**On a market that closes, as shares and futures do, a program that feeds single trades has to hand
+**On a market that closes, as shares and futures do, a program that feeds single trades should hand
 in each close as well:** `{"type":"time","ts":1798491600000}`, with the close in milliseconds. Send it
 before the first trade that is stamped at the close or later, and only when no earlier trade can still
 come: otherwise the run stops. With trades alone a last chart bar that the close cuts short, such as
 15:30 to 16:00 on an hourly chart of a US share, isn't over at the close but with the first trade
 behind its full hour, mostly the next trading day's: a position that the script closes at the end of
-that bar (`immediately = true`) stays open until then. An ordinary market order of that bar fills at
-the next opening in any case. More in
+that bar (`immediately = true`) stays open until then. An ordinary market order of that bar fills with
+the next bar's first trade: the next morning's, if you hand in no trades from the evening. **Ask your
+broker first what becomes of an order that comes behind the close: if it refuses it, leave this line
+out, else your account keeps the position.** More in
 [the list on live runs](https://github.com/pineforge-4pass/pineforge-engine/issues/1810), in the row
 on the day's last bar.
 

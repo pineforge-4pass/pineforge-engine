@@ -618,7 +618,8 @@ These rules keep the run right:
   older to give. Don't write it by the clock on your wall alone: a trade can still be on its way.
   **On a market that closes, as shares and futures do, write that line at every close,** before the
   first trade that is stamped at the close or later: else a position that your script closes at the
-  end of the day (`immediately = true`) can stay open until the next morning.
+  end of the day (`immediately = true`) can stay open until the next morning. Ask your broker first
+  what becomes of an order that comes behind the close: if it refuses it, leave this line out.
 - If you don't have the quantity, leave its place empty: `1777486500000,1000.25,`. The bars then
   have no volume.
 
