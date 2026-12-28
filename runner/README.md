@@ -19,7 +19,9 @@ in each close as well:** `{"type":"time","ts":1798491600000}`, with the close in
 before the first trade that is stamped at the close or later, and only when no earlier trade can still
 come: otherwise the run stops. With trades alone a last chart bar that the close cuts short, such as
 15:30 to 16:00 on an hourly chart of a US share, isn't over at the close but with the first trade
-behind its full hour, mostly the next trading day's, and its orders leave then. More in
+behind its full hour, mostly the next trading day's: a position that the script closes at the end of
+that bar (`immediately = true`) stays open until then. An ordinary market order of that bar fills at
+the next opening in any case. More in
 [the list on live runs](https://github.com/pineforge-4pass/pineforge-engine/issues/1810), in the row
 on the day's last bar.
 
