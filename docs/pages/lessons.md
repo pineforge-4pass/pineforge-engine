@@ -623,10 +623,11 @@ These rules keep the run right:
   (`--syminfo session_corrections=20261224=0930-1300`): else `session.islastbar` is true on no bar of
   that day. **Leave out the trades from outside the hours that you have named:** the run makes chart
   bars of them and sends orders on them. If your run has had such trades already, leaving them out from
-  now on isn't enough: begin anew by steps 3 and 5 of
+  now on isn't enough: begin anew with step 1 above and go through all four, for `trades.csv` still
+  holds those trades and would hand them in once more; do step 4 by steps 3 and 5 of
   [the six steps](https://github.com/pineforge-4pass/pineforge-engine/issues/1810), first without the
   address for your orders. For real orders ask your broker first what becomes of an order that comes
-  behind the close: if it refuses it, leave this line out.
+  behind the close: if it refuses it, leave out the line at the close.
 - If you don't have the quantity, leave its place empty: `1777486500000,1000.25,`. The bars then
   have no volume.
 
