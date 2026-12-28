@@ -581,11 +581,13 @@ Now write a source of your own, in any language. For each trade it adds a line t
 The run reads `history.csv` only when it starts. So go in this order, and no trade is missing
 between the two files:
 
-1. Delete what the trial has left: `trades.csv` and each file whose name begins with
-   `stream.sqlite3`.
+1. Stop the run and your source, if they are going. Then delete what the trial has left:
+   `trades.csv` and each file whose name begins with `stream.sqlite3`. If the run has sent real
+   orders, move these files to another folder instead: the ledger is the list of what was sent.
 2. Start your source. Its first line repeats the time of the first trade that it gets, with the
    word `start` in place of the price: `1777486500000,start,`. Then comes that trade itself. So
-   only the exchange's clock counts, not the one of your computer.
+   only the exchange's clock counts, not the one of your computer. On a market that closes start it
+   in the day's last bar if you can: then the new run is there before the next opening.
 3. Wait until the bar in which that trade lies is over. Then save your bars up to and including
    it as `history.csv`, in the form of lesson 6, with times in milliseconds. Leave out the bar that
    is still running: many exchanges give it as the last row.
@@ -628,11 +630,11 @@ These rules keep the run right:
   (`--syminfo session_corrections=20261224=0930-1300`): else `session.islastbar` is true on no bar of
   that day. **Leave out the trades from outside the hours that you have named:** the run makes chart
   bars of them and sends orders on them. If your run has had such trades already, leaving them out from
-  now on isn't enough: begin anew with step 1 above and go through all four, for `trades.csv` still
-  holds those trades and would hand them in once more; do step 4 by steps 3 and 5 of
-  [the six steps](https://github.com/pineforge-4pass/pineforge-engine/issues/1810), first without the
-  address for your orders. For real orders ask your broker first what becomes of an order that comes
-  behind the close: if it refuses it, leave out the line at the close.
+  now on isn't enough: look at your account first, for a position whose exit never came is still open
+  there, and begin anew with step 1 above, for `trades.csv` still holds those trades and would hand
+  them in once more. For real orders ask your broker first what becomes of an order that comes behind
+  the close: if it refuses it, leave out the line at the close; such an exit then comes with the next
+  morning's first trade, on a chart of 5, 15 or 30 minutes as well.
 - If you don't have the quantity, leave its place empty: `1777486500000,1000.25,`. The bars then
   have no volume.
 
