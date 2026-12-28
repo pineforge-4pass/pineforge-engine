@@ -738,7 +738,7 @@ pump's operation (`Input` or `Stream`) and ordinal 0; until then the run goes on
 with the configuration it wrote, fills and notifications included.
 
 Generated Pine code runs on this same consumer: `source::PineStrategyHost`
-derives from `NativeStrategyHost` (`pine_strategy_host.hpp:504`). Its `strategy_`
+derives from `NativeStrategyHost` (`pine_strategy_host.hpp:505`). Its `strategy_`
 calls trade on the same order machine. A C++ program built on `PineStrategyHost`
 can send native orders of its own beside them. Both stand in one queue, trade by
 the script's rules and move one position, and a native order can open a position
@@ -1428,12 +1428,12 @@ the lot's opening price before counting the working level.
 
 Under one exit ID a script takes units from a lot once (`terms`,
 `include/orders/call.hpp:66-71`). The machine keeps the ID of a partial exit
-with its lot (`spend`, `src/order_machine.cpp:5524-5529`). Changing the
+with its lot (`spend`, `src/order_machine.cpp:5875-5880`). Changing the
 percentage or cancelling the remaining legs does not give that ID a fresh
 bracket on the same lot. When the caller repeats the exit, the machine looks
-up the ID before it reserves units (`own_exit`, `src/order_machine.cpp:5540-5556`).
+up the ID before it reserves units (`own_exit`, `src/order_machine.cpp:5891-5907`).
 An exit cancelled before it fills can still be replaced.
-The ID leaves with its lot (`forget`, `src/order_machine.cpp:5531-5536`).
+The ID leaves with its lot (`forget`, `src/order_machine.cpp:5882-5887`).
 Native hosts choose their own bracket policy.
 
 ### From strategy.exit to submit_bracket
@@ -2356,7 +2356,7 @@ traded at once by itself, and the script isn't calculated for it.
 
 One walk along the bar's way matches a script's orders and a program's requests.
 The order machine
-finds the next crossing in `next` (`src/order_machine.cpp:6356-6358`). How a
+finds the next crossing in `next` (`src/order_machine.cpp:6718-6720`). How a
 script's trail starts, rides its best price and trades is rule 12 of
 `docs/order-machine.md`. A touch reaches a `Stop`, and a touch reaches the stop of
 a trail. That holds for a script's trail without a distance, too: TradingView books
