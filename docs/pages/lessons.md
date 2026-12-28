@@ -589,7 +589,12 @@ between the two files:
 3. Wait until the bar in which that trade lies is over. Then save your bars up to and including
    it as `history.csv`, in the form of lesson 6, with times in milliseconds. Leave out the bar that
    is still running: many exchanges give it as the last row.
-4. Start the run. If your source began too late, `my_stream.py` says so and stops.
+4. Start the run. If your source began too late, `my_stream.py` says so and stops. **With an address
+   for your orders do this step by steps 3 and 5 of
+   [the six steps](https://github.com/pineforge-4pass/pineforge-engine/issues/1810), first without
+   the address:** the new run can hold something else than your account. (The ledger's name stands in
+   `stream.sh` three times.) From step 1 until then no order leaves, no stop either: if your account
+   holds something in that time, watch it yourself.
 
 These rules keep the run right:
 
