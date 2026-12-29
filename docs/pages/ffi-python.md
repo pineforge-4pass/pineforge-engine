@@ -331,7 +331,7 @@ lib.strategy_free(state)
 ```
 
 The complete runnable version is
-[`tutorial/run_stream.py`](https://github.com/pineforge-4pass/pineforge-engine/blob/main/tutorial/run_stream.py).
+[`tutorial/run_stream.py`](https://github.com/pineforge-4pass/pineforge-engine/blob/v2.0.2/tutorial/run_stream.py).
 See [Historical to realtime streaming](@ref streaming) for validation,
 clock advancement, and partial-bar rules.
 
@@ -399,7 +399,7 @@ lib.strategy_free(s)
 ## See also
 
 - The full working example lives in
-  [`tutorial/run.py`](https://github.com/pineforge-4pass/pineforge-engine/blob/main/tutorial/run.py)
+  [`tutorial/run.py`](https://github.com/pineforge-4pass/pineforge-engine/blob/v2.0.2/tutorial/run.py)
   and a parameter-sweep variant in
-  [`tutorial/run_advanced.py`](https://github.com/pineforge-4pass/pineforge-engine/blob/main/tutorial/run_advanced.py).
+  [`tutorial/run_advanced.py`](https://github.com/pineforge-4pass/pineforge-engine/blob/v2.0.2/tutorial/run_advanced.py).
 - [Tutorial: MACD](@ref tutorial_macd) walks through the harness end-to-end.
