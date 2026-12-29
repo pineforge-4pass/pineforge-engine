@@ -30,7 +30,14 @@ On a Mac without Docker, follow
 [Run a strategy on a Mac without Docker](docs/pages/mac-without-docker.md).
 
 From source, on Linux with git, CMake, a C++ compiler and Python 3
-([versions](#build-and-test-from-source)):
+([versions](#build-and-test-from-source)). On Debian and Ubuntu these two lines bring them:
+
+```sh
+sudo apt-get update
+sudo apt-get install -y git cmake g++ python3
+```
+
+Then:
 
 ```sh
 git clone --branch v2.0.2 --depth 1 https://github.com/pineforge-4pass/pineforge-engine.git

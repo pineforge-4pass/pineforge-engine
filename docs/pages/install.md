@@ -9,6 +9,16 @@ On Windows or a Mac, run [the ready image](https://github.com/pineforge-4pass/pi
 with Docker instead; a Mac with Apple silicon can also run a strategy without
 Docker (@ref mac_without_docker).
 
+It takes git, CMake, a C++ compiler and Python 3
+([versions](@ref getting_started)). On Debian and Ubuntu these two lines bring them:
+
+```bash
+sudo apt-get update
+sudo apt-get install -y git cmake g++ python3
+```
+
+Then:
+
 ```bash
 git clone --branch v2.0.2 --depth 1 https://github.com/pineforge-4pass/pineforge-engine.git
 cd pineforge-engine
@@ -27,7 +37,7 @@ This installs PineForge 2.0.2, the newest release. Leave `--branch v2.0.2` in: w
 | `CMAKE_BUILD_TYPE` | `Release` | Set to `Debug` for assertions and unstripped symbols. |
 | `PINEFORGE_BUILD_TESTS` | `ON` | Build the `ctest` suite (more than two thousand programs). Disable in package builds. |
 | `PINEFORGE_BUILD_TUTORIAL` | `ON` | Build `tutorial/macd/strategy.so`. |
-| `PINEFORGE_BUILD_CORPUS_STRATEGIES` | `OFF` | Build one `strategy.so` per probe of the parity corpus submodule (`git submodule update --init --checkout corpus`; 312 probes at its pinned commit). |
+| `PINEFORGE_BUILD_CORPUS_STRATEGIES` | `OFF` | Build one `strategy.so` for each of the 312 probes of the parity corpus. The corpus is a private repository, so leave this off unless you have it. |
 | `PINEFORGE_ENABLE_COVERAGE` | `OFF` | Instrument runtime + tests for source coverage (Clang/GCC). |
 | `PINEFORGE_BUILD_EXAMPLES` | `OFF` | Build the Pine-free hosts of `examples/native/` and their `example_*` CTest rows. |
 | `PINEFORGE_BUILD_SOURCE_LAYER` | `ON` | `OFF` builds the kernel alone; the Pine adapter headers are not installed. |
