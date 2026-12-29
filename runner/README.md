@@ -83,7 +83,8 @@ execution, SQLite journaling, recovery and HTTP delivery run in C++.
 The commands on this page call the program `pineforge-live`. The [ready programs](#ready-programs)
 have it in `bin`, and the [build](#build) puts it at `build-live/bin/pineforge-live`. The file
 after `--ledger` belongs to one deployment: the same run goes on with it, and a run with another
-strategy, warmup, symbol or setting is refused and needs a file of its own.
+strategy, warmup, symbol or setting is refused and needs a file of its own. With an address for your
+orders that alone sends old orders once more: see [Begin a run anew](#begin-a-run-anew).
 
 Both hand-written C++ strategies and `pineforge-codegen-oss` output can expose
 the same strategy C ABI. The new additive native stream API is version 1;
@@ -869,7 +870,9 @@ probes from another terminal while the run goes on.
   the file lies in `/var/tmp` or beside the ledger. It leaves 64 MiB of that disk
   free. When the limit is used up and the disk has no more room for the file, the
   run ends with exit status 1 and names the option to raise. Started again with a
-  larger limit, it goes on from its ledger. The limit includes
+  larger limit, it goes on from its ledger; with
+  real orders read step 6 of [the list on live runs](https://github.com/pineforge-4pass/pineforge-engine/issues/1810)
+  first. The limit includes
   `--native-event-retention window`. It refuses `commands` and `full`, because
   these grow with the inputs. The folder of the ledger has to lie on a disk.
   The parts of the number and the rules are in the
@@ -903,7 +906,13 @@ finite-budget migration rule.
 
 Run with `--control-dir PATH`, a directory created with mode 0700 or already
 private and owned by the runner user. Use one directory per deployment.
-Then submit without stopping the runner:
+
+**Only for a receiver that waits for a missing number and leaves out one of the run that it has had
+already:** the command sends each order once more that got no answer in time, also one that has
+arrived. For any other receiver, and when you have dealt a missing order by hand,
+[the list on live runs](https://github.com/pineforge-4pass/pineforge-engine/issues/1810) says what to do, under
+"Orders that leave at one moment, in their order". Only if yours is of the first kind, submit
+without stopping the runner:
 
 ```sh
 pineforge-live redeliver --ledger orders.sqlite3 --deployment DEPLOYMENT \
@@ -1007,7 +1016,8 @@ The programs need glibc 2.35 or newer (Ubuntu 22.04, Debian 12 and later) and th
 certificates in `/etc/ssl/certs/ca-certificates.crt` (package `ca-certificates`); curl,
 OpenSSL and SQLite are inside. A strategy that the image compiled can need a system as new
 as the image, which is Debian 13. On an older one start `pineforge-live` inside the image, as
-that lesson does. When a release lacks these files, its notes say so.
+that lesson does. A receiver on the same computer is reached from there only with `--network host`:
+the lesson has the line. When a release lacks these files, its notes say so.
 
 ## Build
 
@@ -1154,7 +1164,7 @@ build-live/bin/pineforge-live actions --ledger play.sqlite3 --after 0 --follow
 build-live/bin/pineforge-live report --ledger play.sqlite3
 ```
 
-Ctrl-C ends the live run, and the runner's last line names `inputs_committed`. With that number
+Ctrl-C ends the live run, and the line of numbers that it ends with names `inputs_committed`. With that number
 in both places of `N` the run goes on where it stopped. Everything else stays as it was, the file
 `history-1m.csv` too:
 
@@ -1452,7 +1462,7 @@ start there and names a gap in the history. What differs from the list:
 - A day off that you add to the run's list only after it has stopped the run can come too
   late: when a chart bar has ended right in front of it. So can a short day with which a
   chart bar ends. The next start is refused then with `native replay state/action count
-  mismatch`, and the run needs a new ledger. Inside a chart bar the run goes on. So name
+  mismatch`, and the run needs [a new ledger](#begin-a-run-anew). Inside a chart bar the run goes on. So name
   the days of the whole year when you begin.
 - A weekday without bars stops the run, as on every chart. If a `time` event goes past it
   instead, the run goes on and counts the day as a date. A backtest leaves it out if it was
@@ -1461,8 +1471,10 @@ start there and names a gap in the history. What differs from the list:
 ### Upgrading from 1-minute input
 
 No ledger of 1.16.0 or an earlier version goes on with 2.0.0: every strategy library
-has to be built again, and a ledger belongs to one build of its library. Begin a new
-ledger. Unsent actions of the old one can still be delivered by the previous runner.
+has to be built again, and a ledger belongs to one build of its library. Begin
+[a new ledger](#begin-a-run-anew). The old one's unsent actions stay
+behind. Don't have the previous runner deliver them beside the new run: it doesn't know of them,
+and your account would hold something else than the strategy.
 On a market with trading hours first take the minutes in which it is closed out of the
 warmup file and the feed: they are refused, and the refusal names the first one.
 
@@ -1479,7 +1491,7 @@ old ledger for audit.
 Reconcile open positions with the receiver or broker before enabling a
 replacement deployment: the runner does not close, migrate or reconcile
 external positions. A fresh ledger transfers neither old unsent actions nor
-open positions. Redeploy with a **new ledger**, on chart-spaced warmup and feeds or,
+open positions. Redeploy with [a new ledger](#begin-a-run-anew), on chart-spaced warmup and feeds or,
 with `--mode bars`, on the one-minute bars themselves. Restoring the old
 configuration does not make the old ledger runnable with the new binary. Do not change
 the session/timezone to bypass calendar admission.
@@ -1553,14 +1565,15 @@ days as well, if `--syminfo symbol_calendar_days` and its times give the strateg
 bar is due where it has no day. The check of the warmup doesn't: name the days off that lie
 in the warmup in `session_holidays` in any case. The list of days off and short days can
 grow while a deployment runs: add
-the day and start the runner again with the same ledger. A list that names another
+the day and start the runner again with the same ledger (with real orders as
+step 6 of [the list on live runs](https://github.com/pineforge-4pass/pineforge-engine/issues/1810) says). A list that names another
 day before the last recorded bar's is refused, and so is one that ends a requested
 period at an earlier bar than the run did. So a script with a request needs a short
 day in the list before that day's last bar comes, and a day off before the last bar
 ahead of it. A chart of days, weeks or months made from [finer bars](#finer-bars) needs
 a day off that trades in the list before that day's own last bar comes. One of several
 days, such as `3D`, needs both kinds of days as a script with a request does, if one of its
-bars ends there. If a day comes too late, begin a new ledger. A script
+bars ends there. If a day comes too late, begin [a new ledger](#begin-a-run-anew). A script
 that orders by the end of a week or a month, such as `time_close("W")`, needs a day off in
 the list before that week or month begins.
 
@@ -1572,7 +1585,7 @@ names that, too. A new ledger takes the profile as it is today.
 
 What you change yourself stops the start: a value on the line or in your file, another profile,
 or none any more. The refusal names each fact with both values, as in `mintick 0.01 -> 0.25`.
-Put it back, or begin a new ledger.
+Put it back, or begin [a new ledger](#begin-a-run-anew).
 
 The ledger keeps all these facts, the profile's and those of your own file:
 
@@ -1605,7 +1618,7 @@ account in another currency than the symbol's, and for the script's own conversi
 The list has [the form of a backtest's](../docs/pages/configuration.md#rates-between-any-two-currencies),
 and its rates count at the same times. A run knows the rates that it was started with,
 and the last one goes on. They are part of the deployment identity, so other rates
-need a new ledger. The account's own rate is taken on closed bars only: with
+need [a new ledger](#begin-a-run-anew). The account's own rate is taken on closed bars only: with
 `--mode ticks` such an account is refused. On Linux one argument holds at most
 128 KiB, about 5,000 rates.
 
@@ -1850,7 +1863,7 @@ Replay fails closed if changed timezone rules or session configuration make
 recorded input incompatible with the calendar. A cadence or input-gap refusal
 can indicate this change, even when the feed bytes are unchanged. Restore the
 original compatible environment and configuration, or reconcile the old
-deployment and redeploy with a new ledger; do not relabel recorded bars to
+deployment and redeploy with [a new ledger](#begin-a-run-anew); do not relabel recorded bars to
 bypass the refusal.
 
 Files and HTTP snapshots normally repeat the full normalized event prefix;
@@ -1871,7 +1884,7 @@ normalized tick/bar/time events.
 commits one more input, `{"type":"stream_end"}`, with the actions and the report of the last
 chart bar, if that bar's trading is over; a bar that still forms isn't calculated.
 `inputs_committed` counts this input, too. The ledger is final after it: a further input is
-refused, and you begin a new ledger. A stop by a signal, by `--max-events` or by the
+refused, and you begin [a new ledger](#begin-a-run-anew). A stop by a signal, by `--max-events` or by the
 ledger's limit leaves the ledger open, and so does every run without the option.
 
 The webhook payload schema is `pineforge-native-order-action/v1`:
@@ -1920,9 +1933,11 @@ per-target concurrency. A receiver can accept a request before its result is
 durable, so it must deduplicate the idempotency key. HTTP errors are final;
 only transport errors receive bounded retries. Failures stay visible in the
 append-only delivery log and `status`; use `redeliver --failed-only --from N` to resend those
-from number N on: without `--from` every failed one since the run began leaves. No HTTP
+from number N on, if your receiver is one of those [for whom it is](#live-redelivery-control-files):
+without `--from` every failed one since the run began leaves. No HTTP
 failure stops or influences the strategy. With no webhook, actions are still
-committed and can be read with `actions --follow`. See routing below for v2,
+committed and can be read with `actions --follow` ([from which line on](#3-webhooks-are-optional)
+matters, if a program deals them). See routing below for v2,
 per-target HMAC, delivery configuration and migration details.
 
 This runner has its own ledger/schema and native tick semantics. It does not
@@ -1933,6 +1948,31 @@ recovery evidence before replacing a Python deployment.
 See [Backtest vs live](../docs/pages/streaming.md#backtest_vs_live) for the
 confirmed-bar contract, historical look-ahead exceptions, missing-bar refusal,
 and the current `calc_on_order_fills` limit.
+
+### Begin a run anew
+
+**With an address for your orders (`--webhook-url` or `--webhook-routes`) another name behind
+`--ledger` alone sends every order since the end of the history file once more,** and the program
+of 2.0.2 doesn't say so. The new run also holds what its history gives it, and not what your
+account holds, and what the old ledger hasn't sent stays behind.
+
+So wherever this guide says "a new ledger", do two things:
+
+1. Look whether you need one. If the start is refused because you have changed something (the
+   history file, the strategy, a setting, the address, the routes), put it back to the letter:
+   the old ledger goes on then, as after any stop. Read step 6 of [the list on live runs](https://github.com/pineforge-4pass/pineforge-engine/issues/1810)
+   first: it says what leaves at that moment, and when to begin anew instead.
+2. If you need one, begin by steps 3 and 5 of [the list on live runs](https://github.com/pineforge-4pass/pineforge-engine/issues/1810):
+   first without the address and with a history that reaches up to now, then compare what the
+   strategy holds with your account, and only then with the address.
+
+**A program of your own that reads the orders with `pineforge-live actions` and deals them is such
+an address, too:** let it read only the ledger that step 5
+begins, not before that step, and the first time from its first line on (`--after 0`). The number
+that it has kept belongs to the old ledger: with it the first orders of the new run never reach the
+program, and nothing says so. After that it goes on with
+[a number of the new one](#3-webhooks-are-optional). Only if nothing
+deals the run's orders is another name behind `--ledger` enough.
 
 ### The saved state
 
@@ -1971,12 +2011,13 @@ is wrong, the run says why and starts over with the whole replay:
 pineforge-live: notice: the saved state is not used, and every input is played again: the saved state is damaged in the block at byte 65582
 ```
 
-So you can delete the file at any time. `--max-ledger-bytes` does not count it.
+So you can delete the file at any time, but for one case: with 2.0.2 a run with about three
+thousand positions open at once doesn't start without it ([the list](https://github.com/pineforge-4pass/pineforge-engine/issues/1810) has a row on that). `--max-ledger-bytes` does not count it.
 Under `--process-memory-limit` the state goes to the disk and comes back in
 pieces, so it can be larger than the memory of the run.
 
 With another build of the script, or with other settings, the ledger refuses the
-start, whether there is a state or not. Such a run needs a new ledger. You can add a
+start, whether there is a state or not. Such a run needs [a new ledger](#begin-a-run-anew). You can add a
 day off or a short day to the lists and keep the ledger. But the state was saved
 without that day, so the next start plays every input again, once.
 
@@ -2042,17 +2083,19 @@ your own applications, never exchanges or fill-ingestion endpoints.
   "schema_version": 1,
   "default_target": "default",
   "targets": {
-    "default": {"url": "https://consumer.example/actions", "secret_env": "DEFAULT_HMAC"},
-    "entries": {"url": "https://entry-consumer.example/actions", "secret_env": "ENTRY_HMAC"}
+    "default": {"url": "https://consumer.example/actions", "secret_env": "DEFAULT_HMAC"}
   },
-  "rules": [
-    {"match": {"order_id": "Long", "kind": "entry", "side": "long"}, "target": "entries"},
-    {"match": {"order_id": "Hedge"}, "target": null}
-  ],
-  "delivery": {"max_in_flight": 8, "connect_timeout_ms": 2000, "total_timeout_ms": 5000,
+  "rules": [],
+  "delivery": {"max_in_flight": 1, "connect_timeout_ms": 2000, "total_timeout_ms": 5000,
                "transport_retries": 2, "retry_backoff_ms": [1000, 2000]}
 }
 ```
+- **This file sends all orders of a run to one address. With real orders keep to one address, and split them there.** If your program can't leave out a number that it has had, change `"transport_retries"` first, as [the list on live runs](https://github.com/pineforge-4pass/pineforge-engine/issues/1810) says at its top: with 2 an order whose answer takes longer than five seconds comes up to three times. A rule sends an order another way, or nowhere:
+  - `"rules": [{"match": {"side": "short"}, "target": null}]` keeps the short side back, its entries and its exits.
+  - `"rules": [{"match": {"side": "short"}, "target": "shorts"}]` sends the short side to a second address, with `"shorts": {"url": "https://short-consumer.example/actions", "secret_env": "SHORT_HMAC"}` as one more line under `"targets"`, with a comma behind the line before it. That is for two accounts: nothing keeps the order between two addresses.
+  - With either rule no address gets every number (`sequence`). A program that waits for a missing one, as [`live/receiver.py`](https://github.com/pineforge-4pass/pineforge-release/blob/main/live/receiver.py) does, would wait for good, at the second address too, with exits behind it. Take no rule for such a program: send it all orders, and part them there.
+- **Never send an entry another way than its exits, and never keep it back alone.** An exit has a name of its own: that of its `strategy.exit`, that of its close, such as `Close entry(s) order strategy.close_1` or `Margin call 0` ([the table](#durable-orders-and-recovery)), or, where a new entry turns the position, that of the new entry. So a rule with an entry's `order_id` doesn't hold for its exits: they go to the default target, and your account buys or sells what it never had, once each round. And in a turn it does hold for the exit of the position before: kept back with the new entry, that exit leaves the position open in your account. A rule by `side` holds an entry and its exits together, also in a turn.
+- **Put right on 29 December 2026:** until then this example parted entries from their exits, with rules for "Long" and "Hedge". In our test the run held 1 after three rounds, and the account 4. If your file has such a rule, stop the run, compare your account with what the strategy holds, change the file and begin the run anew by the second point [there](#begin-a-run-anew): the old ledger refuses a changed file.
 - Without `--webhook-routes`, `--webhook-url` / `--webhook-secret-env` retain one default target, exact v1 payload bytes and `Idempotency-Key = event_id`. Delivery behavior is not unchanged: HTTP errors are final, normal runs exit 0 despite delivery failures, `--max-attempts N` caps transport retries at `min(2, N-1)`, and timeouts default to 2 s connect / 5 s total. The webhook URL is optional; see §5 and the changelog for migration and recovery.
 - With it, those two flags can only repeat the file's default target. A different value is refused, and so is a flag beside a `default_target` of `null`.
 - URLs are HTTPS with no user info and no redirects. Plain HTTP stays a test-only opt-in.
@@ -2061,16 +2104,16 @@ your own applications, never exchanges or fill-ingestion endpoints.
 
 ### 2. Matching
 - Rules are checked in file order and the **first match wins**; with no match, the default target is used. Every predicate given must match; an omitted predicate matches anything. Matching is exact and case-sensitive.
-- **One target per action** (no fan-out), so the same action is never sent to two venues by accident.
+- **One target per action** (no fan-out), so the same action is never sent to two venues by accident. An entry and its exits are several actions: with real orders take `side` alone, which holds them together ([1. Configuration](#1-configuration)).
 - Selectors:
   - **B1:** `order_id` (the `strategy.entry` / `strategy.exit` / `strategy.order` id, or the name of a close as in the table [above](#durable-orders-and-recovery)), `kind` (`entry` / `exit`) and `side` (the position side: long / short). These are available today.
   - **B2 (planned):** `alert_message` and `kind: "close"`. These need a small additive engine + codegen extension that carries Pine's `alert_message` and a distinct close provenance with each action. Until a strategy library provides it, a rule using these selectors is refused at startup, never guessed.
 
 ### 3. Webhooks are optional
 - Every action is always committed to the runner's ledger first.
-- `"target": null`, in a rule or as `default_target`, means journal-only: the action is recorded but sent nowhere.
+- `"target": null`, in a rule or as `default_target`, means journal-only: the action is recorded but sent nowhere. In a rule write it by `side`, so that an entry and its exits stay back together.
 - A runner with no webhook configured runs fully journal-only.
-- Programs that do not want HTTP read the actions from the ledger with `pineforge-live actions --ledger L --after <n> [--follow]`, which prints one JSON action per line. This serves the hosted app and self-hosted scripts.
+- Programs that do not want HTTP read the actions from the ledger with `pineforge-live actions --ledger L --after <n> [--follow]`, which prints one JSON action per line. `<n>` is the place of the last line that the program has had from this ledger, 1 for its first line, and 0 if the program has had none. **Let the program write that number down after each line: started again with 0 it gets every order of the run once more. A new ledger counts from 1 again: there the program starts with 0, for with the old number the first orders of the new run never reach it, and nothing says so** ([Begin a run anew](#begin-a-run-anew)). What has come while the program stood still it gets at once, however late that is: if that is too late for real orders, begin the run anew. What [the list on live runs](https://github.com/pineforge-4pass/pineforge-engine/issues/1810) says to a receiver, under "Orders that leave at one moment, in their order", holds for such a program, too. This serves the hosted app and self-hosted scripts.
 - `actions`, `status` and `report` accept optional `--deployment <id>` and compare it with the ledger's deployment identity. `redeliver` requires `--deployment <id>`; without `--control-dir` it is offline and requires stopping the runner. With that flag it submits to the running worker's [control directory](#live-redelivery-control-files).
 
 ### 4. Payload `pineforge-native-order-action/v2`
@@ -2091,11 +2134,11 @@ your own applications, never exchanges or fill-ingestion endpoints.
   - and goes on with the next actions. A failed action never parks newer actions behind its retries.
 - **Bounded transport retries.** A connection failure, a timeout before any response, or a reset is retried at most 2 times, after 1 s and then 2 s. The retries run beside newer actions and never delay them. An HTTP error response (any non-2xx, redirects included) is final, so it is shown and not retried.
 - **Nothing is lost.** Every action and every delivery result stays in the ledger. `pineforge-live redeliver --ledger L --deployment D --target T [--from N] [--failed-only]` re-sends selected actions in commit order, with the same `delivery_id`, and records each new attempt. N is the global action ordinal; deployment D must match `metadata.identity`. Offline redelivery refuses while the runner owns the ledger, counts selected/delivered/failed/pending, exits 2 for selected failed/pending actions, and reads only the selected target's secret. Add `--control-dir PATH` for [live submission](#live-redelivery-control-files). `pineforge-live actions --follow` streams every committed action, whatever happened to its delivery. **Without `--failed-only` it sends every action of the run again, from the first one on, also those that the receiver has taken.**
-- **Restart.** After the usual replay verification, an action that was committed but has no delivery result yet (the process died before sending, or mid-request) is sent once. An action whose delivery failed is not re-sent automatically; `redeliver` does that.
-- **End of input.** At the end of its input the runner sends every action it has committed before it exits, so a run that ends normally never exits 0 with its last action unsent. Only a signal, the storage budget or a fatal error can leave actions unsent; they go out on restart.
+- **Restart.** After the usual replay verification, an action that was committed but has no delivery result yet (the process died before sending, or mid-request) is sent once, however late that is; one that was mid-request may have arrived before. An action whose delivery failed is not re-sent automatically; `redeliver` does that, [for one kind of receiver](#live-redelivery-control-files). **With real orders read step 6 of [the list on live runs](https://github.com/pineforge-4pass/pineforge-engine/issues/1810) before you start a run again:** it says when to go on, and when to begin anew instead.
+- **End of input.** At the end of its input the runner sends every action it has committed before it exits, so a run that ends normally never exits 0 with its last action unsent. Only a signal, the storage budget or a fatal error can leave actions unsent; they go out on restart, however late that is.
 - **Acceptance order after redelivery.** A later action can be accepted before an earlier action whose first attempt failed finally and which is explicitly redelivered later. Each redelivery selection is sent in commit order; global first-acceptance order is not guaranteed across these selections. Receivers still deduplicate by `delivery_id` and use action `sequence` for logical ordering.
-- **Fatal exit:** delivery drains without retries for at most one `total_timeout_ms` in total, regardless of targets or action count. The final error reports actions with no delivery result and gives `pineforge-live redeliver --ledger L --deployment D --target T` guidance. **Don't type that command as it stands: without `--failed-only` it sends the whole run again.** Start the run again on the same ledger instead: those actions are sent then. One that was on its way when the run ended may have arrived, and it comes a second time: your program has to leave out a number that it has had. An action whose attempt has failed before the exit isn't among them and isn't sent again by itself: send it with `--failed-only --from N` first; N is its place in the list of `pineforge-live actions --ledger L --after 0`, 1 for the first line (without `--order-events` that is its `sequence`), and every failed one behind it leaves with it. **Without `--from` every failed order since the run began leaves, also those that you have settled by hand.** SIGINT/SIGTERM promptly cancel delivery, including EOF drain and redelivery, and exit 0; see [service operation](#service-operation).
-- **Status:** `pineforge-live status --ledger L [--deployment D]` prints a consistent read snapshot as JSON, per target: sent, failed, unsent (committed actions with no delivery result), last success, last error (redacted), last attempt. Unsent actions are sent when the run goes on; failed ones need offline `redeliver --failed-only --from N`, as said above. Never leave `--failed-only` out: the command then sends every action of the run again.
+- **Fatal exit:** delivery drains without retries for at most one `total_timeout_ms` in total, regardless of targets or action count. The final error reports actions with no delivery result and gives `pineforge-live redeliver --ledger L --deployment D --target T` guidance. **Don't type that command as it stands: without `--failed-only` it sends the whole run again.** Start the run again on the same ledger instead, if it isn't too late for them (step 6 of [the list on live runs](https://github.com/pineforge-4pass/pineforge-engine/issues/1810)): those actions are sent then. One that was on its way when the run ended may have arrived, and it comes a second time: your program has to leave out a number that it has had. An action whose attempt has failed before the exit isn't among them and isn't sent again by itself. If your receiver is one of those [for whom the command is](#live-redelivery-control-files), send it with `--failed-only --from N` first (for any other receiver [begin the run anew](#begin-a-run-anew)); N is its place in the list of `pineforge-live actions --ledger L --after 0`, 1 for the first line (without `--order-events` that is its `sequence`), and every failed one behind it leaves with it. **Without `--from` every failed order since the run began leaves, also those that you have settled by hand.** SIGINT/SIGTERM promptly cancel delivery, including EOF drain and redelivery, and exit 0; see [service operation](#service-operation).
+- **Status:** `pineforge-live status --ledger L [--deployment D]` prints a consistent read snapshot as JSON, per target: sent, failed, unsent (committed actions with no delivery result), last success, last error (redacted), last attempt. Unsent actions are sent when the run goes on; failed ones aren't: "Fatal exit" above says what to do about them. Never leave `--failed-only` out: the command then sends every action of the run again.
 - **Audit (closes audit finding F11):** every attempt is a new delivery-log row: target, delivery_id, attempt, start/end time, HTTP status or error class. Nothing is updated in place.
 
 ### 6. Idempotency and security
@@ -2120,7 +2163,7 @@ unsent until that target has a slot; it never blocks computation or another
 target. New actions take priority over due transport retries.
 
 The routing file bytes join deployment identity. Restore the original file
-or choose a new ledger after any routing configuration change. Secrets are
+or choose [a new ledger](#begin-a-run-anew) after any routing configuration change. Secrets are
 read from the environment at startup, so rotating their values does not
 change deployment identity or payload bytes.
 

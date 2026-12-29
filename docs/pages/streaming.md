@@ -22,7 +22,11 @@ uses this lifecycle directly. It includes native normalized-feed transport,
 SQLite recovery and order-action webhooks; see the
 [native runner guide](https://github.com/pineforge-4pass/pineforge-engine/blob/main/runner/README.md).
 Webhooks are optional: use `--webhook-routes` for per-action routing or read
-committed actions with `pineforge-live actions --ledger L --after 0 --follow`.
+committed actions with `pineforge-live actions --ledger L --after N --follow`, where N is the place
+of the last line that your program has had from this ledger, 0 if it has had none. **Let it write
+that number down after each line: started again with 0 it gets every order of the run once more. A
+new ledger counts from 1 again: there it starts with 0, for with the old number the first orders of
+the new run never reach it, and nothing says so.**
 Delivery timing and receiver errors never influence computation.
 
 A host can instead recompute `run_backtest_full` over its accumulated bars
@@ -319,7 +323,8 @@ Closed bars can also be of a [finer timeframe](../../runner/README.md#finer-bars
 and the runner cuts the chart bars out of them. On a chart of several days, such as `3D`,
 the strategy joins them itself, as in batch. A ledger that a runner before 1.4.0
 made of one-minute input with a coarser script must be replaced by a new
-deployment. Feeds must contain actual bars of the input timeframe, labelled at
+deployment
+([how a run is begun anew](https://github.com/pineforge-4pass/pineforge-engine/blob/main/runner/README.md#begin-a-run-anew)). Feeds must contain actual bars of the input timeframe, labelled at
 session-aware opening times. The market's calendar, its session and timezone, says
 where each bar of the chart, and of a finer input, begins and ends: for every period
 of seconds, minutes, days, weeks or months, on bars and on ticks, across a change of the
@@ -481,6 +486,14 @@ state of the run beside the ledger, in `<ledger>.state`. A new start loads the l
 state and plays only the inputs after it, and checks each of them against the
 ledger. The trades, the order actions and the report are those of a run that never
 stopped.
+**If its orders go to an address, or to a program of yours that deals them, decide first whether
+the run is to go on.** What it missed while it stood still sends its orders at this start, all at
+one moment and at the price of that moment. An order that was on its way at the stop is sent once
+more, and one that was tried in vain isn't sent at all. A program that reads the orders with
+`pineforge-live actions` goes on behind the last line that it has had (`--after N`): with `--after 0`
+it gets every order of the run once more. Step 6 of [the list on live runs](https://github.com/pineforge-4pass/pineforge-engine/issues/1810)
+says when to go on, and how, and when to begin anew instead.
+
 
 Measured with a small script and a year of one-minute bars in the ledger, which has about
 3 GB by then: the run was ready again 4 seconds after a clean stop, and a crash of the
@@ -511,12 +524,15 @@ start goes on from there.
 
 A state that is damaged or cut short, or that doesn't fit the ledger, is not used. The
 runner names the reason and plays every input again. So you can delete the file at
-any time.
+any time, but for a run of 2.0.2 with about three thousand positions open at once: it doesn't start
+without the file ([the list on live runs](https://github.com/pineforge-4pass/pineforge-engine/issues/1810) has a row on that).
 
 A ledger belongs to one build of the script and one set of settings. When you compile
 the script again, also for a new version of PineForge, or change a setting, the start
-ends with `native ledger deployment identity or schema mismatch`. Such a run needs a
-new ledger.
+ends with `native ledger deployment identity or schema mismatch`. Put back what you
+have changed, or begin the run anew. With an address for your orders another name behind `--ledger`
+alone sends every order since the end of the history once more: the guide says
+[how a run is begun anew](https://github.com/pineforge-4pass/pineforge-engine/blob/main/runner/README.md#begin-a-run-anew).
 
 The [runner guide](../../runner/README.md#the-saved-state) says when the state is
 written and what it costs.
