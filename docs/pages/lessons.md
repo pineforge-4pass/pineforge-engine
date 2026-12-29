@@ -597,6 +597,12 @@ the same command. It takes the trades that came in the meantime and goes on. Aft
 the same. (With an address for your orders do first what the beginning of this lesson says.) Leave
 `history.csv`, `trades.csv` and the ledger in place for that.
 
+**With an address for your orders look before each start whether you are in the right folder and
+`stream.sqlite3` still lies there.** If it doesn't, `stream.sh` begins a new ledger, with the program
+of 2.0.2 without a word, and every order since the end of `history.csv` leaves once more; an old copy
+of it sends again whatever the right one has sent since. **Has that happened, or is the ledger gone?
+Then begin anew at step 1 below: going back to the old ledger sends orders twice as well.**
+
 Now write a source of your own, in any language. For each trade it adds a line to the end of
 `trades.csv`: the time in milliseconds since 1970 (UTC), the price, the quantity.
 
