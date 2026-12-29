@@ -1582,9 +1582,21 @@ the engine and runner, in that adapter.
 `--feed -` (the default) reads stdin; `--feed events.jsonl` reads a file,
 one JSON event per nonempty line. `--feed-url https://your-feed.example/events`
 polls a **complete JSONL
-snapshot** (maximum 4 MiB) every `--poll-ms` (default 1000); `--check` fetches
-once. It is intended for bounded snapshots, not an indefinitely growing
-archive. Redirects and URL user information are refused; TLS is verified.
+snapshot** (maximum 4 MiB) every `--poll-ms` (default 1000); `--check` fetches once, **and sends the orders of
+that one list as every run does: to try a line without orders, leave the address for your orders
+out, and name a ledger that no run of yours has. That ledger doesn't take the address later: begin
+the run itself by [Begin a run anew](#begin-a-run-anew)**. A polled address is intended for bounded
+snapshots, not an indefinitely growing archive. **A list that has grown past 4 MiB, about 50,000
+trades, ends the run (`response_too_large`), at every start again, with your position open. Don't
+throw its oldest lines away, that ends it, too (`input conflicts with committed prefix`). Look into
+your account, and decide by step 6 of [the list on live
+runs](https://github.com/pineforge-4pass/pineforge-engine/issues/1810). To go on, start the same
+ledger with `--feed -` and `--from-input N` in place of `--feed-url`, and hand in what comes behind
+the first N lines, and then each new one as it comes: where the input ends, the run ends, too (N is
+`input_cursor` in `pineforge-live report`; a line with a `batch` counts as one, an empty one not at
+all). One question that gets no answer, or an error, ends the run as well: the same line, started
+again, goes on. If it has stood for a while, decide by step 6 first: what fell due meanwhile leaves
+at once.** Redirects and URL user information are refused; TLS is verified.
 Plain HTTP/WS requires an explicit `--allow-insecure-http` for local testing.
 
 `--feed-url wss://your-feed.example/events` receives complete UTF-8 WebSocket
