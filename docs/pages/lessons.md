@@ -383,12 +383,31 @@ grep -o '"equity":[^,]*,"input_cursor":[^,]*,"open_profit":[^,]*' live-report.js
 ```
 
 For real prices, another program hands over each bar as it closes. You have it already, as
-`pineforge-live/bin/pineforge-feed`. The guide of the live program shows this
+`pineforge-live/bin/pineforge-feed` (for OKX take
+[the repaired feed](https://github.com/pineforge-4pass/pineforge-data/releases/tag/feed-for-live-2.0.2),
+the one that comes with 2.0.2 gets no prices there). The guide of the live program shows this
 [with play money](https://github.com/pineforge-4pass/pineforge-engine/blob/main/runner/README.md#live-prices-with-play-money).
 For `build-feed/pineforge-feed` in its commands write the path above, and for
 `build-live/bin/pineforge-live` write `bash live.sh`. The guide also tells how orders reach a server
 of your own, and how a run goes on after a stop.
 [Backtest vs live](@ref backtest_vs_live) says where the two can differ.
+
+**Is that server on the same computer? Then write `--network host -e MY_WEBHOOK_SECRET` behind
+`docker run --rm -i` in `live.sh`.** Inside the container `127.0.0.1` is the container itself, and
+without the first word no order arrives. The second one hands in the word that signs the orders;
+if yours has another name, write that one. With Docker Desktop, host networking has to be switched on
+in its settings first, as [Docker's own page](https://docs.docker.com/engine/network/drivers/host/) says.
+Ask through your own `live.sh`, while your server is running, with its port in place of 8787. It has
+to say `reached`:
+
+```bash
+bash <(sed 's|--entrypoint [^ ]*|--entrypoint bash|' live.sh) \
+  -c 'echo > /dev/tcp/127.0.0.1/8787' && echo reached
+```
+
+If you close the window of a run, it goes on in its container until the last try is through.
+With `--feed-url` it goes on trading until you stop it.
+`docker ps` shows it, and `docker stop` with its name ends it.
 
 If a release has no ready program for your system, build it from source, and your library with it. For
 that, put your C++ from lesson 3 in the place of the tutorial's strategy:
@@ -413,7 +432,11 @@ to nobody unless you name an address, and before that come
 
 Between the two stands a file, `trades.csv`. Your program, the source, adds one line to it for
 each trade. The run reads it from the top and waits for more. So you can stop the run and start it
-again, and it misses nothing.
+again, and it misses no trade. **With an address for your orders ask before each new start which of
+them haven't arrived, for an order that was tried in vain isn't sent again by itself.** How you ask,
+and what to do then, says the paragraph that begins with *Never leave out `--failed-only`*, at the
+top of [the list on live runs](https://github.com/pineforge-4pass/pineforge-engine/issues/1810).
+Whether to go on at all, and how, says its step 6.
 
 You need Python 3 and the folder of lesson 6: `history.csv` is the past that the strategy reads
 first, `library/strategy.so` the strategy, and `live.sh` the command. This source makes up ten
@@ -571,7 +594,8 @@ bash live.sh actions --ledger stream.sqlite3 --after 0 --follow
 
 Ctrl-C ends the run as well. Try it while the source is still writing, then start the run again with
 the same command. It takes the trades that came in the meantime and goes on. After a crash it does
-the same. Leave `history.csv`, `trades.csv` and the ledger in place for that.
+the same. (With an address for your orders do first what the beginning of this lesson says.) Leave
+`history.csv`, `trades.csv` and the ledger in place for that.
 
 Now write a source of your own, in any language. For each trade it adds a line to the end of
 `trades.csv`: the time in milliseconds since 1970 (UTC), the price, the quantity.
@@ -585,7 +609,8 @@ between the two files:
 
 1. Stop the run and your source, if they are going. Then delete what the trial has left:
    `trades.csv` and each file whose name begins with `stream.sqlite3`. If the run has sent real
-   orders, move these files to another folder instead: the ledger is the list of what was sent.
+   orders, move these files to another folder instead: the ledger is the list of what the run has
+   ordered, not of what has arrived.
 2. Start your source. Its first line repeats the time of the first trade that it gets, with the
    word `start` in place of the price: `1777486500000,start,`. Then comes that trade itself. So
    only the exchange's clock counts, not the one of your computer. On a market that closes start it
@@ -611,8 +636,9 @@ These rules keep the run right:
   on a hole.
 - If the last bar in `history.csv` ends at another price than the last trade in it, `my_stream.py`
   stops. Was the bar still running when you saved it? Then delete each file whose name begins with
-  `stream.sqlite3`, save the bars again, and start again. If it was over, your bars aren't made of
-  the same trades, as at some exchanges: then take out the three lines from `if close not in` on.
+  `stream.sqlite3`, save the bars again, and start again. (If the run has sent real orders, keep these
+  files and do steps 3 and 5 of the list on live runs instead.) If it was over, your bars aren't made
+  of the same trades, as at some exchanges: then take out the three lines from `if close not in` on.
 - If your source dies, the run only waits, as in a quiet market, also while it holds a position. So
   let your source tell you when it stops.
 - Never make up a trade: the run would trade on it.

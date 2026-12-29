@@ -1164,7 +1164,9 @@ for the file, or when nothing may go there: with `PINEFORGE_HEAP_FILES=off`, wit
 names the limit, every part, the option to raise and a folder that had no more room. The
 input at hand is in the ledger whole or not at all. Start the same command with a larger
 limit, and the run goes on from its ledger. An order that was sent and had no answer yet is
-sent once more with the same idempotency key, as after every restart.
+sent once more with the same idempotency key, as after every restart, and what the run missed
+sends its orders then, too: with real orders read step 6 of [the list on live runs](https://github.com/pineforge-4pass/pineforge-engine/issues/1810)
+first.
 
 The system keeps copies of messages for open connections. They count for the
 container, not for the process. A tool that shows the memory of the process counts the
