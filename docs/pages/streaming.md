@@ -497,12 +497,15 @@ start goes on from there.
 
 A state that is damaged or cut short, or that doesn't fit the ledger, is not used. The
 runner names the reason and plays every input again. So you can delete the file at
-any time.
+any time, but for a run of 2.0.2 with about three thousand positions open at once: it doesn't start
+without the file ([the list on live runs](https://github.com/pineforge-4pass/pineforge-engine/issues/1810) has a row on that).
 
 A ledger belongs to one build of the script and one set of settings. When you compile
 the script again, also for a new version of PineForge, or change a setting, the start
-ends with `native ledger deployment identity or schema mismatch`. Such a run needs a
-new ledger.
+ends with `native ledger deployment identity or schema mismatch`. Put back what you
+have changed, or begin the run anew. With an address for your orders another name behind `--ledger`
+alone sends every order since the end of the history once more: the guide says
+[how a run is begun anew](https://github.com/pineforge-4pass/pineforge-engine/blob/docs-live/runner/README.md#begin-a-run-anew).
 
 The [runner guide](../../runner/README.md#the-saved-state) says when the state is
 written and what it costs.

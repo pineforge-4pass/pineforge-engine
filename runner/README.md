@@ -81,7 +81,8 @@ execution, SQLite journaling, recovery and HTTP delivery run in C++.
 The commands on this page call the program `pineforge-live`. The [ready programs](#ready-programs)
 have it in `bin`, and the [build](#build) puts it at `build-live/bin/pineforge-live`. The file
 after `--ledger` belongs to one deployment: the same run goes on with it, and a run with another
-strategy, warmup, symbol or setting is refused and needs a file of its own.
+strategy, warmup, symbol or setting is refused and needs a file of its own. With an address for your
+orders that alone sends old orders once more: see [Begin a run anew](#begin-a-run-anew).
 
 Both hand-written C++ strategies and `pineforge-codegen-oss` output can expose
 the same strategy C ABI. The new additive native stream API is version 1;
@@ -885,7 +886,13 @@ finite-budget migration rule.
 
 Run with `--control-dir PATH`, a directory created with mode 0700 or already
 private and owned by the runner user. Use one directory per deployment.
-Then submit without stopping the runner:
+
+**Only for a receiver that waits for a missing number and leaves out one of the run that it has had
+already:** the command sends each order once more that got no answer in time, also one that has
+arrived. For any other receiver, and when you have dealt a missing order by hand,
+[the list on live runs](https://github.com/pineforge-4pass/pineforge-engine/issues/1810) says what to do, under
+"Orders that leave at one moment, in their order". Only if yours is of the first kind, submit
+without stopping the runner:
 
 ```sh
 pineforge-live redeliver --ledger orders.sqlite3 --deployment DEPLOYMENT \
@@ -1388,8 +1395,8 @@ trade is the same; or request a multiple.
 ### Upgrading from 1-minute input
 
 No ledger of 1.16.0 or an earlier version goes on with 2.0.0: every strategy library
-has to be built again, and a ledger belongs to one build of its library. Begin a new
-ledger. Unsent actions of the old one can still be delivered by the previous runner.
+has to be built again, and a ledger belongs to one build of its library. Begin
+[a new ledger](#begin-a-run-anew). Unsent actions of the old one can still be delivered by the previous runner.
 On a market with trading hours first take the minutes in which it is closed out of the
 warmup file and the feed: they are refused, and the refusal names the first one.
 
@@ -1406,7 +1413,7 @@ old ledger for audit.
 Reconcile open positions with the receiver or broker before enabling a
 replacement deployment: the runner does not close, migrate or reconcile
 external positions. A fresh ledger transfers neither old unsent actions nor
-open positions. Redeploy with a **new ledger**, on chart-spaced warmup and feeds or,
+open positions. Redeploy with [a new ledger](#begin-a-run-anew), on chart-spaced warmup and feeds or,
 with `--mode bars`, on the one-minute bars themselves. Restoring the old
 configuration does not make the old ledger runnable with the new binary. Do not change
 the session/timezone to bypass calendar admission.
@@ -1486,7 +1493,7 @@ account in another currency than the symbol's, and for the script's own conversi
 The list has [the form of a backtest's](../docs/pages/configuration.md#rates-between-any-two-currencies),
 and its rates count at the same times. A run knows the rates that it was started with,
 and the last one goes on. They are part of the deployment identity, so other rates
-need a new ledger. The account's own rate is taken on closed bars only: with
+need [a new ledger](#begin-a-run-anew). The account's own rate is taken on closed bars only: with
 `--mode ticks` such an account is refused. On Linux one argument holds at most
 128 KiB, about 5,000 rates.
 
@@ -1731,7 +1738,7 @@ Replay fails closed if changed timezone rules or session configuration make
 recorded input incompatible with the calendar. A cadence or input-gap refusal
 can indicate this change, even when the feed bytes are unchanged. Restore the
 original compatible environment and configuration, or reconcile the old
-deployment and redeploy with a new ledger; do not relabel recorded bars to
+deployment and redeploy with [a new ledger](#begin-a-run-anew); do not relabel recorded bars to
 bypass the refusal.
 
 Files and HTTP snapshots normally repeat the full normalized event prefix;
@@ -1752,7 +1759,7 @@ normalized tick/bar/time events.
 commits one more input, `{"type":"stream_end"}`, with the actions and the report of the last
 chart bar, if that bar's trading is over; a bar that still forms isn't calculated.
 `inputs_committed` counts this input, too. The ledger is final after it: a further input is
-refused, and you begin a new ledger. A stop by a signal, by `--max-events` or by the
+refused, and you begin [a new ledger](#begin-a-run-anew). A stop by a signal, by `--max-events` or by the
 ledger's limit leaves the ledger open, and so does every run without the option.
 
 The webhook payload schema is `pineforge-native-order-action/v1`:
@@ -1801,7 +1808,8 @@ per-target concurrency. A receiver can accept a request before its result is
 durable, so it must deduplicate the idempotency key. HTTP errors are final;
 only transport errors receive bounded retries. Failures stay visible in the
 append-only delivery log and `status`; use `redeliver --failed-only --from N` to resend those
-from number N on: without `--from` every failed one since the run began leaves. No HTTP
+from number N on, if your receiver is one of those [for whom it is](#live-redelivery-control-files):
+without `--from` every failed one since the run began leaves. No HTTP
 failure stops or influences the strategy. With no webhook, actions are still
 committed and can be read with `actions --follow`. See routing below for v2,
 per-target HMAC, delivery configuration and migration details.
@@ -1814,6 +1822,25 @@ recovery evidence before replacing a Python deployment.
 See [Backtest vs live](../docs/pages/streaming.md#backtest_vs_live) for the
 confirmed-bar contract, historical look-ahead exceptions, missing-bar refusal,
 and the current `calc_on_order_fills` limit.
+
+### Begin a run anew
+
+**With an address for your orders (`--webhook-url` or `--webhook-routes`) another name behind
+`--ledger` alone sends every order since the end of the history file once more,** and the program
+of 2.0.2 doesn't say so. The new run also holds what its history gives it, and not what your
+account holds, and what the old ledger hasn't sent stays behind.
+
+So wherever this guide says "a new ledger", do two things:
+
+1. Look whether you need one. If the start is refused because you have changed something (the
+   history file, the strategy, a setting, the address, the routes), put it back to the letter:
+   the old ledger goes on then, as after any stop. Read step 6 of [the list on live runs](https://github.com/pineforge-4pass/pineforge-engine/issues/1810)
+   first: it says what leaves at that moment, and when to begin anew instead.
+2. If you need one, begin by steps 3 and 5 of [the list on live runs](https://github.com/pineforge-4pass/pineforge-engine/issues/1810):
+   first without the address and with a history that reaches up to now, then compare what the
+   strategy holds with your account, and only then with the address.
+
+Without an address for your orders another name behind `--ledger` is enough.
 
 ### The saved state
 
@@ -1852,12 +1879,13 @@ is wrong, the run says why and starts over with the whole replay:
 pineforge-live: notice: the saved state is not used, and every input is played again: the saved state is damaged in the block at byte 65582
 ```
 
-So you can delete the file at any time. `--max-ledger-bytes` does not count it.
+So you can delete the file at any time, but for one case: with 2.0.2 a run with about three
+thousand positions open at once doesn't start without it ([the list](https://github.com/pineforge-4pass/pineforge-engine/issues/1810) has a row on that). `--max-ledger-bytes` does not count it.
 Under `--process-memory-limit` the state goes to the disk and comes back in
 pieces, so it can be larger than the memory of the run.
 
 With another build of the script, or with other settings, the ledger refuses the
-start, whether there is a state or not. Such a run needs a new ledger. You can add a
+start, whether there is a state or not. Such a run needs [a new ledger](#begin-a-run-anew). You can add a
 day off or a short day to the lists and keep the ledger. But the state was saved
 without that day, so the next start plays every input again, once.
 
@@ -1984,7 +2012,7 @@ unsent until that target has a slot; it never blocks computation or another
 target. New actions take priority over due transport retries.
 
 The routing file bytes join deployment identity. Restore the original file
-or choose a new ledger after any routing configuration change. Secrets are
+or choose [a new ledger](#begin-a-run-anew) after any routing configuration change. Secrets are
 read from the environment at startup, so rotating their values does not
 change deployment identity or payload bytes.
 
