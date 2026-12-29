@@ -129,6 +129,19 @@ struct DeliveryScan {
     bool unsent = false;
 };
 
+// An action that its target has never taken: none of its attempts was answered
+// with 200 to 299. Or one that an open request sends once more, taken or not.
+struct UndeliveredAction : StoredEvent {
+    bool taken = false;
+    bool unsent = false; // Not taken, and no attempt has finished: a run sends it by itself.
+    std::uint64_t requests = 0; // Accepted requests for it that are open: a run sends it once for each of them.
+    bool maybe_arrived = false; // An attempt was cut short or got no answer.
+    std::uint64_t ended_at = 0; // The end of its last finished attempt, epoch ms.
+    std::uint64_t http_status = 0; // The answer to that attempt, 0 for none.
+};
+// Told action by action, in their order. False ends it.
+using UndeliveredVisitor = std::function<bool(const UndeliveredAction&)>;
+
 // One process owns a ledger for its entire lifetime. All exceptions are fatal
 // to an advanced in-memory strategy: recreate it and replay durable inputs.
 // Payloads are opaque bytes and are never reserialized or changed on delivery.
@@ -192,6 +205,8 @@ public:
     void finish_attempt(const DeliveryAttempt& attempt, std::uint64_t ended_at,
                         long http_status, bool success, const std::string& error);
     std::uint64_t unsent_count(std::uint64_t* steps = nullptr) const;
+    void visit_undelivered(const std::string& target, std::uint64_t from,
+                           const UndeliveredVisitor& visit) const;
     std::string delivery_metrics_json(std::uint64_t now, std::uint64_t* steps = nullptr) const;
     std::uint64_t request_redelivery(const std::string& request_id, const std::string& target,
                                      std::uint64_t from, bool failed_only);
@@ -214,6 +229,8 @@ public:
     std::vector<StoredEvent> actions_after(std::uint64_t after, std::size_t limit = 256) const;
     std::vector<StoredEvent> redelivery_events(const std::string& target,
                                               std::uint64_t from, bool failed_only) const;
+    void visit_undelivered(const std::string& target, std::uint64_t from,
+                           const UndeliveredVisitor& visit) const;
     std::string status_json(std::uint64_t* steps = nullptr) const;
     std::string report_json(std::optional<std::uint64_t> cursor = std::nullopt,
                             ReportReadStats* stats = nullptr) const;

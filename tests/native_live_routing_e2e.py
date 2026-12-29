@@ -374,7 +374,13 @@ with tempfile.TemporaryDirectory(prefix='pineforge-routing-e2e-') as directory:
         assert log_lines.count(held_notice) == 1, process.stderr
         for notice in (not_saved, untold_facts):
             assert len([line for line in log_lines if line.startswith(notice)]) == 1, process.stderr
-        errors = [json.loads(line) for line in log_lines if line not in (warning, capability_warning, held_notice)
+        # expectation corrected: the lines behind the log are new. At its end the run says for each target which
+        # orders have not arrived (runner/README.md, "Orders that have not arrived"): 1 at entries, 2 at exits.
+        told = log_lines.index('Target entries:')
+        vain = [line for line in log_lines[told:] if 'tried in vain' in line]
+        assert len(log_lines) - told == 10 and len(vain) == 2, process.stderr
+        assert ': number 1. It got no answer' in vain[0] and vain[1].endswith(': number 2.'), process.stderr
+        errors = [json.loads(line) for line in log_lines[:told] if line not in (warning, capability_warning, held_notice)
                   and not line.startswith((not_saved, untold_facts))]
         assert len(errors) == 4 and all(row['event'] == 'webhook_delivery_error' for row in errors), process.stderr
         status = json.loads(invoke(['status', '--ledger', str(isolation_ledger)]).stdout)['targets']
@@ -396,8 +402,9 @@ with tempfile.TemporaryDirectory(prefix='pineforge-routing-e2e-') as directory:
         assert len(repeated) == 4 and len({row['body'] for row in repeated}) == len({row['key'] for row in repeated}) == 1
         rotated_environment = dict(environment, ENTRY_HMAC='rotated-loopback-signing-key')
         entries.secret = rotated_environment['ENTRY_HMAC']
-        invoke(['redeliver', '--ledger', str(isolation_ledger), '--target', 'entries', '--from', '1'],
-               env=rotated_environment)
+        # The two words are new: `redeliver` sends what has been taken only to whoever asks for it.
+        invoke(['redeliver', '--ledger', str(isolation_ledger), '--target', 'entries', '--from', '1',
+                '--include-delivered', '--yes'], env=rotated_environment)
         assert all(row['body'] == next(original['body'] for original in repeated
                                       if original['action']['sequence'] == row['action']['sequence'])
                    for row in entries.rows if row['action']['sequence'] == 1)
@@ -593,7 +600,8 @@ with tempfile.TemporaryDirectory(prefix='pineforge-routing-e2e-') as directory:
         entries.mode = 'fail'
         chosen_environment = dict(environment)
         chosen_environment.pop('MAIN_HMAC'); chosen_environment.pop('EXIT_HMAC')
-        failed_redelivery = json.loads(invoke(['redeliver', '--ledger', str(isolation_ledger), '--target', 'entries'],
+        failed_redelivery = json.loads(invoke(['redeliver', '--ledger', str(isolation_ledger), '--target', 'entries',
+                                               '--include-delivered', '--yes'],
                                               expected=2, env=chosen_environment).stdout)
         assert failed_redelivery == {'selected': 2, 'delivered': 0, 'failed': 2, 'pending': 0}
         entries.mode = 'ok'
@@ -623,10 +631,18 @@ with tempfile.TemporaryDirectory(prefix='pineforge-routing-e2e-') as directory:
                 assert completed + pending == 4
                 if mode == 'hang':
                     assert completed <= 1, (completed, stderr)
-                assert f'{pending} actions not sent' in stderr.splitlines()[-1]
-                if pending:
-                    assert 'pineforge-live redeliver --ledger' in stderr.splitlines()[-1]
-                    assert '--deployment' in stderr.splitlines()[-1] and '--target' in stderr.splitlines()[-1]
+                # expectation corrected: the reason was the last line and named a command that sent every action again.
+                # Now the reason comes first. The command has a line of its own and is there only for actions that were
+                # tried in vain; the others leave by themselves (runner/README.md, "Orders that have not arrived").
+                reason = [line for line in stderr.splitlines() if line.startswith('pineforge-live: ')][-1]
+                assert reason.endswith(f'; {pending} actions not sent'), stderr
+                vain = query(fatal_ledger, "SELECT count(*) FROM delivery_state WHERE pending=1 AND completed=1")[0][0]
+                commands = [line for line in stderr.splitlines() if ' redeliver ' in line]
+                assert len(commands) == (vain > 0), stderr
+                assert ('start the same line again' in stderr) == (pending > 0), stderr
+                for command in commands:
+                    assert 'pineforge-live redeliver --ledger' in command and '--undelivered-only' in command
+                    assert '--deployment' in command and '--target' in command
                 assert all(row[0] <= 1 for row in query(fatal_ledger, 'SELECT attempts FROM events'))
                 assert not main_receiver.errors, main_receiver.errors
             finally:

@@ -429,8 +429,10 @@ try:
         from_sequence = 4
         expected_selected = {sequence: receipt for sequence, receipt in original.items()
             if sequence >= from_sequence}
+        # The two words are new, here and below: what has been taken is sent again only to whoever asks for it.
         selected = json.loads(invoke(["redeliver", "--ledger", ledger, "--deployment", deployment,
-            "--target", "default", "--from", str(from_sequence), "--control-dir", controls]))["request_id"]
+            "--target", "default", "--from", str(from_sequence), "--include-delivered", "--yes",
+            "--control-dir", controls]))["request_id"]
         wait_for(lambda: query(ledger, "SELECT count(*) FROM delivery_log WHERE request_id=? AND phase='completed'",
             (selected,)) == [(1,)])
         wait_for(lambda: len(receipts) == 9)
@@ -462,7 +464,8 @@ try:
         assert len(receipts) == 9
         assert query(ledger, "SELECT * FROM delivery_log ORDER BY log_id") == before_attempts
         invoke(["redeliver", "--ledger", ledger, "--deployment", deployment, "--target", "default",
-            "--from", str(from_sequence), "--max-ledger-bytes", "64000000"], env=environment)
+            "--from", str(from_sequence), "--include-delivered", "--yes",
+            "--max-ledger-bytes", "64000000"], env=environment)
         assert len(receipts) == 10
         assert receipts_by_sequence(receipts[9:], receipt_sequence) == expected_selected
         print("PASS live failed/selected redelivery, stable IDs, dedup, restart, audit and offline budget/lock", flush=True)

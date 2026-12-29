@@ -778,6 +778,54 @@ StoredEvent read_routed_event(const Statement& query) {
     return event;
 }
 
+void read_undelivered(sqlite3* db, bool summarized, const std::string& target, std::uint64_t from,
+                      const UndeliveredVisitor& visit) {
+    // Never taken. The latest attempt alone doesn't tell: a receiver that knows an action can refuse it when
+    // it is sent again. Nor does `success`: a receiver can say 200 and leave out the rest of its answer. An
+    // action of the first layout can be taken without a log row.
+    const std::string missing = "(e.acknowledged=0 AND NOT EXISTS(SELECT 1 FROM delivery_log t WHERE t.event_id=e.event_id "
+        "AND t.phase='completed' AND t.http_status BETWEEN 200 AND 299))";
+    // The requests that are open: not each action that they name has a finished attempt for them. What a request
+    // names is frozen when it comes. A loop that asks once a minute leaves thousands, nearly all with nothing in them.
+    std::string open;
+    Statement requests(db, "SELECT q.request_order FROM redelivery_requests q WHERE q.target_id=? AND q.selected>0 AND "
+        "q.selected>(SELECT COUNT(DISTINCT d.event_id) FROM delivery_log d WHERE d.request_id=q.request_id AND d.phase='completed')");
+    requests.bind(1, target);
+    while (requests.row()) open += (open.empty() ? "" : ",") + std::to_string(requests.integer(0));
+    const bool asked = !open.empty();
+    // What next_redelivery_event selects at the next start, request by request.
+    const std::string requested = "(SELECT COUNT(*) FROM redelivery_requests q WHERE q.request_order IN (" + open + ") "
+        "AND e.ordinal>=q.from_ordinal AND e.ordinal<=q.through_ordinal AND (q.failed_only=0 OR (SELECT success "
+        "FROM delivery_log d WHERE d.event_id=e.event_id AND d.phase='completed' AND d.log_id<=q.snapshot_log "
+        "ORDER BY d.log_id DESC LIMIT 1)=0) AND NOT EXISTS(SELECT 1 FROM delivery_log d WHERE d.event_id=e.event_id "
+        "AND d.request_id=q.request_id AND d.phase='completed'))";
+    if (summarized && !asked) { // Where all has arrived, no action is looked at.
+        Statement pending(db, "SELECT pending_count FROM delivery_targets WHERE target_id=?");
+        pending.bind(1, target);
+        if (!pending.row() || !pending.integer(0)) return;
+    }
+    Statement query(db, ("SELECT e.ordinal,e.event_id,e.payload,e.attempts,r.target_id,r.delivery_id,l.ended_at,l.http_status,"
+        "(SELECT COUNT(*) FROM delivery_log b WHERE b.event_id=e.event_id AND b.phase='started')>"
+        "(SELECT COUNT(*) FROM delivery_log a WHERE a.event_id=e.event_id AND a.phase='completed' AND a.http_status<>0)," +
+        (asked ? requested : "0") + "," + missing + " FROM events e JOIN event_routes r ON r.ordinal=e.ordinal "
+        "LEFT JOIN delivery_log l ON l.log_id=(SELECT d.log_id FROM delivery_log d WHERE d.event_id=e.event_id "
+        "AND d.phase='completed' ORDER BY d.log_id DESC LIMIT 1) WHERE r.target_id=? AND e.ordinal>=? AND " +
+        (asked ? "(" + missing + " OR " + requested + ")" : missing) + " ORDER BY e.ordinal").c_str());
+    query.bind(1, target); query.bind(2, from);
+    while (query.row()) {
+        UndeliveredAction action{read_routed_event(query)};
+        action.taken = query.integer(10) == 0;
+        action.unsent = !action.taken && query.is_null(6);
+        action.maybe_arrived = query.integer(8) != 0;
+        action.requests = query.integer(9);
+        if (!query.is_null(6)) {
+            action.ended_at = query.integer(6);
+            action.http_status = query.integer(7);
+        }
+        if (!visit(action)) return;
+    }
+}
+
 std::uint64_t file_bytes(const std::string& path) {
     std::error_code error;
     const auto size = std::filesystem::file_size(path, error);
@@ -1923,6 +1971,12 @@ std::uint64_t Ledger::unsent_count(std::uint64_t* steps) const {
     return query.integer(0);
 }
 
+void Ledger::visit_undelivered(const std::string& target, std::uint64_t from,
+                               const UndeliveredVisitor& visit) const {
+    std::lock_guard<std::recursive_mutex> lock(impl_->mutex);
+    read_undelivered(impl_->db, true, target, from, visit);
+}
+
 std::optional<DeliveryScan> Ledger::next_delivery_event(std::uint64_t after,
                                                        std::uint64_t* steps) const {
     std::lock_guard<std::recursive_mutex> lock(impl_->mutex);
@@ -2031,8 +2085,11 @@ std::optional<RequestedDelivery> Ledger::next_redelivery_event(std::uint64_t req
                                                              std::uint64_t after) const {
     std::lock_guard<std::recursive_mutex> lock(impl_->mutex);
     Statement query(impl_->db, "SELECT e.ordinal,e.event_id,e.payload,e.attempts,r.target_id,r.delivery_id,"
-        "q.request_order,q.request_id FROM redelivery_requests q JOIN event_routes r ON r.target_id=q.target_id "
-        "JOIN events e ON e.ordinal=r.ordinal WHERE e.ordinal>=q.from_ordinal AND e.ordinal<=q.through_ordinal "
+        "q.request_order,q.request_id FROM redelivery_requests q CROSS JOIN event_routes r ON r.target_id=q.target_id "
+        // A request that found nothing when it came, or that is through, never sends anything more.
+        "CROSS JOIN events e ON e.ordinal=r.ordinal WHERE q.selected>0 AND q.selected>(SELECT COUNT(DISTINCT d.event_id) "
+        "FROM delivery_log d WHERE d.request_id=q.request_id AND d.phase='completed') "
+        "AND e.ordinal>=q.from_ordinal AND e.ordinal<=q.through_ordinal "
         "AND (q.request_order>? OR (q.request_order=? AND e.ordinal>?)) "
         "AND (q.failed_only=0 OR (SELECT success FROM delivery_log d WHERE d.event_id=e.event_id "
         "AND d.phase='completed' AND d.log_id<=q.snapshot_log ORDER BY d.log_id DESC LIMIT 1)=0) "
@@ -2105,6 +2162,13 @@ std::vector<StoredEvent> LedgerView::redelivery_events(const std::string& target
     std::vector<StoredEvent> result;
     while (query.row()) result.push_back(read_routed_event(query));
     return result;
+}
+
+void LedgerView::visit_undelivered(const std::string& target, std::uint64_t from,
+                                   const UndeliveredVisitor& visit) const {
+    if (!scalar(impl_->db, "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='redelivery_requests'"))
+        throw std::runtime_error("an older runner wrote this ledger: resume it with run first");
+    read_undelivered(impl_->db, impl_->summarized, target, from, visit);
 }
 
 std::string LedgerView::report_json(std::optional<std::uint64_t> cursor,

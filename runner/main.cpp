@@ -35,6 +35,7 @@
 #include <csignal>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <dlfcn.h>
 #include <filesystem>
 #include <fstream>
@@ -64,6 +65,13 @@ void signal_stop(int) { stopped = 1; }
 constexpr std::size_t MAX_FRAME = 1024 * 1024;
 constexpr std::size_t MAX_ARTIFACT = 512 * MAX_FRAME, MAX_LIBRARY = 4096 * MAX_FRAME;  // a library is only hashed
 constexpr const char* kStreamEndRecord = "{\"type\":\"stream_end\"}";
+// What `--version` says. No run and no ledger knows it.
+constexpr const char* kRelease = "2.0.2-repaired";
+// The program as it was started, for a command that can be typed as it stands.
+std::string program = "pineforge-live";
+// What a run says last, however it ends: main() prints it behind the reason or the summary.
+std::string last_words;
+bool last_words_unknown = false;
 
 // A cumulative JSONL line goes to descriptor 1 as it is produced: scalar
 // members and the newest rows through one fixed buffer, settled rows straight
@@ -234,9 +242,15 @@ void help() {
                  "the zero-based start of a resumed tail. HTTP polls use full snapshots.\n"
                  "Usage: pineforge-live actions --ledger L --after N [--follow] [--deployment D]\n"
                  "       pineforge-live status --ledger L [--deployment D] [--ledger-warn-free-fraction F]\n"
+                 "         (sends nothing; while no run is going on, it also says which orders haven't arrived, or that none is missing)\n"
                  "       pineforge-live report --ledger L [--deployment D] [--at-input N] [--verify-full] [--delta-base]\n"
                  "       pineforge-live probe --status-file PATH --max-age S [--ready]\n"
-                 "       pineforge-live redeliver --ledger L --deployment D --target T [--from N] [--failed-only]\n"
+                 "       pineforge-live redeliver --ledger L --deployment D --target T [--from N] [CHOICE]\n"
+                 "         --undelivered-only (also without a choice): what has never been taken, one after the\n"
+                 "           other; it stops at the first one that isn't taken\n"
+                 "         --failed-only: what failed at its last attempt\n"
+                 "         --include-delivered --yes: every order once more, also those that have been taken\n"
+                 "       pineforge-live --version\n"
                  "Add --control-dir PATH to redeliver to request resending from a running runner.\n"
                  "Offline redeliver requires the ledger lock and accepts --max-ledger-bytes N (default 0, unlimited).\n";
 }
@@ -1844,6 +1858,173 @@ std::string run_identity(const Config& c, const ArtifactDigests& artifacts, std:
     });
     return identity(fields, artifacts);
 }
+// The number by which a receiver knows an order. With --order-events its place in the ledger is another one.
+std::uint64_t order_number(const StoredEvent& order) {
+    const auto payload = parse_json(order.payload);
+    const auto* number = payload.find("sequence");
+    return number ? number->integer<std::uint64_t>() : order.ordinal;
+}
+// The numbers of some orders for the screen: the first five, and how many more there are.
+struct OrderNumbers {
+    std::uint64_t count = 0;
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> first; // the number, and when it was last tried
+    void add(const UndeliveredAction& order) {
+        ++count;
+        if (first.size() < 5) first.emplace_back(order_number(order), order.ended_at);
+    }
+    void take(OrderNumbers& later) {
+        count += later.count;
+        for (const auto& one : later.first)
+            if (first.size() < 5) first.push_back(one);
+        later = {};
+    }
+    std::string text(bool days = false) const {
+        std::string out = count == 1 ? "number " : "numbers ";
+        for (std::size_t i = 0; i < first.size(); ++i) {
+            if (i) out += i + 1 == count ? " and " : ", ";
+            out += std::to_string(first[i].first);
+            if (!days) continue;
+            const auto seconds = static_cast<std::time_t>(first[i].second / 1000);
+            std::tm date{};
+            char text[32];
+            if (gmtime_r(&seconds, &date) && std::strftime(text, sizeof text, " (%Y-%m-%d)", &date)) out += text;
+        }
+        if (count > first.size()) out += " and " + std::to_string(count - first.size()) + " more";
+        return out;
+    }
+};
+// A word as a shell reads it back.
+std::string shell_word(const std::string& word) {
+    if (!word.empty() && word.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+                                                "0123456789_@%+=:,./-") == std::string::npos) return word;
+    std::string quoted = "'";
+    for (const char c : word) quoted += c == '\'' ? std::string("'\\''") : std::string(1, c);
+    return quoted + "'";
+}
+enum class Moment { Start, Stopped, LedgerFull, NotBegun };
+// Which orders have not arrived, target by target, and what to do about them: for the start of a
+// run, for its end and for `status`. Told from the ledger alone; empty where all of them have arrived.
+// First the facts, a line for each kind. Then what to do: that depends on the program at the address.
+template <class Book>
+std::string undelivered_words(const Book& ledger, const std::string& path, const RoutingConfig& routing,
+                              const std::string& deployment, Moment moment) {
+    constexpr std::uint64_t day = 86'400'000;
+    const auto now = wall_time_ms();
+    const bool start = moment == Moment::Start;
+    const std::string resume = moment == Moment::LedgerFull ? "start again with a larger --max-ledger-bytes"
+        : moment == Moment::NotBegun ? "start again" : "start the same line again";
+    const std::string leaves = start ? " now"
+        : moment == Moment::NotBegun ? " as soon as a start gets through" : " when you " + resume;
+    const std::string anew = "look into your account, and begin anew by steps 3 and 5 of "
+                             "https://github.com/pineforge-4pass/pineforge-engine/issues/1810\n";
+    const auto by = [](std::uint64_t count, const char* one, const char* more) {
+        return std::string(count == 1 ? one : more);
+    };
+    const auto no_answer = [&](std::uint64_t some, std::uint64_t all) {
+        return !some ? std::string() : (some < all ? " " + std::to_string(some) + " of them" : by(all, " It", " They")) +
+            " got no answer and may have arrived.";
+    };
+    std::string out;
+    for (const auto& entry : routing.targets) {
+        const auto command = [&](std::uint64_t first) {
+            return shell_word(program) + " redeliver --ledger " + shell_word(path) + " --deployment " + deployment +
+                " --target " + entry.first + " --undelivered-only --from " + std::to_string(first) + "\n";
+        };
+        std::uint64_t waiting = 0, from = 0, older_from = 0, unanswered = 0, unsure = 0;
+        OrderNumbers again, cut, asked, vain, older;
+        ledger.visit_undelivered(entry.first, 1, [&](const UndeliveredAction& order) {
+            // It has been there, it leaves by itself, and once more for each open request: more than one of these?
+            if (order.taken + order.unsent + order.requests > 1) {
+                again.add(order);
+                return true;
+            }
+            if (order.requests) {
+                asked.add(order);
+                unsure += order.maybe_arrived;
+                return true;
+            }
+            if (!order.unsent && order.ended_at + day <= now) {
+                // Somebody may have settled it by hand since. So the command begins behind it.
+                if (!older_from) older_from = from ? from : order.ordinal;
+                older.take(vain);
+                older.add(order);
+                from = unanswered = 0;
+                return true;
+            }
+            if (!order.unsent) {
+                vain.add(order);
+                unanswered += order.maybe_arrived;
+            } else if (order.maybe_arrived) cut.add(order);
+            else ++waiting;
+            if (!from) from = order.ordinal;
+            return true;
+        });
+        if (!waiting && !again.count && !cut.count && !asked.count && !vain.count && !older.count) continue;
+        if (routing.routed) out += "Target " + entry.first + ":\n";
+        if (again.count)
+            out += std::to_string(again.count) + by(again.count, " order reaches", " orders reach") +
+                " your program MORE THAN ONCE" + leaves + ", because a request to send " +
+                by(again.count, "it", "them") + " is still open: " + again.text() + ".\n";
+        if (waiting)
+            out += std::to_string(waiting) + by(waiting, " order never left: it leaves by itself",
+                                                " orders never left: they leave by themselves") + leaves +
+                by(waiting, ".\n", ", at one moment, and can arrive in another order.\n");
+        if (cut.count)
+            out += "N" + cut.text().substr(1) + by(cut.count, " was on its way", " were on their way") +
+                " when the " + (start ? "last " : "") + "run stopped: " +
+                by(cut.count, "it may have arrived, and it leaves once more",
+                   "they may have arrived, and they leave once more") + leaves + ".\n";
+        if (asked.count)
+            out += std::to_string(asked.count) + by(asked.count, " order was tried in vain and leaves",
+                                                    " orders were tried in vain and leave") +
+                " once more" + leaves + ", because a request to send " + by(asked.count, "it", "them") +
+                " is still open: " + asked.text() + "." + no_answer(unsure, asked.count) + "\n";
+        if (vain.count)
+            out += std::to_string(vain.count) +
+                by(vain.count, " order was tried in vain and does NOT leave by itself: ",
+                   " orders were tried in vain and do NOT leave by themselves: ") + vain.text() + "." +
+                no_answer(unanswered, vain.count) + "\n";
+        if (older.count) {
+            const auto it = by(older.count, "it", "them");
+            out += std::to_string(older.count) + by(older.count, " older order was", " older orders were") + " tried in vain";
+            if (vain.count)
+                out += ", too: " + older.text(true) + ". The line below leaves " + it + " out, for you may have settled " + it +
+                    " by hand. If you haven't, and your program still waits for " + it + ", write --from " +
+                    std::to_string(older_from) + " there.\n";
+            else
+                out += by(older.count, " and does NOT leave by itself: ", " and do NOT leave by themselves: ") + older.text(true) +
+                    ".\nIf you have settled " + it + " by hand and your program goes on without " + it + ", leave " + it +
+                    ". If you haven't, and your program still waits for " + it +
+                    (start ? ": stop this run (Ctrl-C), type the next line, then start it again; "
+                           : ", type this before you start again; ") +
+                    by(older.count, "it goes", "they go") + " at today's price:\n" + command(older_from);
+        }
+        // An order can be in the account twice, or be missing there, or have come behind a later one.
+        const bool account = again.count || waiting > 1 || cut.count || asked.count || vain.count;
+        const bool waits = !start && (vain.count || (account && !older.count));
+        // What somebody has settled by hand must not leave any more, whatever their program waits for.
+        const std::string if_it_waits = "If your program waits for a missing number and you have settled none of these by hand";
+        if (vain.count)
+            out += if_it_waits + (start
+                ? ": stop this run (Ctrl-C), type the next line, then start it again. "
+                  "The line sends what hasn't arrived, one after the other, at today's price:\n"
+                : ", type this before you start again. "
+                  "It sends what hasn't arrived, one after the other, at today's price:\n") + command(from);
+        else if (waits)
+            out += if_it_waits + ", just " + resume + ".\n";
+        if (start && account && (again.count || waiting || cut.count || asked.count))
+            out += "What leaves now is out by the time you read this. ";
+        if (account)
+            out += std::string(waits ? "If it" : "If your program") +
+                " acts on each message as it comes, or if you have settled one of these by hand, " +
+                (start ? "stop this run (Ctrl-C), "
+                    : vain.count || older.count ? "neither type that nor start this ledger again: "
+                                                : "don't start this ledger again: ") + anew;
+        else if (older.count)
+            out += std::string("If neither is so, ") + (start ? "stop this run (Ctrl-C), " : "") + anew;
+    }
+    return out;
+}
 int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, SavedRun& saved) {
     c.routing = c.routes_path.empty()
         ? single_target(c.webhook, c.secret_env, c.allow_http)
@@ -2074,6 +2255,17 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
     Ledger ledger(c.ledger, deployment, c.max_ledger_bytes, ledger_options);
     ServiceFile service(c.status_file, c.status_interval * 1000);
     ledger.bind_routing(c.routing.stored_document());
+    bool sending = false, storage_stop = false;
+    struct AtTheEnd {
+        std::function<std::string()> words;
+        ~AtTheEnd() {
+            try { last_words = words(); }
+            catch (...) { last_words_unknown = true; }
+        }
+    } at_the_end{[&] {
+        return undelivered_words(ledger, c.ledger, c.routing, deployment, !sending && !stopped ? Moment::NotBegun
+            : storage_stop ? Moment::LedgerFull : Moment::Stopped);
+    }};
     // All modes fold the same carried patches. Only cumulative output, legacy
     // verification and checkpoint equality need to serialize the document.
     // Rows the report has settled leave the process in every mode: they go to
@@ -2280,9 +2472,10 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
         std::cerr << "pineforge-live: notice: before the first new input the strategy holds " + held + '\n';
     }
     std::uint64_t processed = 0, replayed_prefix = 0;
+    std::cerr << undelivered_words(ledger, c.ledger, c.routing, deployment, Moment::Start);
+    sending = true;
     DeliveryWorker delivery(ledger, c.routing.delivery, std::move(targets), std::nullopt,
                             [] { return stopped != 0; }, c.control_dir, deployment);
-    bool storage_stop = false;
     bool prefix_verified = feed_recorded == 0 || c.from_input == feed_recorded;
     std::uint64_t source_timestamp = static_cast<std::uint64_t>(input_close(c, warmup_end));
     std::uint64_t intake_bytes = 0;
@@ -2627,14 +2820,7 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
         try { service.stop("failed"); } catch (...) {}
         delivery.limit_drain();
         try { delivery.finish(false); } catch (...) {}
-        const auto pending = ledger.unsent_count();
-        const auto status = parse_json(LedgerView(c.ledger).status_json());
-        std::string guidance;
-        for (const auto& [target, value] : status.at("targets").members)
-            if (value.at("unsent").integer<std::uint64_t>())
-                guidance += "; run `pineforge-live redeliver --ledger " + c.ledger +
-                    " --deployment " + deployment + " --target " + target + "`";
-        throw std::runtime_error(reason + "; " + std::to_string(pending) + " actions not sent" + guidance);
+        throw std::runtime_error(reason + "; " + std::to_string(ledger.unsent_count()) + " actions not sent");
     }
     auto pending = ledger.unsent_count();
     pulse(true);
@@ -2702,6 +2888,52 @@ int probe_command(int argc, char** argv) {
     return probe_status(parse_json(read_file(path, MAX_FRAME)), max_age * 1000, ready) ? 0 : 1;
 }
 
+// `redeliver --undelivered-only`: one after the other, each with its own further tries. A worker that has
+// them all sends the next one while the one before waits for its second try, so an exit could come ahead of
+// its entry. It ends at the first one that isn't taken. What an open request asks for is left out: the next
+// run sends it, taken or not.
+int send_undelivered(Ledger& ledger, const LedgerView& view, const DeliveryOptions& settings,
+                     const std::map<std::string, HttpOptions>& targets, const std::string& target,
+                     std::uint64_t from) {
+    std::vector<StoredEvent> orders;
+    OrderNumbers requested;
+    view.visit_undelivered(target, from, [&](const UndeliveredAction& order) {
+        if (order.requests) requested.add(order);
+        else orders.push_back(order);
+        return true;
+    });
+    const auto selected = orders.size();
+    std::string not_taken;
+    for (std::size_t i = 0; i < selected && !stopped && not_taken.empty(); ++i) {
+        const auto place = orders[i].ordinal;
+        DeliveryWorker delivery(ledger, settings, targets, std::vector<StoredEvent>{orders[i]},
+                                [] { return stopped != 0; });
+        delivery.finish();
+        if (stopped) break;
+        view.visit_undelivered(target, place, [&](const UndeliveredAction& left) {
+            if (left.ordinal == place)
+                not_taken = "Number " + std::to_string(order_number(left)) + " was not taken (" +
+                    (left.http_status ? "answer " + std::to_string(left.http_status) : "no answer") + ")" +
+                    (i + 1 == selected ? ".\n" : ": nothing behind it was sent. If your program has it already, "
+                        "go on with --from " + std::to_string(place + 1) + ".\n");
+            return false;
+        });
+    }
+    std::uint64_t failed = 0, pending = 0;
+    view.visit_undelivered(target, from, [&](const UndeliveredAction& left) {
+        if (!left.requests) ++(left.unsent ? pending : failed);
+        return true;
+    });
+    std::cout << Json::object({{"selected", num(selected)}, {"delivered", num(selected - failed - pending)},
+        {"failed", num(failed)}, {"pending", num(pending)}}).dump() << '\n';
+    std::cerr << not_taken;
+    if (requested.count)
+        std::cerr << 'N' << requested.text().substr(1) << (requested.count == 1
+            ? " was left out: a request for it is still open, so it leaves by itself when the run goes on.\n"
+            : " were left out: a request for them is still open, so they leave by themselves when the run goes on.\n");
+    return stopped ? 0 : (failed || pending ? 2 : 0);
+}
+
 int ledger_command(int argc, char** argv) {
     const std::string command = argv[1];
     std::string path, target, deployment, control_dir;
@@ -2709,12 +2941,16 @@ int ledger_command(int argc, char** argv) {
     double ledger_warn_fraction = kDefaultLedgerWarnFreeFraction;
     std::optional<std::uint64_t> at_input;
     bool follow = false, failed_only = false, verify_full = false, delta_base = false;
+    bool undelivered_only = false, include_delivered = false, confirmed = false;
     std::set<std::string> seen;
     for (int index = 2; index < argc; ++index) {
         const std::string option = argv[index];
         if (!seen.insert(option).second) throw std::runtime_error("duplicate option: " + option);
         if (command == "actions" && option == "--follow") { follow = true; continue; }
         if (command == "redeliver" && option == "--failed-only") { failed_only = true; continue; }
+        if (command == "redeliver" && option == "--undelivered-only") { undelivered_only = true; continue; }
+        if (command == "redeliver" && option == "--include-delivered") { include_delivered = true; continue; }
+        if (command == "redeliver" && option == "--yes") { confirmed = true; continue; }
         if (command == "report" && option == "--verify-full") { verify_full = true; continue; }
         if (command == "report" && option == "--delta-base") { delta_base = true; continue; }
         if (index + 1 == argc) throw std::runtime_error("missing option value: " + option);
@@ -2738,6 +2974,11 @@ int ledger_command(int argc, char** argv) {
     if (path.empty()) throw std::runtime_error("ledger is required");
     if (command == "redeliver" && deployment.empty())
         throw std::runtime_error("redeliver requires --deployment <id>");
+    if (undelivered_only + failed_only + include_delivered > 1)
+        throw std::runtime_error("redeliver takes one of --undelivered-only, --failed-only and --include-delivered");
+    if (confirmed && !include_delivered) throw std::runtime_error("--yes goes with --include-delivered alone");
+    // Whoever says nothing sends nothing again that has been taken.
+    undelivered_only = !failed_only && !include_delivered;
     LedgerView view(path);
     if (!deployment.empty() && deployment != view.identity())
         throw std::runtime_error("ledger deployment identity mismatch");
@@ -2751,7 +2992,25 @@ int ledger_command(int argc, char** argv) {
     if (command == "status") {
         auto status = parse_json(view.status_json());
         status.members["ledger_storage"] = LedgerObservability(path, ledger_warn_fraction, false).sample(view.input_count());
-        std::cout << status.dump() << '\n';
+        std::cout << status.dump() << std::endl;
+        // For whoever asks before the next start: what the last run said at its end. An answer always comes, for
+        // the program of 2.0.2 is silent here. While a run holds the ledger, an order that has failed can still
+        // wait for its next try.
+        if (ledger_running(path)) {
+            std::cerr << "A run is going on with this ledger. Ask again when it is stopped: "
+                         "then this says which orders haven't arrived.\n";
+            return 0;
+        }
+        try {
+            const auto document = view.routing_document();
+            if (document.empty()) throw std::runtime_error("an older runner wrote this ledger: resume it with run first");
+            const auto routing = restore_routes(document);
+            const auto words = undelivered_words(view, path, routing, view.identity(), Moment::Stopped);
+            std::cerr << (!words.empty() ? words : routing.targets.empty()
+                ? "This run has no address: its orders go to nobody.\n" : "No order is missing.\n");
+        } catch (const std::exception& error) {
+            std::cerr << "pineforge-live: which orders haven't arrived can't be said: " << error.what() << '\n';
+        }
         return 0;
     }
     if (command == "actions") {
@@ -2776,14 +3035,43 @@ int ledger_command(int argc, char** argv) {
     if (!routing.targets.count(target)) throw std::runtime_error("undefined webhook target: " + target);
     if (!from || from > static_cast<std::uint64_t>(INT64_MAX))
         throw std::runtime_error("redeliver from must be 1..INT64_MAX");
+    if (include_delivered && !confirmed) {
+        const auto all = view.redelivery_events(target, from, false).size();
+        std::size_t missing = 0;
+        view.visit_undelivered(target, from, [&](const UndeliveredAction& order) {
+            missing += !order.taken;
+            return true;
+        });
+        std::cerr << "This would send " << all << (all == 1 ? " order, " : " orders, ") << all - missing
+                  << " of them once more after they have been taken: a program that acts on each message trades "
+                     "those twice, at today's price. Nothing was sent. If you want just that, add --yes.\n";
+        return 2;
+    }
     if (!control_dir.empty()) {
+        if (undelivered_only) {
+            // A request knows `failed_only` alone. What has no finished attempt leaves a running program by itself.
+            // But one that was taken, sent again and refused then has failed as well, and would go out once more.
+            std::set<std::uint64_t> missing;
+            view.visit_undelivered(target, from, [&](const UndeliveredAction& order) {
+                if (order.requests)
+                    throw std::runtime_error("a request for number " + std::to_string(order_number(order)) +
+                        " is still open: the running program sends it already. Nothing more was asked for");
+                missing.insert(order.ordinal);
+                return true;
+            });
+            for (const auto& event : view.redelivery_events(target, from, true))
+                if (!missing.count(event.ordinal))
+                    throw std::runtime_error("number " + std::to_string(order_number(event)) + " has been taken, but its last "
+                        "attempt failed: a running program would send it once more. Nothing was sent. Stop the run and "
+                        "type the same line without --control-dir");
+        }
         const auto identifier = sha256_hex(deployment + ":" + std::to_string(getpid()) + ":" +
             std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
         ControlDirectory controls(control_dir, false);
         if (!ledger_running(path)) throw std::runtime_error("no runner owns this ledger; use offline redeliver");
         controls.submit(Json::object({{"schema_version", Json::string("pineforge-redelivery-request/v1")},
             {"deployment", Json::string(deployment)}, {"request_id", Json::string(identifier)},
-            {"target", Json::string(target)}, {"from", num(from)}, {"failed_only", Json::boolean(failed_only)}}));
+            {"target", Json::string(target)}, {"from", num(from)}, {"failed_only", Json::boolean(!include_delivered)}}));
         std::cout << Json::object({{"request_id", Json::string(identifier)}, {"queued", Json::boolean(true)}}).dump() << '\n';
         return 0;
     }
@@ -2793,6 +3081,7 @@ int ledger_command(int argc, char** argv) {
     }
     auto targets = routing.load_secrets();
     Ledger ledger(path, view.identity(), max_ledger_bytes);
+    if (undelivered_only) return send_undelivered(ledger, view, routing.delivery, targets, target, from);
     auto events = view.redelivery_events(target, from, failed_only);
     const auto selected = events.size();
     std::set<std::string> selected_ids;
@@ -2812,6 +3101,11 @@ int ledger_command(int argc, char** argv) {
         {"failed", num(failed)}, {"pending", num(pending)}}).dump() << '\n';
     return stopped ? 0 : (failed || pending ? 2 : 0);
 }
+int end_of_run(int code) {
+    std::cerr << (last_words_unknown
+        ? "The ledger can't be read now, so nobody can say which orders haven't arrived.\n" : last_words);
+    return code;
+}
 } // namespace
 int main(int argc, char **argv) {
     std::locale::global(std::locale::classic());
@@ -2825,19 +3119,24 @@ int main(int argc, char **argv) {
             help();
             return 0;
         }
+        program = argv[0];
         const std::string command = argv[1];
+        if (argc == 2 && command == "--version") {
+            std::cout << "pineforge-live " << kRelease << '\n';
+            return 0;
+        }
         if (command == "probe") return probe_command(argc, argv);
         if (command == "actions" || command == "status" || command == "redeliver" || command == "report")
             return ledger_command(argc, argv);
-        return run(argc, argv);
+        return end_of_run(run(argc, argv));
     } catch (const LedgerBudgetExceeded &e) {
         std::cerr << "pineforge-live: " << e.what() << '\n';
-        return 3;
+        return end_of_run(3);
     } catch (const std::exception &e) {
         std::cerr << "pineforge-live: " << e.what() << '\n';
-        return 1;
+        return end_of_run(1);
     } catch (...) {
         std::cerr << "pineforge-live: unknown C++ exception\n";
-        return 1;
+        return end_of_run(1);
     }
 }

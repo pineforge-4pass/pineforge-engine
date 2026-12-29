@@ -592,8 +592,9 @@ class MockReceiver:
             self.redelivery = {"event_ids": selected, "invocations": [],
                 "attempts_before": self.database.execute("SELECT COUNT(*) FROM attempts").fetchone()[0],
                 "effects_before": self.database.execute("SELECT COUNT(*) FROM effects").fetchone()[0]}
+        # All of them, also what a killed command has delivered already.
         return [str(runner), "redeliver", "--ledger", str(ledger),
-                "--deployment", identity, "--target", "default"]
+                "--deployment", identity, "--target", "default", "--include-delivered", "--yes"]
 
 
     def begin_invocation(self, command):

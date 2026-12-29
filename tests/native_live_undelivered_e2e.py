@@ -1,0 +1,940 @@
+"""Orders that have not arrived: what a run says of them, and which of them `redeliver` sends.
+
+native_live_undelivered_e2e.py <pineforge-live> <native-live-example> [<another pineforge-live>]
+
+A receiver of its own stands in the broker's place for each scene. It writes down what arrives, answers
+each order as the scene wants it, takes some milliseconds for it, another time for each, and never keeps a
+connection. Orders are named by their number, `sequence`. With a third argument, the program of an earlier
+release, three more scenes play both programs on one ledger.
+"""
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import socket
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+runner, library = (str(Path(name).resolve()) for name in sys.argv[1:3])
+earlier = str(Path(sys.argv[3]).resolve()) if len(sys.argv) > 3 else None
+environment = dict(os.environ, UNDELIVERED_HMAC='a-made-up-word')
+STEPS = 'https://github.com/pineforge-4pass/pineforge-engine/issues/1810'
+BAR = 180_000
+
+
+class Receiver:
+    """`plan` has the answers for some numbers, one after the other, the last one for good; `every` has the rest's.
+    An answer is a status, 'cut' (the connection ends without one), 'hold' (none until `free` is set) or 'half'
+    (200, and then nothing more)."""
+
+    def __init__(self):
+        self.plan, self.every, self.free, self.lock = {}, 204, threading.Event(), threading.Lock()
+        self.wire = []      # (number, answer), as they arrive
+        self.taken = []     # the numbers that were answered with 200 to 299
+        self.identities = {}
+        owner = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                action = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+                number = action['sequence']
+                with owner.lock:
+                    answers = owner.plan.get(number) or [owner.every]
+                    answer = answers.pop(0) if len(answers) > 1 else answers[0]
+                    owner.wire.append((number, answer))
+                    owner.identities.setdefault(number, set()).add((action['event_id'], self.headers['Idempotency-Key']))
+                    taken = isinstance(answer, int) and 200 <= answer < 300
+                    count, free = len(owner.wire), owner.free
+                self.close_connection = True
+                if answer == 'half':
+                    with owner.lock:
+                        owner.taken.append(number)
+                    self.send_response(200)
+                    self.send_header('Content-Length', '5')
+                    self.end_headers()
+                if answer in ('hold', 'half'):
+                    free.wait()
+                if not isinstance(answer, int):
+                    self.connection.shutdown(socket.SHUT_RDWR)
+                    return
+                time.sleep((number * 7919 + count * 31) % 23 / 1000)
+                if taken:
+                    with owner.lock:
+                        owner.taken.append(number)
+                try:
+                    self.send_response(answer)
+                    self.send_header('Content-Length', '0')
+                    self.send_header('Connection', 'close')
+                    self.end_headers()
+                except OSError:
+                    pass
+
+            def log_message(self, *args):
+                pass
+
+        self.server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        self.server.daemon_threads = True
+        self.server.handle_error = lambda *args: None
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.url = f'http://127.0.0.1:{self.server.server_port}/orders'
+
+    def well(self):
+        """From here on it takes all."""
+        with self.lock:
+            self.plan, self.every = {}, 204
+            free, self.free = self.free, threading.Event()
+        free.set()
+
+    def since(self, mark):
+        with self.lock:
+            return self.taken[mark:]
+
+
+class Scene:
+    """One ledger in a folder of its own, with the runs that go on with it."""
+
+    def __init__(self, root, name, routes=None, program=runner):
+        self.folder, self.program, self.bars, self.process = root / name, program, 0, None
+        self.folder.mkdir()
+        self.receiver = Receiver()
+        (self.folder / 'warmup.csv').write_text('timestamp,open,high,low,close,volume\n0,100,101,99,100,4\n')
+        self.ledger = 'orders.sqlite3'
+        self.options = ['--webhook-url', self.receiver.url]
+        if routes:
+            delivery = {'max_in_flight': 1, 'connect_timeout_ms': 600, 'total_timeout_ms': 600, 'transport_retries': 0,
+                        'retry_backoff_ms': []}
+            document = {'schema_version': 1, 'default_target': 'main', 'rules': [],
+                        'targets': {'main': {'url': self.receiver.url, 'secret_env': 'UNDELIVERED_HMAC'}}, 'delivery': delivery}
+            changes = dict(routes)
+            delivery.update(changes.pop('delivery', {}))
+            document.update(changes)
+            (self.folder / 'routes.json').write_text(json.dumps(document))
+            self.options = ['--webhook-routes', 'routes.json']
+
+    def query(self, sql):
+        """Reads the ledger beside the run that writes it."""
+        while True:
+            try:
+                with closing(sqlite3.connect(f'file:{self.folder / self.ledger}?mode=ro', uri=True, timeout=0)) as book:
+                    return book.execute(sql).fetchall()
+            except sqlite3.OperationalError:
+                time.sleep(0.01)
+
+    def begin(self, *more, program=None):
+        """The same line again goes on with the ledger."""
+        self.process = subprocess.Popen(
+            [program or self.program, 'run', '--strategy', library, '--warmup', 'warmup.csv', '--script-tf', '3',
+             '--symbol', 'TEST:MOCK', '--mode', 'bars', '--feed', '-', '--allow-insecure-http', '--ledger', self.ledger,
+             '--from-input', str(self.bars), *self.options, *more],
+            cwd=self.folder, env=environment, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, text=True)
+        return self
+
+    def row(self):
+        self.bars += 1
+        k = self.bars
+        return json.dumps({'type': 'bar', 'bar': {'ts_open': k * BAR, 'o': 100 + k % 5, 'h': 106, 'l': 99, 'c': 101 + k % 5, 'v': 4}})
+
+    def orders(self, count):
+        """Feeds bars until the ledger holds so many orders: the strategy trades on every second bar."""
+        while self.bars < 2 * count:
+            self.process.stdin.write(self.row() + '\n')
+        self.process.stdin.flush()
+        wait_for(lambda: self.process.poll() is not None or
+                 self.query('SELECT COUNT(*) FROM events WHERE payload LIKE \'%"event":"order_action"%\'') == [(count,)])
+
+    def answered(self, *numbers):
+        """Waits until each of these orders has a finished attempt."""
+        done = 'SELECT DISTINCT e.payload FROM delivery_log d JOIN events e USING(event_id) WHERE phase=\'completed\''
+        wait_for(lambda: self.process.poll() is not None or
+                 set(numbers) <= {json.loads(payload)['sequence'] for payload, in self.query(done)})
+
+    def end(self, how, code=0):
+        """The run ends by an error, by Ctrl-C, by `kill -9` or because its input does. Gives its words."""
+        if how == 'error':
+            self.process.stdin.write('malformed\n')
+        elif how == 'ctrl-c':
+            self.process.send_signal(signal.SIGINT)
+        elif how == 'kill':
+            self.process.kill()
+        out, err = self.process.communicate()
+        assert self.process.returncode == code, (self.process.returncode, out, err)
+        self.summary, self.screen = out, err
+        return words(err)
+
+    def ask(self, *arguments, code=0, program=None, folder=None, target='main'):
+        """`redeliver` on this ledger."""
+        command = [program or runner, 'redeliver', '--ledger', self.ledger, '--deployment', self.deployment(),
+                   '--target', target if '--webhook-routes' in self.options else 'default', *arguments]
+        done = subprocess.run(command, cwd=folder or self.folder, env=environment, capture_output=True, text=True)
+        assert done.returncode == code, (arguments, done.returncode, done.stdout, done.stderr)
+        return done
+
+    def status(self, program=None):
+        """The words of `status`. What a program reads of it stays as it was."""
+        done = subprocess.run([program or self.program, 'status', '--ledger', self.ledger], cwd=self.folder,
+                              env=environment, capture_output=True, text=True)
+        assert done.returncode == 0, (done.stdout, done.stderr)
+        assert set(json.loads(done.stdout)) == {'schema_version', 'targets', 'actions', 'ledger_storage'}, done.stdout
+        self.counted = re.sub(r'"ledger_storage":\{[^}]*\}', '', done.stdout)
+        return done.stderr.splitlines()
+
+    def days_ago(self, days):
+        """As if all that has been tried so far had been tried so many days earlier. Gives the day of what failed."""
+        with closing(sqlite3.connect(self.folder / self.ledger)) as book:
+            rule, = book.execute("SELECT sql FROM sqlite_master WHERE name='delivery_log_no_update'").fetchone()
+            book.execute('DROP TRIGGER delivery_log_no_update')
+            book.execute('UPDATE delivery_log SET started_at=started_at-?,ended_at=ended_at-?', 2 * (days * 86_400_000,))
+            book.execute(rule)
+            when, = book.execute("SELECT ended_at FROM delivery_log WHERE success=0 AND phase='completed'").fetchone()
+            book.commit()
+        return datetime.fromtimestamp(when / 1000, timezone.utc).strftime('%Y-%m-%d')
+
+    def type(self, line, code=0):
+        """A line of the screen, typed as it stands there."""
+        done = subprocess.run(['sh', '-c', line], cwd=self.folder, env=environment, capture_output=True, text=True)
+        assert done.returncode == code, (line, done.returncode, done.stdout, done.stderr)
+        return done
+
+    def deployment(self):
+        return self.query('SELECT identity FROM metadata')[0][0]
+
+    def command(self, first, target=None):
+        """The line that the screen has to name."""
+        target = target or ('main' if '--webhook-routes' in self.options else 'default')
+        ledger = self.ledger if ' ' not in self.ledger else "'" + self.ledger.replace("'", "'\\''") + "'"
+        return (f'{self.program} redeliver --ledger {ledger} --deployment {self.deployment()} '
+                f'--target {target} --undelivered-only --from {first}')
+
+
+def wait_for(there):
+    while not there():
+        time.sleep(0.01)
+
+
+def words(screen):
+    """The screen without the log's lines and without what the runner says of other things."""
+    return [line for line in screen.splitlines() if not line.startswith(('{', 'pineforge-live: '))]
+
+
+def counts(done):
+    return json.loads(done.stdout)
+
+
+NEVER = '{} orders never left: they leave by themselves when you start the same line again, at one moment, and can arrive in another order.'
+VAIN = '{} orders were tried in vain and do NOT leave by themselves: numbers {}.'
+ONE_VAIN = '1 order was tried in vain and does NOT leave by itself: number {}.'
+NO_ANSWER = ONE_VAIN + ' It got no answer and may have arrived.'
+IT_WAITS = 'If your program waits for a missing number and you have settled none of these by hand'
+TYPE_THIS = f"{IT_WAITS}, type this before you start again. It sends what hasn't arrived, one after the other, at today's price:"
+STOP_AND_TYPE = (f'{IT_WAITS}: stop this run (Ctrl-C), type the next line, then start it again. '
+                 "The line sends what hasn't arrived, one after the other, at today's price:")
+JUST_START = f'{IT_WAITS}, just start the same line again.'
+ANEW = f'look into your account, and begin anew by steps 3 and 5 of {STEPS}'
+IT_ACTS = 'acts on each message as it comes, or if you have settled one of these by hand,'
+NOT_THAT = f'If it {IT_ACTS} neither type that nor start this ledger again: {ANEW}'
+NOT_AGAIN = f"If it {IT_ACTS} don't start this ledger again: {ANEW}"
+STOP_IT = f'If your program {IT_ACTS} stop this run (Ctrl-C), {ANEW}'
+OUT_ALREADY = f'What leaves now is out by the time you read this. {STOP_IT}'
+ON_ITS_WAY = 'Number {} was on its way when the run stopped: it may have arrived, and it leaves once more when you start the same line again.'
+OLD_ALONE = '1 older order was tried in vain and does NOT leave by itself: number {} ({}).'
+OLD_TOO = ('1 older order was tried in vain, too: number {0} ({1}). The line below leaves it out, for you may have settled it by hand. '
+           "If you haven't, and your program still waits for it, write --from {0} there.")
+OLD_SETTLED = ('If you have settled it by hand and your program goes on without it, leave it. '
+               "If you haven't, and your program still waits for it")
+NONE_MISSING = 'No order is missing.'
+GOING_ON = "A run is going on with this ledger. Ask again when it is stopped: then this says which orders haven't arrived."
+SCENES = []
+
+
+def scene(play):
+    SCENES.append(play)
+    return play
+
+
+@scene
+def an_error_stops_the_run(root):
+    """Six taken, one tried in vain, one cut off on its way, two that never left. The named line sends these four, each once."""
+    s = Scene(root, 'error', routes={'delivery': {'connect_timeout_ms': 1500, 'total_timeout_ms': 1500}}).begin()
+    s.orders(6)
+    s.answered(*range(1, 7))
+    s.receiver.every = 'hold'
+    s.orders(10)
+    wait_for(lambda: len(s.receiver.wire) == 7)
+    time.sleep(0.8)   # Behind the error the run sends for as long as one try may take: 7 reaches its limit, then 8 leaves.
+    told = s.end('error', 1)
+    assert s.receiver.taken == [1, 2, 3, 4, 5, 6]
+    assert told == ['Target main:', NEVER.format(2), ON_ITS_WAY.format(8), NO_ANSWER.format(7), TYPE_THIS, s.command(7),
+                    NOT_THAT], told
+    reason = [line for line in s.screen.splitlines() if line.startswith('pineforge-live: ')][-1]
+    assert reason.endswith('; 3 actions not sent'), reason
+    s.receiver.well()
+    assert counts(s.type(told[-2])) == {'selected': 4, 'delivered': 4, 'failed': 0, 'pending': 0}
+    assert s.receiver.taken == list(range(1, 11))
+    assert words(s.type(told[-2]).stderr) == [] and s.receiver.taken == list(range(1, 11))
+    s.begin()
+    assert s.end('input') == [] and s.receiver.taken == list(range(1, 11))
+
+
+@scene
+def ctrl_c_gives_up_a_second_try(root):
+    """The connection is cut for number 3 and Ctrl-C comes ahead of its second try. Both ends and the next start say so."""
+    s = Scene(root, 'ctrl c')   # a folder and a ledger with a space: the line can be typed all the same
+    s.ledger = "my orders' book.sqlite3"
+    s.receiver.plan = {3: ['cut']}
+    s.begin()
+    s.orders(4)
+    s.answered(1, 2, 3, 4)
+    told = s.end('ctrl-c')
+    assert json.loads(s.summary)['inputs_committed'] == 8
+    assert told == [NO_ANSWER.format(3), TYPE_THIS, s.command(3), NOT_THAT], told
+    s.receiver.well()
+    s.begin()
+    s.orders(6)
+    s.answered(5, 6)
+    told = s.end('ctrl-c')
+    assert sorted(s.receiver.taken) == [1, 2, 4, 5, 6], s.receiver.taken
+    assert told == [NO_ANSWER.format(3), STOP_AND_TYPE, s.command(3), STOP_IT,
+                    NO_ANSWER.format(3), TYPE_THIS, s.command(3), NOT_THAT], told
+    assert counts(s.type(told[2])) == {'selected': 1, 'delivered': 1, 'failed': 0, 'pending': 0}
+    assert s.receiver.taken[-1] == 3
+    s.begin()
+    assert s.end('input') == [] and len(s.receiver.taken) == 6
+
+
+@scene
+def cut_off_on_its_way(root):
+    """Ctrl-C while the receiver works on number 1: it can have arrived, and it comes once more by itself."""
+    s = Scene(root, 'on-its-way')
+    s.receiver.every = 'hold'
+    s.begin()
+    s.orders(2)
+    wait_for(lambda: len(s.receiver.wire) == 2)
+    told = s.end('ctrl-c')
+    assert told == ['Numbers 1 and 2 were on their way when the run stopped: they may have arrived, and they leave once '
+                    'more when you start the same line again.', JUST_START, NOT_AGAIN], told
+    s.receiver.well()
+    s.begin()
+    s.answered(1, 2)
+    told = s.end('input')
+    assert told == ['Numbers 1 and 2 were on their way when the last run stopped: they may have arrived, and they leave '
+                    'once more now.', OUT_ALREADY], told
+    assert sorted(s.receiver.taken) == [1, 2] and all(len(same) == 1 for same in s.receiver.identities.values())
+
+
+@scene
+def nothing_is_sent_twice_unasked(root):
+    """All taken: without a choice nothing leaves. `--include-delivered` says the number, and sends with `--yes` alone."""
+    s = Scene(root, 'choices').begin()
+    s.orders(10)
+    assert s.end('input') == []
+    nothing = {'selected': 0, 'delivered': 0, 'failed': 0, 'pending': 0}
+    for choice in ((), ('--undelivered-only',), ('--failed-only',)):
+        assert counts(s.ask(*choice)) == nothing and len(s.receiver.wire) == 10
+    done = s.ask('--include-delivered', code=2)
+    assert done.stdout == '' and len(s.receiver.wire) == 10
+    assert words(done.stderr) == ["This would send 10 orders, 10 of them once more after they have been taken: a program "
+                                  "that acts on each message trades those twice, at today's price. Nothing was sent. If "
+                                  "you want just that, add --yes."], done.stderr
+    for wrong in (('--yes',), ('--failed-only', '--undelivered-only'), ('--include-delivered', '--yes', '--failed-only')):
+        s.ask(*wrong, code=1)
+    assert len(s.receiver.wire) == 10
+    assert counts(s.ask('--include-delivered', '--yes')) == {'selected': 10, 'delivered': 10, 'failed': 0, 'pending': 0}
+    assert sorted(s.receiver.taken) == sorted(2 * list(range(1, 11)))
+    # A receiver that knows the numbers refuses them the second time. They have been taken all the same.
+    s.receiver.every = 409
+    assert counts(s.ask('--include-delivered', '--yes', code=2))['failed'] == 10
+    s.receiver.well()
+    mark = len(s.receiver.wire)
+    assert counts(s.ask()) == nothing and counts(s.ask('--undelivered-only', '--from', '4')) == nothing
+    s.begin()
+    assert s.end('input') == [] and len(s.receiver.wire) == mark
+    assert counts(s.ask('--failed-only'))['selected'] == 10   # what failed at its last attempt, as before
+
+
+@scene
+def one_after_the_other(root):
+    """Never tried and tried in vain between each other: they arrive by their numbers, ten times of ten, and none behind one that is refused."""
+    s = Scene(root, 'in-order', routes={'delivery': {}}).begin()
+    s.orders(10)
+    s.answered(*range(1, 11))
+    s.receiver.every = 'hold'
+    s.orders(14)
+    wait_for(lambda: len(s.receiver.wire) == 11)
+    s.end('ctrl-c')
+    s.receiver.well()
+    s.receiver.every = 500
+    done = s.ask('--from', '13', code=2)
+    assert counts(done) == {'selected': 2, 'delivered': 0, 'failed': 1, 'pending': 1}
+    assert words(done.stderr) == ['Number 13 was not taken (answer 500): nothing behind it was sent. If your program has '
+                                  'it already, go on with --from 14.'], done.stderr
+    state = s.query("SELECT ordinal,unsent,has_log FROM delivery_state WHERE pending=1 ORDER BY ordinal")
+    assert state == [(11, 1, 1), (12, 1, 0), (13, 0, 1), (14, 1, 0)], state
+    s.receiver.well()
+
+    def copy(name):
+        folder = s.folder / name
+        folder.mkdir()
+        for part in s.folder.glob(s.ledger + '*'):
+            shutil.copy2(part, folder / part.name)
+        return folder
+
+    for k in range(10):
+        mark = len(s.receiver.taken)
+        assert counts(s.ask(folder=copy(f'again-{k}')))['delivered'] == 4
+        assert s.receiver.since(mark) == [11, 12, 13, 14], (k, s.receiver.since(mark))
+    s.receiver.plan, folder, mark = {13: [409]}, copy('refused'), len(s.receiver.taken)
+    done = s.ask(folder=folder, code=2)
+    assert counts(done) == {'selected': 4, 'delivered': 2, 'failed': 1, 'pending': 1}
+    assert words(done.stderr) == ['Number 13 was not taken (answer 409): nothing behind it was sent. If your program has '
+                                  'it already, go on with --from 14.'], done.stderr
+    assert s.receiver.since(mark) == [11, 12]
+    assert counts(s.ask('--from', '14', folder=folder))['delivered'] == 1 and s.receiver.since(mark) == [11, 12, 14]
+
+
+@scene
+def a_second_try_comes_ahead_of_the_next_order(root):
+    s = Scene(root, 'second-try', routes={'delivery': {'transport_retries': 2, 'retry_backoff_ms': [150, 150]}})
+    s.receiver.every = 500
+    s.begin()
+    s.orders(5)
+    told = s.end('input')
+    assert told == ['Target main:', VAIN.format(5, '1, 2, 3, 4 and 5'), TYPE_THIS, s.command(1), NOT_THAT], told
+    s.receiver.well()
+    s.receiver.plan, mark = {2: ['cut', 204]}, len(s.receiver.wire)
+    assert counts(s.type(told[3]))['delivered'] == 5
+    assert s.receiver.wire[mark:] == [(1, 204), (2, 'cut'), (2, 204), (3, 204), (4, 204), (5, 204)], s.receiver.wire[mark:]
+
+
+@scene
+def an_old_one_does_not_ride_along(root):
+    """Number 3 was refused two days ago, as before a weekend. It is named with its day, and the line for the newer ones
+    leaves it out. Whose program still waits for it has a line for it, too."""
+    s = Scene(root, 'old', routes={'delivery': {}})
+    s.receiver.plan = {3: [422]}
+    s.begin()
+    s.orders(6)
+    s.answered(*range(1, 7))
+    assert s.end('ctrl-c')[1] == ONE_VAIN.format(3)
+    day = s.days_ago(2)
+    s.receiver.well()
+    s.begin()
+    s.orders(8)
+    s.answered(7, 8)
+    s.receiver.plan, s.receiver.every = {9: [500]}, 'hold'
+    s.orders(10)
+    wait_for(lambda: s.receiver.wire[-1] == (10, 'hold'))
+    told = s.end('ctrl-c')
+    alone_at_the_start = [
+        'Target main:', OLD_ALONE.format(3, day), f'{OLD_SETTLED}: stop this run (Ctrl-C), type the next line, then start it again; '
+        "it goes at today's price:", s.command(3), f'If neither is so, stop this run (Ctrl-C), {ANEW}']
+    alone = ['Target main:', OLD_ALONE.format(3, day), f"{OLD_SETTLED}, type this before you start again; it goes at today's price:",
+             s.command(3), f'If neither is so, {ANEW}']
+    assert told[:5] == alone_at_the_start, told
+    told = told[5:]
+    assert told == ['Target main:', ON_ITS_WAY.format(10), ONE_VAIN.format(9), OLD_TOO.format(3, day), TYPE_THIS, s.command(9),
+                    NOT_THAT], told
+    s.receiver.well()
+    mark = len(s.receiver.taken)
+    assert counts(s.type(told[5]))['selected'] == 2 and s.receiver.since(mark) == [9, 10]
+    s.begin()
+    assert s.end('input') == [*alone_at_the_start, *alone] and s.status() == alone and 3 not in s.receiver.taken
+    assert counts(s.type(alone[3]))['selected'] == 1 and s.receiver.taken[-1] == 3 and s.status() == [NONE_MISSING]
+
+
+@scene
+def status_says_it_before_the_start(root):
+    """Whoever asks before the start reads the same numbers as at the start, and nothing has left. An answer always comes."""
+    s = Scene(root, 'status', routes={'delivery': {}})
+    s.begin()
+    s.orders(1)
+    assert s.end('input') == [] and s.status() == [NONE_MISSING]
+    s.receiver.plan = {3: [422]}
+    s.begin()
+    s.orders(4)
+    s.end('input')
+    day = s.days_ago(2)
+    s.receiver.plan, s.receiver.every = {5: [500]}, 'hold'
+    s.begin()
+    s.orders(8)
+    wait_for(lambda: s.receiver.wire[-1] == (6, 'hold'))
+    end = s.end('ctrl-c')[5:]   # behind what the start says of number 3
+    mark = len(s.receiver.wire)
+    assert s.status() == end == ['Target main:', NEVER.format(2), ON_ITS_WAY.format(6), ONE_VAIN.format(5), OLD_TOO.format(3, day),
+                                 TYPE_THIS, s.command(5), NOT_THAT], end
+    assert len(s.receiver.wire) == mark
+    s.receiver.well()
+    s.begin()
+    s.answered(6, 7, 8)
+    start = s.end('input')[:len(end)]
+    numbers = [[re.findall(r'\d+', line) for line in some] for some in (end, start)]
+    assert numbers[0] == numbers[1] and start[6] == end[6], start
+    assert sorted(number for number, _ in s.receiver.wire[mark:]) == [6, 7, 8]
+
+
+@scene
+def the_end_of_the_input(root):
+    """A run that ends as it should, exit 0, with one order tried three times and one refused."""
+    s = Scene(root, 'end', routes={'delivery': {'transport_retries': 2, 'retry_backoff_ms': [50, 50]}})
+    s.receiver.plan = {2: ['cut'], 4: [422]}
+    s.begin()
+    s.orders(5)
+    told = s.end('input')
+    assert [row for row in s.receiver.wire if row[0] == 2] == 3 * [(2, 'cut')]
+    assert told == ['Target main:', VAIN.format(2, '2 and 4') + ' 1 of them got no answer and may have arrived.', TYPE_THIS,
+                    s.command(2), NOT_THAT], told
+
+
+@scene
+def a_yes_without_the_rest_is_a_yes(root):
+    """The receiver says 200 and then nothing more. The log counts that as failed, but the order has been taken."""
+    s = Scene(root, 'half', routes={'delivery': {}})
+    s.receiver.plan = {2: ['half'], 3: [500], 4: [500]}
+    s.begin()
+    s.orders(4)
+    told = s.end('input')
+    assert s.query("SELECT success,http_status FROM delivery_log JOIN events USING(event_id) "
+                   "WHERE phase='completed' AND ordinal=2") == [(0, 200)]
+    assert told[1:2] == [VAIN.format(2, '3 and 4')], told
+    s.receiver.well()
+    s.receiver.plan = {3: ['half']}
+    assert counts(s.type(told[3])) == {'selected': 2, 'delivered': 2, 'failed': 0, 'pending': 0}
+    assert counts(s.ask())['selected'] == 0 and s.receiver.taken == [1, 2, 3, 4], s.receiver.taken
+
+
+@scene
+def numbers_that_the_receiver_knows(root):
+    """With --order-events an order has another place in the ledger than its number. The words name the number, `--from` the place."""
+    s = Scene(root, 'order-events', routes={'delivery': {}})
+    s.receiver.plan = {3: [500], 4: [500], 6: [500]}
+    s.begin('--order-events')
+    s.orders(6)
+    told = s.end('input')
+    place = {json.loads(payload)['sequence']: ordinal for ordinal, payload in s.query('SELECT ordinal,payload FROM events')
+             if '"event":"order_action"' in payload}
+    assert len(place) == 6 and all(place[number] > number for number in (3, 4, 6)), place
+    assert told == ['Target main:', VAIN.format(3, '3, 4 and 6'), TYPE_THIS, s.command(place[3]), NOT_THAT], told
+    s.receiver.well()
+    s.receiver.plan, mark = {4: [409]}, len(s.receiver.wire)
+    done = s.type(told[3], code=2)
+    assert words(done.stderr) == ['Number 4 was not taken (answer 409): nothing behind it was sent. If your program has '
+                                  f'it already, go on with --from {place[4] + 1}.'], done.stderr
+    assert counts(s.ask('--from', str(place[4] + 1)))['delivered'] == 1
+    assert s.receiver.wire[mark:] == [(3, 204), (4, 409), (6, 204)], s.receiver.wire[mark:]
+
+
+@scene
+def many_numbers(root):
+    s = Scene(root, 'many', routes={'delivery': {'max_in_flight': 8}})
+    s.receiver.plan = {number: [500] for number in range(3, 11)}
+    s.begin()
+    s.orders(11)
+    told = s.end('input')
+    assert told[1] == VAIN.format(8, '3, 4, 5, 6, 7 and 3 more') and told[3] == s.command(3), told
+
+
+@scene
+def the_ledger_is_full(root):
+    """Exit 3: the same line would stop once more, so the words name the option."""
+    s = Scene(root, 'full', routes={'delivery': {}})
+    s.receiver.plan = {3: [500]}
+    s.begin()
+    s.orders(4)
+    s.answered(1, 2, 3, 4)
+    size = sum((s.folder / (s.ledger + part)).stat().st_size for part in ('', '-wal', '-shm'))
+    s.end('ctrl-c')
+    s.receiver.every = 'hold'
+    s.begin('--max-ledger-bytes', str(size + 1_500_000))
+    s.orders(6)
+    wait_for(lambda: s.receiver.wire[-1][0] == 5)
+    try:
+        while s.process.poll() is None:
+            s.process.stdin.write(s.row() + '\n')
+            s.process.stdin.flush()
+    except BrokenPipeError:
+        pass
+    out, err = s.process.communicate()
+    assert s.process.returncode == 3, (s.process.returncode, err)
+    assert json.loads(out)['inputs_committed'] > 12
+    told = words(err)[5:]   # behind what the start says
+    assert told[0] == 'Target main:' and re.fullmatch(
+        r'\d+ orders never left: they leave by themselves when you start again with a larger --max-ledger-bytes, at one moment, '
+        r'and can arrive in another order\.', told[1]), told
+    assert told[-4:] == [told[-4], TYPE_THIS, s.command(3), NOT_THAT] and 'tried in vain' in told[-4], told
+    waiting = s.query('SELECT COUNT(*) FROM delivery_state WHERE unsent=1')[0][0]
+    s.receiver.well()
+    s.bars = s.query('SELECT COUNT(*) FROM inputs')[0][0]
+    mark = len(s.receiver.taken)
+    s.begin()
+    s.end('input')
+    assert waiting > 1 and len(s.receiver.since(mark)) == waiting and 3 not in s.receiver.since(mark)
+
+
+@scene
+def each_address_for_itself(root):
+    """Entries go to one address, exits to another one. Each has its words, and the line sends to the one that it names."""
+    s = Scene(root, 'two')
+    other = Receiver()
+    (s.folder / 'routes.json').write_text(json.dumps({
+        'schema_version': 1, 'default_target': 'entries', 'rules': [{'match': {'kind': 'exit'}, 'target': 'exits'}],
+        'targets': {'entries': {'url': s.receiver.url, 'secret_env': 'UNDELIVERED_HMAC'},
+                    'exits': {'url': other.url, 'secret_env': 'UNDELIVERED_HMAC'}}}))
+    s.options = ['--webhook-routes', 'routes.json']
+    s.receiver.plan, other.every = {3: [500]}, 500
+    s.begin()
+    s.orders(6)
+    told = s.end('input')
+    assert told == ['Target entries:', ONE_VAIN.format(3), TYPE_THIS, s.command(3, 'entries'), NOT_THAT,
+                    'Target exits:', VAIN.format(3, '2, 4 and 6'), TYPE_THIS, s.command(2, 'exits'), NOT_THAT], told
+    s.receiver.well()
+    other.well()
+    s.type(told[8])
+    assert other.taken == [2, 4, 6] and sorted(s.receiver.taken) == [1, 5]
+    s.type(told[3])
+    assert other.taken == [2, 4, 6] and s.receiver.taken[-1] == 3
+
+
+@scene
+def orders_to_nobody_are_not_counted(root):
+    s = Scene(root, 'nobody', routes={'rules': [{'match': {'kind': 'entry'}, 'target': None}]}).begin()
+    s.orders(6)
+    assert s.end('input') == [] and s.receiver.taken == [2, 4, 6]
+    s.begin()
+    s.orders(7)
+    assert s.end('ctrl-c') == [] and counts(s.ask())['selected'] == 0 and s.status() == [NONE_MISSING]
+    s = Scene(root, 'no-address')
+    s.options = []
+    s.begin()
+    s.orders(4)
+    assert s.end('error', 1) == [] and s.status() == ['This run has no address: its orders go to nobody.']
+
+
+@scene
+def beside_a_running_program(root):
+    """A request to it: the refused one alone, once. One that was taken and refused later is never sent there."""
+    s = Scene(root, 'control', routes={'delivery': {'max_in_flight': 8}})
+    s.receiver.plan = {3: [500]}
+    s.begin('--control-dir', 'control')
+    s.orders(6)
+    s.answered(*range(1, 7))
+    s.receiver.well()
+    assert s.status() == [GOING_ON]   # an order that has failed could still wait for its next try
+    mark = len(s.receiver.wire)
+    for choice, due in (((), [3]), (('--undelivered-only',), []), (('--failed-only',), [])):
+        request = counts(s.ask(*choice, '--control-dir', 'control'))
+        assert request['queued'] is True
+        answer = s.folder / 'control' / (request['request_id'] + '.ack.json')
+        wait_for(answer.exists)
+        assert json.loads(answer.read_text())['selected'] == len(due)
+        wait_for(lambda: s.query("SELECT COUNT(*) FROM delivery_log WHERE request_id<>'' AND phase='completed'") == [(1,)])
+        assert s.receiver.wire[mark:] == [(3, 204)], s.receiver.wire
+    s.ask('--include-delivered', '--control-dir', 'control', code=2)
+    assert 'the runner is running: stop it first' in s.ask(code=1).stderr
+    s.end('ctrl-c')
+    s.receiver.plan = {4: [409]}
+    assert counts(s.ask('--include-delivered', '--yes', '--from', '3', code=2))['failed'] == 1
+    s.receiver.well()
+    s.begin('--control-dir', 'control')
+    s.orders(7)
+    s.answered(7)
+    mark = len(s.receiver.wire)
+    refusal = s.ask('--control-dir', 'control', code=1).stderr
+    assert 'number 4 has been taken, but its last attempt failed' in refusal, refusal
+    assert 'Stop the run and type the same line without --control-dir' in refusal, refusal
+    assert counts(s.ask('--from', '5', '--control-dir', 'control'))['queued'] is True
+    assert s.end('input') == [] and len(s.receiver.wire) == mark
+    assert counts(s.ask())['selected'] == 0 and len(s.receiver.wire) == mark
+
+
+@scene
+def a_request_that_a_stop_cuts_off(root):
+    """It goes on at the next start and sends each order that it names, begun or not. So the command leaves these out,
+    and each arrives once, however the run has ended."""
+    of_one = ('1 order was tried in vain and leaves once more {}, because a request to send it is still open: number 3. '
+              'It got no answer and may have arrived.',
+              'Number 3 was left out: a request for it is still open, so it leaves by itself when the run goes on.')
+    of_three = ('3 orders were tried in vain and leave once more {}, because a request to send them is still open: numbers 3, '
+                '4 and 5. 1 of them got no answer and may have arrived.',
+                'Numbers 3, 4 and 5 were left out: a request for them is still open, so they leave by themselves when the run goes on.')
+    for how, code in ('ctrl-c', 0), ('kill', -signal.SIGKILL):
+        for vain, (told, left_out) in ((3,), of_one), ((3, 4, 5), of_three):
+            s = Scene(root, f'request-{how}-{len(vain)}', routes={'delivery': {'total_timeout_ms': 20_000}})
+            s.receiver.plan = {number: [500] for number in vain}
+            s.begin('--control-dir', 'control')
+            s.orders(6)
+            s.answered(*range(1, 7))
+            s.receiver.every, s.receiver.plan = 'hold', {}
+            assert counts(s.ask('--control-dir', 'control'))['queued'] is True
+            wait_for(lambda: s.receiver.wire[-1] == (3, 'hold'))   # one at a time: 4 and 5 wait for their turn
+            again = s.ask('--control-dir', 'control', code=1).stderr
+            assert 'a request for number 3 is still open' in again, again
+            end, asked, mark = s.end(how, code), s.status(), len(s.receiver.wire)
+            assert asked == ['Target main:', told.format('when you start the same line again'), JUST_START, NOT_AGAIN], asked
+            assert end == ([] if how == 'kill' else asked), end
+            s.receiver.well()
+            done = s.ask('--from', '3')
+            assert counts(done) == {'selected': 0, 'delivered': 0, 'failed': 0, 'pending': 0}, done.stdout
+            assert words(done.stderr) == [left_out] and len(s.receiver.wire) == mark, done.stderr
+            s.begin('--control-dir', 'control')
+            wait_for(lambda: len(s.receiver.wire) == mark + len(vain))
+            s.orders(7)
+            s.answered(7)
+            start = s.end('input')
+            assert start == ['Target main:', told.format('now'), OUT_ALREADY], start
+            assert sorted(s.receiver.wire[mark:]) == [(number, 204) for number in (*vain, 7)], s.receiver.wire[mark:]
+
+
+@scene
+def an_order_would_come_more_than_once(root):
+    """An open request sends what has been taken as well, and what leaves by itself. That is the first thing to read."""
+    s = Scene(root, 'more-than-once', routes={'delivery': {'total_timeout_ms': 20_000}})
+
+    def told(orders, it, numbers, when, *advice):
+        return ['Target main:', f'{orders} your program MORE THAN ONCE {when}, because a request to send {it} is still open: '
+                f'{numbers}.', *advice]
+
+    at_the_end = 'when you start the same line again', JUST_START, NOT_AGAIN
+    at_the_start = 'now', OUT_ALREADY
+    s.begin('--control-dir', 'control')
+    s.orders(7)
+    s.answered(*range(1, 8))
+    s.receiver.every = 'hold'
+    s.orders(8)
+    wait_for(lambda: s.receiver.wire[-1] == (8, 'hold'))
+    assert counts(s.ask('--include-delivered', '--yes', '--from', '6', '--control-dir', 'control'))['queued'] is True
+    wait_for(lambda: s.query('SELECT COUNT(*) FROM redelivery_requests') == [(1,)])
+    end, mark = s.end('ctrl-c'), len(s.receiver.wire)
+    assert end == s.status() == told('3 orders reach', 'them', 'numbers 6, 7 and 8', *at_the_end), end
+    s.receiver.well()
+    done = s.ask()
+    assert counts(done)['selected'] == 0 and words(done.stderr)[0].startswith('Numbers 6, 7 and 8 were left out: '), done
+    assert len(s.receiver.wire) == mark
+    start = s.begin().end('input')
+    assert start == told('3 orders reach', 'them', 'numbers 6, 7 and 8', *at_the_start), start
+    assert sorted(s.receiver.wire[mark:]) == [(6, 204), (7, 204), (8, 204), (8, 204)], s.receiver.wire[mark:]
+
+    s.receiver.plan = {9: [500]}   # and one in vain that is asked for twice, with the choice that looks at nothing
+    s.begin('--control-dir', 'control')
+    s.orders(9)
+    s.answered(9)
+    s.receiver.every, s.receiver.plan = 'hold', {}
+    for requests in 2, 3:
+        s.ask('--failed-only', '--control-dir', 'control')
+        wait_for(lambda: s.query('SELECT COUNT(*) FROM redelivery_requests') == [(requests,)])
+    wait_for(lambda: s.receiver.wire[-1] == (9, 'hold'))
+    end, mark = s.end('ctrl-c'), len(s.receiver.wire)
+    assert end == s.status() == told('1 order reaches', 'it', 'number 9', *at_the_end), end
+    s.receiver.well()
+    s.begin().end('input')
+    assert s.receiver.wire[mark:] == [(9, 204), (9, 204)], s.receiver.wire[mark:]
+    assert s.begin().end('input') == [] and s.status() == [NONE_MISSING] and len(s.receiver.wire) == mark + 2
+
+
+@scene
+def requests_that_are_through_cost_nothing(root):
+    """A loop that asks once a minute leaves a row each time, 43,200 in a month, nearly all of them with nothing to send.
+    And an order that is refused for good is found each time: 10,000 requests in a week that have sent it and are through.
+    2.0.2 held all of them against all orders, again and again: an order came seconds late."""
+    s = Scene(root, 'loop', routes={'delivery': {'max_in_flight': 8}})
+    s.receiver.plan = {7: [500, 204]}
+    s.begin('--control-dir', 'control')
+    s.orders(300)
+    s.answered(*range(1, 301))
+    for asked in 1, 2:   # the first request finds number 7, the second one nothing
+        s.ask('--failed-only', '--control-dir', 'control')
+        wait_for(lambda: s.query('SELECT selected FROM redelivery_requests ORDER BY request_order') == [(1,), (0,)][:asked])
+        wait_for(lambda: s.receiver.wire[-1] == (7, 204))
+    s.end('input')
+    with closing(sqlite3.connect(s.folder / s.ledger)) as book:
+        for table, columns, which, more in (
+                ('delivery_log', 'event_id,target_id,delivery_id,attempt,phase,started_at,ended_at,http_status,error_category,success',
+                 "request_id<>''", 9_999),
+                *(('redelivery_requests', 'target_id,from_ordinal,through_ordinal,failed_only,snapshot_log,selected,accepted_at',
+                   f'selected={found}', more) for found, more in ((1, 9_999), (0, 43_199)))):
+            book.execute(f'WITH RECURSIVE n(k) AS (SELECT 1 UNION ALL SELECT k+1 FROM n WHERE k<{more}) INSERT INTO {table}'
+                         f'(request_id,{columns}) SELECT request_id||k,{columns.replace("attempt", "attempt+k")} FROM {table},n WHERE {which}')
+        book.commit()
+    assert s.query('SELECT COUNT(*),SUM(selected) FROM redelivery_requests') == [(53_200, 10_000)]
+
+    def quickest(what):
+        """The best of five, in seconds: a busy machine can hold up some of them, but none for two seconds."""
+        found = []
+        for k in range(5):
+            begun = time.monotonic()
+            what(k)
+            found.append(time.monotonic() - begun)
+            if found[-1] > 2:
+                break
+        return min(found)
+
+    def one_order(k):
+        s.orders(301 + k)
+        wait_for(lambda: s.receiver.wire[-1] == (301 + k, 204))
+
+    s.begin()
+    order = quickest(one_order)
+    assert order < 0.5, f'an order was at the receiver behind {order:.3f} s'   # 0.03 on a machine with nothing else to do
+    assert s.end('input') == [] and s.status() == [NONE_MISSING]
+    asked, again = quickest(lambda k: s.status()), quickest(lambda k: s.begin().end('input'))
+    assert asked < 0.25 and again < 1, f'status took {asked:.3f} s, the same line again {again:.3f} s'
+
+
+@scene
+def a_start_that_does_not_get_through(root):
+    s = Scene(root, 'no-start')
+    s.receiver.plan, s.receiver.every = {1: [500]}, 'hold'
+    s.begin()
+    s.orders(2)
+    wait_for(lambda: len(s.receiver.wire) == 2)
+    s.answered(1)
+    s.end('ctrl-c')
+    s.receiver.well()
+    s.bars = 99
+    s.begin()
+    told = s.end('input', 1)
+    assert 'from-input skips unrecorded inputs' in s.screen
+    assert told == ['Number 2 was on its way when the run stopped: it may have arrived, and it leaves once more as soon '
+                    'as a start gets through.', ONE_VAIN.format(1), TYPE_THIS, s.command(1), NOT_THAT], told
+    assert s.receiver.taken == []
+
+
+@scene
+def a_ledger_of_the_first_layout(root):
+    """It has no log and no routes. Two of its four orders have been taken, or three: only their mark says so."""
+    for taken, words_now in ((2, ['2 orders never left: they leave by themselves now, at one moment, and can arrive in another order.', OUT_ALREADY]),
+                             (3, ['1 order never left: it leaves by itself now.'])):
+        s = Scene(root, f'first-layout-{taken}').begin()
+        s.orders(4)
+        s.end('input')
+        with closing(sqlite3.connect(s.folder / s.ledger)) as book:
+            for name, in book.execute("SELECT name FROM sqlite_master WHERE type='trigger'").fetchall():
+                book.execute(f'DROP TRIGGER {name}')
+            for name in ('delivery_state', 'delivery_targets', 'delivery_totals', 'delivery_log', 'event_routes',
+                         'routing_configuration', 'redelivery_requests', 'report_checkpoints', 'report_integrity',
+                         'report_snapshots'):
+                book.execute(f'DROP TABLE {name}')
+            book.execute('ALTER TABLE events DROP COLUMN created_at_ms')
+            book.execute('UPDATE events SET acknowledged=ordinal<=?', (taken,))
+            book.commit()
+        assert 'resume this phase-A ledger with run before redelivering' in s.ask(code=1).stderr
+        asked, = s.status()
+        assert "which orders haven't arrived can't be said" in asked and 'resume it with run first' in asked, asked
+        mark = len(s.receiver.taken)
+        s.begin()
+        told = s.end('input')
+        assert told == words_now, told
+        assert sorted(s.receiver.since(mark)) == list(range(taken + 1, 5)), s.receiver.since(mark)
+        assert counts(s.ask())['selected'] == 0 and len(s.receiver.taken) == 8 - taken
+
+
+@scene
+def the_program_says_which_one_it_is(root):
+    done = subprocess.run([runner, '--version'], capture_output=True, text=True)
+    assert done.returncode == 0 and re.fullmatch(r'pineforge-live \d+\.\d+\.\d+\S*\n', done.stdout), done
+    text = subprocess.run([runner, '--help'], capture_output=True, text=True).stdout
+    assert all(word in text for word in ('--undelivered-only', '--failed-only', '--include-delivered --yes'))
+
+
+def the_line_in_an_earlier_program(root):
+    """Whoever types the line where an earlier program answers sends nothing."""
+    s = Scene(root, 'earlier', routes={'delivery': {}})
+    s.receiver.plan = {2: [500]}
+    s.begin()
+    s.orders(4)
+    told = s.end('input')
+    s.receiver.well()
+    mark = len(s.receiver.wire)
+    assert s.status() == told
+    counted = s.counted
+    assert s.status(earlier) == [] and s.counted == counted   # what a program reads: byte for byte the same
+    line = told[3].replace(runner, earlier)
+    assert line != told[3]
+    done = s.type(line, code=1)
+    assert 'unknown option: --undelivered-only' in done.stderr and len(s.receiver.wire) == mark
+    s.type(told[3])
+    assert s.receiver.wire[mark:] == [(2, 204)]
+
+
+def beside_an_earlier_program(root):
+    s = Scene(root, 'earlier-control', routes={'delivery': {}}, program=earlier)
+    s.receiver.plan = {3: [500]}
+    s.begin('--control-dir', 'control')
+    s.orders(5)
+    s.answered(*range(1, 6))
+    s.receiver.well()
+    mark = len(s.receiver.wire)
+    for choice in ((), ('--undelivered-only',)):
+        assert counts(s.ask(*choice, '--control-dir', 'control'))['queued'] is True
+        wait_for(lambda: s.query("SELECT COUNT(*) FROM delivery_log WHERE request_id<>'' AND phase='completed'") == [(1,)])
+    s.orders(6)
+    s.answered(6)
+    s.end('input')
+    assert s.receiver.wire[mark:] == [(3, 204), (6, 204)], s.receiver.wire[mark:]
+
+
+def the_ledger_goes_on(root):
+    """Begun with one program, stopped, on with the other one, and back: as if there had been one alone."""
+    found = {}
+    for name, programs in (('earlier alone', 4 * [earlier]), ('new alone', 4 * [runner]),
+                           ('begun by the earlier', [earlier, runner, earlier, runner]),
+                           ('begun by the new', [runner, earlier, runner, earlier])):
+        s = Scene(root, 'both-' + name.replace(' ', '-'), routes={'delivery': {}})
+        s.receiver.plan = {5: [500]}
+        for k, program in enumerate(programs):
+            s.begin(program=program)
+            s.orders(3 * (k + 1))
+            s.answered(*range(1, 3 * (k + 1) + 1))
+            s.end(('input', 'ctrl-c', 'error', 'input')[k], (0, 0, 1, 0)[k])
+        report = subprocess.run([earlier, 'report', '--ledger', s.ledger], cwd=s.folder, capture_output=True, text=True)
+        assert report.returncode == 0, report.stderr
+        identity = s.deployment()
+        plain = lambda text: re.sub(r'"(event_id|delivery_id)":"[0-9a-f]{64}"', '', text).replace(identity, 'D')
+        found[name] = {'orders': [plain(text) for text, in s.query('SELECT payload FROM events ORDER BY ordinal')],
+                       'inputs': s.query('SELECT * FROM inputs ORDER BY input_index'),
+                       'arrived': s.receiver.wire, 'report': plain(report.stdout),
+                       'form': s.query('SELECT type,name,tbl_name,sql FROM sqlite_master ORDER BY type,name'),
+                       'log': s.query('SELECT target_id,attempt,phase,http_status,error_category,success FROM delivery_log ORDER BY log_id'),
+                       'state': s.query('SELECT ordinal,target_id,pending,unsent,has_log,completed FROM delivery_state ORDER BY ordinal'),
+                       'targets': s.query('SELECT target_id,pending_count,unsent_count,legacy_sent,sent,failed FROM delivery_targets')}
+        assert len(found[name]['orders']) == 12 and s.receiver.wire[4] == (5, 500), found[name]
+        assert all(len(same) == 1 for same in s.receiver.identities.values())
+    for name, one in found.items():
+        for part, value in one.items():
+            assert value == found['earlier alone'][part], (name, part)
+
+
+if earlier:
+    SCENES += [the_line_in_an_earlier_program, beside_an_earlier_program, the_ledger_goes_on]
+
+
+def play(one, root):
+    begun = time.monotonic()
+    try:
+        one(root)
+        return f'PASS {one.__name__} ({time.monotonic() - begun:.1f} s)'
+    except Exception as error:   # the others go on
+        frame = error.__traceback__
+        while frame.tb_next and frame.tb_next.tb_frame.f_code.co_filename == __file__:
+            frame = frame.tb_next
+        return f'FAIL {one.__name__}, line {frame.tb_lineno}: {type(error).__name__}: {error}'
+
+
+chosen = os.environ.get('SCENES', '').split()
+with tempfile.TemporaryDirectory(prefix='pineforge-undelivered-e2e-') as directory, ThreadPoolExecutor(6) as pool:
+    results = []
+    for result in pool.map(lambda one: play(one, Path(directory)), [one for one in SCENES if not chosen or one.__name__ in chosen]):
+        print(result, flush=True)
+        results.append(result)
+failed = sum(result.startswith('FAIL') for result in results)
+print(f'{len(results) - failed} of {len(results)} scenes', flush=True)
+sys.exit(1 if failed else 0)

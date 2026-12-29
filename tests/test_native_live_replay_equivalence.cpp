@@ -2951,7 +2951,7 @@ void verify_webhook_single_case(const std::string& runner_bin, const std::string
     const std::uint64_t from_seq = static_cast<std::uint64_t>(journal.fills.size() - 1);
     const auto redeliver_from = run_process(
         {runner_bin, "redeliver", "--ledger", ledger_path.string(), "--deployment", deployment,
-         "--target", "default", "--from", std::to_string(from_seq)},
+         "--target", "default", "--from", std::to_string(from_seq), "--include-delivered", "--yes"},
         tmp.path, child_env);
     require(redeliver_from.exit_code == 0,
             spec.name + " redeliver --from failed: " + redeliver_from.stderr_text);
@@ -5365,7 +5365,7 @@ void verify_webhook_single_order_events_case(const std::string& runner_bin,
     const std::uint64_t from_db_ord = journal.fill_db_ordinals[journal.fills.size() - 2];
     const auto redeliver_from = run_process(
         {runner_bin, "redeliver", "--ledger", ledger_path.string(), "--deployment", deployment,
-         "--target", "default", "--from", std::to_string(from_db_ord)},
+         "--target", "default", "--from", std::to_string(from_db_ord), "--include-delivered", "--yes"},
         tmp.path, child_env);
     require(redeliver_from.exit_code == 0,
             spec.name + " redeliver --from failed: " + redeliver_from.stderr_text);
