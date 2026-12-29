@@ -852,7 +852,9 @@ probes from another terminal while the run goes on.
   `PINEFORGE_PROCESS_MEMORY_LIMIT_BYTES` says the same, and the option wins. A
   limit below `minimum_bytes` is refused before a ledger is made. At the limit
   the run ends with exit status 1 and names the option to raise. Started again
-  with a larger limit, it goes on from its ledger. The limit includes
+  with a larger limit, it goes on from its ledger; with
+  real orders read step 6 of [the list on live runs](https://github.com/pineforge-4pass/pineforge-engine/issues/1810)
+  first. The limit includes
   `--native-event-retention window`. It refuses `commands` and `full`, because
   these grow with the inputs. The folder of the ledger has to lie on a disk.
   The parts of the number and the rules are in the
@@ -1396,7 +1398,9 @@ trade is the same; or request a multiple.
 
 No ledger of 1.16.0 or an earlier version goes on with 2.0.0: every strategy library
 has to be built again, and a ledger belongs to one build of its library. Begin
-[a new ledger](#begin-a-run-anew). Unsent actions of the old one can still be delivered by the previous runner.
+[a new ledger](#begin-a-run-anew). The old one's unsent actions stay
+behind. Don't have the previous runner deliver them beside the new run: it doesn't know of them,
+and your account would hold something else than the strategy.
 On a market with trading hours first take the minutes in which it is closed out of the
 warmup file and the feed: they are refused, and the refusal names the first one.
 
@@ -1466,7 +1470,8 @@ stops the run at the next bar, because it can't be told from lost bars, and the
 refusal names the first missing bar. They go by the list of all trading days as well, if
 `--syminfo symbol_calendar_days` and its times give the strategy one: no bar is due
 where it has no day. The list can grow while a deployment runs: add
-the day and start the runner again with the same ledger. A list that names another
+the day and start the runner again with the same ledger (with real orders as
+step 6 of [the list on live runs](https://github.com/pineforge-4pass/pineforge-engine/issues/1810) says). A list that names another
 day before the last recorded bar's is refused, and so is one that ends a requested
 period at an earlier bar than the run did. So a script with a request needs a short
 day in the list before that day's last bar comes, and a day off before the last bar
@@ -1811,7 +1816,8 @@ append-only delivery log and `status`; use `redeliver --failed-only --from N` to
 from number N on, if your receiver is one of those [for whom it is](#live-redelivery-control-files):
 without `--from` every failed one since the run began leaves. No HTTP
 failure stops or influences the strategy. With no webhook, actions are still
-committed and can be read with `actions --follow`. See routing below for v2,
+committed and can be read with `actions --follow` ([from which line on](#3-webhooks-are-optional)
+matters, if a program deals them). See routing below for v2,
 per-target HMAC, delivery configuration and migration details.
 
 This runner has its own ledger/schema and native tick semantics. It does not
@@ -1841,7 +1847,11 @@ So wherever this guide says "a new ledger", do two things:
    strategy holds with your account, and only then with the address.
 
 **A program of your own that reads the orders with `pineforge-live actions` and deals them is such
-an address, too:** let it read the new ledger from step 5 on, and not before. Only if nothing
+an address, too:** let it read only the ledger that step 5
+begins, not before that step, and the first time from its first line on (`--after 0`). The number
+that it has kept belongs to the old ledger: with it the first orders of the new run never reach the
+program, and nothing says so. After that it goes on with
+[a number of the new one](#3-webhooks-are-optional). Only if nothing
 deals the run's orders is another name behind `--ledger` enough.
 
 ### The saved state
@@ -1964,7 +1974,7 @@ your own applications, never exchanges or fill-ingestion endpoints.
 - Every action is always committed to the runner's ledger first.
 - `"target": null`, in a rule or as `default_target`, means journal-only: the action is recorded but sent nowhere.
 - A runner with no webhook configured runs fully journal-only.
-- Programs that do not want HTTP read the actions from the ledger with `pineforge-live actions --ledger L --after <n> [--follow]`, which prints one JSON action per line. This serves the hosted app and self-hosted scripts.
+- Programs that do not want HTTP read the actions from the ledger with `pineforge-live actions --ledger L --after <n> [--follow]`, which prints one JSON action per line. `<n>` is the place of the last line that the program has had from this ledger, 1 for its first line, and 0 if the program has had none. **Let the program write that number down after each line: started again with 0 it gets every order of the run once more. A new ledger counts from 1 again: there the program starts with 0, for with the old number the first orders of the new run never reach it, and nothing says so** ([Begin a run anew](#begin-a-run-anew)). What has come while the program stood still it gets at once, however late that is: if that is too late for real orders, begin the run anew. What [the list on live runs](https://github.com/pineforge-4pass/pineforge-engine/issues/1810) says to a receiver, under "Orders that leave at one moment, in their order", holds for such a program, too. This serves the hosted app and self-hosted scripts.
 - `actions`, `status` and `report` accept optional `--deployment <id>` and compare it with the ledger's deployment identity. `redeliver` requires `--deployment <id>`; without `--control-dir` it is offline and requires stopping the runner. With that flag it submits to the running worker's [control directory](#live-redelivery-control-files).
 
 ### 4. Payload `pineforge-native-order-action/v2`
@@ -1985,11 +1995,11 @@ your own applications, never exchanges or fill-ingestion endpoints.
   - and goes on with the next actions. A failed action never parks newer actions behind its retries.
 - **Bounded transport retries.** A connection failure, a timeout before any response, or a reset is retried at most 2 times, after 1 s and then 2 s. The retries run beside newer actions and never delay them. An HTTP error response (any non-2xx, redirects included) is final, so it is shown and not retried.
 - **Nothing is lost.** Every action and every delivery result stays in the ledger. `pineforge-live redeliver --ledger L --deployment D --target T [--from N] [--failed-only]` re-sends selected actions in commit order, with the same `delivery_id`, and records each new attempt. N is the global action ordinal; deployment D must match `metadata.identity`. Offline redelivery refuses while the runner owns the ledger, counts selected/delivered/failed/pending, exits 2 for selected failed/pending actions, and reads only the selected target's secret. Add `--control-dir PATH` for [live submission](#live-redelivery-control-files). `pineforge-live actions --follow` streams every committed action, whatever happened to its delivery. **Without `--failed-only` it sends every action of the run again, from the first one on, also those that the receiver has taken.**
-- **Restart.** After the usual replay verification, an action that was committed but has no delivery result yet (the process died before sending, or mid-request) is sent once. An action whose delivery failed is not re-sent automatically; `redeliver` does that.
-- **End of input.** At the end of its input the runner sends every action it has committed before it exits, so a run that ends normally never exits 0 with its last action unsent. Only a signal, the storage budget or a fatal error can leave actions unsent; they go out on restart.
+- **Restart.** After the usual replay verification, an action that was committed but has no delivery result yet (the process died before sending, or mid-request) is sent once, however late that is; one that was mid-request may have arrived before. An action whose delivery failed is not re-sent automatically; `redeliver` does that, [for one kind of receiver](#live-redelivery-control-files). **With real orders read step 6 of [the list on live runs](https://github.com/pineforge-4pass/pineforge-engine/issues/1810) before you start a run again:** it says when to go on, and when to begin anew instead.
+- **End of input.** At the end of its input the runner sends every action it has committed before it exits, so a run that ends normally never exits 0 with its last action unsent. Only a signal, the storage budget or a fatal error can leave actions unsent; they go out on restart, however late that is.
 - **Acceptance order after redelivery.** A later action can be accepted before an earlier action whose first attempt failed finally and which is explicitly redelivered later. Each redelivery selection is sent in commit order; global first-acceptance order is not guaranteed across these selections. Receivers still deduplicate by `delivery_id` and use action `sequence` for logical ordering.
-- **Fatal exit:** delivery drains without retries for at most one `total_timeout_ms` in total, regardless of targets or action count. The final error reports actions with no delivery result and gives `pineforge-live redeliver --ledger L --deployment D --target T` guidance. **Don't type that command as it stands: without `--failed-only` it sends the whole run again.** Start the run again on the same ledger instead: those actions are sent then. One that was on its way when the run ended may have arrived, and it comes a second time: your program has to leave out a number that it has had. An action whose attempt has failed before the exit isn't among them and isn't sent again by itself: send it with `--failed-only --from N` first; N is its place in the list of `pineforge-live actions --ledger L --after 0`, 1 for the first line (without `--order-events` that is its `sequence`), and every failed one behind it leaves with it. **Without `--from` every failed order since the run began leaves, also those that you have settled by hand.** SIGINT/SIGTERM promptly cancel delivery, including EOF drain and redelivery, and exit 0; see [service operation](#service-operation).
-- **Status:** `pineforge-live status --ledger L [--deployment D]` prints a consistent read snapshot as JSON, per target: sent, failed, unsent (committed actions with no delivery result), last success, last error (redacted), last attempt. Unsent actions are sent when the run goes on; failed ones need offline `redeliver --failed-only --from N`, as said above. Never leave `--failed-only` out: the command then sends every action of the run again.
+- **Fatal exit:** delivery drains without retries for at most one `total_timeout_ms` in total, regardless of targets or action count. The final error reports actions with no delivery result and gives `pineforge-live redeliver --ledger L --deployment D --target T` guidance. **Don't type that command as it stands: without `--failed-only` it sends the whole run again.** Start the run again on the same ledger instead, if it isn't too late for them (step 6 of [the list on live runs](https://github.com/pineforge-4pass/pineforge-engine/issues/1810)): those actions are sent then. One that was on its way when the run ended may have arrived, and it comes a second time: your program has to leave out a number that it has had. An action whose attempt has failed before the exit isn't among them and isn't sent again by itself. If your receiver is one of those [for whom the command is](#live-redelivery-control-files), send it with `--failed-only --from N` first (for any other receiver [begin the run anew](#begin-a-run-anew)); N is its place in the list of `pineforge-live actions --ledger L --after 0`, 1 for the first line (without `--order-events` that is its `sequence`), and every failed one behind it leaves with it. **Without `--from` every failed order since the run began leaves, also those that you have settled by hand.** SIGINT/SIGTERM promptly cancel delivery, including EOF drain and redelivery, and exit 0; see [service operation](#service-operation).
+- **Status:** `pineforge-live status --ledger L [--deployment D]` prints a consistent read snapshot as JSON, per target: sent, failed, unsent (committed actions with no delivery result), last success, last error (redacted), last attempt. Unsent actions are sent when the run goes on; failed ones aren't: "Fatal exit" above says what to do about them. Never leave `--failed-only` out: the command then sends every action of the run again.
 - **Audit (closes audit finding F11):** every attempt is a new delivery-log row: target, delivery_id, attempt, start/end time, HTTP status or error class. Nothing is updated in place.
 
 ### 6. Idempotency and security

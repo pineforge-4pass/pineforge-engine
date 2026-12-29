@@ -39,7 +39,8 @@ backtest with a limit ends with the same result as one without, whatever the lim
 only takes longer: not at all while there is room, and many times as long for a script that
 jumps about in lists of several times its limit. A live run can stop with `out_of_memory`
 when it needs more than its limit. Start it again with a larger one, and it goes on from its
-ledger. Without a disk the work files are memory too, so set [one limit for the program and
+ledger (with real orders
+read step 6 of [the list on live runs](https://github.com/pineforge-4pass/pineforge-engine/issues/1810) first). Without a disk the work files are memory too, so set [one limit for the program and
 its files](#memory_container). [One option](#memory_no_disk) keeps them in memory on every
 machine. [One table](#memory_limits) has every limit.
 
@@ -1098,7 +1099,9 @@ no feed event. The run then ends with exit status 1. One sentence names the limi
 every part and the option to raise. The input at hand is in the ledger whole or not
 at all. Start the same command with a larger limit, and the run goes on from its
 ledger. An order that was sent and had no answer yet is sent once more with the same
-idempotency key, as after every restart.
+idempotency key, as after every restart, and what the run missed
+sends its orders then, too: with real orders read step 6 of [the list on live runs](https://github.com/pineforge-4pass/pineforge-engine/issues/1810)
+first.
 
 The system keeps copies of messages for open connections. They count for the
 container, not for the process. On ARM a tool that shows the memory of the process
