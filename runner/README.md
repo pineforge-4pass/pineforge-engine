@@ -1201,7 +1201,8 @@ set and the print doesn't come, on one day or ever, the run waits for it: what e
 day comes one bar late, and the strategy can make other trades than its backtest; with 2.0.2
 also if it requests an hour on a 15-minute chart, which 2.0.0 had right. If a print is
 missing, hand it in yourself: one more bar, stamped at the close, with the last price and
-volume 0, in the feed and in the history file. In our test every trade was the backtest's
+volume 0, in the feed and in the history file. (That is for `--mode bars`, and the history
+file takes it only before the run begins: the ledger refuses a changed one.) In our test every trade was the backtest's
 again. If the real one still comes behind it, leave it out: a second bar at the same close
 stops the run.
 
@@ -1222,7 +1223,10 @@ short: then the same goes for it.
 
 On all other charts the setting is `--syminfo closing_prints=1`, and the runner takes such a
 print in the warmup and in the feed, as a bar of its own on the chart. Without it the
-refusal of a bar at that time names the setting. With `--mode ticks`, and on hours such as
+refusal of a bar at that time names the setting. That is for a run that you begin. **In one
+that is going on leave the line as it is ([why](#begin-a-run-anew)), and go on by step 6 of
+[the list on live runs](https://github.com/pineforge-4pass/pineforge-engine/issues/1810), without that bar, and leave such bars out
+from then on.** With `--mode ticks`, and on hours such as
 `1700-1700`, no refusal comes: the run takes what is stamped at the close, and the warning
 `live_input_at_a_close` names the first one. Leave a print in front of a break inside the
 trading day, such as noon or the end of a night, out of the feed on every chart: requests
@@ -1296,7 +1300,11 @@ What the engine has to warn about comes on stderr, too, each warning once: those
 warmup and the recorded inputs ahead of that line, a later one behind the input that brought
 it, or up to a minute later if the script calculates on every history tick over a long history.
 A new start says those of the run so far again. A line has the warning's name, mostly what
-to do, and the facts. A backtest has the same ones in its report, and
+to do, and the facts. **What it says to change in your
+line is for a run that you begin. In one that is going on leave the line as it is, even if you would
+only name the very values that it shows ([why](#begin-a-run-anew)). If a value that it shows is
+wrong for your market, such as the price step or the point value, the run has set its stops and
+sizes with it from the start: begin it anew by the two points there.** A backtest has the same ones in its report, and
 [its page](../docs/pages/report-schema.md) explains them:
 
 ```text
@@ -1458,7 +1466,9 @@ The live run then makes the trades of its backtest, also by requests of `60` and
 the run refuses such bars at its start: "The market is closed at timestamp ...". Single
 trades outside those hours go through if the history file has no such bars, with a warning.
 A script that closes on the day's last bar then gets out only with the next morning's first
-trade, so leave them out or give all the facts above.
+trade, so leave them out or give all the facts above. With finished bars (`--mode bars`) the time of a
+bar in which nobody trades, as often early in the morning, ends the run: hand in a `time` event
+with the next bar's opening in front of that bar ([Confirmed OHLCV mode](#confirmed-ohlcv-mode)).
 
 A market that is closed on some days, or open for a part of them, needs a list of
 these days. Repeat `--syminfo session_holidays=20261225` for each day off, and
@@ -1469,19 +1479,31 @@ The checks of the warmup and of the feed go by the list. A day that it leaves ou
 stops the run at the next bar, because it can't be told from lost bars, and the
 refusal names the first missing bar. They go by the list of all trading days as well, if
 `--syminfo symbol_calendar_days` and its times give the strategy one: no bar is due
-where it has no day. The list can grow while a deployment runs: add
+where it has no day. These two lists can grow while a deployment runs: add
 the day and start the runner again with the same ledger (with real orders as
-step 6 of [the list on live runs](https://github.com/pineforge-4pass/pineforge-engine/issues/1810) says). A list that names another
+step 6 of [the list on live runs](https://github.com/pineforge-4pass/pineforge-engine/issues/1810) says). **A list of all
+trading days (`symbol_calendar_days`) can't: the ledger refuses a longer one. Leave it as it is, and
+name each day off behind its end beside it, such as `--syminfo session_holidays=20270101`.** If yours
+ends with the year, do that now: else a run with finished bars stops by itself at the first bar of the
+new year, also with a position open, and with single trades a script that closes ahead of a long break
+holds its position over New Year, and nothing says so. A list that names another
 day before the last recorded bar's is refused, and so is one that ends a requested
 period at an earlier bar than the run did. So a script with a request needs a short
 day in the list before that day's last bar comes, and a day off before the last bar
-ahead of it. A chart of days, weeks or months made from [finer bars](#finer-bars) needs
+ahead of it. If you have named it too late, and the start ends
+with `native replay state/action count mismatch`, take the old line again and hand in a `time` event
+with the next bar's opening in front of that bar ([Confirmed OHLCV mode](#confirmed-ohlcv-mode)). A chart of days, weeks or months made from [finer bars](#finer-bars) needs
 a day off that trades in the list before that day's own last bar comes.
 
 Some markets state hours that close a little behind the end of their last bar, such as
 `0845-1346` with bars of 15 minutes that end at 13:45. The minute that is left counts as
 the beginning of another bar, that bar never comes, and the run stops at the end of the
 first day. Write the later close as an extended one: `--session 0845-1345E0845-1346`.
+That is for a run that you begin. **In one that is going on leave the line as it is
+([why](#begin-a-run-anew)), go on by step 6 of
+[the list on live runs](https://github.com/pineforge-4pass/pineforge-engine/issues/1810), and
+behind each close hand in `{"type":"time","ts":...}` with the opening of the next bar, in
+milliseconds, in front of that bar.**
 
 Repeat `--input TITLE=VALUE` and `--override KEY=VALUE` for strategy settings.
 Those setters belong to the compiled strategy; it must validate unsupported
@@ -1623,7 +1645,8 @@ doesn't name, say so before the next bar:
 ```
 
 A `time` event says that nothing traded up to that time, so no bar is missing
-before it. It makes no bar and moves no order, but it can be the end of a chart bar that
+before it. (Where the program says
+`call stream_advance_time`, it means this event.) It makes no bar and moves no order, but it can be the end of a chart bar that
 is longer than the input ([finer bars](#finer-bars), or a native module with a longer
 `script_tf`), which is then calculated. A bar that opens before
 that time is refused after it, and so is an earlier `time`. A native host that runs
@@ -1845,6 +1868,13 @@ So wherever this guide says "a new ledger", do two things:
 2. If you need one, begin by steps 3 and 5 of [the list on live runs](https://github.com/pineforge-4pass/pineforge-engine/issues/1810):
    first without the address and with a history that reaches up to now, then compare what the
    strategy holds with your account, and only then with the address.
+
+**Advice to change your line is for a run that you begin,** also where the program itself gives it
+(`set --syminfo closing_prints=1`, `give them in the --syminfo file`). In a run that is going on
+leave the facts of the market as they are (`--session`, `--timezone`, `--syminfo`): the ledger
+refuses others. If one of them is wrong, begin anew by the two points above: the run has counted
+with it from the start. Days off and days with hours of their own can be added (`session_holidays`,
+`session_corrections`).
 
 **A program of your own that reads the orders with `pineforge-live actions` and deals them is such
 an address, too:** let it read only the ledger that step 5
