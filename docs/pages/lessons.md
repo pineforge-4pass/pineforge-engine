@@ -321,6 +321,9 @@ mkdir pineforge-live
 tar -xzf "$archive" -C pineforge-live --strip-components=1
 ```
 
+**Do you mean to send your orders to an address? Then put [the repaired program for 2.0.2](https://github.com/pineforge-4pass/pineforge-engine/releases/tag/live-2.0.2-repaired)
+in place of this one**, by the lines on its page: its `redeliver` leaves out every order that your program has answered with a yes, and at its end and at each start it names the others and says what to do with them.
+
 Your library can need a system as new as the image, which is Debian 13. So let the program run
 inside the image, too. Then your own Linux may be older. Save this command as `live.sh`:
 
@@ -386,6 +389,23 @@ For `build-feed/pineforge-feed` in its commands write the path above, and for
 of your own, and how a run goes on after a stop.
 [Backtest vs live](@ref backtest_vs_live) says where the two can differ.
 
+**Is that server on the same computer? Then write `--network host -e MY_WEBHOOK_SECRET` behind
+`docker run --rm -i` in `live.sh`.** Inside the container `127.0.0.1` is the container itself, and
+without the first word no order arrives. The second one hands in the word that signs the orders;
+if yours has another name, write that one. With Docker Desktop, host networking has to be switched on
+in its settings first, as [Docker's own page](https://docs.docker.com/engine/network/drivers/host/) says.
+Ask through your own `live.sh`, while your server is running, with its port in place of 8787. It has
+to say `reached`:
+
+```bash
+bash <(sed 's|--entrypoint [^ ]*|--entrypoint bash|' live.sh) \
+  -c 'echo > /dev/tcp/127.0.0.1/8787' && echo reached
+```
+
+If you close the window of a run, it goes on in its container until the last try is through.
+With `--feed-url` it goes on trading until you stop it.
+`docker ps` shows it, and `docker stop` with its name ends it.
+
 If a release has no ready program for your system, build it from source, and your library with it. For
 that, put your C++ from lesson 3 in the place of the tutorial's strategy:
 
@@ -411,7 +431,7 @@ Between the two stands a file, `trades.csv`. Your program, the source, adds one 
 each trade. The run reads it from the top and waits for more. So you can stop the run and start it
 again, and it misses no trade. **With an address for your orders ask before each new start which of
 them haven't arrived, for an order that was tried in vain isn't sent again by itself.** How you ask,
-and what to do then, says the paragraph that begins with "Never leave out `--failed-only`", at the
+and what to do then, says the paragraph that begins with *Never leave out `--failed-only`*, at the
 top of [the list on live runs](https://github.com/pineforge-4pass/pineforge-engine/issues/1810).
 Whether to go on at all, and how, says its step 6.
 

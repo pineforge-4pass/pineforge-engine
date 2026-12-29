@@ -1015,6 +1015,9 @@ $A/bin/pineforge-live --help
 $A/bin/pineforge-feed --help
 ```
 
+**Do your orders go to an address? Then take [the repaired program for 2.0.2](https://github.com/pineforge-4pass/pineforge-engine/releases/tag/live-2.0.2-repaired) in place of this one:**
+its `redeliver` leaves out every order that your program has answered with a yes, and at its end and at each start it names the others and says what to do with them.
+
 The `README.md` in the archive has the three commands that lead from the first price to
 the orders. Your strategy is compiled by [the ready image](../docker/README.md#two-phase-run);
 [lesson 6](../docs/pages/lessons.md#lesson_live) has the command.
@@ -1026,7 +1029,8 @@ The programs need glibc 2.35 or newer (Ubuntu 22.04, Debian 12 and later) and th
 certificates in `/etc/ssl/certs/ca-certificates.crt` (package `ca-certificates`); curl,
 OpenSSL and SQLite are inside. A strategy that the image compiled can need a system as new
 as the image, which is Debian 13. On an older one start `pineforge-live` inside the image, as
-that lesson does. When a release lacks these files, its notes say so.
+that lesson does. A receiver on the same computer is reached from there only with `--network host`:
+the lesson has the line. When a release lacks these files, its notes say so.
 
 ## Build
 
@@ -1173,7 +1177,7 @@ build-live/bin/pineforge-live actions --ledger play.sqlite3 --after 0 --follow
 build-live/bin/pineforge-live report --ledger play.sqlite3
 ```
 
-Ctrl-C ends the live run, and the runner's last line names `inputs_committed`. With that number
+Ctrl-C ends the live run, and the line of numbers that it ends with names `inputs_committed`. With that number
 in both places of `N` the run goes on where it stopped. Everything else stays as it was, the file
 `history-1m.csv` too:
 
