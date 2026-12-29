@@ -92,9 +92,12 @@ self_test_doxygen_retry() {
 }
 
 docs_version_label() {
-    local exact_tag="$1" worktree_status="$2" newest_tag="${3:-}"
+    local exact_tag="$1" worktree_status="$2" newest_tag="${3:-}" branch="${4:-}"
     if [[ -n "$exact_tag" && -z "$worktree_status" ]]; then
         printf '%s\n' "$exact_tag"
+    elif [[ "$branch" == docs-live && -n "$newest_tag" ]]; then
+        # The site's own branch describes the newest release, with corrections to its words alone.
+        printf '%s\n' "$newest_tag"
     elif [[ -n "$newest_tag" ]]; then
         printf 'main, after %s\n' "$newest_tag"
     else
@@ -107,8 +110,11 @@ self_test_seo() {
        || "$(docs_version_label "" "")" != "unreleased" \
        || "$(docs_version_label "v1.5.0" " M docs/build.sh")" != "unreleased" \
        || "$(docs_version_label "v1.5.0" "?? new-page.md")" != "unreleased" \
-       || "$(docs_version_label "" "" "v1.5.0")" != "main, after v1.5.0" ]]; then
-        echo "==> FAIL: docs version must be an exact clean tag, main after the newest one, or unreleased" >&2
+       || "$(docs_version_label "" "" "v1.5.0")" != "main, after v1.5.0" \
+       || "$(docs_version_label "" "" "v1.5.0" main)" != "main, after v1.5.0" \
+       || "$(docs_version_label "" "" "v1.5.0" docs-live)" != "v1.5.0" \
+       || "$(docs_version_label "" "" "" docs-live)" != "unreleased" ]]; then
+        echo "==> FAIL: docs version must be an exact clean tag, the newest one on docs-live, main after it, or unreleased" >&2
         return 1
     fi
     local fixture script result
@@ -428,7 +434,7 @@ if command -v git >/dev/null 2>&1 \
    && GIT_STATUS="$(git -C .. status --porcelain 2>/dev/null)"; then
     GIT_VERSION="$(git -C .. describe --tags --exact-match 2>/dev/null || true)"
     GIT_NEWEST="$(git -C .. describe --tags --abbrev=0 --match 'v[0-9]*' --exclude '*-*' 2>/dev/null || true)"
-    VERSION="$(docs_version_label "$GIT_VERSION" "$GIT_STATUS" "$GIT_NEWEST")"
+    VERSION="$(docs_version_label "$GIT_VERSION" "$GIT_STATUS" "$GIT_NEWEST" "${GITHUB_REF_NAME:-}")"
 fi
 echo "==> Building docs for PineForge $VERSION"
 

@@ -1,5 +1,8 @@
 # Native live runner
 
+**This page describes the next version, which isn't released yet.** If you have 2.0.2, read
+[the guide for 2.0.2](https://github.com/pineforge-4pass/pineforge-engine/blob/docs-live/runner/README.md).
+
 **We have tested live runs with made-up and recorded prices, and never with an order at a real
 broker.**
 

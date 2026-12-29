@@ -139,7 +139,8 @@ The manual `release-ruleset-probe.yml` workflow runs `authz` and `probe` on
 the hosted `ubuntu-24.04` image; `probe` keeps its `release` environment.
 
 `docs.yml` retains the PR build name and `.github/**` exclusion.
-`docs-post.yml` builds and deploys on main pushes and manual dispatch.
+`docs-post.yml` builds and deploys on pushes to `docs-live`, the site's own branch, and on manual dispatch;
+a run from any other branch becomes a preview.
 Tag pushes no longer trigger docs: the post fleet admits only engine `main`.
 Release and baseline promotion run on hosted `ubuntu-24.04`; the release ARM build retains `ubuntu-22.04-arm`.
 
@@ -1270,7 +1271,7 @@ The documentation guards run fail-closed. Source-only `ci_preflight` stages incl
 `doc-anchors`, `doc-lint`, `design-inventory`, `doc-pine-coverage`,
 their self-tests, and the detached-comment ceiling. The migration worked example is an executed
 CTest row, and the Doxygen documentation build runs in CI for pull requests,
-main pushes and manual dispatch. `.github/workflows/docs.yml` builds and
+pushes to `docs-live` and manual dispatch. `.github/workflows/docs.yml` builds and
 uploads PR documentation; `.github/workflows/docs-post.yml` builds, uploads
 and deploys on the post fleet. The PR file contains no deployment step or
 Cloudflare secret reference.
@@ -1791,7 +1792,7 @@ The native matrix is exactly `1..4` with `--ctest-shard I/4`; live sanitizers ar
 | `ci-post.yml` | Push to `main`, 01:30 UTC schedule, dispatch | All jobs hosted: x86 `ubuntu-24.04` for the three light jobs, native x86 Release `build-x86-gcc133`, preflight, the amd64 smoke and the sanitizer smoke; arm64 `ubuntu-24.04-arm` for the arm64 smoke |
 | `corpus-parity.yml` | Dispatch, post CI callers | `authz`, full parity and subset: `ubuntu-24.04` |
 | `native-live.yml` | Dispatch | `authz`, both aggregates and the native shards: `ubuntu-24.04`; `matrix.runner`: live-sanitizers and live-tsan both `ubuntu-24.04` |
-| `docs-post.yml` | Push to `main`, dispatch | `authz` and credentialed `build`: `ubuntu-24.04` |
+| `docs-post.yml` | Push to `docs-live`, dispatch | `authz` and credentialed `build`: `ubuntu-24.04` |
 | `release.yml` | Dispatch from `main`; the toolchain caller additionally checks its ref | `release`, `prebuilt-x86`, `upload`, `upload-macos`, `upload-live` and `notify-hub`: hosted `ubuntu-24.04`; `prebuilt-arm` and `prebuilt-live-arm`: hosted `ubuntu-22.04-arm`; `prebuilt-live-x86`: hosted `ubuntu-22.04`; `prebuilt-macos`: hosted `macos-26` |
 | `prebuilt-hosted-diagnostic.yml` | Same-repository PRs to `main` | `observe`: hosted `ubuntu-24.04`, read-only host observations |
 | `macos.yml` | Same-repository PRs to `main` that change the build files, `include`, `src` or `tutorial` | `build`: hosted `macos-26`; builds the library, links the tutorial's strategies and runs them |
