@@ -1946,17 +1946,19 @@ your own applications, never exchanges or fill-ingestion endpoints.
   "schema_version": 1,
   "default_target": "default",
   "targets": {
-    "default": {"url": "https://consumer.example/actions", "secret_env": "DEFAULT_HMAC"},
-    "entries": {"url": "https://entry-consumer.example/actions", "secret_env": "ENTRY_HMAC"}
+    "default": {"url": "https://consumer.example/actions", "secret_env": "DEFAULT_HMAC"}
   },
-  "rules": [
-    {"match": {"order_id": "Long", "kind": "entry", "side": "long"}, "target": "entries"},
-    {"match": {"order_id": "Hedge"}, "target": null}
-  ],
-  "delivery": {"max_in_flight": 8, "connect_timeout_ms": 2000, "total_timeout_ms": 5000,
+  "rules": [],
+  "delivery": {"max_in_flight": 1, "connect_timeout_ms": 2000, "total_timeout_ms": 5000,
                "transport_retries": 2, "retry_backoff_ms": [1000, 2000]}
 }
 ```
+- **This file sends all orders of a run to one address. With real orders keep to one address, and split them there.** If your program can't leave out a number that it has had, change `"transport_retries"` first, as [the list on live runs](https://github.com/pineforge-4pass/pineforge-engine/issues/1810) says at its top: with 2 an order whose answer takes longer than five seconds comes up to three times. A rule sends an order another way, or nowhere:
+  - `"rules": [{"match": {"side": "short"}, "target": null}]` keeps the short side back, its entries and its exits.
+  - `"rules": [{"match": {"side": "short"}, "target": "shorts"}]` sends the short side to a second address, with `"shorts": {"url": "https://short-consumer.example/actions", "secret_env": "SHORT_HMAC"}` as one more line under `"targets"`, with a comma behind the line before it. That is for two accounts: nothing keeps the order between two addresses.
+  - With either rule no address gets every number (`sequence`). A program that waits for a missing one, as [`live/receiver.py`](https://github.com/pineforge-4pass/pineforge-release/blob/main/live/receiver.py) does, would wait for good, at the second address too, with exits behind it. Take no rule for such a program: send it all orders, and part them there.
+- **Never send an entry another way than its exits, and never keep it back alone.** An exit has a name of its own: that of its `strategy.exit`, that of its close, such as `Close entry(s) order strategy.close_1` or `Margin call 0` ([the table](#durable-orders-and-recovery)), or, where a new entry turns the position, that of the new entry. So a rule with an entry's `order_id` doesn't hold for its exits: they go to the default target, and your account buys or sells what it never had, once each round. And in a turn it does hold for the exit of the position before: kept back with the new entry, that exit leaves the position open in your account. A rule by `side` holds an entry and its exits together, also in a turn.
+- **Put right on 29 December 2026:** until then this example parted entries from their exits, with rules for "Long" and "Hedge". In our test the run held 1 after three rounds, and the account 4. If your file has such a rule, compare your account with what the strategy holds, change the file and [begin the run anew](#begin-a-run-anew): the old ledger refuses a changed file.
 - Without `--webhook-routes`, `--webhook-url` / `--webhook-secret-env` retain one default target, exact v1 payload bytes and `Idempotency-Key = event_id`. Delivery behavior is not unchanged: HTTP errors are final, normal runs exit 0 despite delivery failures, `--max-attempts N` caps transport retries at `min(2, N-1)`, and timeouts default to 2 s connect / 5 s total. The webhook URL is optional; see §5 and the changelog for migration and recovery.
 - With it, those two flags can only repeat the file's default target. A different value is refused, and so is a flag beside a `default_target` of `null`.
 - URLs are HTTPS with no user info and no redirects. Plain HTTP stays a test-only opt-in.
@@ -1965,14 +1967,14 @@ your own applications, never exchanges or fill-ingestion endpoints.
 
 ### 2. Matching
 - Rules are checked in file order and the **first match wins**; with no match, the default target is used. Every predicate given must match; an omitted predicate matches anything. Matching is exact and case-sensitive.
-- **One target per action** (no fan-out), so the same action is never sent to two venues by accident.
+- **One target per action** (no fan-out), so the same action is never sent to two venues by accident. An entry and its exits are several actions: with real orders take `side` alone, which holds them together ([1. Configuration](#1-configuration)).
 - Selectors:
   - **B1:** `order_id` (the `strategy.entry` / `strategy.exit` / `strategy.order` id, or the name of a close as in the table [above](#durable-orders-and-recovery)), `kind` (`entry` / `exit`) and `side` (the position side: long / short). These are available today.
   - **B2 (planned):** `alert_message` and `kind: "close"`. These need a small additive engine + codegen extension that carries Pine's `alert_message` and a distinct close provenance with each action. Until a strategy library provides it, a rule using these selectors is refused at startup, never guessed.
 
 ### 3. Webhooks are optional
 - Every action is always committed to the runner's ledger first.
-- `"target": null`, in a rule or as `default_target`, means journal-only: the action is recorded but sent nowhere.
+- `"target": null`, in a rule or as `default_target`, means journal-only: the action is recorded but sent nowhere. In a rule write it by `side`, so that an entry and its exits stay back together.
 - A runner with no webhook configured runs fully journal-only.
 - Programs that do not want HTTP read the actions from the ledger with `pineforge-live actions --ledger L --after <n> [--follow]`, which prints one JSON action per line. `<n>` is the place of the last line that the program has had from this ledger, 1 for its first line, and 0 if the program has had none. **Let the program write that number down after each line: started again with 0 it gets every order of the run once more. A new ledger counts from 1 again: there the program starts with 0, for with the old number the first orders of the new run never reach it, and nothing says so** ([Begin a run anew](#begin-a-run-anew)). What has come while the program stood still it gets at once, however late that is: if that is too late for real orders, begin the run anew. What [the list on live runs](https://github.com/pineforge-4pass/pineforge-engine/issues/1810) says to a receiver, under "Orders that leave at one moment, in their order", holds for such a program, too. This serves the hosted app and self-hosted scripts.
 - `actions`, `status` and `report` accept optional `--deployment <id>` and compare it with the ledger's deployment identity. `redeliver` requires `--deployment <id>`; without `--control-dir` it is offline and requires stopping the runner. With that flag it submits to the running worker's [control directory](#live-redelivery-control-files).
