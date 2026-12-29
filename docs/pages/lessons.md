@@ -597,6 +597,10 @@ it runs on.
 bash live.sh actions --ledger stream.sqlite3 --after 0 --follow
 ```
 
+**Does a program of your own deal these orders? Then start this line again behind the last number
+that it has had, `--after N`: with `--after 0` it gets every order of the run once more.** (Only
+behind a new ledger, as from step 4 below on, it begins with `--after 0`.)
+
 Ctrl-C ends the run as well. Try it while the source is still writing, then start the run again with
 the same command. It takes the trades that came in the meantime and goes on. After a crash it does
 the same. (With an address for your orders do first what the beginning of this lesson says.) Leave
@@ -618,7 +622,9 @@ Now write a source of your own, in any language. For each trade it adds a line t
 The run reads `history.csv` only when it starts. So go in this order, and no trade is missing
 between the two files:
 
-1. Stop the run and your source, if they are going. Then delete what the trial has left:
+1. Stop the run and your source, if they are going, and whatever reads the orders with `--follow`:
+   it stays in the old file, even in a deleted one, and no order of the new run reaches it. (Start it
+   again behind step 4, with `--after 0`.) Then delete what the trial has left:
    `trades.csv` and each file whose name begins with `stream.sqlite3`. If the run has sent real
    orders, move these files to another folder instead: the ledger is the list of what the run has
    ordered, not of what has arrived.
@@ -632,9 +638,10 @@ between the two files:
 4. Start the run. If your source began too late, `my_stream.py` says so and stops. **With an address
    for your orders do this step by steps 3 and 5 of
    [the six steps](https://github.com/pineforge-4pass/pineforge-engine/issues/1810), first without
-   the address:** the new run can hold something else than your account. (The ledger's name stands in
-   `stream.sh` three times.) From step 1 until then no order leaves, no stop either: if your account
-   holds something in that time, watch it yourself.
+   the address:** the new run can hold something else than your account. A program that reads the
+   orders with `actions` and deals them counts as an address: let it read only the ledger that step 5
+   begins. (The ledger's name stands in `stream.sh` three times.) From step 1 until then no order
+   leaves, no stop either: if your account holds something in that time, watch it yourself.
 
 These rules keep the run right:
 
