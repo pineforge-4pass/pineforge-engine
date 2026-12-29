@@ -28,10 +28,12 @@ count recorded as it stood.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import io
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 
 import check_doc_lint as guard
 
@@ -678,6 +680,67 @@ class MustNotFireH(unittest.TestCase):
 
     def test_a_native_domain_recorded_as_history(self) -> None:
         self.assert_clean('The baseline stood at `native-consumer/v7`. <!-- verified HEAD -->\n')
+
+
+class TypedByReaders(unittest.TestCase):
+    """Rule 11: the releases and the files on `main` in a page's commands."""
+
+    WEEK = 'tutorial__data__week.csv'
+    FETCH = ('```bash\ncurl -fLO https://raw.githubusercontent.com/pineforge-4pass/'
+             'pineforge-engine/main/tutorial/data/week.csv\n```\n')
+
+    def verdict(self, page: str, **extra: str) -> tuple[int, str]:
+        rows = {'tutorial/data/week.csv': hashlib.sha256(b'time,close\n').hexdigest()}
+        with mock.patch.dict(guard.FETCHED_FROM_MAIN, rows, clear=True), h_tree(page, **extra) as t:
+            return t.run()
+
+    def test_an_older_release_in_a_command(self) -> None:
+        for command in ('V=0.13.1', 'V=0.13.1   # the release you want',
+                        'git clone --branch v0.13.1 --depth 1 https://example.org/x.git'):
+            code, out = self.verdict(f'```bash\n{command}\n```\n')
+            self.assertEqual(code, 1, out)
+            self.assertIn('[stale-release]', out)
+            self.assertIn('0.13.1 here; `VERSION` is 0.14.0', out)
+
+    def test_an_older_release_in_a_readme_of_a_part(self) -> None:
+        for readme in ('docker__README.md', 'runner__README.md'):
+            code, out = self.verdict('x\n', **{readme: '```sh\nV=0.13.1\n```\n'})
+            self.assertEqual(code, 1, out)
+            self.assertIn('[stale-release]', out)
+
+    def test_the_release_of_the_version_file(self) -> None:
+        code, out = self.verdict('```bash\nV=0.14.0   # the release you want\n'
+                                 'git clone --branch v0.14.0 https://example.org/x.git\n```\n')
+        self.assertEqual(code, 0, out)
+
+    def test_a_fetched_file_that_is_where_it_was(self) -> None:
+        code, out = self.verdict(self.FETCH, **{self.WEEK: 'time,close\n'})
+        self.assertEqual(code, 0, out)
+
+    def test_a_fetched_file_that_moved(self) -> None:
+        code, out = self.verdict(self.FETCH, **{'tutorial__week.csv': 'time,close\n'})
+        self.assertEqual(code, 1, out)
+        self.assertIn('[fetched-from-main]', out)
+        self.assertIn('it is not in the tree', out)
+
+    def test_a_fetched_file_that_changed(self) -> None:
+        code, out = self.verdict(self.FETCH, **{self.WEEK: 'time,open,close\n'})
+        self.assertEqual(code, 1, out)
+        self.assertIn('[fetched-from-main]', out)
+        self.assertIn('it has changed', out)
+
+    def test_a_fetched_file_without_a_row(self) -> None:
+        code, out = self.verdict(self.FETCH.replace('week.csv', 'day.csv'),
+                                 **{'tutorial__data__day.csv': 'time,close\n'})
+        self.assertEqual(code, 1, out)
+        self.assertIn('[fetched-from-main]', out)
+        self.assertIn('give it a row', out)
+
+    def test_the_rows_are_the_files_that_the_pages_fetch(self) -> None:
+        fetched = {path for page in guard.pages(guard.ROOT, guard.TYPED_GLOBS)
+                   for path in guard.FROM_MAIN_RE.findall(page.read_text(errors='replace'))}
+        self.assertEqual(fetched, set(guard.FETCHED_FROM_MAIN))
+
 
 class Derivation(unittest.TestCase):
     """The live epoch set and the stated counts come from the tree, never from a list."""
