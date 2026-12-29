@@ -255,14 +255,9 @@ Python. CTest must discover tests; an empty suite is a failure. Which runner
 runs each image, and the platform's maximum, is in
 [Runners and time limits](#runners-and-time-limits).
 
-The two source-only benchmark CTest rows run the 25 harness unit tests and
-`benchmarks/check_provenance.py`. The latter reads historical commits (including
-`933fe583`), so every checkout in the CI workflows and the admission base
-checkout fetches full Git history. A depth-1 checkout fails the provenance row
-even when the current benchmark files are correct.
-
 The run-failure source guards (`source-guard-run-failure-codes` and
-`source-guard-run-failure-diff`) read the newest release tag as well.
+`source-guard-run-failure-diff`) read the newest release tag, so the jobs that
+run them fetch the full Git history with its tags (`fetch-depth: 0`).
 `ci.yml`, `ci-post.yml`, `native-live.yml` and `release.yml` set
 `PINEFORGE_REQUIRE_RELEASE_TAGS=1` (any value but `0` or empty requires the
 tags), so in their jobs a checkout without that tag fails both guards. Without

@@ -49,7 +49,7 @@ else
     python3 "$SCRIPT_DIR/plot_quartile.py"
 fi
 
-# 4. Run parameter sweep / grid search on wunder-bots
+# 4. Run the parameter sweep / grid search: one strategy, many settings
 echo ""
 echo "Step 4: Running strategy grid search optimization sweep..."
 python3 "$SCRIPT_DIR/grid_search_repro.py"

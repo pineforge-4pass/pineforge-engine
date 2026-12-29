@@ -34,7 +34,7 @@ almost every rule below exists to keep a change from quietly moving a byte.
 | `tests/` | unit, replay and pure-C tests | the CTest row floors in `scripts/ci_verify.py` |
 | `examples/native/` | Pine-free native hosts, each a CTest row | `scripts/check_native_include_independence.py`, `scripts/test_example_runner.py` |
 | `corpus/` (submodule) | the 312-probe TradingView parity population | `scripts/check_corpus_parity.sh` |
-| `benchmarks/` | the cross-engine and throughput harnesses | — |
+| `benchmarks/` | the throughput benchmark | — |
 | `scripts/` | the gates themselves, and their own self-tests | `scripts/test_ci_verify.py`, `scripts/test_ci_preflight.py`, `scripts/test_check_doc_anchors.py`, `scripts/test_check_doc_lint.py` |
 | `docs/pages/` | the published narrative pages | `scripts/check_doc_anchors.py`, `scripts/check_doc_lint.py`, `scripts/check_pine_to_native_coverage.py` |
 | `docs/design/`, `docs/adr/` | the inventory and the boundary rulings | `scripts/check_native_feature_rulings.py` |

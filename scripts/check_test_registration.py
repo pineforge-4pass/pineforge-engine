@@ -46,7 +46,7 @@ WORKFLOW_GLOBS = ('.github/workflows/*.yml', '.github/workflows/*.yaml')
 HARNESS_PATTERN = 'run_json_*_test.py'
 TEST_GLOBS = (
     'tests/**/test_*.c', 'tests/**/test_*.cpp', 'tests/**/test_*.py', 'tests/**/test_*.sh',
-    'scripts/**/test_*.py', 'docker/*_test.py', 'benchmarks/tests/test_*.py',
+    'scripts/**/test_*.py', 'docker/*_test.py',
 )
 INCLUDE = re.compile(r'^[ \t]*#[ \t]*include[ \t]+"([^"]+)"', re.MULTILINE)
 WORD = re.compile(r'[A-Za-z0-9_]+')

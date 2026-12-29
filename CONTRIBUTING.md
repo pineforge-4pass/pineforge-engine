@@ -5,7 +5,7 @@ someone who has never seen this repository. Read it once before your first
 change; after that, the checklist near the end is the part you keep.
 
 Community interaction follows the [Code of Conduct](CODE_OF_CONDUCT.md). For
-licensing and third-party obligations (Eigen, optional benchmark tools), see
+licensing and third-party obligations (Eigen, the optional benchmark), see
 [LEGAL.md](LEGAL.md). If you are an AI agent working from a brief rather than a
 person reading a guide, read
 [Contributing as an LLM](docs/pages/contributing-llm.md) instead — same ground,
@@ -351,19 +351,16 @@ License 2.0 (the same license as the rest of the project). See
 1. **Submodule pins** — bump `corpus/` and `benchmarks/assets` to the intended
    commits.
 2. **Secrets** — no API keys, `.env`, or machine-specific paths in tracked
-   files; keep `benchmarks/_workdir`, `.venv` and `node_modules` untracked.
+   files; keep `.venv` untracked.
 3. **Notices** — keep [NOTICE](NOTICE) aligned with anything linked into
    `libpineforge` (e.g. Eigen). Update [LEGAL.md](LEGAL.md) if you add a new
    mandatory runtime dependency.
-4. **Benchmark AGPL** — optional `benchmarks/` tooling installs AGPL-covered
-   PineTS. Default CI installs none of the benchmark tooling, so a minimal clone
-   never pulls AGPL into the library build.
-5. **Prepare the changelog** — add the planned version heading below
+4. **Prepare the changelog** — add the planned version heading below
    `Unreleased` in [CHANGELOG.md](CHANGELOG.md) and move the entries that
    will ship into that section. Land this through a normal PR before
    dispatching the release. Include any changes that land before the tag;
    leave entries for later releases under `Unreleased`.
-6. **Cut the release** — dispatch `.github/workflows/release.yml` (Actions →
+5. **Cut the release** — dispatch `.github/workflows/release.yml` (Actions →
    Release → Run workflow); rehearse with `dry_run` first. A dry run computes
    the version with `scripts/release_version.py`, builds, installs, verifies
    and packs every prebuilt tarball, and commits, tags, releases, uploads and
