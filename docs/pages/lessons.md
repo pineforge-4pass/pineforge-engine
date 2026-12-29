@@ -327,6 +327,11 @@ mkdir pineforge-live
 tar -xzf "$archive" -C pineforge-live --strip-components=1
 ```
 
+**Do you mean to send your orders to an address? Then put [the repaired program for 2.0.2](https://github.com/pineforge-4pass/pineforge-engine/releases/tag/live-2.0.2-repaired)
+in place of this one**, by the lines on its page: its `redeliver` leaves out every order that your program has answered with a yes, and at its end and at each start it names the others and says what to do with them.
+With recorded bars, as in this lesson, every order comes out of an old price: the program says how many
+there are and sends them thirty seconds later. Until then nothing arrives at your address, and nothing is wrong.
+
 Your library can need a system as new as the image, which is Debian 13. So let the program run
 inside the image, too. Then your own Linux may be older. Save this command as `live.sh`:
 
