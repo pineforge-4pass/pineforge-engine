@@ -6739,8 +6739,13 @@ def ci_workflow_findings(ci: str, native: str, promote: str, cmake: str,
     return list(dict.fromkeys(findings))
 
 
+# Cloudflare's production branch is called main; the engine's own main must never reach it.
+DOCS_DEPLOY_BRANCH = ("DEPLOY_BRANCH: ${{ github.ref_name == 'docs-live' && 'main' || "
+                      "format('preview-{0}', github.ref_name) }}")
+
+
 def docs_workflow_findings(workflow: str, post: str | None = None) -> list[str]:
-    """PR docs only build; the separate main/dispatch workflow also deploys."""
+    """PR docs only build; the separate docs-live/dispatch workflow also deploys, and only docs-live to the site."""
     findings = []
     events = workflow.split('\non:\n', 1)
     events = events[1].split('\npermissions:', 1)[0] if len(events) == 2 else ''
@@ -6762,9 +6767,11 @@ def docs_workflow_findings(workflow: str, post: str | None = None) -> list[str]:
         if _step_values(build, 'run') != ['| set -euo pipefail bash docs/build.sh --self-test-seo bash docs/build.sh']:
             findings.append(f'{name} must build documentation after its SEO self-test')
     if post is not None:
-        expected = 'on:\n  push:\n    branches: [main]\n  workflow_dispatch: {}\n'
+        expected = 'on:\n  push:\n    branches: [docs-live]\n  workflow_dispatch: {}\n'
         if _job_block(post, 'on') != _code(expected):
-            findings.append('docs-post.yml must retain only main pushes and manual dispatch')
+            findings.append('docs-post.yml must retain only docs-live pushes and manual dispatch')
+        if [line.strip() for line in post.splitlines() if 'DEPLOY_BRANCH:' in line] != [DOCS_DEPLOY_BRANCH]:
+            findings.append('docs-post.yml must deploy docs-live alone to the site and every other branch as a preview')
         deploy = _step_named(_steps(_jobs(post).get('build', '')),
                              '      - name: Deploy to Cloudflare Pages')
         if (_step_values(deploy, 'uses') != ['cloudflare/wrangler-action@9acf94ace14e7dc412b076f2c5c20b8ce93c79cd']
@@ -6784,15 +6791,20 @@ def docs_workflow_self_test(workflow: str, post: str) -> int:
     deploy_on_pr = workflow.replace('      - name: Upload artifact\n',
         '      - uses: cloudflare/wrangler-action@9acf94ace14e7dc412b076f2c5c20b8ce93c79cd # v3.15.0\n      - name: Upload artifact\n', 1)
     no_deploy = post.replace('uses: cloudflare/wrangler-action@9acf94ace14e7dc412b076f2c5c20b8ce93c79cd # v3.15.0', 'run: "true"', 1)
-    if no_pr == workflow or deploy_on_pr == workflow or no_deploy == post:
-        print('docs workflow contract: could not form all three mutations')
+    from_main = post.replace('    branches: [docs-live]\n', '    branches: [main]\n', 1)
+    main_to_site = post.replace(DOCS_DEPLOY_BRANCH, 'DEPLOY_BRANCH: ${{ github.ref_name }}', 1)
+    if (no_pr == workflow or deploy_on_pr == workflow
+            or post in (no_deploy, from_main, main_to_site)):
+        print('docs workflow contract: could not form all five mutations')
         return 1
     if (not docs_workflow_findings(no_pr, post)
             or not docs_workflow_findings(deploy_on_pr, post)
-            or not docs_workflow_findings(workflow, no_deploy)):
+            or not docs_workflow_findings(workflow, no_deploy)
+            or not docs_workflow_findings(workflow, from_main)
+            or not docs_workflow_findings(workflow, main_to_site)):
         print('docs workflow contract: a mutation escaped')
         return 1
-    print('docs workflow contract: missing PR trigger, PR deploy and missing post deploy refused')
+    print('docs workflow contract: missing PR trigger, PR deploy, missing post deploy, and main on the site refused')
     return 0
 
 

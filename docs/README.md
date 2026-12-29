@@ -105,7 +105,15 @@ for internal machine names and reports the path and line without printing the na
 
 `.github/workflows/docs.yml` builds the site on pull requests, and
 `.github/workflows/docs-post.yml` builds and deploys it on every push to
-`main`.
+`docs-live`.
+
+The site describes the version that people have. `main` is ahead of the last
+release, so nothing goes from there to the site:
+
+- A correction for the released version goes to `docs-live`, and to `main` as
+  well if it is right there, too.
+- What only the next version has goes to `main` alone.
+- With a release, `docs-live` takes over the files of its tag.
 
 ### One-time setup
 
@@ -121,8 +129,9 @@ for internal machine names and reports the path and line without printing the na
    | Secret | `CLOUDFLARE_ACCOUNT_ID` | Found in the right sidebar of the Cloudflare dashboard. |
    | Variable | `CF_PAGES_PROJECT` | Pages project name. Optional — defaults to `pineforge-docs`. |
 
-3. Push to `main` (or run **Actions → docs post-merge → Run workflow**). The
-   site appears at `https://<project>.pages.dev/`.
+3. Push to `docs-live`. The site appears at `https://<project>.pages.dev/`.
+   **Actions → docs post-merge → Run workflow** on any other branch makes a
+   preview, `https://preview-<branch>.<project>.pages.dev/`.
 
 ### Custom domain
 

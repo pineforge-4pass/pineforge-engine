@@ -2,6 +2,9 @@ name: docs post-merge
 
 # Build the API documentation with Doxygen and deploy to Cloudflare Pages.
 #
+# The site describes the version that people have, so it is built from a branch of its own, docs-live, and not from
+# main, which is ahead of the last release. docs/README.md says how a page is corrected there.
+#
 # Required repository secrets:
 #   CLOUDFLARE_API_TOKEN  - token with "Cloudflare Pages: Edit" permission
 #   CLOUDFLARE_ACCOUNT_ID - your CF account id
@@ -12,7 +15,7 @@ name: docs post-merge
 
 on:
   push:
-    branches: [main]
+    branches: [docs-live]
   workflow_dispatch: {}
 
 permissions:
@@ -90,7 +93,9 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       CF_PROJECT: ${{ vars.CF_PAGES_PROJECT || 'pineforge-docs' }}
-      DEPLOY_BRANCH: ${{ github.ref_name }}
+      # Cloudflare shows the deployments of its production branch, main, at cdocs.pineforge.dev. Only docs-live goes
+      # there. A run by hand from any other branch, main too, becomes a preview under its own name.
+      DEPLOY_BRANCH: ${{ github.ref_name == 'docs-live' && 'main' || format('preview-{0}', github.ref_name) }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
