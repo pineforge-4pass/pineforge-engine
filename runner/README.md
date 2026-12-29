@@ -32,8 +32,9 @@ on the day's last bar.
 
 **Such a program should also leave out the trades from outside the hours that you have named, before it
 numbers them,** such as a US share's before 9:30 and from 16:00 on with `0930-1600`: the run makes chart
-bars of them and sends orders on them, in the evening and early in the morning, and on a US share an
-exit on the day's last bar (`session.islastbar`) comes only the next morning, or never. Then it has to
+bars of them and sends orders on them, in the evening and early in the morning, and on a US share, with
+trades from before 9:30, an exit on the day's last bar (`session.islastbar`) comes only the next morning,
+or never. Then it has to
 hand in each close as said above: without these trades the day's last bar is over only the next morning,
 also on a chart of 5, 15 or 30 minutes. If your run has had such trades already, leaving them out from
 now on isn't enough: begin anew. How, says
@@ -1239,10 +1240,15 @@ starts wherever a run over history starts. A period need not divide the day:
 - On `24x7` in New York, 240-minute bars open every four hours from midnight. On
   the day when the clock goes forward they open at 00:00, 05:00, 09:00, 13:00,
   17:00 and 21:00, and the last one has three hours.
-- Bars of several days are counted from 1 January of each year, by the dates that trade, as in
-  a backtest. The chart is made of [finer bars](#finer-bars); a market's own `2D` bars are
-  refused behind a weekend. With `pineforge-live` 2.0.0 and 2.0.2 don't run a chart of `2D`, `3D` or
-  `5D` live: there this program counted the dates without trading, too.
+- Bars of several days are counted from 1 January of each year. **Don't run a chart of
+  `2D`, `3D` or `5D` live yet:** this program, 2.0.0 and 2.0.2, counts dates without
+  trading too, and a backtest only the dates that trade. So the live run has other bars,
+  from every feed and on every market that has days without trading. A market's own
+  `2D` bars are refused behind a weekend. Markets that never close (`24x7`) are right if the
+  history file begins with the first bar of a chart bar.
+  Charts of a day, of weeks and of months have the bars of the backtest. So has a request of
+  `2D` or `3D` on a chart of minutes, if the hours of a market with a night begin with that
+  night.
 - Bars of several weeks are counted in each year from its first Monday, bars of
   several months from its January. The days before that Monday belong to the last
   bar of the year before. The last bar of a year can be shorter. With
@@ -1789,7 +1795,8 @@ Delivery runs independently of computation, in commit order with bounded
 per-target concurrency. A receiver can accept a request before its result is
 durable, so it must deduplicate the idempotency key. HTTP errors are final;
 only transport errors receive bounded retries. Failures stay visible in the
-append-only delivery log and `status`; use `redeliver --failed-only` to resend them. No HTTP
+append-only delivery log and `status`; use `redeliver --failed-only --from N` to resend those
+from number N on: without `--from` every failed one since the run began leaves. No HTTP
 failure stops or influences the strategy. With no webhook, actions are still
 committed and can be read with `actions --follow`. See routing below for v2,
 per-target HMAC, delivery configuration and migration details.
@@ -1946,8 +1953,8 @@ your own applications, never exchanges or fill-ingestion endpoints.
 - **Restart.** After the usual replay verification, an action that was committed but has no delivery result yet (the process died before sending, or mid-request) is sent once. An action whose delivery failed is not re-sent automatically; `redeliver` does that.
 - **End of input.** At the end of its input the runner sends every action it has committed before it exits, so a run that ends normally never exits 0 with its last action unsent. Only a signal, the storage budget or a fatal error can leave actions unsent; they go out on restart.
 - **Acceptance order after redelivery.** A later action can be accepted before an earlier action whose first attempt failed finally and which is explicitly redelivered later. Each redelivery selection is sent in commit order; global first-acceptance order is not guaranteed across these selections. Receivers still deduplicate by `delivery_id` and use action `sequence` for logical ordering.
-- **Fatal exit:** delivery drains without retries for at most one `total_timeout_ms` in total, regardless of targets or action count. The final error reports actions with no delivery result and gives `pineforge-live redeliver --ledger L --deployment D --target T` guidance. **Don't type that command as it stands: without `--failed-only` it sends the whole run again.** Start the run again on the same ledger instead: those actions are sent then, once. An action whose attempt has failed before the exit isn't among them and isn't sent again by itself: send it with `--failed-only` first. SIGINT/SIGTERM promptly cancel delivery, including EOF drain and redelivery, and exit 0; see [service operation](#service-operation).
-- **Status:** `pineforge-live status --ledger L [--deployment D]` prints a consistent read snapshot as JSON, per target: sent, failed, unsent (committed actions with no delivery result), last success, last error (redacted), last attempt. Unsent actions are sent when the run goes on; failed ones need offline `redeliver --failed-only`. Never leave `--failed-only` out: the command then sends every action of the run again.
+- **Fatal exit:** delivery drains without retries for at most one `total_timeout_ms` in total, regardless of targets or action count. The final error reports actions with no delivery result and gives `pineforge-live redeliver --ledger L --deployment D --target T` guidance. **Don't type that command as it stands: without `--failed-only` it sends the whole run again.** Start the run again on the same ledger instead: those actions are sent then. One that was on its way when the run ended may have arrived, and it comes a second time: your program has to leave out a number that it has had. An action whose attempt has failed before the exit isn't among them and isn't sent again by itself: send it with `--failed-only --from N` first; N is its place in the list of `pineforge-live actions --ledger L --after 0`, 1 for the first line (without `--order-events` that is its `sequence`), and every failed one behind it leaves with it. **Without `--from` every failed order since the run began leaves, also those that you have settled by hand.** SIGINT/SIGTERM promptly cancel delivery, including EOF drain and redelivery, and exit 0; see [service operation](#service-operation).
+- **Status:** `pineforge-live status --ledger L [--deployment D]` prints a consistent read snapshot as JSON, per target: sent, failed, unsent (committed actions with no delivery result), last success, last error (redacted), last attempt. Unsent actions are sent when the run goes on; failed ones need offline `redeliver --failed-only --from N`, as said above. Never leave `--failed-only` out: the command then sends every action of the run again.
 - **Audit (closes audit finding F11):** every attempt is a new delivery-log row: target, delivery_id, attempt, start/end time, HTTP status or error class. Nothing is updated in place.
 
 ### 6. Idempotency and security
