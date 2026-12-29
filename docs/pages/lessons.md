@@ -2,13 +2,14 @@
 
 @tableofcontents
 
-In six short lessons you run a backtest on your own bars, read its report, write a
-strategy, change its inputs, run it on finer bars, and then run it live on new bars.
+In seven short lessons you run a backtest on your own bars, read its report, write a
+strategy, change its inputs, run it on finer bars, run it live on new bars, and then feed
+it from a program of your own.
 
 The first five lessons need only [Docker](https://docs.docker.com/get-docker/). Their
 commands are for a terminal on Linux or a Mac. For Windows, the page of our image shows
 [how to write such commands in PowerShell](https://github.com/pineforge-4pass/pineforge-release#on-windows-and-on-a-mac).
-A Mac without Docker has [a page of its own](@ref mac_without_docker). The last lesson needs
+A Mac without Docker has [a page of its own](@ref mac_without_docker). The last two need
 Linux.
 
 ## Lesson 1: a first run on your own bars {#lesson_first_run}
@@ -18,8 +19,10 @@ strategy that the [MACD tutorial](@ref tutorial_macd) explains:
 
 ```bash
 mkdir -p lessons && cd lessons
-curl -fsSL -o strategy.pine https://raw.githubusercontent.com/pineforge-4pass/pineforge-engine/main/tutorial/macd/strategy.pine
+[ -e strategy.pine ] || curl -fsSL -o strategy.pine https://raw.githubusercontent.com/pineforge-4pass/pineforge-engine/main/tutorial/macd/strategy.pine
 ```
+
+A file of that name that is there already stays as it is.
 
 Put your own bars beside it, under the name `ohlcv.csv`. The file can have one of two forms:
 
@@ -30,9 +33,12 @@ Put your own bars beside it, under the name `ohlcv.csv`. The file can have one o
 - The file that TradingView writes with "Download chart data", as it is. Show the volume on
   the chart before you export it.
 
-If you have no prices at hand, the first block on
-[the image's page](https://github.com/pineforge-4pass/pineforge-release#see-a-backtest)
-fetches an example.
+If you have no prices at hand, this fetches a made-up week of them, unless there is an
+`ohlcv.csv` already:
+
+```bash
+[ -e ohlcv.csv ] || curl -fsSL -o ohlcv.csv https://raw.githubusercontent.com/pineforge-4pass/pineforge-engine/main/tutorial/data/made_up_15m_7d.csv
+```
 
 Then say which market the bars come from, in a file with the name `market.json`. This one
 fits a coin that trades around the clock:
@@ -215,7 +221,8 @@ bash backtest.sh \
 
 What you don't name keeps its value from the script. The report page shows what you have set, under
 "Set for this run". A title that the script doesn't have stops the run, and `report.json` then says
-`unknown input key`.
+`unknown input key`. If two inputs share a title, the title names the first one alone, and nothing
+says so: write `Length#2` for the second and `Length#3` for the third.
 
 To compare some values, let the terminal try them one after the other:
 
@@ -264,7 +271,28 @@ magnifier on itself, with `use_bar_magnifier = true` in its `strategy()` call.
 
 In a backtest all bars are there from the start. In a live run the strategy first reads its history,
 and then gets each new bar when that bar is over. The program `pineforge-live` does this. It works
-out the orders and writes them down. It sends them to nobody unless you name an address.
+out the orders and writes them down. It sends them to nobody unless you name an address. Before you
+name one, go through the six steps at the top of
+[the list on live runs](https://github.com/pineforge-4pass/pineforge-engine/issues/1810).
+
+**We have tested live runs with made-up and recorded prices, and never with an order at a real
+broker.**
+
+**This lesson hands in closed bars (`--mode bars`), which is right for trying it out and wrong for
+real orders: with `pineforge-live` 2.0.0 and 2.0.2 every market order leaves one chart bar late,** on
+an hourly chart an hour, on a daily chart a day. For real orders feed single trades (`--mode ticks`); a script with
+`request.security` or `varip` is refused there. Or let the strategy trade on the close, with
+`--override process_orders_on_close=true`, and test it with the same setting: then a market order
+leaves in time, but a stop, a limit or a target still waits for the end of its chart bar.
+
+**A script that has `request.security` or `varip` AND a stop, a limit or a target can't trade in time
+with `pineforge-live` 2.0.0 or 2.0.2 in either way: don't let it send real orders.**
+
+**Give your inputs and settings to this program as options, such as `--input "Fast length=5"`, or
+`--override default_qty_type=fixed --override default_qty_value=1` for orders of one contract.** It
+doesn't read `PINEFORGE_INPUTS` and `PINEFORGE_OVERRIDES` from lesson 4, and it doesn't say so yet:
+it then trades with the script's own values and sizes. Before you name an address, look at the size
+in the first order, under `contracts`. The command for that stands further down.
 
 The program takes a strategy as a compiled library. The image can make it and leave it in a folder
 of yours. That folder has to be empty:
@@ -303,12 +331,12 @@ docker run --rm -i --user "$(id -u):$(id -g)" \
   ghcr.io/pineforge-4pass/pineforge-release "$@"
 ```
 
-To see it work without waiting for the market, cut your file in two. Its last 200 bars play the new
+To see it work without waiting for the market, cut your file in two. Its last 500 bars play the new
 ones. The file has to be in the first form of lesson 1, with `timestamp`:
 
 ```bash
-head -n -200 ohlcv.csv > history.csv
-tail -n 200 ohlcv.csv | awk -F, '{
+head -n -500 ohlcv.csv > history.csv
+tail -n 500 ohlcv.csv | awk -F, '{
   printf "{\"type\":\"bar\",\"bar\":{\"ts_open\":%s,\"o\":%s,\"h\":%s,\"l\":%s,\"c\":%s,\"v\":%s}}\n",
     $1, $2, $3, $4, $5, ($6 == "" ? "null" : $6)
 }' > bars.jsonl
@@ -330,16 +358,21 @@ These are the facts of `market.json`: put in the ones from yours. An input is se
 `--input "Fast length=5"`. The file after `--ledger` belongs to this one run. With another input,
 another script or other bars, name a new file there.
 
-At the end the program prints a line that contains `"inputs_committed":200`. All that it did is in
-the ledger, the file `live.sqlite3`:
+At the end the program prints a line that contains `"inputs_committed":500`. All that it did is in
+the ledger, the file `live.sqlite3`. This prints one line for each order that filled on the new
+bars, and nothing if none did:
 
 ```bash
 bash live.sh actions --ledger live.sqlite3 --after 0
-bash live.sh report --ledger live.sqlite3
 ```
 
-The first command prints one line for each order that filled on the new bars. The second prints the
-trades, the profit and the equity so far.
+The report so far is one long line. Save it, and look at the equity and the open profit first. Its
+`closed_trades` are the trades:
+
+```bash
+bash live.sh report --ledger live.sqlite3 > live-report.json
+grep -o '"equity":[^,]*,"input_cursor":[^,]*,"open_profit":[^,]*' live-report.json
+```
 
 For real prices, another program hands over each bar as it closes. You have it already, as
 `pineforge-live/bin/pineforge-feed`. The guide of the live program shows this
@@ -360,6 +393,251 @@ cp strategy.cpp pineforge-engine/tutorial/macd/generated.cpp
 Then do in that folder what [the guide](https://github.com/pineforge-4pass/pineforge-engine/blob/main/runner/README.md#build)
 says. One build makes the program, `build-live/bin/pineforge-live`, and your library,
 `tutorial/macd/strategy.so`. Use these two in place of `bash live.sh` and `library/strategy.so`.
+
+## Lesson 7: a stream of your own {#lesson_own_stream}
+
+In lesson 6 the new bars came out of a file. Here they come from a program of yours, trade by
+trade, while the run goes on. That is also the way for real orders, for from trades a market order
+leaves in time; we have never tried it with an order at a real broker. Where the program gets its
+trades is up to you: an exchange, your broker, a database. As in lesson 6, the run sends its orders
+to nobody unless you name an address, and before that come
+[the six steps](https://github.com/pineforge-4pass/pineforge-engine/issues/1810).
+
+Between the two stands a file, `trades.csv`. Your program, the source, adds one line to it for
+each trade. The run reads it from the top and waits for more. So you can stop the run and start it
+again, and it misses nothing.
+
+You need Python 3 and the folder of lesson 6: `history.csv` is the past that the strategy reads
+first, `library/strategy.so` the strategy, and `live.sh` the command. This source makes up ten
+hours of trades and writes them within a minute, so that you can try it at once. Save it as
+`my_source.py`:
+
+```python
+import math
+import sys
+import time
+
+MINUTES = 15  # the length of the bars in history.csv
+
+last = open("history.csv").read().split()[-1].split(",")
+if not (last[0].isdigit() and len(last[0]) in (12, 13)):
+    sys.exit("The times in history.csv have to be in milliseconds, as in lesson 6.")
+begin, price = int(last[0]) + MINUTES * 60_000, float(last[4])
+with open("trades.csv", "x") as file:  # "x" never writes over a file that is there
+    print(begin, "start", "", sep=",", file=file, flush=True)
+    for n in range(40 * MINUTES):
+        trade = round(price * (1 + math.sin(n / 50) / 25), 2)
+        print(begin + n * 60_000, trade, 0.1, sep=",", file=file, flush=True)
+        time.sleep(0.1)
+```
+
+A second program hands the trades on to the run. It stays the same when you write a source of your
+own. Save it as `my_stream.py`:
+
+```python
+import json
+import math
+import os
+import signal
+import sys
+import time
+
+MINUTES = 15  # the length of the bars in history.csv
+
+for name in (signal.SIGINT, signal.SIGPIPE):
+    signal.signal(name, signal.SIG_DFL)  # end without a traceback when the run ends
+if not os.path.exists("trades.csv"):
+    sys.exit("There is no trades.csv yet. Start your source first.")
+had = int(sys.argv[1])  # so many lines the run has had already
+last = open("history.csv").read().split()[-1].split(",")
+if not (last[0].isdigit() and len(last[0]) in (12, 13)):
+    sys.exit("The times in history.csv have to be in milliseconds, as in lesson 6.")
+begin = int(last[0]) + MINUTES * 60_000
+
+
+def lines():
+    """The lines of trades.csv from the top, then each new one as it comes."""
+    line = top = b""
+    with open("trades.csv", "rb") as file:
+        while True:
+            line += file.readline()
+            if line.endswith(b"\n"):
+                top = top or line
+                yield line.decode().strip()
+                line = b""
+                continue
+            time.sleep(0.1)
+            with open("trades.csv", "rb") as now:  # read on only if it is still the same file
+                same = os.path.sameopenfile(now.fileno(), file.fileno())
+                same = same and now.readline().startswith(top)
+            if not same or os.stat("trades.csv").st_size < file.tell():
+                sys.exit("trades.csv was written anew while the run was reading it.")
+
+
+before = handed = number = 0
+close = None  # the price of the last trade in the last bar of history.csv
+for place, line in enumerate(lines(), 1):
+    here = f"Line {place} of trades.csv, {line!r}: "
+    try:
+        when, price, quantity = line.split(",")
+        when, begins = int(float(when)), price == "start"
+        price = float(price) if price and not begins else None
+        quantity = float(quantity) if quantity else None
+        if not math.isfinite((price or 0) + (quantity or 0)):
+            raise ValueError("nan and inf are no numbers")
+    except ValueError:
+        sys.exit(here + "a line has to look like 1777486500000,1000.25,0.5")
+    if not 10**11 < when < 10**14:
+        sys.exit(here + "the time has to be in milliseconds.")
+    if begins:
+        if max(when, before) > begin:
+            sys.exit(here + "the source began to listen too late. Trades before this are missing.")
+        close = None
+        continue
+    if when < before:
+        print(here + "left out, because it is older than the line before it.", file=sys.stderr)
+        continue
+    before = when
+    if place == 1:
+        sys.exit(here + "the first line has to say when the source began: 1777486500000,start,")
+    if when < begin:
+        close = price or close
+        continue
+    if close not in (None, float(last[4])):
+        sys.exit(f"The last bar in history.csv ends at {last[4]}, but the last trade in it was at {close}. "
+                 "Was the bar still running when you saved it?")
+    event = {"type": "time", "ts": when}
+    if price is not None:
+        if price <= 0:
+            continue
+        number += 1
+        event = {"type": "tick", "ts": when, "seq": number, "price": price}
+    if quantity is not None:
+        event["qty"] = quantity
+    handed += 1
+    if handed > had:
+        print(json.dumps(event), flush=True)
+```
+
+This command starts the run. Everything is as in lesson 6 but for `--mode ticks`, the feed and the
+name of the ledger. With single trades the run refuses a script that has `request.security`, `varip`
+or `process_orders_on_close=true`, and names it at the start. Inputs and settings go in as options,
+as in lesson 6. `--feed -` means that the lines come through the pipe. The first lines ask the
+ledger how far the run has come, so that the next start goes on from there. The long line with which
+a run ends goes to `last-run.json`, so that it doesn't hide what `my_stream.py` says. If your bars
+aren't 15 minutes long, change `MINUTES` in both programs and `--script-tf` here. Save it as
+`stream.sh`:
+
+```bash
+had=0
+if [ -e stream.sqlite3 ]; then
+  had=$(bash live.sh report --ledger stream.sqlite3 | grep -o '"input_cursor":[0-9]*' | cut -d: -f2)
+fi
+python3 my_stream.py "$had" | bash live.sh run --from-input "$had" \
+  --strategy library/strategy.so \
+  --warmup history.csv --script-tf 15 --mode ticks \
+  --feed - --ledger stream.sqlite3 \
+  --symbol EXCHANGE:SYMBOL --session 24x7 --timezone UTC \
+  --syminfo type=crypto --syminfo currency=USD --syminfo pointvalue=1 \
+  --syminfo mintick=0.01 --syminfo mincontract=0.00001 > last-run.json
+```
+
+Start the source in one terminal:
+
+```bash
+python3 my_source.py
+```
+
+Start the run in a second one, in the same folder:
+
+```bash
+bash stream.sh
+```
+
+In a third one this prints each order as it fills. End it with Ctrl-C: if you only close the window,
+it runs on.
+
+```bash
+bash live.sh actions --ledger stream.sqlite3 --after 0 --follow
+```
+
+Ctrl-C ends the run as well. Try it while the source is still writing, then start the run again with
+the same command. It takes the trades that came in the meantime and goes on. After a crash it does
+the same. Leave `history.csv`, `trades.csv` and the ledger in place for that.
+
+Now write a source of your own, in any language. For each trade it adds a line to the end of
+`trades.csv`: the time in milliseconds since 1970 (UTC), the price, the quantity.
+
+```text
+1777486500000,1000.25,0.5
+```
+
+The run reads `history.csv` only when it starts. So go in this order, and no trade is missing
+between the two files:
+
+1. Stop the run and your source, if they are going. Then delete what the trial has left:
+   `trades.csv` and each file whose name begins with `stream.sqlite3`. If the run has sent real
+   orders, move these files to another folder instead: the ledger is the list of what was sent.
+2. Start your source. Its first line repeats the time of the first trade that it gets, with the
+   word `start` in place of the price: `1777486500000,start,`. Then comes that trade itself. So
+   only the exchange's clock counts, not the one of your computer. On a market that closes start it
+   in the day's last bar if you can: then the new run is there before the next opening.
+3. Wait until the bar in which that trade lies is over. Then save your bars up to and including
+   it as `history.csv`, in the form of lesson 6, with times in milliseconds. Leave out the bar that
+   is still running: many exchanges give it as the last row.
+4. Start the run. If your source began too late, `my_stream.py` says so and stops. **With an address
+   for your orders do this step by steps 3 and 5 of
+   [the six steps](https://github.com/pineforge-4pass/pineforge-engine/issues/1810), first without
+   the address:** the new run can hold something else than your account. (The ledger's name stands in
+   `stream.sh` three times.) From step 1 until then no order leaves, no stop either: if your account
+   holds something in that time, watch it yourself.
+
+These rules keep the run right:
+
+- If your source was stopped, or has lost some trades, let it first write every trade that isn't in
+  the file yet, and only then newer ones. If your exchange numbers its trades, go by the number:
+  several trades can have the same time, and none may stand there twice. If your source can't get
+  them, begin again at step 1.
+- A source that goes on without the missing trades has to write a new `start` line first, again
+  with the time of the trade that follows. `my_stream.py` stops there, and the run doesn't trade
+  on a hole.
+- If the last bar in `history.csv` ends at another price than the last trade in it, `my_stream.py`
+  stops. Was the bar still running when you saved it? Then delete each file whose name begins with
+  `stream.sqlite3`, save the bars again, and start again. If it was over, your bars aren't made of
+  the same trades, as at some exchanges: then take out the three lines from `if close not in` on.
+- If your source dies, the run only waits, as in a quiet market, also while it holds a position. So
+  let your source tell you when it stops.
+- Never make up a trade: the run would trade on it.
+- Only add to the end of `trades.csv`, and don't open it in an editor while the source is writing.
+- The lines stand in the order of their times. If one comes too late, `my_stream.py` names it and
+  leaves it out.
+- Write real trades alone. `my_stream.py` leaves out a price of 0, which some sources send while
+  trading is halted. If your market can really trade at 0 or below, as a spread can, take out the
+  two lines behind `if price is not None:`.
+- A bar is over when the first trade behind it comes. If your market is quiet and you don't want to
+  wait for that, write a line with the time alone, `1777486500000,,`, once your source has nothing
+  older to give. Don't write it by the clock on your wall alone: a trade can still be on its way.
+  **On a market that closes, as shares and futures do, write that line at every close,** before the
+  first trade that is stamped at the close or later: else a position that your script closes at the
+  end of the day (`immediately = true`) can stay open until the next morning. On a day that closes
+  early it is that day's close, and the run has to know the day's hours before it comes
+  (`--syminfo session_corrections=20261224=0930-1300`): else `session.islastbar` is true on no bar of
+  that day. **Leave out the trades from outside the hours that you have named:** the run makes chart
+  bars of them and sends orders on them. If your run has had such trades already, leaving them out from
+  now on isn't enough: look at your account first, for a position whose exit never came is still open
+  there, and begin anew with step 1 above, for `trades.csv` still holds those trades and would hand
+  them in once more. For real orders ask your broker first what becomes of an order that comes behind
+  the close: if it refuses it, leave out the line at the close; such an exit then comes with the next
+  morning's first trade, on a chart of 5, 15 or 30 minutes as well.
+- If you don't have the quantity, leave its place empty: `1777486500000,1000.25,`. The bars then
+  have no volume.
+
+If your source gives finished bars instead of trades, send the lines of lesson 6 through the pipe,
+with `--mode bars --feed -`, and each bar only when it is over. From finished bars the run is right,
+but an order at market leaves one whole bar late. For real orders feed it trades, or read at the
+beginning of [lesson 6](@ref lesson_live) what else is in time.
+[Feed format](https://github.com/pineforge-4pass/pineforge-engine/blob/main/runner/README.md#feed-format)
+has every field.
 
 ## Where to go from here
 
