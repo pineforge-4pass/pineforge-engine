@@ -591,6 +591,10 @@ it runs on.
 bash live.sh actions --ledger stream.sqlite3 --after 0 --follow
 ```
 
+**Does a program of your own deal these orders? Then start this line again behind the last number
+that it has had, `--after N`: with `--after 0` it gets every order of the run once more.** (Only
+behind a new ledger, as from step 4 below on, it begins with `--after 0`.)
+
 Ctrl-C ends the run as well. Try it while the source is still writing, then start the run again with
 the same command. It takes the trades that came in the meantime and goes on. After a crash it does
 the same. (With an address for your orders do first what the beginning of this lesson says.) Leave
