@@ -362,7 +362,9 @@ bash live.sh run \
 
 These are the facts of `market.json`: put in the ones from yours. An input is set with
 `--input "Fast length=5"`. The file after `--ledger` belongs to this one run. With another input,
-another script or other bars, name a new file there.
+another script or other bars, name a new file there. **With an address for your orders a new file
+alone sends every order since the end of `history.csv` once more: begin anew by steps 3 and 5 of
+[the list on live runs](https://github.com/pineforge-4pass/pineforge-engine/issues/1810) then.**
 
 At the end the program prints a line that contains `"inputs_committed":500`. All that it did is in
 the ledger, the file `live.sqlite3`. This prints one line for each order that filled on the new
