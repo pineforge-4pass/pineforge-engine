@@ -1,5 +1,8 @@
 # PineForge Docker runtime — tutorial image
 
+**This page describes the next version, which isn't released yet.** If you have 2.0.2, read
+[the guide for 2.0.2](https://github.com/pineforge-4pass/pineforge-engine/blob/docs-live/docker/README.md).
+
 > **Tutorial / reference image.** Same spirit as `tutorial/` — a
 > minimal, end-to-end example you can copy and adapt. Production
 > deployments will want their own image (smaller base, pinned
