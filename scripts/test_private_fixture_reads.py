@@ -339,9 +339,6 @@ class TamperTree:
         for nested in ('report_channel', 'report_channel_deadlines', 'entrypoint_limits'):
             shutil.copytree(REPO / 'tests' / nested, self.root / 'tests' / nested,
                             ignore=shutil.ignore_patterns('__pycache__'))
-        (self.root / 'benchmarks').mkdir()
-        shutil.copy(REPO / 'benchmarks' / 'check_provenance.py',
-                    self.root / 'benchmarks')
         # The lanes.d rows test_sink_finalize, test_sink_finalize_native,
         # test_sink_to_json and test_run_json_bounded_transport name their
         # drivers under docker/; the sweep fails when a named driver is absent.

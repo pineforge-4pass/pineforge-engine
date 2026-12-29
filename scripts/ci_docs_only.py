@@ -17,7 +17,7 @@ under ``docs/``, unless
 
 * it lies under ``.github/``, ``benchmarks/``, ``scripts/`` or ``tests/``: a CI
   change runs CI, and the Markdown there is read by the proof jobs' own rows
-  (the benchmark provenance README, the twin-parity ledger, fixture READMEs);
+  (the twin-parity ledger, fixture READMEs);
 * it is a CMake file or a git control file (``.gitattributes`` decides how a
   checkout writes the files beside it); or
 * it is listed in PROOF_READS (each with its check's home).

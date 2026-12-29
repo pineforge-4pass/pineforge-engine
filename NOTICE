@@ -52,10 +52,9 @@ older supported installations retain their applicable upstream terms.
 These libraries are linked only by the opt-in native runner. Preserve their
 upstream notices when distributing binaries that bundle them.
 
-Optional benchmark harness dependencies (not part of libpineforge)
+Optional benchmark dependencies (not part of libpineforge)
 -------------------------------------------------------------------
-The contents under benchmarks/ may install separate Node.js and Python packages
-when you run the comparison tooling (e.g. PineTS, PyneCore, pandas). Those
-packages are licensed under their own terms (including AGPL-3.0 for PineTS as
-published upstream). They are not required to build or test the static runtime
-via ctest. See LEGAL.md for a summary.
+The optional build of benchmarks/ fetches Google Benchmark, and its chart needs
+the Python packages NumPy and Matplotlib, which you install yourself. They are
+licensed under their own terms. They are not required to build or test the
+static runtime via ctest. See LEGAL.md for a summary.
