@@ -152,7 +152,7 @@ docker run --rm \
 The price file may also be TradingView's "Download chart data" file as it is.
 It has a volume only when the volume is shown on the chart; without one, `volume` is na.
 
-See [`docker/README.md`](https://github.com/pineforge-4pass/pineforge-engine/blob/main/docker/README.md)
+See [`docker/README.md`](https://github.com/pineforge-4pass/pineforge-engine/blob/docs-live/docker/README.md)
 for the full mount + JSON schema reference. This tree keeps that harness
 (`docker/entrypoint.sh`, `docker/run_json.py`) but no Dockerfile; the image's
 Dockerfile is pineforge-release's.

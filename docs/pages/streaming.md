@@ -20,7 +20,7 @@ After a failed stream begin, recreate the strategy handle before starting again.
 The optional **native C++ `pineforge-live` executable** in this repository
 uses this lifecycle directly. It includes native normalized-feed transport,
 SQLite recovery and order-action webhooks; see the
-[native runner guide](https://github.com/pineforge-4pass/pineforge-engine/blob/main/runner/README.md).
+[native runner guide](https://github.com/pineforge-4pass/pineforge-engine/blob/docs-live/runner/README.md).
 Webhooks are optional: use `--webhook-routes` for per-action routing or read
 committed actions with `pineforge-live actions --ledger L --after 0 --follow`.
 Delivery timing and receiver errors never influence computation.

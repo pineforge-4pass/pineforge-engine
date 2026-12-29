@@ -1,5 +1,68 @@
 # Native live runner
 
+**We have tested live runs with made-up and recorded prices, and never with an order at a real
+broker.**
+
+**Don't let `pineforge-live` 2.0.0 or 2.0.2 send real orders from closed bars (`--mode bars`): every
+market order leaves one chart bar late,** on an hourly chart an hour, on a daily chart a day. Finer
+bars don't change that, and a stop or a target leaves when its chart bar is over at the earliest.
+Feed single trades (`--mode ticks`); a script with `request.security` or `varip` is refused there. Or
+let the strategy trade on the close, with `--override process_orders_on_close=true`, and test it with
+the same setting: then a market order leaves in time, but a stop, a limit or a target still waits for
+the end of its chart bar.
+
+**A script that has `request.security` or `varip` AND a stop, a limit or a target can't trade in time
+with `pineforge-live` 2.0.0 or 2.0.2 in either way: don't let it send real orders.**
+
+**On a market that closes, as shares and futures do, a program that feeds single trades should hand
+in each close as well:** `{"type":"time","ts":1798491600000}`, with the close in milliseconds. On a day
+that closes early take that day's close, and name the day with its hours to the run before it comes
+(`--syminfo session_corrections=20261224=0930-1300`): else `session.islastbar` is true on no bar of that
+day, and an exit that waits for it doesn't come at all. Send the line
+before the first trade that is stamped at the close or later, and only when no earlier trade can still
+come: otherwise the run stops. With trades alone a last chart bar that the close cuts short, such as
+15:30 to 16:00 on an hourly chart of a US share, isn't over at the close but with the first trade
+behind its full hour, mostly the next trading day's: a position that the script closes at the end of
+that bar (`immediately = true`) stays open until then. An ordinary market order of that bar fills with
+the next bar's first trade: the next morning's, if you hand in no trades from the evening. **Ask your
+broker first what becomes of an order that comes behind the close: if it refuses it, leave this line
+out, else your account keeps the position.** More in
+[the list on live runs](https://github.com/pineforge-4pass/pineforge-engine/issues/1810), in the row
+on the day's last bar.
+
+**Such a program should also leave out the trades from outside the hours that you have named, before it
+numbers them,** such as a US share's before 9:30 and from 16:00 on with `0930-1600`: the run makes chart
+bars of them and sends orders on them, in the evening and early in the morning, and on a US share an
+exit on the day's last bar (`session.islastbar`) comes only the next morning, or never. Then it has to
+hand in each close as said above: without these trades the day's last bar is over only the next morning,
+also on a chart of 5, 15 or 30 minutes. If your run has had such trades already, leaving them out from
+now on isn't enough: begin anew. How, says
+[the list on live runs](https://github.com/pineforge-4pass/pineforge-engine/issues/1810), in the row on
+these trades.
+
+**Before you start a live run, give your inputs and settings to the program as options, such as
+`--input "Length=9" --override default_qty_type=fixed --override default_qty_value=1`.**
+`pineforge-live` doesn't read `PINEFORGE_INPUTS` and `PINEFORGE_OVERRIDES`, the settings that the
+image takes for a backtest, and it doesn't say so yet: it then trades with the script's own values
+and sizes ([known issues of live runs](https://github.com/pineforge-4pass/pineforge-engine/issues/1810)).
+Before you name an address for the orders, run it once without one, and look at the size in the
+first order, under `contracts`: `pineforge-live actions --ledger L --after 0`.
+
+## In 2.0.0 and 2.0.2, a price of 0 in your feed can send out real orders
+
+**`pineforge-live` takes a price of 0 for a real price, and no warning says so: in our test, with a long position and a stop at 95, it sent out a sell order at 0, and two bars later a new buy order.** This happens if your feed writes zeros while trading is halted, or for a minute without a trade. Unless your market can really trade at 0, as a spread can, put these three lines today where your own program sends its events to `pineforge-live`:
+
+```python
+# event: each event that you are about to send, also one inside a `batch`; BAR_MS: how long a bar of your feed is, 300000 for five minutes; left_out: how many trades you have left out so far, 0 at first
+if event["type"] == "bar" and any(event["bar"][price] <= 0 for price in "ohlc"): event = {"type": "time", "ts": event["bar"]["ts_open"] + BAR_MS}
+if event["type"] == "tick" and event["price"] <= 0: event = {"type": "time", "ts": event["ts"]}; left_out += 1
+if event["type"] == "tick": event["seq"] -= left_out
+```
+
+The next version will take such a bar or trade as time without a trade, unless the market has traded below 0 or you say that it can stand at 0.
+
+---
+
 Regenerated strategies can provide the additive [checked settings extension](../docs/checked-settings.md).
 The runner validates inputs and overrides before ledger binding, includes the
 effective receipt in the deployment identity, and returns it in the run summary.
@@ -615,6 +678,10 @@ confirmed-bar E2E comparison.
 
 ## Service operation
 
+**This command sends orders from closed bars, so with `pineforge-live` 2.0.0 and 2.0.2 a market order
+leaves one chart bar late. For real orders hand in single trades and write `--mode ticks`, as the top
+of this page says.**
+
 ```sh
 pineforge-live run --strategy strategy.so --warmup history-15m.csv --script-tf 15 \
   --symbol EXCHANGE:SYMBOL --mode bars --feed - --ledger orders.sqlite3 \
@@ -1172,15 +1239,10 @@ starts wherever a run over history starts. A period need not divide the day:
 - On `24x7` in New York, 240-minute bars open every four hours from midnight. On
   the day when the clock goes forward they open at 00:00, 05:00, 09:00, 13:00,
   17:00 and 21:00, and the last one has three hours.
-- Bars of several days are counted from 1 January of each year. **Don't run a chart of
-  `2D`, `3D` or `5D` live yet:** this program, 2.0.0 and 2.0.2, counts dates without
-  trading too, and a backtest only the dates that trade. So the live run has other bars,
-  from every feed and on every market that has days without trading. A market's own
-  `2D` bars are refused behind a weekend. Markets that never close (`24x7`) are right if the
-  history file begins with the first bar of a chart bar.
-  Charts of a day, of weeks and of months have the bars of the backtest. So has a request of
-  `2D` or `3D` on a chart of minutes, if the hours of a market with a night begin with that
-  night.
+- Bars of several days are counted from 1 January of each year, by the dates that trade, as in
+  a backtest. The chart is made of [finer bars](#finer-bars); a market's own `2D` bars are
+  refused behind a weekend. With `pineforge-live` 2.0.0 and 2.0.2 don't run a chart of `2D`, `3D` or
+  `5D` live: there this program counted the dates without trading, too.
 - Bars of several weeks are counted in each year from its first Monday, bars of
   several months from its January. The days before that Monday belong to the last
   bar of the year before. The last bar of a year can be shorter. With

@@ -130,7 +130,7 @@ The report also holds a warning, `symbol_facts_by_default`. The container knows 
 prices alone, so it took trading around the clock and a price step of 0.01. Both are
 right for these prices. For a real market give its facts in a file, because hours and
 price step decide which orders fill: `PINEFORGE_SYMINFO`, described in
-[`docker/README.md`](https://github.com/pineforge-4pass/pineforge-engine/blob/main/docker/README.md).
+[`docker/README.md`](https://github.com/pineforge-4pass/pineforge-engine/blob/docs-live/docker/README.md).
 
 The image transpiles the `.pine` with its own codegen and runs it on its own
 engine, so it gives the numbers of the engine release it carries, here those of

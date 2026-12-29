@@ -376,7 +376,7 @@ grep -o '"equity":[^,]*,"input_cursor":[^,]*,"open_profit":[^,]*' live-report.js
 
 For real prices, another program hands over each bar as it closes. You have it already, as
 `pineforge-live/bin/pineforge-feed`. The guide of the live program shows this
-[with play money](https://github.com/pineforge-4pass/pineforge-engine/blob/main/runner/README.md#live-prices-with-play-money).
+[with play money](https://github.com/pineforge-4pass/pineforge-engine/blob/docs-live/runner/README.md#live-prices-with-play-money).
 For `build-feed/pineforge-feed` in its commands write the path above, and for
 `build-live/bin/pineforge-live` write `bash live.sh`. The guide also tells how orders reach a server
 of your own, and how a run goes on after a stop.
@@ -390,7 +390,7 @@ git clone --branch "v$version" https://github.com/pineforge-4pass/pineforge-engi
 cp strategy.cpp pineforge-engine/tutorial/macd/generated.cpp
 ```
 
-Then do in that folder what [the guide](https://github.com/pineforge-4pass/pineforge-engine/blob/main/runner/README.md#build)
+Then do in that folder what [the guide](https://github.com/pineforge-4pass/pineforge-engine/blob/docs-live/runner/README.md#build)
 says. One build makes the program, `build-live/bin/pineforge-live`, and your library,
 `tutorial/macd/strategy.so`. Use these two in place of `bash live.sh` and `library/strategy.so`.
 
@@ -636,7 +636,7 @@ If your source gives finished bars instead of trades, send the lines of lesson 6
 with `--mode bars --feed -`, and each bar only when it is over. From finished bars the run is right,
 but an order at market leaves one whole bar late. For real orders feed it trades, or read at the
 beginning of [lesson 6](@ref lesson_live) what else is in time.
-[Feed format](https://github.com/pineforge-4pass/pineforge-engine/blob/main/runner/README.md#feed-format)
+[Feed format](https://github.com/pineforge-4pass/pineforge-engine/blob/docs-live/runner/README.md#feed-format)
 has every field.
 
 ## Where to go from here
