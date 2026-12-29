@@ -10,12 +10,15 @@ with Docker instead; a Mac with Apple silicon can also run a strategy without
 Docker (@ref mac_without_docker).
 
 ```bash
-git clone https://github.com/pineforge-4pass/pineforge-engine.git
+git clone --branch v2.0.2 --depth 1 https://github.com/pineforge-4pass/pineforge-engine.git
 cd pineforge-engine
 cmake -B build -DCMAKE_BUILD_TYPE=Release -DPINEFORGE_BUILD_TESTS=OFF
 cmake --build build -j 4
 sudo cmake --install build --prefix /usr/local
 ```
+
+This installs PineForge 2.0.2, the newest release. Leave `--branch v2.0.2` in: without it you get
+`main`, which holds what the next version will be, and not what we have released.
 
 ### Useful CMake options
 
