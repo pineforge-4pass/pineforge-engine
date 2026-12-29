@@ -1,0 +1,165 @@
+# pineforge-live 2.0.2 with one repair, ready to run: for people whose strategy runs live and who have no compiler.
+# This branch is the release 2.0.2 with the repair and this file on top, and nothing else.
+# The archives are those of 2.0.2 in which two programs are exchanged: pineforge-live is built here, and
+# pineforge-feed is the one that was published on 28 December for this runner, byte for byte.
+# It builds, plays and keeps the archives as this run's artifacts. It publishes nothing.
+name: Repaired pineforge-live 2.0.2
+
+on:
+  push:
+    branches: [live-2.0.2-repair]
+
+permissions:
+  contents: read
+
+env:
+  BASE: 99e74e6d9817e548975174a387fae9cc9068efe8   # the commit of v2.0.2
+  FEED_COMMIT: ede1dd59a9afba3979e84aca45f428d1f29cdd30   # what feed-for-live-2.0.2 was built from; here for its stand-in exchange alone
+
+jobs:
+  archive:
+    name: Archive (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest system that GitHub hosts decides which Linux the program runs on: glibc 2.35 and newer.
+        include:
+          - runner: ubuntu-22.04
+            platform: linux-x86_64
+            live_sum: 6858398ee748c9ee903194ebce116280da2ab4dfd69f8faeeb04fba929ef1d57
+            feed_sum: 7a5d9f2a988654f352f72db269e5eee59181dc48f6fc84ce793c83d32101c6ab
+          - runner: ubuntu-22.04-arm
+            platform: linux-aarch64
+            live_sum: 43010adc5ece0e1f2471ccd61d32d6c76361e8eb7dad666edbbd48bf7c6961af
+            feed_sum: cbe87142426a4dbabfe97b21986ddacc81e0da61953705f65c754a9dabd8ebe8
+    runs-on: ${{ matrix.runner }}
+    env:
+      PLATFORM: ${{ matrix.platform }}
+      LIVE_SUM: ${{ matrix.live_sum }}
+      FEED_SUM: ${{ matrix.feed_sum }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Only the repair and this file lie on top of 2.0.2
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse 'refs/tags/v2.0.2^{commit}')" = "${BASE}"
+          git merge-base --is-ancestor "${BASE}" "${GITHUB_SHA}"
+          git log --oneline "${BASE}..${GITHUB_SHA}"
+          git diff --stat "${BASE}" "${GITHUB_SHA}"
+          other="$(git diff --name-only "${BASE}" "${GITHUB_SHA}" | grep -v -E '^(runner/|tests/|\.github/workflows/live-2\.0\.2-repaired\.yml$)' || true)"
+          test -z "${other}" || { echo "::error::not of the repair: ${other}"; exit 1; }
+
+      - name: Fetch both published archives
+        run: |
+          set -euo pipefail
+          mkdir given
+          releases=https://github.com/pineforge-4pass
+          curl -sSfL -o given/live.tar.gz "${releases}/pineforge-engine/releases/download/v2.0.2/pineforge-live-v2.0.2-${PLATFORM}.tar.gz"
+          curl -sSfL -o given/feed.tar.gz "${releases}/pineforge-data/releases/download/feed-for-live-2.0.2/pineforge-feed-for-live-2.0.2-${PLATFORM}.tar.gz"
+          printf '%s  given/live.tar.gz\n%s  given/feed.tar.gz\n' "${LIVE_SUM}" "${FEED_SUM}" | sha256sum -c -
+          tar -xzf given/live.tar.gz -C given
+          tar -xzf given/feed.tar.gz -C given
+
+      - name: Install the libraries that go into the program
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libeigen3-dev libsqlite3-dev libssl-dev zlib1g-dev
+
+      - name: Build the pinned libcurl
+        id: curl
+        uses: ./.github/actions/setup-live-curl
+
+      - name: Build 2.0.2 itself first, and hold it against the published program
+        env:
+          CURL_DIR: ${{ steps.curl.outputs.curl-dir }}
+        run: |
+          set -euo pipefail
+          git checkout --quiet --detach "${BASE}"
+          # the words of scripts/build_prebuilt_live.sh, which built the published one
+          libraries="/usr/lib/$(uname -m)-linux-gnu"
+          cmake -S . -B build-live -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCURL_DIR=${CURL_DIR}" -DOPENSSL_USE_STATIC_LIBS=TRUE \
+            "-DZLIB_LIBRARY=${libraries}/libz.a" "-DSQLite3_LIBRARY=${libraries}/libsqlite3.a" -DEigen3_DIR:PATH=/usr/share/eigen3/cmake \
+            -DFETCHCONTENT_FULLY_DISCONNECTED=ON -DPINEFORGE_BUILD_TESTS=OFF -DPINEFORGE_BUILD_TUTORIAL=OFF \
+            -DPINEFORGE_BUILD_BATCH_RUNNER=OFF -DPINEFORGE_BUILD_LIVE_RUNNER=ON -DPINEFORGE_VERSION_SOURCE=FILE
+          cmake --build build-live --target pineforge-live native_live_example
+          cp build-live/bin/pineforge-live given/rebuilt
+          published="given/pineforge-live-v2.0.2-${PLATFORM}/bin/pineforge-live"
+          sha256sum "${published}" given/rebuilt
+          test "$(stat -c %s "${published}")" = "$(stat -c %s given/rebuilt)" || { echo "::error::2.0.2 built here has another size than the published program"; exit 1; }
+          # the build's own number, and one digit of the compiler's patch number, may differ
+          differ="$({ cmp -l "${published}" given/rebuilt || true; } | wc -l)"
+          echo "2.0.2 built here differs from the published program in ${differ} bytes"
+          test "${differ}" -le 64 || { echo "::error::that is more than the build's own marks"; exit 1; }
+
+      - name: Build the repaired program
+        run: |
+          set -euo pipefail
+          git checkout --quiet --detach "${GITHUB_SHA}"
+          cmake --build build-live --target pineforge-live native_live_example
+          sha256sum build-live/bin/pineforge-live
+
+      - name: Pack
+        id: pack
+        run: |
+          set -euo pipefail
+          name="pineforge-live-2.0.2-repaired-${PLATFORM}"
+          mkdir stage
+          cp -r "given/pineforge-live-v2.0.2-${PLATFORM}" "stage/${name}"
+          cp build-live/bin/pineforge-live "stage/${name}/bin/pineforge-live"
+          cp "given/pineforge-feed-for-live-2.0.2-${PLATFORM}/bin/pineforge-feed" "stage/${name}/bin/pineforge-feed"
+          echo 2.0.2-repaired > "stage/${name}/VERSION"
+          {
+            printf '# pineforge-live 2.0.2, repaired, %s\n\n' "${PLATFORM}"
+            cat <<'EOF'
+          The `pineforge-live` in here is that of 2.0.2 with one repair: what it says when orders haven't arrived at your
+          address, and which of them `pineforge-live redeliver` sends. `pineforge-feed` is the newer one for 2.0.2, which gets
+          prices from OKX again. Everything else is as in the archive of 2.0.2; your compiled strategy and your ledger stay.
+
+          **Read this page before you put it in place of the old one:**
+          https://github.com/pineforge-4pass/pineforge-engine/releases/tag/live-2.0.2-repaired
+
+          What follows is the page of 2.0.2's archive.
+
+          EOF
+            sed -e 1,2d -e "s#pineforge-data/blob/[0-9a-f]\{40\}/#pineforge-data/blob/${FEED_COMMIT}/#" "given/pineforge-live-v2.0.2-${PLATFORM}/README.md"
+          } > "stage/${name}/README.md"
+          diff -rq "given/pineforge-live-v2.0.2-${PLATFORM}" "stage/${name}" || true
+          test "$(diff -rq "given/pineforge-live-v2.0.2-${PLATFORM}" "stage/${name}" | wc -l)" = 4   # both programs, VERSION, README.md
+          python3 scripts/check_live_programs.py system "stage/${name}/bin/pineforge-live" "stage/${name}/bin/pineforge-feed"
+          tar --sort=name --owner=0 --group=0 --numeric-owner "--mtime=@$(git log -1 --format=%ct)" -C stage -cf - "${name}" | gzip -n9 > "${name}.tar.gz"
+          sha256sum "${name}.tar.gz" | tee "${name}.tar.gz.sha256"
+          echo "name=${name}" >> "${GITHUB_OUTPUT}"
+
+      - name: Fetch the feed's stand-in exchange
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: pineforge-4pass/pineforge-data
+          ref: ${{ env.FEED_COMMIT }}
+          path: pineforge-data
+          persist-credentials: false
+
+      - name: Play both programs where nothing is installed and no network is there
+        env:
+          NAME: ${{ steps.pack.outputs.name }}
+        run: |
+          set -euo pipefail
+          docker run --rm --network none \
+            --mount "type=bind,source=${PWD}/scripts,target=/check,readonly" \
+            --mount "type=bind,source=${PWD}/${NAME}.tar.gz,target=/given/${NAME}.tar.gz,readonly" \
+            --mount "type=bind,source=${PWD}/pineforge-data/native/feed/tests,target=/given/exchange,readonly" \
+            --mount "type=bind,source=${PWD}/build-live/lib/native-live-example.so,target=/given/strategy.so,readonly" \
+            python:3.12-slim-bookworm \
+            python3 -B /check/check_live_programs.py play "/given/${NAME}.tar.gz" /given/exchange /given/strategy.so
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ steps.pack.outputs.name }}
+          path: |
+            ${{ steps.pack.outputs.name }}.tar.gz
+            ${{ steps.pack.outputs.name }}.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 14
