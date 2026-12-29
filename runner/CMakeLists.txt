@@ -585,9 +585,6 @@ if(PINEFORGE_BUILD_TESTS)
         add_test(NAME native_live_routing_e2e COMMAND ${Python3_EXECUTABLE}
             ${PROJECT_SOURCE_DIR}/tests/native_live_routing_e2e.py $<TARGET_FILE:pineforge-live>
             $<TARGET_FILE:native_live_example>)
-        add_test(NAME native_live_undelivered_e2e COMMAND ${Python3_EXECUTABLE}
-            ${PROJECT_SOURCE_DIR}/tests/native_live_undelivered_e2e.py $<TARGET_FILE:pineforge-live>
-            $<TARGET_FILE:native_live_example>)
         add_test(NAME native_live_websocket_e2e COMMAND ${Python3_EXECUTABLE}
             ${PROJECT_SOURCE_DIR}/tests/native_live_websocket_e2e.py $<TARGET_FILE:pineforge-live>
             $<TARGET_FILE:native_live_example>)

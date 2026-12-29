@@ -188,6 +188,21 @@ private:
 };
 }
 
+std::uint64_t order_number(const StoredEvent& order) {
+    const auto payload = parse_json(order.payload);
+    const auto* number = payload.find("sequence");
+    return number ? number->integer<std::uint64_t>() : order.ordinal;
+}
+
+std::string seconds_text(long milliseconds) {
+    std::string text = std::to_string(milliseconds / 1000);
+    if (milliseconds % 1000) {
+        text += '.' + std::to_string(1000 + milliseconds % 1000).substr(1);
+        text.erase(text.find_last_not_of('0') + 1);
+    }
+    return text + (milliseconds == 1000 ? " second" : " seconds");
+}
+
 DeliveryWorker::DeliveryWorker(Ledger& ledger, DeliveryOptions settings,
                                std::map<std::string, HttpOptions> targets,
                                std::optional<std::vector<StoredEvent>> redeliver,
@@ -405,6 +420,12 @@ void DeliveryWorker::run() {
                     retries.push_back({attempt.event, retry + 1,
                         DeliveryClock::now() + std::chrono::milliseconds(settings_.retry_backoff_ms.at(retry)), attempt.request_id});
                     retrying = true;
+                    error_line("pineforge-live: number " + std::to_string(order_number(attempt.event)) + " got no answer " +
+                        (result.error == "timeout" ? "in time (" + seconds_text(settings_.total_timeout_ms) + ")"
+                                                   : "(the connection failed or ended)") +
+                        " and leaves again in " + seconds_text(settings_.retry_backoff_ms.at(retry)) + ": try " +
+                        std::to_string(retry + 2) + " of " + std::to_string(settings_.transport_retries + 1) +
+                        ". If your program has had it, it trades it once more, unless it leaves out a number that it has had.\n");
                 }
             }
             if (!retrying) { --outstanding; queue_bytes_ -= attempt.event.payload.size(); }

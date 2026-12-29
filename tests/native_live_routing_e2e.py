@@ -368,20 +368,25 @@ with tempfile.TemporaryDirectory(prefix='pineforge-routing-e2e-') as directory:
         # expectation corrected: one line more, because the runner now says the engine's warnings, too
         # (runner/README.md, "Warmup and feeds"). Here it names the symbol's facts that nobody gave.
         untold_facts = 'pineforge-live: warning: symbol_facts_by_default: '
+        # expectation corrected: four lines more. A run with an address says at its start what the program there has to do,
+        # and names each action that leaves again (runner/README.md, "Delivery: alert-like, never blocking"): here 1, twice.
+        has_to = 'pineforge-live: notice: your program has to answer each order with a yes (200 to 299) within '
+        without = 'pineforge-live: notice: without an answer in that time the same order leaves again, up to 3 times in all. '
+        leaves_again = 'pineforge-live: number 1 got no answer '
         log_lines = process.stderr.splitlines()
         assert log_lines.count(warning) == 1, process.stderr
         assert log_lines.count(capability_warning) == 1, process.stderr
         assert log_lines.count(held_notice) == 1, process.stderr
-        for notice in (not_saved, untold_facts):
-            assert len([line for line in log_lines if line.startswith(notice)]) == 1, process.stderr
+        for notice, count in ((not_saved, 1), (untold_facts, 1), (has_to, 1), (without, 1), (leaves_again, 2)):
+            assert len([line for line in log_lines if line.startswith(notice)]) == count, process.stderr
         # expectation corrected: the lines behind the log are new. At its end the run says for each target which
         # orders have not arrived (runner/README.md, "Orders that have not arrived"): 1 at entries, 2 at exits.
         told = log_lines.index('Target entries:')
         vain = [line for line in log_lines[told:] if 'tried in vain' in line]
-        assert len(log_lines) - told == 10 and len(vain) == 2, process.stderr
-        assert ': number 1. It got no answer' in vain[0] and vain[1].endswith(': number 2.'), process.stderr
+        assert len(log_lines) - told == 14 and len(vain) == 2, process.stderr
+        assert ': number 1. ' in vain[0] and ': number 2. ' in vain[1], process.stderr
         errors = [json.loads(line) for line in log_lines[:told] if line not in (warning, capability_warning, held_notice)
-                  and not line.startswith((not_saved, untold_facts))]
+                  and not line.startswith((not_saved, untold_facts, has_to, without, leaves_again))]
         assert len(errors) == 4 and all(row['event'] == 'webhook_delivery_error' for row in errors), process.stderr
         status = json.loads(invoke(['status', '--ledger', str(isolation_ledger)]).stdout)['targets']
         assert status['entries']['failed'] == 3 and status['exits']['failed'] == 1
@@ -689,3 +694,6 @@ with tempfile.TemporaryDirectory(prefix='pineforge-routing-e2e-') as directory:
     finally:
         for receiver in receivers:
             receiver.close()
+
+# Orders that have not arrived: scenes of their own, with the same two programs, in a file of their own.
+subprocess.run([sys.executable, '-B', str(Path(__file__).with_name('native_live_undelivered.py')), runner, library], check=True)

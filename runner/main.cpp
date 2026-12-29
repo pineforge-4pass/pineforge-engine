@@ -1858,12 +1858,6 @@ std::string run_identity(const Config& c, const ArtifactDigests& artifacts, std:
     });
     return identity(fields, artifacts);
 }
-// The number by which a receiver knows an order. With --order-events its place in the ledger is another one.
-std::uint64_t order_number(const StoredEvent& order) {
-    const auto payload = parse_json(order.payload);
-    const auto* number = payload.find("sequence");
-    return number ? number->integer<std::uint64_t>() : order.ordinal;
-}
 // The numbers of some orders for the screen: the first five, and how many more there are.
 struct OrderNumbers {
     std::uint64_t count = 0;
@@ -1901,7 +1895,20 @@ std::string shell_word(const std::string& word) {
     for (const char c : word) quoted += c == '\'' ? std::string("'\\''") : std::string(1, c);
     return quoted + "'";
 }
-enum class Moment { Start, Stopped, LedgerFull, NotBegun };
+enum class Moment { Start, Pause, Stopped, LedgerFull, NotBegun };
+// If an order that may have arrived leaves once more, a start waits so long before anything leaves: whoever reads the
+// words can still keep it back. Terminal or not: in a container or behind `| tee` nobody can tell that somebody reads.
+constexpr int kPauseSeconds = 30;
+template <class Book>
+bool may_arrive_twice(const Book& ledger, const RoutingConfig& routing) {
+    bool found = false;
+    for (const auto& entry : routing.targets)
+        if (!found) ledger.visit_undelivered(entry.first, 1, [&](const UndeliveredAction& order) {
+            found = order.requests || (order.unsent && order.maybe_arrived);
+            return !found;
+        });
+    return found;
+}
 // Which orders have not arrived, target by target, and what to do about them: for the start of a
 // run, for its end and for `status`. Told from the ledger alone; empty where all of them have arrived.
 // First the facts, a line for each kind. Then what to do: that depends on the program at the address.
@@ -1910,19 +1917,25 @@ std::string undelivered_words(const Book& ledger, const std::string& path, const
                               const std::string& deployment, Moment moment) {
     constexpr std::uint64_t day = 86'400'000;
     const auto now = wall_time_ms();
-    const bool start = moment == Moment::Start;
+    const bool pause = moment == Moment::Pause, start = pause || moment == Moment::Start;
     const std::string resume = moment == Moment::LedgerFull ? "start again with a larger --max-ledger-bytes"
         : moment == Moment::NotBegun ? "start again" : "start the same line again";
-    const std::string leaves = start ? " now"
+    const std::string leaves = pause ? " in " + std::to_string(kPauseSeconds) + " seconds" : start ? " now"
         : moment == Moment::NotBegun ? " as soon as a start gets through" : " when you " + resume;
-    const std::string anew = "look into your account, and begin anew by steps 3 and 5 of "
-                             "https://github.com/pineforge-4pass/pineforge-engine/issues/1810\n";
+    const std::string anew = "look into your account, and begin anew by steps 3 and 5 under \"Before you name an address "
+                             "for the orders\" on https://github.com/pineforge-4pass/pineforge-engine/issues/1810\n";
+    const std::string type = start ? "stop this run (Ctrl-C), type the next line, then start it again"
+                                   : "type this before you start again";
     const auto by = [](std::uint64_t count, const char* one, const char* more) {
         return std::string(count == 1 ? one : more);
     };
-    const auto no_answer = [&](std::uint64_t some, std::uint64_t all) {
-        return !some ? std::string() : (some < all ? " " + std::to_string(some) + " of them" : by(all, " It", " They")) +
-            " got no answer and may have arrived.";
+    const auto keeps = [&](std::uint64_t count) {
+        return pause ? by(count, " Ctrl-C keeps it back.\n", " Ctrl-C keeps them back.\n") : std::string("\n");
+    };
+    // Whatever the answer was: a program can have acted and said 500, or a server in front of it 502.
+    const auto no_yes = [&](std::uint64_t count) {
+        return by(count, " Your program hasn't answered it with a yes; it may have had it all the same.",
+                  " Your program hasn't answered them with a yes; it may have had them all the same.");
     };
     std::string out;
     for (const auto& entry : routing.targets) {
@@ -1930,9 +1943,10 @@ std::string undelivered_words(const Book& ledger, const std::string& path, const
             return shell_word(program) + " redeliver --ledger " + shell_word(path) + " --deployment " + deployment +
                 " --target " + entry.first + " --undelivered-only --from " + std::to_string(first) + "\n";
         };
-        std::uint64_t waiting = 0, from = 0, older_from = 0, unanswered = 0, unsure = 0;
+        std::uint64_t waiting = 0, first = 0, from = 0, older_from = 0;
         OrderNumbers again, cut, asked, vain, older;
         ledger.visit_undelivered(entry.first, 1, [&](const UndeliveredAction& order) {
+            if (!first) first = order.ordinal;
             // It has been there, it leaves by itself, and once more for each open request: more than one of these?
             if (order.taken + order.unsent + order.requests > 1) {
                 again.add(order);
@@ -1940,7 +1954,6 @@ std::string undelivered_words(const Book& ledger, const std::string& path, const
             }
             if (order.requests) {
                 asked.add(order);
-                unsure += order.maybe_arrived;
                 return true;
             }
             if (!order.unsent && order.ended_at + day <= now) {
@@ -1948,13 +1961,11 @@ std::string undelivered_words(const Book& ledger, const std::string& path, const
                 if (!older_from) older_from = from ? from : order.ordinal;
                 older.take(vain);
                 older.add(order);
-                from = unanswered = 0;
+                from = 0;
                 return true;
             }
-            if (!order.unsent) {
-                vain.add(order);
-                unanswered += order.maybe_arrived;
-            } else if (order.maybe_arrived) cut.add(order);
+            if (!order.unsent) vain.add(order);
+            else if (order.maybe_arrived) cut.add(order);
             else ++waiting;
             if (!from) from = order.ordinal;
             return true;
@@ -1964,7 +1975,7 @@ std::string undelivered_words(const Book& ledger, const std::string& path, const
         if (again.count)
             out += std::to_string(again.count) + by(again.count, " order reaches", " orders reach") +
                 " your program MORE THAN ONCE" + leaves + ", because a request to send " +
-                by(again.count, "it", "them") + " is still open: " + again.text() + ".\n";
+                by(again.count, "it", "them") + " is still open: " + again.text() + "." + keeps(again.count);
         if (waiting)
             out += std::to_string(waiting) + by(waiting, " order never left: it leaves by itself",
                                                 " orders never left: they leave by themselves") + leaves +
@@ -1973,57 +1984,77 @@ std::string undelivered_words(const Book& ledger, const std::string& path, const
             out += "N" + cut.text().substr(1) + by(cut.count, " was on its way", " were on their way") +
                 " when the " + (start ? "last " : "") + "run stopped: " +
                 by(cut.count, "it may have arrived, and it leaves once more",
-                   "they may have arrived, and they leave once more") + leaves + ".\n";
+                   "they may have arrived, and they leave once more") + leaves + "." + keeps(cut.count);
         if (asked.count)
             out += std::to_string(asked.count) + by(asked.count, " order was tried in vain and leaves",
                                                     " orders were tried in vain and leave") +
                 " once more" + leaves + ", because a request to send " + by(asked.count, "it", "them") +
-                " is still open: " + asked.text() + "." + no_answer(unsure, asked.count) + "\n";
+                " is still open: " + asked.text() + "." + no_yes(asked.count) + keeps(asked.count);
         if (vain.count)
             out += std::to_string(vain.count) +
                 by(vain.count, " order was tried in vain and does NOT leave by itself: ",
                    " orders were tried in vain and do NOT leave by themselves: ") + vain.text() + "." +
-                no_answer(unanswered, vain.count) + "\n";
-        if (older.count) {
-            const auto it = by(older.count, "it", "them");
-            out += std::to_string(older.count) + by(older.count, " older order was", " older orders were") + " tried in vain";
-            if (vain.count)
-                out += ", too: " + older.text(true) + ". The line below leaves " + it + " out, for you may have settled " + it +
-                    " by hand. If you haven't, and your program still waits for " + it + ", write --from " +
-                    std::to_string(older_from) + " there.\n";
-            else
-                out += by(older.count, " and does NOT leave by itself: ", " and do NOT leave by themselves: ") + older.text(true) +
-                    ".\nIf you have settled " + it + " by hand and your program goes on without " + it + ", leave " + it +
-                    ". If you haven't, and your program still waits for " + it +
-                    (start ? ": stop this run (Ctrl-C), type the next line, then start it again; "
-                           : ", type this before you start again; ") +
-                    by(older.count, "it goes", "they go") + " at today's price:\n" + command(older_from);
-        }
+                no_yes(vain.count) + "\n";
+        if (older.count)
+            out += std::to_string(older.count) + by(older.count, " older order was", " older orders were") + " tried in vain" +
+                (vain.count ? std::string(", too: ")
+                    : by(older.count, " and does NOT leave by itself: ", " and do NOT leave by themselves: ")) +
+                older.text(true) + "." + no_yes(older.count) + "\n";
+        const auto it = by(older.count, "it", "them"), older_ones = by(older.count, "the older one", "the older ones");
+        const auto today = "; " + by(older.count, "it goes", "they go") + " at today's price:\n";
         // An order can be in the account twice, or be missing there, or have come behind a later one.
         const bool account = again.count || waiting > 1 || cut.count || asked.count || vain.count;
-        const bool waits = !start && (vain.count || (account && !older.count));
-        // What somebody has settled by hand must not leave any more, whatever their program waits for.
-        const std::string if_it_waits = "If your program waits for a missing number and you have settled none of these by hand";
-        if (vain.count)
-            out += if_it_waits + (start
-                ? ": stop this run (Ctrl-C), type the next line, then start it again. "
-                  "The line sends what hasn't arrived, one after the other, at today's price:\n"
-                : ", type this before you start again. "
-                  "It sends what hasn't arrived, one after the other, at today's price:\n") + command(from);
-        else if (waits)
-            out += if_it_waits + ", just " + resume + ".\n";
-        if (start && account && (again.count || waiting || cut.count || asked.count))
-            out += "What leaves now is out by the time you read this. ";
-        if (account)
-            out += std::string(waits ? "If it" : "If your program") +
-                " acts on each message as it comes, or if you have settled one of these by hand, " +
-                (start ? "stop this run (Ctrl-C), "
-                    : vain.count || older.count ? "neither type that nor start this ledger again: "
+        if (account) {
+            const bool one = again.count + waiting + cut.count + asked.count + vain.count + older.count == 1;
+            out += std::string("The next line shows what ") + (one ? "this order is" : "these orders are") +
+                ", and sends nothing:\n" + shell_word(program) + " actions --ledger " + shell_word(path) + " --after " +
+                std::to_string(first - 1) + "\n";
+            if (start && !pause && (again.count || waiting || cut.count || asked.count))
+                out += "What leaves now is out by the time you read this. ";
+            // The half that goes wrong comes first, ahead of every line that sends. The other one is just the rest: no
+            // third case, and nobody for whom both are true. A program that doesn't leave out what it has had trades it
+            // twice, one that acts at once can get an exit ahead of its entry, and what is settled by hand must stay here.
+            out += std::string("If your program doesn't leave out a number that it has had, acts on each message as it comes, "
+                               "or if you have settled one of these by hand, ") +
+                (pause ? "press Ctrl-C now, " : start ? "stop this run (Ctrl-C), "
+                    : vain.count || older.count ? "don't start this ledger again and send nothing from it: "
                                                 : "don't start this ledger again: ") + anew;
-        else if (older.count)
-            out += std::string("If neither is so, ") + (start ? "stop this run (Ctrl-C), " : "") + anew;
+            const std::string rest = "Only if none of this is so (it waits for a missing number and leaves out one that it "
+                                     "has had), ";
+            if (vain.count) {
+                out += rest + type + (start ? ". The line" : ". It") + " sends once more what your program hasn't answered "
+                    "with a yes, one after the other, at today's price:\n" + command(from);
+                if (older.count)
+                    out += "That line leaves out " + older_ones + ". If your program still waits for " + it +
+                        ", write --from " + std::to_string(older_from) + " there.\n";
+            } else if (older.count)
+                out += rest + (start ? "and it still waits for " : "just " + resume + ". But if it still waits for ") +
+                    older_ones + ", " + type + today + command(older_from);
+            else if (!start)
+                out += rest + "just " + resume + ".\n";
+        } else if (older.count)
+            out += "If you have settled " + it + " by hand and your program goes on without " + it + ", leave " + it +
+                ". If you haven't, and your program still waits for " + it + (start ? ": " : ", ") + type + today +
+                command(older_from) + "If neither is so, " + (start ? "stop this run (Ctrl-C), " : "") + anew;
     }
     return out;
+}
+constexpr const char* kNoneMissing = "No order is missing.\n";
+// What a run expects of the program at its address, for whoever has not read the guide. An answer that is no yes is
+// final. The library that sends repeats an order at once, unasked, if a connection that was kept ends without an answer.
+std::string what_the_program_has_to_do(const RoutingConfig& routing) {
+    const auto& delivery = routing.delivery;
+    const std::string told = "pineforge-live: notice: your program has to answer each order with a yes (200 to 299) within " +
+        seconds_text(delivery.total_timeout_ms) + ", and to leave out a number that it has had.\n"
+        "pineforge-live: notice: without an answer in that time ";
+    if (!delivery.transport_retries)
+        return told + "an order counts as tried in vain and doesn't leave again by itself. Let your program answer with "
+            "\"Connection: close\": where a connection is kept and then ends without an answer, the same order can come twice at once.\n";
+    return told + "the same order leaves again, up to " + std::to_string(delivery.transport_retries + 1) +
+        " times in all. If your program can't leave out a number, " +
+        (routing.routed ? "set \"transport_retries\": 0 in the routes file, begin with a new ledger (this one refuses a changed file)"
+                        : "add --max-attempts 1") +
+        " and let it answer with \"Connection: close\": then no order leaves a second time while the run goes on.\n";
 }
 int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, SavedRun& saved) {
     c.routing = c.routes_path.empty()
@@ -2263,8 +2294,9 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
             catch (...) { last_words_unknown = true; }
         }
     } at_the_end{[&] {
-        return undelivered_words(ledger, c.ledger, c.routing, deployment, !sending && !stopped ? Moment::NotBegun
+        const auto told = undelivered_words(ledger, c.ledger, c.routing, deployment, !sending && !stopped ? Moment::NotBegun
             : storage_stop ? Moment::LedgerFull : Moment::Stopped);
+        return told.empty() && sending && !c.routing.targets.empty() ? kNoneMissing : told;
     }};
     // All modes fold the same carried patches. Only cumulative output, legacy
     // verification and checkpoint equality need to serialize the document.
@@ -2472,8 +2504,17 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
         std::cerr << "pineforge-live: notice: before the first new input the strategy holds " + held + '\n';
     }
     std::uint64_t processed = 0, replayed_prefix = 0;
-    std::cerr << undelivered_words(ledger, c.ledger, c.routing, deployment, Moment::Start);
-    sending = true;
+    if (!c.routing.targets.empty()) std::cerr << what_the_program_has_to_do(c.routing);
+    if (c.routing.routed && c.explicit_flags.count("--max-attempts"))
+        std::cerr << "pineforge-live: notice: --max-attempts does nothing beside a routes file: its \"transport_retries\" counts\n";
+    const bool pause = may_arrive_twice(ledger, c.routing);
+    std::cerr << undelivered_words(ledger, c.ledger, c.routing, deployment, pause ? Moment::Pause : Moment::Start);
+    const auto pause_ends = std::chrono::steady_clock::now() + std::chrono::seconds(pause ? kPauseSeconds : 0);
+    while (!stopped && std::chrono::steady_clock::now() < pause_ends) {
+        service.heartbeat();
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    sending = true; // but nothing leaves if a stop has come: a sender that begins stopped ends at once
     DeliveryWorker delivery(ledger, c.routing.delivery, std::move(targets), std::nullopt,
                             [] { return stopped != 0; }, c.control_dir, deployment);
     bool prefix_verified = feed_recorded == 0 || c.from_input == feed_recorded;
@@ -3007,7 +3048,7 @@ int ledger_command(int argc, char** argv) {
             const auto routing = restore_routes(document);
             const auto words = undelivered_words(view, path, routing, view.identity(), Moment::Stopped);
             std::cerr << (!words.empty() ? words : routing.targets.empty()
-                ? "This run has no address: its orders go to nobody.\n" : "No order is missing.\n");
+                ? "This run has no address: its orders go to nobody.\n" : kNoneMissing);
         } catch (const std::exception& error) {
             std::cerr << "pineforge-live: which orders haven't arrived can't be said: " << error.what() << '\n';
         }

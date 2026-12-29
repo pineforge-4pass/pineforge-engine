@@ -11,6 +11,11 @@
 
 namespace pineforge::live {
 
+// The number by which a receiver knows an order. With --order-events its place in the ledger is another one.
+std::uint64_t order_number(const StoredEvent& order);
+// 1000 is "1 second", 1500 is "1.5 seconds".
+std::string seconds_text(long milliseconds);
+
 class DeliveryWorker {
 public:
     DeliveryWorker(Ledger& ledger, DeliveryOptions settings,

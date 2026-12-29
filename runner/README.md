@@ -1832,9 +1832,9 @@ your own applications, never exchanges or fill-ingestion endpoints.
   - updates that target's status (last error, redacted; failure count; time of last success);
   - writes one structured log line;
   - and goes on with the next actions. A failed action never parks newer actions behind its retries.
-- **Bounded transport retries.** A connection failure, a timeout before any response, or a reset is retried at most 2 times, after 1 s and then 2 s. The retries run beside newer actions and never delay them. An HTTP error response (any non-2xx, redirects included) is final, so it is shown and not retried.
+- **Bounded transport retries.** A connection failure, a timeout before any response, or a reset is retried at most 2 times, after 1 s and then 2 s. The retries run beside newer actions and never delay them. Each has a line on stderr with the action's number, for a receiver that has acted and answers too late gets the same action again: `pineforge-live: number 14 got no answer in time (5 seconds) and leaves again in 1 second: try 2 of 3. …` An HTTP error response (any non-2xx, redirects included) is final, so it is shown and not retried.
 - **Nothing is lost.** Every action and every delivery result stays in the ledger. `pineforge-live redeliver --ledger L --deployment D --target T [--from N] [CHOICE]` sends what has not arrived, or [what you choose](#orders-that-have-not-arrived), with the same `delivery_id`, and records each new attempt. N is the global action ordinal; deployment D must match `metadata.identity`. Offline redelivery refuses while the runner owns the ledger, counts selected/delivered/failed/pending, exits 2 for selected failed/pending actions, and reads only the selected target's secret. Add `--control-dir PATH` for [live submission](#live-redelivery-control-files). `pineforge-live actions --follow` streams every committed action, whatever happened to its delivery.
-- **Restart.** After the usual replay verification, an action that was committed but has no delivery result yet (the process died before sending, or mid-request) is sent once. An action whose delivery failed is not re-sent automatically; `redeliver` does that. A stop gives up the retries that are still open, so an action whose first try has failed by then has failed.
+- **Restart.** After the usual replay verification, an action that was committed but has no delivery result yet (the process died before sending, or mid-request) is sent once. If one was mid-request, it may have arrived, and the start [waits 30 seconds](#orders-that-have-not-arrived) before anything leaves. An action whose delivery failed is not re-sent automatically; `redeliver` does that. A stop gives up the retries that are still open, so an action whose first try has failed by then has failed.
 - **End of input.** At the end of its input the runner sends every action it has committed before it exits, so a run that ends normally never exits 0 with its last action unsent. Only a signal, the storage budget or a fatal error can leave actions unsent; they go out on restart or with `redeliver`.
 - **Acceptance order after redelivery.** A later action can be accepted before an earlier action whose first attempt failed finally and which is explicitly redelivered later. `redeliver --undelivered-only` sends one action after the other. The other two choices start in commit order, up to `max_in_flight` at once, and can arrive out of order. Global first-acceptance order is not guaranteed across these selections. Receivers still deduplicate by `delivery_id` and use action `sequence` for logical ordering.
 - **Fatal exit:** delivery drains without retries for at most one `total_timeout_ms` in total, regardless of targets or action count. The final error reports the number of actions with no delivery result, and behind it the run says [which orders have not arrived](#orders-that-have-not-arrived). SIGINT/SIGTERM promptly cancel delivery, including EOF drain and redelivery, and exit 0; see [service operation](#service-operation).
@@ -1843,27 +1843,36 @@ your own applications, never exchanges or fill-ingestion endpoints.
 
 #### Orders that have not arrived
 
-An order has arrived when one of its attempts was answered with 200 to 299. At its end,
+An order counts as arrived when one of its attempts was answered with 200 to 299. At its end,
 however it ends, and at its start, before the first new input, a run says on stderr what has
-not arrived. Where all has arrived, it says nothing:
+not arrived. Where nothing is missing, an end says `No order is missing.`, and a start says
+nothing:
 
 ```text
 30 orders never left: they leave by themselves when you start the same line again, at one moment, and can arrive in another order.
 Number 11 was on its way when the run stopped: it may have arrived, and it leaves once more when you start the same line again.
-8 orders were tried in vain and do NOT leave by themselves: numbers 3, 4, 5, 6, 7 and 3 more. 2 of them got no answer and may have arrived.
-If your program waits for a missing number and you have settled none of these by hand, type this before you start again. It sends what hasn't arrived, one after the other, at today's price:
+8 orders were tried in vain and do NOT leave by themselves: numbers 3, 4, 5, 6, 7 and 3 more. Your program hasn't answered them with a yes; it may have had them all the same.
+The next line shows what these orders are, and sends nothing:
+pineforge-live actions --ledger orders.sqlite3 --after 2
+If your program doesn't leave out a number that it has had, acts on each message as it comes, or if you have settled one of these by hand, don't start this ledger again and send nothing from it: look into your account, and begin anew by steps 3 and 5 under "Before you name an address for the orders" on https://github.com/pineforge-4pass/pineforge-engine/issues/1810
+Only if none of this is so (it waits for a missing number and leaves out one that it has had), type this before you start again. It sends once more what your program hasn't answered with a yes, one after the other, at today's price:
 pineforge-live redeliver --ledger orders.sqlite3 --deployment DEPLOYMENT --target default --undelivered-only --from 3
-If it acts on each message as it comes, or if you have settled one of these by hand, neither type that nor start this ledger again: look into your account, and begin anew by steps 3 and 5 of https://github.com/pineforge-4pass/pineforge-engine/issues/1810
 ```
 
 - The number is the action's `sequence`. "Your program" is the receiver at your address.
-  `--from` takes the action's place in the ledger: the same number, unless the run has
-  `--order-events`.
-- An order that was last tried more than a day ago may have been settled by hand. It is named
-  with its day, and the command begins behind it. If you haven't, and your program still waits
-  for it, take the `--from` that the words name for it.
-- At a start the words come only a moment ahead of the orders that leave by themselves. To
-  read them first, stop the run and ask `pineforge-live status --ledger L`: it says the same,
+  `--after` and `--from` take the action's place in the ledger: the same number, unless the
+  run has `--order-events`.
+- An order that was tried in vain can be in your account all the same: a program can act and
+  then answer 500, and a web server in front of it can answer in its place.
+- An order that was last tried more than a day ago may have been settled by hand. Beside
+  newer ones it is named with its day, and the command leaves it out. If only such orders are
+  missing, the command sends them: type it only if you haven't settled them by hand and your
+  program still waits for them.
+- At a start the words come only a moment ahead of the orders that leave by themselves, with
+  one exception: if an order that may have arrived leaves once more, the run waits 30 seconds
+  between the words and all orders, in a service as well. Ctrl-C or SIGTERM in these seconds
+  keeps all of them back, and the ledger stays as it was.
+- To read the words before a start, ask `pineforge-live status --ledger L`: it says the same,
   or `No order is missing.`, and sends nothing. While a run is going on it says that instead.
 - At a start the run holds the ledger: stop it with Ctrl-C before you type the command.
 - An accepted [request](#live-redelivery-control-files) that a stop has cut off goes on at the
@@ -1874,7 +1883,8 @@ If it acts on each message as it comes, or if you have settled one of these by h
 - With a routes file each target has its own words, behind a line `Target NAME:`. Actions
   that go to nobody aren't counted.
 - A run that is killed, or that its memory limit ends on the spot, says nothing. The next
-  start does.
+  start does. With `2>&1 | tee run.log` behind the line, Ctrl-C ends `tee` first and the last
+  words are lost: take `tee -i`, or ask `status` afterwards.
 
 `redeliver` has three choices. Each begins at `--from N`, without it at the first action:
 
@@ -1895,6 +1905,7 @@ above does no harm there.
 - `delivery_id` = SHA-256 of `{"event_id","target_id"}`, sent as `Idempotency-Key`; the original `event_id` goes in `X-PineForge-Event-Id`. Both are stable across retries and restarts.
 - Receivers must deduplicate on `delivery_id` and answer 2xx only after accepting the action.
 - A receiver can get the same request more than once: a transport retry, a restart after a mid-request stop, `redeliver`, or libcurl replay of a POST on a reused connection can repeat a request, so receivers must deduplicate on its stable `Idempotency-Key`. Retries are finite, and a failed action is not re-sent automatically; this is not a never-lost delivery guarantee.
+- A receiver that can't leave out a number that it has had needs two things, and a run says so at every start: `"transport_retries": 0` in the routes file (without one the option `--max-attempts 1`), and `Connection: close` in each of its answers. Without the second, libcurl repeats a request at once if a connection that was kept ends without an answer, and the delivery log knows of one attempt. A ledger takes the option at any start, but it refuses a changed routes file: that needs a new ledger. What a stop has cut off on its way still leaves once more at the next start: see [the 30 seconds](#orders-that-have-not-arrived).
 - Each target signs with its own `X-PineForge-Signature: sha256=<HMAC-SHA256 of the exact body>`.
 
 #### Validation and ledger compatibility
