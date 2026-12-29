@@ -217,7 +217,8 @@ class Metadata(HTMLParser):
         if tag == "meta" and attrs.get("name") == "description":
             self.descriptions.append(attrs.get("content"))
 
-command = [sys.executable, "-I", "-B", str(script), str(site)]
+# These pages come from no Markdown file, so their links stay as they are.
+command = [sys.executable, "-I", "-B", str(script), "--repository", str(fixture / "no-checkout"), str(site)]
 subprocess.run(command, check=True)
 parsed_descriptions = []
 canonical_urls = {}
@@ -380,6 +381,88 @@ source_first_pass = {path.relative_to(site): path.read_bytes() for path in site.
 subprocess.run(command, check=True)
 source_second_pass = {path.relative_to(site): path.read_bytes() for path in site.rglob("*") if path.is_file()}
 assert source_second_pass == source_first_pass, "source robots metadata and the full site must be byte-identical on a second pass"
+
+# The links of pages that are made from Markdown files.
+checkout = fixture / "checkout"
+for name, text in {
+    "docs/pages/index.md": "# Landing {#mainpage}\n",
+    "docs/pages/guide.md": "# Guide {#guide}\n",
+    "docs/design/plan_a-1.2.md": "# A plan\n## Own place {#own_place}\n## What `it` costs, in [bytes](x.md)\n",
+    "docs/notes.md": "# Notes that are no page of the site\n",
+    "runner/README.md": ("# Runner\n```sh\n# not a heading\n```\n## Begin a run anew\n"
+                         "## 1.4.0 — 2026-10-08\n## Twice\n## Twice\n<a id=\"by-hand\"></a>\n"
+                         "## Math <b>&amp;</b> text — `<engine/math_x.hpp>`\n"),
+    "docker/run.py": "one\ntwo\n",
+}.items():
+    (checkout / name).parent.mkdir(parents=True, exist_ok=True)
+    (checkout / name).write_text(text, encoding="utf-8")
+repository = "https://github.com/pineforge-4pass/pineforge-engine/"
+plan = "md_design_2plan__a-1_82"
+right = {
+    "guide": {
+        "../../runner/README.md": repository + "blob/docs-live/runner/README.md",
+        "../../runner/README.md#begin-a-run-anew": repository + "blob/docs-live/runner/README.md#begin-a-run-anew",
+        "../../runner/README.md#140--2026-10-08": repository + "blob/docs-live/runner/README.md#140--2026-10-08",
+        "../../runner/README.md#twice-1": repository + "blob/docs-live/runner/README.md#twice-1",
+        "../../runner/README.md#by-hand": repository + "blob/docs-live/runner/README.md#by-hand",
+        "../../runner/README.md#math--text--enginemath_xhpp":
+            repository + "blob/docs-live/runner/README.md#math--text--enginemath_xhpp",
+        "../../docker/run.py#L2": repository + "blob/docs-live/docker/run.py#L2",
+        "../../docker": repository + "tree/docs-live/docker",
+        "../notes.md": repository + "blob/docs-live/docs/notes.md",
+        "../design/plan_a-1.2.md": plan,
+        "../design/plan_a-1.2.md#own_place": plan + "#own_place",
+        "../design/plan_a-1.2.md#what-it-costs-in-bytes":
+            repository + "blob/docs-live/docs/design/plan_a-1.2.md#what-it-costs-in-bytes",
+        "index.md": "./",
+        "index.html": "./",
+        "guide.html#here": "guide#here",
+        "#here": "#here",
+        "picture.png": "picture.png",
+        "https://example.com/gone.md#gone": "https://example.com/gone.md#gone",
+        repository + "blob/main/gone.md": repository + "blob/main/gone.md",
+        repository + "blob/docs-live/runner/README.md#twice": repository + "blob/docs-live/runner/README.md#twice",
+    },
+    plan: {"../pages/guide.md#here": "guide#here", "../notes.md": repository + "blob/docs-live/docs/notes.md"},
+    "classexample": {"groups_8dox_source.html": "groups_8dox_source", "../elsewhere": "../elsewhere"},
+    "index": {"guide.html": "guide"},
+}
+dead = ["../../runner/GONE.md", "../../runner/README.md#gone", "../../runner/README.md#not-a-heading",
+        "../../../outside.md", "../../docker/run.py#L9", "../design/plan_a-1.2.md#gone", "gone.md", "gone.html",
+        "#gone", "guide.html#gone"]
+dead_address = repository + "blob/docs-live/runner/README.md#gone"
+
+def linked_site(name, links):
+    folder = fixture / name
+    folder.mkdir()
+    (folder / "picture.png").write_bytes(b"")
+    for stem in right:
+        body = f'<h1 id="{"own_place" if stem == plan else "here"}">Text</h1>\n'
+        body += "\n".join(f'<a class="el" href="{link}">Link</a>' for link in links.get(stem, ()))
+        (folder / f"{stem}.html").write_bytes(page(f"PineForge: {stem}", body, "").encode("utf-8"))
+    return folder
+
+def build(folder, branch):
+    return subprocess.run(command[:-2] + [str(checkout), str(folder)], capture_output=True, text=True,
+                          env={"GITHUB_REF_NAME": branch})
+
+linked = linked_site("linked", right)
+for turn in ("first", "second"):
+    result = build(linked, "docs-live")
+    assert result.returncode == 0, f"the {turn} pass over right links failed: {result.stderr}"
+    for stem, links in right.items():
+        actual = (linked / f"{stem}.html").read_text(encoding="utf-8")
+        for link, address in links.items():
+            assert f'<a class="el" href="{address}">Link</a>' in actual, f"{turn} pass, {stem}: {link} isn't {address}"
+for number, link in enumerate(dead + [dead_address]):
+    folder = linked_site(f"dead-{number}", {"guide": ["../notes.md", link]})
+    before = {path.name: path.read_bytes() for path in folder.iterdir()}
+    result = build(folder, "docs-live")
+    assert result.returncode == 1 and f"guide: {link}" in result.stderr, f"{link} leads nowhere and has to stop the build"
+    assert "../notes.md" not in result.stderr, "only the link that leads nowhere is named"
+    assert {path.name: path.read_bytes() for path in folder.iterdir()} == before, "a stopped build writes nothing"
+result = build(linked_site("another-branch", {"guide": [dead_address]}), "main")
+assert result.returncode == 0, "another branch's checkout says nothing about the files of docs-live"
 PY
     if python3 -I -B "$fixture/check_seo.py" "$script" "$fixture"; then
         result=0
@@ -388,7 +471,7 @@ PY
     fi
     rm -rf "$fixture"
     if (( result == 0 )); then
-        echo "==> Docs SEO self-test: canonical, links, descriptions, sitemap, assets, version, source noindex ... OK"
+        echo "==> Docs SEO self-test: canonical, links, dead links, descriptions, sitemap, assets, version, source noindex ... OK"
     fi
     return "$result"
 }

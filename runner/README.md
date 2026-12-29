@@ -694,6 +694,24 @@ the confirmed-bar E2E comparison.
 
 ## Service operation
 
+**If a service starts your run (systemd, Docker with `--restart`, a loop of your own), let it only go on with a run, never begin one.** And only if your program waits for a missing number and leaves out one that it has had (or reads the orders from the ledger with `actions` and keeps the last number): behind a crash whatever was on its way to an address leaves once more, by itself. The service types your line again behind every end, and nobody reads the screen. If the ledger isn't there then, the program makes a new one. With an address every order since the end of your history leaves once more. Or, if your feed hands in only what comes from now on, the numbers begin at 1 again, and a program that leaves out the numbers that it has had, or reads `actions` only behind its last one, misses new orders, and nothing says so.
+
+- Keep the ledger and the files beside it (its name with `-wal`, `-shm` and `.state` behind it), the history file, the strategy, what your feed keeps (`trades.csv` in lesson 7, the folder behind `--state-dir` with `pineforge-feed`), and the file in which your own program keeps the numbers that it has had, in a folder of the computer: not inside a container (hand the folder in with `-v`), and not in a folder that is emptied at a stop or a restart, such as `/run` or `/tmp`. Never move or copy the ledger without the files beside it: its newest orders can stand in `-wal` alone, above all behind a crash.
+- Begin by hand, by the steps of [the list on live runs](https://github.com/pineforge-4pass/pineforge-engine/issues/1810). Then put these three lines into the script that the service runs with `bash`, in front of the one that starts the run, and let that one be the last of the script. Write what stands behind `--ledger` in your line in place of `orders.sqlite3`, with its folder if your line has one, and in place of `pineforge-live` whatever you start it with (in a copy of lesson 7's `stream.sh` they take the place of its first four lines, which begin a new ledger if there is none; to begin anew by hand you need the first form again):
+
+  ```bash
+  set -o pipefail
+  had=$(pineforge-live report --ledger orders.sqlite3 | grep -o '"input_cursor":[0-9]*' | cut -d: -f2)
+  [ -n "$had" ] || { echo 'the ledger gives no answer, nothing started: the line above says why. If its file or its -wal is missing or empty, find it, or begin anew: steps 3 and 5 of https://github.com/pineforge-4pass/pineforge-engine/issues/1810' >&2; exit 1; }
+  ```
+
+  **The first line is for a feed and a run in one line with a pipe between them:** without it the service sees only the run's end, which is 0 when the feed has given up. With `Restart=on-failure` it then starts nothing again, it tells nobody, and your position stays open. The other two ask the ledger itself, for its file alone proves nothing: in a young run all of it can still stand in `-wal`. If only its newest part is missing, they don't notice it: the run goes on from an older place, and what came behind that leaves once more, under the old numbers. An older copy does answer, too, and a computer that comes back from a backup or a snapshot brings one along: every order since then would leave once more. Don't let the service start there, but begin anew by steps 3 and 5. (Put a ledger back only while the service is stopped, with all the files beside it, and then type `systemctl start` with your unit's name: systemd gives up by itself after five quick ends, `Start request repeated too quickly`.)
+- **Have you begun a run anew, by steps 3 and 5? Write its line into this script while it still goes on: the new ledger's name in both places, in the three lines above and behind `--ledger`, the new history file, your feed's new folder, and the address's new ending. Write each file and folder with its whole path (inside a container the path that it has there, and behind `-v` the new folder), and let a `cd` at the script's beginning lead into the new folder, for a service starts where the old run lay. Only then end it, and switch the service on again. A unit of systemd: `systemctl enable --now` with its name. Docker's own restart, only if the new run lies in the very folder that the container has (`-v`), and the container begins with this script: `docker update --restart=always`, then `docker start`, both with the container's name, for the first of the two alone starts nothing. Does the new run lie in another folder, does the line stand in the `docker run` itself, or the script in an image of your own? Don't switch that container on again, for it keeps the old folder and the old line for good: begin a new one with the new line and the new folder behind `-v`, out of an image built anew if the script lies in one, under another name.** With the old line the service goes on with the old run: the new one's position has nobody who closes it, or its orders leave a second time. (Does the line stand in the unit itself? Then `systemctl start` alone can take the old one out of systemd's memory; `enable --now` takes the new one.) So look, once the service runs: `pineforge-live report --ledger <the NEW ledger> | grep -o '"input_cursor":[0-9]*'`, typed twice in the folder in which you have begun the run by hand, two minutes apart (with longer bars: behind the end of the next one), has to show a number that grows, as long as your market trades. If it stands still, stop the service: it starts nothing, or another line, and that one can have sent orders already. Then look into your account, and begin anew by steps 3 and 5.
+- `$had` says how far the run has come: write `--from-input "$had"` into the line that starts the run, and hand in what came in between, as [lesson 7](https://github.com/pineforge-4pass/pineforge-engine/blob/main/docs/pages/lessons.md#lesson-7-a-stream-of-your-own-lesson_own_stream) does. (A feed that hands in everything from its beginning at each start, such as a whole file, or an address behind `--feed-url` that begins with `http`, goes without it: the program leaves out what it has had.) Don't let the script fetch the history anew.
+- **The service doesn't ask you: behind a long stop every order of the time in between leaves by itself, at the price of that moment.** If that would be too late for you, don't let it start by itself when the computer comes up, but decide first, by step 6 of the list. **And before you change your account by hand while the run is down, as by closing a position, stop the service, and begin anew by steps 3 and 5 afterwards:** the run doesn't know of it, and its exit leaves all the same. **With Docker look at `docker ps` behind each stop of the service:** a container can outlive its unit of systemd and goes on sending, also beside the run that you begin anew, and then each order leaves twice. `docker stop` with the name in the last column ends it.
+- **Was the computer or the line off for a while, and does your feed hand in only what comes from now on? Then a run by finished bars ends by itself, at every start again (`the first missing bar opens at ...`), until it gets the bars that are missing. Until then your open position stands alone: the run sends no exit, and no stop either (only one that lies at your broker already still works). A run by single trades ends in the same way if `seq` is the exchange's own number of the trade, or if your feed begins to count at 1 again (`tick sequence gap or regression`).** If your feed counts on by itself, such a run goes on without a word: its averages run over the hole, and a stop that the price has passed in that time doesn't leave if the price has come back since, so the position stays open. Look into your account first. Then decide, by step 6 of [the list](https://github.com/pineforge-4pass/pineforge-engine/issues/1810): either hand in what is missing, in front of what is new (by single trades each `seq` one higher than the one before, from the last one that the run has had; then the orders of that time leave, all at one moment, at today's price, also the exit of a stop that was passed meanwhile, though the price may have come back), or begin anew by steps 3 and 5. **Don't hand it in if your account has changed meanwhile, by your own hand or by a stop at your broker: the run doesn't know of it and sends its exit all the same, so begin anew. Nor if a run by single trades has had newer prices already: it refuses older ones and ends; let it go on as it is, or begin anew.**
+- Let your own program be up before the run is, also when the computer comes up: an order that finds nobody there is given up after three tries, some seconds later. It doesn't leave again by itself, and a program that waits for its number waits for good (what helps stands in the list under "Orders that leave at one moment, in their order").
+
 **This command sends orders from closed bars, so with `pineforge-live` 2.0.0 and 2.0.2 a market order
 leaves one chart bar late. For real orders hand in single trades and write `--mode ticks`, as the top
 of this page says.**
@@ -703,8 +721,7 @@ pineforge-live run --strategy strategy.so --warmup history-15m.csv --script-tf 1
   --symbol EXCHANGE:SYMBOL --mode bars --feed - --ledger orders.sqlite3 \
   --webhook-url https://receiver.example/order-actions \
   --status-file status.json --status-interval 1 --control-dir control \
-  --feed-idle-timeout 1200 --feed-message-timeout 15 --checkpoint-interval 1024 \
-  --max-ledger-bytes 1073741824
+  --feed-idle-timeout 1200 --feed-message-timeout 15 --checkpoint-interval 1024
 pineforge-live probe --status-file status.json --max-age 3
 pineforge-live probe --status-file status.json --max-age 3 --ready
 ```
@@ -713,6 +730,16 @@ The feed comes in on stdin here. `--feed-idle-timeout` has to be longer than the
 between two messages, or the run stops with an error: 1200 seconds fit a bar every 15 minutes
 from a market that never closes. For a market that closes, leave the option out. Call the two
 probes from another terminal while the run goes on.
+
+**If your line has `--max-ledger-bytes`, as this command had until 30 December 2026, take it out at
+the next stop, before the ledger is full, and go on by step 6 of
+[the list on live runs](https://github.com/pineforge-4pass/pineforge-engine/issues/1810).**
+With it the run ends by itself when its ledger has grown to that size, with its position open, and a
+new start doesn't help: it ends so again, at once or a little later. How large the ledger is now you see by its files: `orders.sqlite3` and
+the two beside it, `orders.sqlite3-wal` and `orders.sqlite3-shm`, together. One trade takes about 1.9 kB with a small script, so with ten trades a
+second 1 GB is full after some 16 hours. The same line without the option goes on with the same
+ledger. Without it the ledger grows as long as the run goes on, at that pace some 1.6 GB a day: keep
+room for it on the disk, for a full one ends the run as well.
 
 - `--status-file PATH` enables private atomic JSON replacement, coalesced to at
   most once per `--status-interval S` seconds (default 1, integer 1..300),
@@ -1651,9 +1678,21 @@ the engine and runner, in that adapter.
 `--feed -` (the default) reads stdin; `--feed events.jsonl` reads a file,
 one JSON event per nonempty line. `--feed-url https://your-feed.example/events`
 polls a **complete JSONL
-snapshot** (maximum 4 MiB) every `--poll-ms` (default 1000); `--check` fetches
-once. It is intended for bounded snapshots, not an indefinitely growing
-archive. Redirects and URL user information are refused; TLS is verified.
+snapshot** (maximum 4 MiB) every `--poll-ms` (default 1000); `--check` fetches once, **and sends the orders of
+that one list as every run does: to try a line without orders, leave the address for your orders
+out, and name a ledger that no run of yours has. That ledger doesn't take the address later: begin
+the run itself by [Begin a run anew](#begin-a-run-anew)**. A polled address is intended for bounded
+snapshots, not an indefinitely growing archive. **A list that has grown past 4 MiB, about 50,000
+trades, ends the run (`response_too_large`), at every start again, with your position open. Don't
+throw its oldest lines away, that ends it, too (`input conflicts with committed prefix`). Look into
+your account, and decide by step 6 of [the list on live
+runs](https://github.com/pineforge-4pass/pineforge-engine/issues/1810). To go on, start the same
+ledger with `--feed -` and `--from-input N` in place of `--feed-url`, and hand in what comes behind
+the first N lines, and then each new one as it comes: where the input ends, the run ends, too (N is
+`input_cursor` in `pineforge-live report`; a line with a `batch` counts as one, an empty one not at
+all). One question that gets no answer, or an error, ends the run as well: the same line, started
+again, goes on. If it has stood for a while, decide by step 6 first: what fell due meanwhile leaves
+at once.** Redirects and URL user information are refused; TLS is verified.
 Plain HTTP/WS requires an explicit `--allow-insecure-http` for local testing.
 
 `--feed-url wss://your-feed.example/events` receives complete UTF-8 WebSocket
@@ -1687,7 +1726,12 @@ Use `--mode ticks`. Trade sequence numbers must be positive and contiguous
 Exact duplicates may be replayed as the recorded input prefix on reconnect;
 changed records or duplicates introduced at new input indexes are refused.
 Timestamps cannot
-regress. Every tick updates native OHLCV and runs resting-order evaluation
+regress. **A trade that is older than the last one that the run has had, even by a millisecond, or
+older than your last `time`, ends the run (`native tick timestamp is backwards`), at every start
+again, with your position open. Leave it out and don't count it in `seq`, as `my_stream.py` of
+lesson 7 does, else the next one ends the run as well (`tick sequence gap or regression`). If `seq`
+is the exchange's own number, take as many off each later one as you have left out since the run
+began, behind a stop as well.** Every tick updates native OHLCV and runs resting-order evaluation
 at its observed price/time. Strategies calculate on script-bar close, and one
 that declares `calc_on_every_tick=true` on each trade as well. An explicit
 `time` event declares input completeness before that
