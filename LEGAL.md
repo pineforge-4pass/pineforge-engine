@@ -28,20 +28,9 @@ System packages (e.g. Eigen from `apt` or Homebrew) remain under their upstream 
 
 The optional native live runner (`runner/`, `-DPINEFORGE_BUILD_LIVE_RUNNER=ON`) links SQLite (public domain), libcurl (curl license) and OpenSSL (Apache-2.0 for 3.x) into the `pineforge-live` executable only, never into `libpineforge`; see [NOTICE](NOTICE).
 
-## Optional benchmark harness (`benchmarks/`)
+## Optional benchmark (`benchmarks/`)
 
-The **library** build and CI do **not** require Node or PyneCore. The benchmark directory is an **optional** tooling tree.
-
-If you run `bash benchmarks/run_all.sh`, `npm install`, or install the Python dependencies in `benchmarks/pyproject.toml`, you pull in additional packages. You must comply with **each** upstream license. Examples (verify versions on your machine):
-
-| Dependency area | Typical packages | Upstream license (check exact version) |
-| --- | --- | --- |
-| Node | [PineTS / `pinets`](https://github.com/LuxAlgo/PineTS) | **AGPL-3.0** (and dependencies) |
-| Python | [PyneCore](https://github.com/PyneSys/pynecore) | Apache-2.0 |
-| Python | [vectorbt](https://github.com/polakowo/vectorbt) | **Apache-2.0 with Commons Clause** (no selling a product or service whose value derives from it) |
-| Python | `pandas`, `numpy`, `numba` | BSD-style (per package metadata) |
-
-**AGPL-3.0** can impose copyleft obligations when you modify AGPL-covered software and distribute or provide network access to it. PineTS runs as an **optional, separately-installed comparison engine** and is **not** linked into `libpineforge`; we publish numerical results, not PineTS source. The PineForge runtime itself is **not** AGPL.
+The **library** build and CI do **not** need it. If you run `benchmarks/throughput/reproduce.sh`, the build fetches [Google Benchmark](https://github.com/google/benchmark) (Apache-2.0), and the script needs the Python packages [NumPy](https://numpy.org/) (BSD-3-Clause) and [Matplotlib](https://matplotlib.org/) (its own license, based on the PSF's), which you install yourself. You must comply with **each** upstream license; check the versions on your machine. None of them is linked into `libpineforge`.
 
 ## Data not distributed
 
@@ -51,7 +40,7 @@ Some test inputs are not distributed in this repository: price series, strategy 
 
 **TradingView** and **PineScript** are trademarks of their respective owners. **PineForge** is the name of this project; it is **not** affiliated with, endorsed by, sponsored by, or certified by TradingView. Use of "PineScript v6", "TradingView", and any "parity" or comparison language is **nominative** — it describes factual compatibility and technical testing only, not a partnership or certification.
 
-Other names (e.g. **PyneCore**, **PineTS**, **Eigen**) belong to their respective projects.
+Other names (e.g. **Eigen**) belong to their respective projects.
 
 ## Patents
 

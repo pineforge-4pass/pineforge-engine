@@ -24,8 +24,6 @@ TEST_GLOBS = (
     ('docker', '*_test.py'),
     ('tests', '*.py'),
     ('tests/ownership', 'test_*.py'),
-    ('benchmarks', '*.py'),
-    ('benchmarks/tests', 'test_*.py'),
 )
 
 

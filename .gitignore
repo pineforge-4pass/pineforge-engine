@@ -77,5 +77,5 @@ docs/production-readiness-findings.md
 ci-diagnostics/
 
 # Closed (third-party TradingView, not redistributable) benchmark slots: maintainer-local only,
-# published to the maintainers' evidence store as a tarball (sha in benchmarks/results/selection.md).
+# kept in the maintainers' evidence store as a tarball.
 benchmarks/assets-closed/

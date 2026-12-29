@@ -59,14 +59,12 @@ INVENTORY_PATHS = (
     'docker/sample_test.py',
     'tests/test_sample.py',
     'tests/ownership/test_sample.py',
-    'benchmarks/tests/test_sample.py',
-    'benchmarks/check_provenance.py',
     'tests/native_live_service_e2e.py',
     'tests/confirmed_receipt_versions.py',
     'tests/lv_d8_tick_stop_equivalence.py',
 )
 EXPECTED_DIRECTORIES = (
-    'scripts', 'docker', 'tests', 'tests/ownership', 'benchmarks', 'benchmarks/tests',
+    'scripts', 'docker', 'tests', 'tests/ownership',
 )
 
 # Each body shares its enclosing module or class namespace, including suites

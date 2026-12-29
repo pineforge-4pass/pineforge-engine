@@ -165,9 +165,8 @@ def test_cache_diagnostics_getter_refusal_cannot_publish_a_partial_snapshot():
 
 
 # --- --bench diagnostics contract (timing + throughput) ---------------------
-# These pure blocks back the raw-data benchmark drivers
-# (benchmarks/speed/time_pineforge_docker.py,
-#  benchmarks/throughput/time_throughput_docker.py).
+# These pure blocks are what a --bench run reports; the raw-data benchmark
+# driver (benchmarks/throughput/time_throughput_docker.py) reads the second.
 
 def test_timing_block_shape():
     t = run_json._timing_block(

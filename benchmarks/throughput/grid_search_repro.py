@@ -159,8 +159,8 @@ def check_abi(lib):
             f"pineforge ABI mismatch: library reports {abi}, harness expects "
             f"{EXPECTED_PF_ABI}; rebuild.")
 
-# The swept bench slot: the public analogue of the retired 19-scalping-wunder-bots
-# (an EMA-cross scalper with tick-denominated take-profit / stop-loss exits).
+# The swept bench slot: an EMA-cross scalper with tick-denominated take-profit /
+# stop-loss exits.
 SLUG = "021-composite-scalping-integration-01"
 
 def main():
