@@ -1310,7 +1310,9 @@ exist, a `PF_ABI_VERSION` / `PF_NATIVE_API_VERSION` number the headers do not
 define or a "current release" that is not `VERSION`'s, a count the
 tree derives stated wrong (the `PF_API` declarations of the two C headers,
 the `PRIVATE_FIXTURE_PROFILE_FLOORS` floor counts, the example manifest of
-`check_native_include_independence.py`), and the marker itself sitting on a
+`check_native_include_independence.py`), an older release in a command that a
+reader types, a file that a page has readers fetch from `main` and that has
+moved or changed, and the marker itself sitting on a
 sentence that states a non-live epoch as today's. The
 marker on the line above is the escape hatch itself: this sentence names the
 pattern rather than claiming it, and the guard has no way to tell those apart,

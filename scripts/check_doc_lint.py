@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Keep ten kinds of rot out of the published documentation.
+"""Keep eleven kinds of rot out of the published documentation.
 
 Why a second script rather than a mode of ``check_doc_anchors.py``
 ------------------------------------------------------------------
@@ -12,8 +12,8 @@ Keeping them apart means the anchor gate can go binding on its own schedule
 and this one's offender list reads as a work list rather than as noise inside
 another report.
 
-The ten rules
---------------
+The eleven rules
+----------------
 1. ``lane L<n>`` in a published page (``docs/pages/*.md``, ``README.md``).
    A roadmap label is a promise about the future.  Fifteen of them in
    ``pine-to-native.md`` describe work that landed campaigns ago, so a reader
@@ -115,6 +115,14 @@ The ten rules
     declaration/block is an offender too. Names elsewhere on the page, in
     comments or in fenced examples cannot stand in for the section.
 
+11. What a reader types.  A release in a command, ``V=<x.y.z>`` at the start of
+    a line or ``--branch v<x.y.z>``, must be the ``VERSION`` file's.  A file
+    that a page has readers fetch from ``main`` by its raw address must be in
+    the tree under that name, with the sum in ``FETCHED_FROM_MAIN``: readers
+    get it the minute ``main`` changes, so moving or changing it breaks a page
+    that is already published.  The two READMEs with such commands,
+    ``docker/`` and ``runner/``, are read as well.
+
 Exit status
 -----------
 0 when no offender is found, 1 otherwise.  ``ci_preflight`` runs it as a
@@ -124,6 +132,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import hashlib
 import re
 import sys
 from pathlib import Path
@@ -135,6 +144,17 @@ ROOT = Path(__file__).resolve().parent.parent
 PUBLISHED_GLOBS = ('README.md', 'CONTRIBUTING.md', 'docs/pages/*.md')
 DOC_GLOBS = ('README.md', 'CONTRIBUTING.md', 'docs/*.md', 'docs/pages/*.md',
              'docs/adr/*.md', 'docs/design/*.md')
+
+#: Rule 11: every page with commands for a reader, and the files that such a
+#: page fetches from `main`, each with its sum.  Before one of them is moved or
+#: changed, the published page that fetches it has to change.
+TYPED_GLOBS = (*DOC_GLOBS, 'docker/README.md', 'runner/README.md')
+FETCHED_FROM_MAIN = {
+    'tutorial/data/made_up_15m_7d.csv':
+        '2611b64c27a30f99d9cb34f05036b95bec17dd3886b7772a059ec029ff35bb75',
+    'tutorial/macd/strategy.pine':
+        'c4f7c2a075252ffc79af5d94e27c6b16cbfb3e240bb871a785ea73e308041807',
+}
 
 SELECTED_WINDOW_PAGE = 'docs/pages/public-contract.md'
 SELECTED_WINDOW_SECTION = 'selected_windows_walk_forward'
@@ -172,6 +192,10 @@ ABI_STATED_RE = re.compile(r'\b(PF_ABI_VERSION|PF_NATIVE_API_VERSION)`?'
 RELEASE_RE = re.compile(r'(?<![\w.])v?(\d+\.\d+\.\d+)(?![\w.]*\d)')
 CURRENT_RELEASE_RE = re.compile(r'\b(?:current|latest|this tree|this release|newest)\b', re.I)
 PINEFORGE_RE = re.compile(r'\b(?:PineForge|pineforge-engine|VERSION)\b')
+# Rule 11: the release that a command names, and a file that it fetches from `main`.
+TYPED_RELEASE_RE = re.compile(r'(?:^\s*V=|--branch v)(\d+\.\d+\.\d+)\b')
+FROM_MAIN_RE = re.compile(r'https://raw\.githubusercontent\.com/pineforge-4pass/'
+                          r'pineforge-engine/main/([\w./+-]+)')
 
 TREE_GLOBS = ('include/pineforge/**/*.hpp', 'include/pineforge/**/*.h',
               'src/**/*.cpp', 'src/**/*.hpp')
@@ -331,6 +355,30 @@ def stale_numbers(page: Path, text: str, abi: dict[str, int],
             out.append(Offender(page, number, 'stale-release', line.strip(),
                                 f'{match.group(0)} is stated as the current release; '
                                 f'`VERSION` is {version}'))
+    return out
+
+
+def typed_by_readers(root: Path, page: Path, text: str, version: str | None) -> list[Offender]:
+    """Rule 11: the releases and the files on `main` in a page's commands."""
+    out: list[Offender] = []
+    for number, line in enumerate(text.splitlines(), 1):
+        for release in TYPED_RELEASE_RE.findall(line):
+            if version is not None and release != version:
+                out.append(Offender(page, number, 'stale-release', line.strip(),
+                                    f'readers type {release} here; `VERSION` is {version}'))
+        for path in FROM_MAIN_RE.findall(line):
+            held = root / path
+            if path not in FETCHED_FROM_MAIN:
+                why = 'give it a row in FETCHED_FROM_MAIN, with its sum'
+            elif not held.is_file():
+                why = 'it is not in the tree: keep it, or change the published page first'
+            elif hashlib.sha256(held.read_bytes()).hexdigest() != FETCHED_FROM_MAIN[path]:
+                why = ('it has changed: see that the published page is still right, then '
+                       'write the new sum into FETCHED_FROM_MAIN')
+            else:
+                continue
+            out.append(Offender(page, number, 'fetched-from-main', line.strip(),
+                                f'readers fetch `{path}` from `main`; {why}'))
     return out
 
 
@@ -747,6 +795,8 @@ def check(root: Path) -> list[Offender]:
         body = masked(text)
         found.extend(stale_counts(page, body, counts))
         found.extend(verified_live_claims(page, body, live_ns_families, live_domain_families))
+    for page in pages(root, TYPED_GLOBS):
+        found.extend(typed_by_readers(root, page, page.read_text(errors='replace'), version))
     found.extend(selected_window_contract(root))
     found.sort(key=lambda o: (str(o.page), o.line, o.rule))
     return found
@@ -800,7 +850,8 @@ def main(argv: list[str] | None = None) -> int:
     if not found:
         print('\nno lane labels, stale negatives, stale epochs, dead links, dead paths, '
               'stale counts, stale ABI numbers or releases, or markers on a stale present, '
-              'or selected-window contract omissions')
+              'or selected-window contract omissions, or moved or changed files that readers '
+              'fetch from `main`')
         return 0
     print(f'\n{len(found)} offenders:')
     for offender in found:
