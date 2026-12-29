@@ -8,10 +8,6 @@ This directory compares **PineForge** with two open-source PineScript runtimes a
 
 The PyneCore harness is not part of this repository and is not distributed with it. `run_all.sh` runs the PyneCore leg only when `PYNECORE_HARNESS_DIR` names a directory holding `runners/run_pynecore.py` and `speed/time_pynecore.py`; otherwise it skips the leg with a message and the speed table is written without PyneCore. PyneCore's speeds below were measured on 2026-09-29 at engine `35db01c8` and are not re-measured by this repository. [`equal_terms.py`](equal_terms.py) needs no such harness and runs PyneCore from its own package.
 
-## Trades
-
-In our own private tests, 100 strategies on the same prices and from the same first bar, PineForge 2.0.0 grades 100 [excellent](../docs/coverage.md#grading-profiles-and-sweep-limits), PyneCore 6.18.1 98 and PyneCore 6.10.3 96, as run and graded by [`equal_terms.py`](equal_terms.py) on 25 December 2026.
-
 ## Headline
 
 Last refresh **2026-09-29**. Versions: engine `main` `35db01c8` running the committed `generated.cpp` (codegen `121b3e6a`), PyneCore 6.10.3, PineTS 0.9.34 and vectorbt 0.28.2, on an AWS c7a.8xlarge (AMD EPYC 9R14, 32 cores, SMT off) running Ubuntu 24.04.
