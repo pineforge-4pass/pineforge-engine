@@ -907,8 +907,13 @@ Then submit without stopping the runner:
 
 ```sh
 pineforge-live redeliver --ledger orders.sqlite3 --deployment DEPLOYMENT \
-  --target default --failed-only --control-dir control
+  --target default --failed-only --from N --control-dir control
 ```
+
+`N` is the place of the first order that is to leave again in the list of
+`pineforge-live actions --ledger orders.sqlite3 --after 0`, 1 for the first line; every failed one
+behind it leaves with it. **Without `--from` every failed order since the run began leaves, also
+those that you have settled by hand.**
 
 `DEPLOYMENT` is the value of `deployment` in the status file, in every action and in the last
 line that a run prints. `default` is the name of the target that `--webhook-url` gives. A run
@@ -1914,7 +1919,8 @@ Delivery runs independently of computation, in commit order with bounded
 per-target concurrency. A receiver can accept a request before its result is
 durable, so it must deduplicate the idempotency key. HTTP errors are final;
 only transport errors receive bounded retries. Failures stay visible in the
-append-only delivery log and `status`; use `redeliver --failed-only` to resend them. No HTTP
+append-only delivery log and `status`; use `redeliver --failed-only --from N` to resend those
+from number N on: without `--from` every failed one since the run began leaves. No HTTP
 failure stops or influences the strategy. With no webhook, actions are still
 committed and can be read with `actions --follow`. See routing below for v2,
 per-target HMAC, delivery configuration and migration details.
@@ -2088,8 +2094,8 @@ your own applications, never exchanges or fill-ingestion endpoints.
 - **Restart.** After the usual replay verification, an action that was committed but has no delivery result yet (the process died before sending, or mid-request) is sent once. An action whose delivery failed is not re-sent automatically; `redeliver` does that.
 - **End of input.** At the end of its input the runner sends every action it has committed before it exits, so a run that ends normally never exits 0 with its last action unsent. Only a signal, the storage budget or a fatal error can leave actions unsent; they go out on restart.
 - **Acceptance order after redelivery.** A later action can be accepted before an earlier action whose first attempt failed finally and which is explicitly redelivered later. Each redelivery selection is sent in commit order; global first-acceptance order is not guaranteed across these selections. Receivers still deduplicate by `delivery_id` and use action `sequence` for logical ordering.
-- **Fatal exit:** delivery drains without retries for at most one `total_timeout_ms` in total, regardless of targets or action count. The final error reports actions with no delivery result and gives `pineforge-live redeliver --ledger L --deployment D --target T` guidance. **Don't type that command as it stands: without `--failed-only` it sends the whole run again.** Start the run again on the same ledger instead: those actions are sent then, once. An action whose attempt has failed before the exit isn't among them and isn't sent again by itself: send it with `--failed-only` first. SIGINT/SIGTERM promptly cancel delivery, including EOF drain and redelivery, and exit 0; see [service operation](#service-operation).
-- **Status:** `pineforge-live status --ledger L [--deployment D]` prints a consistent read snapshot as JSON, per target: sent, failed, unsent (committed actions with no delivery result), last success, last error (redacted), last attempt. Unsent actions are sent when the run goes on; failed ones need offline `redeliver --failed-only`. Never leave `--failed-only` out: the command then sends every action of the run again.
+- **Fatal exit:** delivery drains without retries for at most one `total_timeout_ms` in total, regardless of targets or action count. The final error reports actions with no delivery result and gives `pineforge-live redeliver --ledger L --deployment D --target T` guidance. **Don't type that command as it stands: without `--failed-only` it sends the whole run again.** Start the run again on the same ledger instead: those actions are sent then. One that was on its way when the run ended may have arrived, and it comes a second time: your program has to leave out a number that it has had. An action whose attempt has failed before the exit isn't among them and isn't sent again by itself: send it with `--failed-only --from N` first; N is its place in the list of `pineforge-live actions --ledger L --after 0`, 1 for the first line (without `--order-events` that is its `sequence`), and every failed one behind it leaves with it. **Without `--from` every failed order since the run began leaves, also those that you have settled by hand.** SIGINT/SIGTERM promptly cancel delivery, including EOF drain and redelivery, and exit 0; see [service operation](#service-operation).
+- **Status:** `pineforge-live status --ledger L [--deployment D]` prints a consistent read snapshot as JSON, per target: sent, failed, unsent (committed actions with no delivery result), last success, last error (redacted), last attempt. Unsent actions are sent when the run goes on; failed ones need offline `redeliver --failed-only --from N`, as said above. Never leave `--failed-only` out: the command then sends every action of the run again.
 - **Audit (closes audit finding F11):** every attempt is a new delivery-log row: target, delivery_id, attempt, start/end time, HTTP status or error class. Nothing is updated in place.
 
 ### 6. Idempotency and security
@@ -2142,8 +2148,8 @@ successful attempts (including previously acknowledged v1 events), `failed`
 counts failed attempts, and timestamps are epoch milliseconds. `last_error`
 contains only a fixed category, HTTP status and time, never receiver response
 text or a URL. `actions --after N` is exclusive; `redeliver --from N` is
-inclusive. Both cursors are ledger action ordinals, equal to the action sequence
-in this runner. `--failed-only` selects actions
+inclusive. Both count the lines that `actions --after 0` prints; only without
+`--order-events` is that the same as an action's `sequence`. `--failed-only` selects actions
 whose latest completed attempt failed, not successful or never-attempted
 actions. Redelivery reads target endpoints and environment variable names
 from the ledger; it cannot change an action’s target.
