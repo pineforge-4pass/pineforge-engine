@@ -1005,6 +1005,9 @@ $A/bin/pineforge-live --help
 $A/bin/pineforge-feed --help
 ```
 
+**Do your orders go to an address? Then take [the repaired program for 2.0.2](https://github.com/pineforge-4pass/pineforge-engine/releases/tag/live-2.0.2-repaired) in place of this one:**
+its `redeliver` leaves out every order that your program has answered with a yes, and at its end and at each start it names the others and says what to do with them.
+
 The `README.md` in the archive has the three commands that lead from the first price to
 the orders. Your strategy is compiled by [the ready image](../docker/README.md#two-phase-run);
 [lesson 6](../docs/pages/lessons.md#lesson_live) has the command.
