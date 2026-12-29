@@ -368,16 +368,19 @@ with tempfile.TemporaryDirectory(prefix='pineforge-routing-e2e-') as directory:
         # expectation corrected: one line more, because the runner now says the engine's warnings, too
         # (runner/README.md, "Warmup and feeds"). Here it names the symbol's facts that nobody gave.
         untold_facts = 'pineforge-live: warning: symbol_facts_by_default: '
-        # expectation corrected: four lines more. A run with an address says at its start what the program there has to do,
-        # and names each action that leaves again (runner/README.md, "Delivery: alert-like, never blocking"): here 1, twice.
-        has_to = 'pineforge-live: notice: your program has to answer each order with a yes (200 to 299) within '
+        # expectation corrected: six lines more. A run with an address says at its start what the program there has to do, names
+        # each action that leaves again (runner/README.md, "Delivery: alert-like, never blocking"), here 1, twice, and each
+        # that does not leave any more: 1 behind its third try, and 2, which was answered with 500.
+        has_to = 'pineforge-live: notice: your program has to act on the orders in the order of their "sequence", to leave out '
         without = 'pineforge-live: notice: without an answer in that time the same order leaves again, up to 3 times in all. '
-        leaves_again = 'pineforge-live: number 1 got no answer '
+        leaves_again = 'pineforge-live: number 1 got no answer ('
+        given_up = tuple(f'pineforge-live: number {got} and does not leave again by itself. Your program may have had it.'
+                         for got in ('1 got no answer in 3 tries', '2 got the answer 500'))
         log_lines = process.stderr.splitlines()
         assert log_lines.count(warning) == 1, process.stderr
         assert log_lines.count(capability_warning) == 1, process.stderr
         assert log_lines.count(held_notice) == 1, process.stderr
-        for notice, count in ((not_saved, 1), (untold_facts, 1), (has_to, 1), (without, 1), (leaves_again, 2)):
+        for notice, count in ((not_saved, 1), (untold_facts, 1), (has_to, 1), (without, 1), (leaves_again, 2), (given_up[0], 1), (given_up[1], 1)):
             assert len([line for line in log_lines if line.startswith(notice)]) == count, process.stderr
         # expectation corrected: the lines behind the log are new. At its end the run says for each target which
         # orders have not arrived (runner/README.md, "Orders that have not arrived"): 1 at entries, 2 at exits.
@@ -386,7 +389,7 @@ with tempfile.TemporaryDirectory(prefix='pineforge-routing-e2e-') as directory:
         assert len(log_lines) - told == 14 and len(vain) == 2, process.stderr
         assert ': number 1. ' in vain[0] and ': number 2. ' in vain[1], process.stderr
         errors = [json.loads(line) for line in log_lines[:told] if line not in (warning, capability_warning, held_notice)
-                  and not line.startswith((not_saved, untold_facts, has_to, without, leaves_again))]
+                  and not line.startswith((not_saved, untold_facts, has_to, without, leaves_again, *given_up))]
         assert len(errors) == 4 and all(row['event'] == 'webhook_delivery_error' for row in errors), process.stderr
         status = json.loads(invoke(['status', '--ledger', str(isolation_ledger)]).stdout)['targets']
         assert status['entries']['failed'] == 3 and status['exits']['failed'] == 1
@@ -440,8 +443,11 @@ with tempfile.TemporaryDirectory(prefix='pineforge-routing-e2e-') as directory:
         result = json.loads(run(keepalive_ledger, keepalive_routes).stdout)
         assert not main_receiver.errors, main_receiver.errors
         assert result['webhooks_delivered'] == 4
-        assert any(row['connection_request'] > 1 for row in main_receiver.rows), main_receiver.rows
-        assert len(main_receiver.rows) > 4, main_receiver.rows
+        # expectation corrected: more than 4 requests for 4 actions -> 4. The library repeated a request unseen when a
+        # connection that it had used before ended without an answer, although no retry is allowed here. Now each action
+        # has a connection of its own (runner/README.md, "Idempotency and security").
+        assert all(row['connection_request'] == 1 for row in main_receiver.rows), main_receiver.rows
+        assert len(main_receiver.rows) == 4, main_receiver.rows
         unique_receipts = {}
         for row in main_receiver.rows:
             previous = unique_receipts.setdefault(row['key'], row['body'])
@@ -450,7 +456,7 @@ with tempfile.TemporaryDirectory(prefix='pineforge-routing-e2e-') as directory:
         for sequence in range(1, 5):
             delivery_attempts(keepalive_ledger, sequence, [(1, 204, '')])
         assert query(keepalive_ledger, "SELECT count(*) FROM delivery_log WHERE phase='completed'") == [(4,)]
-        print('PASS reused keep-alive POST replay has stable deduplication keys and one completion per ledger attempt', flush=True)
+        print('PASS a receiver that keeps connections gets each action once, with stable deduplication keys and one completion per ledger attempt', flush=True)
 
         retry_document = copy.deepcopy(isolation_document)
         retry_document['targets'] = {'main': document['targets']['main']}

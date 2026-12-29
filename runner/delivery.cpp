@@ -426,6 +426,12 @@ void DeliveryWorker::run() {
                         " and leaves again in " + seconds_text(settings_.retry_backoff_ms.at(retry)) + ": try " +
                         std::to_string(retry + 2) + " of " + std::to_string(settings_.transport_retries + 1) +
                         ". If your program has had it, it trades it once more, unless it leaves out a number that it has had.\n");
+                } else if (result.status < 200 || result.status > 299) {
+                    const auto tries = found->second.retries + 1;
+                    error_line("pineforge-live: number " + std::to_string(order_number(attempt.event)) + " got " +
+                        (result.status ? "the answer " + std::to_string(result.status)
+                                       : "no answer in " + std::to_string(tries) + (tries == 1 ? " try" : " tries")) +
+                        " and does not leave again by itself. Your program may have had it.\n");
                 }
             }
             if (!retrying) { --outstanding; queue_bytes_ -= attempt.event.payload.size(); }

@@ -1994,6 +1994,8 @@ DeliveryAttempt Ledger::start_attempt(const StoredEvent& event, std::uint64_t st
                                       const std::string& request_id) {
     std::lock_guard<std::recursive_mutex> lock(impl_->mutex);
     if (!event.target_id) throw std::runtime_error("journal-only action cannot be delivered");
+    // Ahead of the question: behind an open one SQLite doesn't wait for a lock that somebody else holds, it refuses.
+    Transaction transaction(impl_->db, impl_->reserve());
     Statement query(impl_->db, "SELECT e.ordinal,e.event_id,e.payload,e.attempts,r.target_id,r.delivery_id "
                                "FROM events e JOIN event_routes r ON r.ordinal=e.ordinal WHERE e.event_id=?");
     query.bind(1, event.id);
@@ -2003,7 +2005,6 @@ DeliveryAttempt Ledger::start_attempt(const StoredEvent& event, std::uint64_t st
         result.event.payload != event.payload || result.event.attempts == UINT32_MAX)
         throw std::runtime_error("native ledger delivery identity mismatch or attempt counter exhausted");
     result.attempt = result.event.attempts + 1;
-    Transaction transaction(impl_->db, impl_->reserve());
     Statement update(impl_->db, "UPDATE events SET attempts=attempts+1 WHERE event_id=?");
     update.bind(1, event.id); update.done();
     Statement log(impl_->db, "INSERT INTO delivery_log(event_id,target_id,delivery_id,attempt,phase,started_at,request_id) "

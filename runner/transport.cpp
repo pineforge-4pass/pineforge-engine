@@ -484,6 +484,10 @@ struct WebhookMulti::Impl {
             headers.add("Expect:");
             if (!options.hmac_secret.empty())
                 headers.add("X-PineForge-Signature: sha256=" + hmac_sha256_hex(options.hmac_secret, event.payload));
+            // A connection of its own for each order. If one that has been used before ends without an answer, the library
+            // sends the request again, unasked and unseen: a program that had acted on the order would have it twice.
+            option(curl.get(), CURLOPT_FRESH_CONNECT, 1L);
+            option(curl.get(), CURLOPT_FORBID_REUSE, 1L);
             option(curl.get(), CURLOPT_HTTPHEADER, headers.value);
             option(curl.get(), CURLOPT_POST, 1L);
             option(curl.get(), CURLOPT_POSTFIELDS, event.payload.data());

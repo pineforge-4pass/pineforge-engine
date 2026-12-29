@@ -37,16 +37,19 @@ BAR = 180_000
 class Receiver:
     """`plan` has the answers for some numbers, one after the other, the last one for good; `every` has the rest's.
     An answer is a status, 'cut' (the connection ends without one), 'hold' (none until `free` is set) or 'half'
-    (200, and then nothing more)."""
+    (200, and then nothing more). With `keeps` it leaves its connections open behind an answer, as most web servers do."""
 
     def __init__(self):
-        self.plan, self.every, self.free, self.lock = {}, 204, threading.Event(), threading.Lock()
+        self.keeps, self.plan, self.every, self.free, self.lock = False, {}, 204, threading.Event(), threading.Lock()
         self.wire = []      # (number, answer), as they arrive
         self.taken = []     # the numbers that were answered with 200 to 299
+        self.traded = []    # what a program that remembers nothing has done: the bar's time and the leg, once for each arrival
         self.identities = {}
         owner = self
 
         class Handler(BaseHTTPRequestHandler):
+            protocol_version = 'HTTP/1.1'
+
             def do_POST(self):
                 action = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
                 number = action['sequence']
@@ -54,10 +57,11 @@ class Receiver:
                     answers = owner.plan.get(number) or [owner.every]
                     answer = answers.pop(0) if len(answers) > 1 else answers[0]
                     owner.wire.append((number, answer))
+                    owner.traded.append((action['timestamp'], action['order']['leg']))
                     owner.identities.setdefault(number, set()).add((action['event_id'], self.headers['Idempotency-Key']))
                     taken = isinstance(answer, int) and 200 <= answer < 300
                     count, free = len(owner.wire), owner.free
-                self.close_connection = True
+                self.close_connection = not (owner.keeps and isinstance(answer, int))
                 if answer == 'half':
                     with owner.lock:
                         owner.taken.append(number)
@@ -76,7 +80,8 @@ class Receiver:
                 try:
                     self.send_response(answer)
                     self.send_header('Content-Length', '0')
-                    self.send_header('Connection', 'close')
+                    if self.close_connection:
+                        self.send_header('Connection', 'close')
                     self.end_headers()
                 except OSError:
                     pass
@@ -128,7 +133,7 @@ class Scene:
     """One ledger in a folder of its own, with the runs that go on with it."""
 
     def __init__(self, root, name, routes=None, program=runner):
-        self.folder, self.program, self.bars, self.process, self.says = root / name, program, 0, None, None
+        self.folder, self.program, self.first, self.bars, self.process, self.says = root / name, program, 0, 0, None, None
         self.folder.mkdir()
         self.receiver = Receiver()
         (self.folder / 'warmup.csv').write_text('timestamp,open,high,low,close,volume\n0,100,101,99,100,4\n')
@@ -167,10 +172,19 @@ class Scene:
         self.says.reader.start()
         return self
 
+    def bar(self, k):
+        return {'ts_open': k * BAR, 'o': 100 + k % 5, 'h': 106, 'l': 99, 'c': 101 + k % 5, 'v': 4}
+
     def row(self):
         self.bars += 1
-        k = self.bars
-        return json.dumps({'type': 'bar', 'bar': {'ts_open': k * BAR, 'o': 100 + k % 5, 'h': 106, 'l': 99, 'c': 101 + k % 5, 'v': 4}})
+        return json.dumps({'type': 'bar', 'bar': self.bar(self.first + self.bars)})
+
+    def anew(self):
+        """Steps 3 and 5 of the list: a new history that ends with the last bar that the run has had, and a new ledger."""
+        with (self.folder / 'warmup.csv').open('a') as history:
+            for k in range(self.first + 1, self.first + self.bars + 1):
+                history.write(','.join(map(str, self.bar(k).values())) + '\n')
+        self.first, self.bars, self.ledger = self.first + self.bars, 0, 'anew.sqlite3'
 
     def orders(self, count):
         """Feeds bars until the ledger holds so many orders: the strategy trades on every second bar."""
@@ -314,8 +328,19 @@ STOP_AND_TYPE = f'{REST}{STOP_TYPE_START}. The line {ONCE_MORE}'
 WITHOUT_THE_OLD_ONE = 'That line leaves out the older one. If your program still waits for it, write --from {} there.'
 OLD_SETTLED = ('If you have settled it by hand and your program goes on without it, leave it. '
                "If you haven't, and your program still waits for it")
+ONE_NEVER = '1 order never left: it leaves by itself {}.'
+SETTLED = f"If you have settled it by hand, don't start this ledger again: {ANEW}"
+SETTLED_NOW = f'What leaves now is out by the time you read this. If you have settled it by hand, stop this run (Ctrl-C), {ANEW}'
+HAS_TO = ('pineforge-live: notice: your program has to act on the orders in the order of their "sequence", to leave out a number that '
+          'it has had, and to answer each one with a yes (200 to 299) within {}.')
+GIVEN_UP = 'pineforge-live: number {} got {} and does not leave again by itself. Your program may have had it.'
+WITHOUT = 'pineforge-live: notice: without an answer in that time '
+# The heading stands just so at the top of the list. Whoever changes it here has to change it there, and the other way round.
+ONLY_ONCE = (WITHOUT + "the same order leaves again, up to {} times in all. If your program can't leave out a number: how each order is "
+             'sent only once, and what you give up for it, stands under "Your program can\'t leave out a number that it has had?" at '
+             f'the top of {STEPS}')
 NONE_MISSING = 'No order is missing.'
-GOING_ON = "A run is going on with this ledger. Ask again when it is stopped: then this says which orders haven't arrived."
+GOING_ON ="A run is going on with this ledger. Ask again when it is stopped: then this says which orders haven't arrived."
 SCENES = []
 
 
@@ -434,13 +459,11 @@ def a_receiver_that_forgets(root):
 @scene
 def an_answer_that_comes_too_late(root):
     """The program acts, and its answer needs more than the five seconds: the same order comes three times while the run goes
-    on. Each time a line says so, with the number. The notice at the start names the way out; with it each order comes once."""
+    on. Each time a line says so, with the number. The notice at the start names the place on the list that has the way out; with
+    it, --max-attempts 1 for one address, each order comes once."""
     def lines(what):
         return [line for line in s.screen.splitlines() if line.startswith('pineforge-live: ' + what)]
 
-    has_to = ('pineforge-live: notice: your program has to answer each order with a yes (200 to 299) within 5 seconds, and to leave '
-              'out a number that it has had.')
-    without = 'pineforge-live: notice: without an answer in that time '
     again = ('pineforge-live: number 2 got no answer in time (5 seconds) and leaves again in {}: try {} of 3. If your program has '
              'had it, it trades it once more, unless it leaves out a number that it has had.')
     s = Scene(root, 'late')
@@ -450,19 +473,128 @@ def an_answer_that_comes_too_late(root):
     told = s.end('input')
     assert s.receiver.wire == [(1, 204), *3 * [(2, 'hold')]], s.receiver.wire
     assert told == [ONE_VAIN.format(2), *s.shows(2, one=True), NOT_THAT, TYPE_THIS, s.command(2)], told
-    assert lines('number ') == [again.format('1 second', 2), again.format('2 seconds', 3)], s.screen
-    assert has_to in s.screen.splitlines() and lines('notice: without') == [
-        f'{without}the same order leaves again, up to 3 times in all. If your program can\'t leave out a number, add --max-attempts 1 '
-        'and let it answer with "Connection: close": then no order leaves a second time while the run goes on.'], s.screen
+    assert lines('number ') == [again.format('1 second', 2), again.format('2 seconds', 3), GIVEN_UP.format(2, 'no answer in 3 tries')], s.screen
+    assert lines('notice: your') + lines('notice: without') == [HAS_TO.format('5 seconds'), ONLY_ONCE.format(3)], s.screen
     s.begin('--max-attempts', '1')
     s.orders(5)
     s.answered(3, 4, 5)
     told = s.end('input')
     assert sorted(s.receiver.wire[4:], key=str) == [(3, 'hold'), (4, 'cut'), (5, 204)], s.receiver.wire
-    assert told[-6] == VAIN.format(3, '2, 3 and 4') and lines('number ') == [], told
-    assert has_to in s.screen.splitlines() and lines('notice: without') == [
-        f"{without}an order counts as tried in vain and doesn't leave again by itself. Let your program answer with "
-        '"Connection: close": where a connection is kept and then ends without an answer, the same order can come twice at once.'], s.screen
+    assert told[-6] == VAIN.format(3, '2, 3 and 4'), told
+    assert sorted(lines('number ')) == [GIVEN_UP.format(number, 'no answer in 1 try') for number in (3, 4)], s.screen
+    assert lines('notice: your') + lines('notice: without') == [
+        HAS_TO.format('5 seconds'), f"{WITHOUT}an order counts as tried in vain and doesn't leave again by itself."], s.screen
+
+
+@scene
+def a_connection_that_was_kept(root):
+    """A program that leaves its connections open, as most web servers do, trades an order and then ends the connection without an
+    answer. 2.0.2 sends it again in the same moment over another one, and no word says so. Here it comes again only by the run's own
+    count, with a line each time; where one try is allowed, once. A last line names each that doesn't leave any more."""
+    def one(name, options, delivery, tries):
+        s = Scene(root, f'kept-{name}', routes=None if delivery is None else {'delivery': delivery})
+        s.receiver.keeps = True
+        s.receiver.plan = {3: ['cut'], 5: ['cut'], 6: [500]}
+        s.begin(*options)
+        for count in range(1, 8):   # one after the other, so that there is an open connection for the next one
+            s.orders(count)
+            s.answered(count)
+        told = s.end('input')
+        assert sorted(s.receiver.wire, key=str) == sorted([(1, 204), (2, 204), (4, 204), (6, 500), (7, 204),
+                                                           *tries * [(3, 'cut'), (5, 'cut')]], key=str), s.receiver.wire
+        lines = [line for line in s.screen.splitlines() if line.startswith('pineforge-live: number ')]
+        assert sum(' and leaves again in ' in line for line in lines) == 2 * (tries - 1), lines
+        vain = f'no answer in {tries} {"try" if tries == 1 else "tries"}'
+        assert sorted(line for line in lines if ' does not leave again ' in line) == [
+            GIVEN_UP.format(3, vain), GIVEN_UP.format(5, vain), GIVEN_UP.format(6, 'the answer 500')], lines
+        assert len(lines) == 2 * tries + 1 and VAIN.format(3, '3, 5 and 6') in told, lines
+
+    with ThreadPoolExecutor(4) as hands:
+        for played in [hands.submit(one, *case) for case in (
+                ('one-address', (), None, 3), ('one-try', ('--max-attempts', '1'), None, 1),
+                ('routes', (), {'transport_retries': 1, 'retry_backoff_ms': [100]}, 2), ('routes-one-try', (), {}, 1))]:
+            played.result()
+
+
+@scene
+def somebody_else_holds_the_ledger(root):
+    """For two seconds, and a second try falls due in them: the run waits for the lock and sends. 2.0.2 ends there, exit 1."""
+    s = Scene(root, 'held', routes={'delivery': {'transport_retries': 1, 'retry_backoff_ms': [1000]}})
+    s.receiver.plan = {3: ['cut', 204]}
+    s.begin()
+    s.orders(3)
+    s.answered(3)
+    with closing(sqlite3.connect(s.folder / s.ledger, isolation_level=None)) as other:
+        other.execute('BEGIN IMMEDIATE')
+        time.sleep(2)
+        other.execute('ROLLBACK')
+    wait_for(lambda: s.process.poll() is not None or s.receiver.wire[-1] == (3, 204))
+    s.orders(4)
+    assert s.end('input') == [NONE_MISSING] and s.receiver.wire == [(1, 204), (2, 204), (3, 'cut'), (3, 204), (4, 204)], s.receiver.wire
+
+
+@scene
+def whoever_goes_by_the_notice(root):
+    """A routes file, and a program that can't leave out a number. The notice sends its owner to the list and names no new ledger:
+    one knows of no order, and whatever is handed in again would leave again. The list says: the changed file, which this ledger
+    refuses, and steps 3 and 5, a new ledger behind a new history that ends where the run has ended. So nothing comes twice."""
+    s = Scene(root, 'by-the-notice', routes={'delivery': {'transport_retries': 2, 'retry_backoff_ms': [50, 50]}})
+    s.receiver.plan = {2: ['cut']}
+    s.begin()
+    s.orders(4)
+    s.end('input')
+    assert s.receiver.wire.count((2, 'cut')) == 3, s.receiver.wire
+    told = s.screen.splitlines()
+    assert HAS_TO.format('60 seconds') in told and ONLY_ONCE.format(3) in told and 'new ledger' not in s.screen, s.screen
+    s.begin('--max-attempts', '1')
+    s.end('input')
+    assert ('pineforge-live: notice: --max-attempts does nothing beside a routes file: its "transport_retries" counts'
+            in s.screen.splitlines() and ONLY_ONCE.format(3) in s.screen), s.screen
+    file = s.folder / 'routes.json'
+    routes = json.loads(file.read_text())
+    routes['delivery'].update(transport_retries=0, retry_backoff_ms=[])
+    file.write_text(json.dumps(routes))
+    s.begin()
+    s.end('input', 1)
+    assert 'ledger deployment identity or schema mismatch (including webhook routing' in s.screen, s.screen
+    mark = len(s.receiver.wire)
+    s.anew()
+    s.receiver.plan = {1: ['cut']}
+    s.begin()
+    s.orders(3)
+    s.end('input')
+    assert s.receiver.wire[mark:] == [(1, 'cut'), (2, 204), (3, 204)], s.receiver.wire[mark:]
+    before, behind = s.receiver.traded[:mark], s.receiver.traded[mark:]
+    assert len(set(before)) == 4 and len(set(behind)) == 3 and not set(before) & set(behind), s.receiver.traded
+
+
+@scene
+def one_that_never_left(root):
+    """Exactly one, and nothing else is missing. Whoever has settled it by hand reads what to do, in `status`, at an end and at a start."""
+    s = Scene(root, 'one')
+    s.begin()
+    s.orders(3)
+    s.answered(1, 2, 3)
+    s.receiver.every = 'hold'
+    s.orders(4)
+    wait_for(lambda: s.receiver.wire[-1] == (4, 'hold'))
+    s.end('ctrl-c')
+    with closing(sqlite3.connect(s.folder / s.ledger)) as book:   # as if the run had ended between the order and its first try
+        rule, = book.execute("SELECT sql FROM sqlite_master WHERE name='delivery_log_no_delete'").fetchone()
+        book.execute('DROP TRIGGER delivery_log_no_delete')
+        book.execute('DELETE FROM delivery_log WHERE event_id=(SELECT event_id FROM events WHERE ordinal=4)')
+        book.execute('UPDATE delivery_state SET has_log=0 WHERE ordinal=4')
+        book.execute(rule)
+        book.commit()
+    s.receiver.well()
+    assert s.status() == [ONE_NEVER.format('when you start the same line again'), SETTLED], s.status()
+    s.bars, bars, mark = 99, s.bars, len(s.receiver.wire)
+    s.begin()
+    assert s.end('input', 1) == [ONE_NEVER.format('as soon as a start gets through'), SETTLED], s.screen
+    s.bars = bars
+    s.begin()
+    assert s.end('input') == [ONE_NEVER.format('now'), SETTLED_NOW, NONE_MISSING], s.screen
+    assert s.receiver.wire[mark:] == [(4, 204)], s.receiver.wire[mark:]
 
 
 @scene
@@ -491,7 +623,7 @@ def nothing_is_sent_twice_unasked(root):
     s = Scene(root, 'choices').begin()
     s.orders(10)
     assert s.end('input') == [NONE_MISSING]
-    nothing ={'selected': 0, 'delivered': 0, 'failed': 0, 'pending': 0}
+    nothing = {'selected': 0, 'delivered': 0, 'failed': 0, 'pending': 0}
     for choice in ((), ('--undelivered-only',), ('--failed-only',)):
         assert counts(s.ask(*choice)) == nothing and len(s.receiver.wire) == 10
     done = s.ask('--include-delivered', code=2)
@@ -654,24 +786,10 @@ def the_end_of_the_input(root):
     assert [row for row in s.receiver.wire if row[0] == 2] == 3 * [(2, 'cut')]
     assert told == ['Target main:', VAIN.format(2, '2 and 4'), *s.shows(2), NOT_THAT, TYPE_THIS, s.command(2)], told
     # An answer, 422 here, is final. Only what got none leaves again.
-    again = [line.split(' If ')[0] for line in s.screen.splitlines() if line.startswith('pineforge-live: number ')]
-    assert again == [f'pineforge-live: number 2 got no answer (the connection failed or ended) and leaves again in 0.05 seconds: '
-                     f'try {k} of 3.' for k in (2, 3)], again
-    assert (' set "transport_retries": 0 in the routes file, begin with a new ledger (this one refuses a changed file) and let it '
-            'answer with "Connection: close": ') in s.screen
-    file = s.folder / 'routes.json'
-    routes = json.loads(file.read_text())
-    routes['delivery'].update(transport_retries=0, retry_backoff_ms=[])
-    file.write_text(json.dumps(routes))
-    s.begin()
-    s.end('input', 1)
-    assert 'ledger deployment identity or schema mismatch (including webhook routing' in s.screen, s.screen
-    s.ledger, s.bars, mark = 'new.sqlite3', 0, len(s.receiver.wire)
-    s.begin('--max-attempts', '3')
-    s.orders(2)
-    s.end('input')
-    assert s.receiver.wire[mark:] == [(1, 204), (2, 'cut')], s.receiver.wire[mark:]
-    assert 'pineforge-live: notice: --max-attempts does nothing beside a routes file: its "transport_retries" counts\n' in s.screen
+    said = [line.split(' If ')[0] for line in s.screen.splitlines() if line.startswith('pineforge-live: number ')]
+    assert sorted(said) == sorted([
+        *(f'pineforge-live: number 2 got no answer (the connection failed or ended) and leaves again in 0.05 seconds: try {k} of 3.'
+          for k in (2, 3)), GIVEN_UP.format(2, 'no answer in 3 tries'), GIVEN_UP.format(4, 'the answer 422')]), said
 
 
 @scene
@@ -1000,7 +1118,7 @@ def a_ledger_of_the_first_layout(root):
         s = Scene(root, f'first-layout-{taken}').begin()
         s.orders(4)
         s.end('input')
-        words_now = (['1 order never left: it leaves by itself now.'] if taken == 3 else
+        words_now = ([ONE_NEVER.format('now'), SETTLED_NOW] if taken == 3 else
                      ['2 orders never left: they leave by themselves now, at one moment, and can arrive in another order.',
                       *s.shows(3), OUT_ALREADY])
         with closing(sqlite3.connect(s.folder / s.ledger)) as book:

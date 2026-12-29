@@ -1976,10 +1976,16 @@ std::string undelivered_words(const Book& ledger, const std::string& path, const
             out += std::to_string(again.count) + by(again.count, " order reaches", " orders reach") +
                 " your program MORE THAN ONCE" + leaves + ", because a request to send " +
                 by(again.count, "it", "them") + " is still open: " + again.text() + "." + keeps(again.count);
+        // An order can be in the account twice, or be missing there, or have come behind a later one.
+        const bool account = again.count || waiting > 1 || cut.count || asked.count || vain.count;
         if (waiting)
             out += std::to_string(waiting) + by(waiting, " order never left: it leaves by itself",
                                                 " orders never left: they leave by themselves") + leaves +
                 by(waiting, ".\n", ", at one moment, and can arrive in another order.\n");
+        if (waiting && !account)
+            out += std::string(pause ? "If you have settled it by hand, press Ctrl-C now, "
+                : start ? "What leaves now is out by the time you read this. If you have settled it by hand, stop this run (Ctrl-C), "
+                        : "If you have settled it by hand, don't start this ledger again: ") + anew;
         if (cut.count)
             out += "N" + cut.text().substr(1) + by(cut.count, " was on its way", " were on their way") +
                 " when the " + (start ? "last " : "") + "run stopped: " +
@@ -2002,8 +2008,6 @@ std::string undelivered_words(const Book& ledger, const std::string& path, const
                 older.text(true) + "." + no_yes(older.count) + "\n";
         const auto it = by(older.count, "it", "them"), older_ones = by(older.count, "the older one", "the older ones");
         const auto today = "; " + by(older.count, "it goes", "they go") + " at today's price:\n";
-        // An order can be in the account twice, or be missing there, or have come behind a later one.
-        const bool account = again.count || waiting > 1 || cut.count || asked.count || vain.count;
         if (account) {
             const bool one = again.count + waiting + cut.count + asked.count + vain.count + older.count == 1;
             out += std::string("The next line shows what ") + (one ? "this order is" : "these orders are") +
@@ -2040,21 +2044,19 @@ std::string undelivered_words(const Book& ledger, const std::string& path, const
     return out;
 }
 constexpr const char* kNoneMissing = "No order is missing.\n";
-// What a run expects of the program at its address, for whoever has not read the guide. An answer that is no yes is
-// final. The library that sends repeats an order at once, unasked, if a connection that was kept ends without an answer.
+// What a run expects of the program at its address, for whoever has not read the guide. An answer that is no yes is final.
 std::string what_the_program_has_to_do(const RoutingConfig& routing) {
     const auto& delivery = routing.delivery;
-    const std::string told = "pineforge-live: notice: your program has to answer each order with a yes (200 to 299) within " +
-        seconds_text(delivery.total_timeout_ms) + ", and to leave out a number that it has had.\n"
-        "pineforge-live: notice: without an answer in that time ";
+    const std::string told = "pineforge-live: notice: your program has to act on the orders in the order of their \"sequence\", to leave "
+        "out a number that it has had, and to answer each one with a yes (200 to 299) within " +
+        seconds_text(delivery.total_timeout_ms) + ".\npineforge-live: notice: without an answer in that time ";
     if (!delivery.transport_retries)
-        return told + "an order counts as tried in vain and doesn't leave again by itself. Let your program answer with "
-            "\"Connection: close\": where a connection is kept and then ends without an answer, the same order can come twice at once.\n";
+        return told + "an order counts as tried in vain and doesn't leave again by itself.\n";
+    // How that is done stands on the list, where it can still be put right. A new ledger, for one, knows of no order.
     return told + "the same order leaves again, up to " + std::to_string(delivery.transport_retries + 1) +
-        " times in all. If your program can't leave out a number, " +
-        (routing.routed ? "set \"transport_retries\": 0 in the routes file, begin with a new ledger (this one refuses a changed file)"
-                        : "add --max-attempts 1") +
-        " and let it answer with \"Connection: close\": then no order leaves a second time while the run goes on.\n";
+        " times in all. If your program can't leave out a number: how each order is sent only once, and what you give up for it, "
+        "stands under \"Your program can't leave out a number that it has had?\" at the top of "
+        "https://github.com/pineforge-4pass/pineforge-engine/issues/1810\n";
 }
 int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, SavedRun& saved) {
     c.routing = c.routes_path.empty()
