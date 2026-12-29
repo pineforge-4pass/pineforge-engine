@@ -341,18 +341,20 @@ void warmup_refusal_reasons() {
             return e.what();
         }
     };
+    // expectation corrected: "A ledger begun with such a bar cannot go on: begin a new one" -> the bar out of the history.
+    // The ledger goes on once the bar is out again, and whoever began a new one sent every order of the run once more.
     const auto closed = [](std::int64_t timestamp) {
         return "native warmup bar is not aligned to the configured calendar; warmup must contain chart bars "
                "at the input timeframe, labelled at session-aware opening times. The market is closed at timestamp " +
-               std::to_string(timestamp) + ". A ledger begun with such a bar cannot go on: begin a new one";
+               std::to_string(timestamp) + ": take this bar out of the history file, then start the same line again";
     };
 
     // expectation corrected: the text as before -> with the setting for such a feed behind it, because
     // a bar at the close itself is refused by naming it (runner/README.md, "Pine strategies use
     // chart-timeframe input"). Behind the setting stands which prints not to send (docs/pages/streaming.md).
-    const std::string print = ". If the feed sends closing prints, set closing_prints in the native config; leave a "
-                              "print in front of a break inside the trading day, such as noon or the end of a night, "
-                              "out of the feed";
+    const std::string print = ". If it is a closing print, and the feed sends such prints as well, set closing_prints in the native "
+                              "config instead: that is another run, so with a ledger begin anew. Leave a print in front of a break "
+                              "inside the trading day, such as noon or the end of a night, out of the history and out of the feed";
     CHECK(reason(at(15, 45), at(16, 0)) == closed(at(16, 0)) + print);
     CHECK(reason(at(15, 0), at(18, 0)) == closed(at(18, 0)));
     const auto gap = [](const char* missing, const std::string& advice) {

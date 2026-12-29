@@ -22,7 +22,8 @@ from native_live_receipts import receipts_by_sequence
 runner, library = sys.argv[1:3]
 secrets = {'MAIN_HMAC': 'main-loopback-secret', 'ENTRY_HMAC': 'entry-loopback-secret',
            'EXIT_HMAC': 'exit-loopback-secret'}
-environment = dict(os.environ, **secrets)
+# These prices are of long ago. Without the variable their orders would wait (runner/README.md, "Orders from before the start").
+environment = dict(os.environ, **secrets, PINEFORGE_LIVE_START_PAUSE_SECONDS='0')
 
 
 class Receiver:
@@ -368,19 +369,23 @@ with tempfile.TemporaryDirectory(prefix='pineforge-routing-e2e-') as directory:
         # expectation corrected: one line more, because the runner now says the engine's warnings, too
         # (runner/README.md, "Warmup and feeds"). Here it names the symbol's facts that nobody gave.
         untold_facts = 'pineforge-live: warning: symbol_facts_by_default: '
-        # expectation corrected: six lines more. A run with an address says at its start what the program there has to do, names
-        # each action that leaves again (runner/README.md, "Delivery: alert-like, never blocking"), here 1, twice, and each
-        # that does not leave any more: 1 behind its third try, and 2, which was answered with 500.
+        # expectation corrected: eight lines more. A run with an address says at its start that its ledger is new, what the program
+        # there has to do and that the variable is set, names each action that leaves again (runner/README.md, "Delivery: alert-like,
+        # never blocking"), here 1, twice, and each that does not leave any more: 1 behind its third try, and 2, which was answered
+        # with 500.
+        is_new = f'pineforge-live: notice: {isolation_ledger} is a new ledger. '
+        at_once = 'pineforge-live: notice: PINEFORGE_LIVE_START_PAUSE_SECONDS=0: '
         has_to = 'pineforge-live: notice: your program has to act on the orders in the order of their "sequence", to leave out '
         without = 'pineforge-live: notice: without an answer in that time the same order leaves again, up to 3 times in all. '
         leaves_again = 'pineforge-live: number 1 got no answer ('
-        given_up = tuple(f'pineforge-live: number {got} and does not leave again by itself. Your program may have had it.'
+        given_up = tuple(f'pineforge-live: number {got} and does not leave again by itself. Your program may have had it. Look into '
+                         'your account now, wait half a minute, or as long as your program and your broker can need, and look once more.'
                          for got in ('1 got no answer in 3 tries', '2 got the answer 500'))
         log_lines = process.stderr.splitlines()
         assert log_lines.count(warning) == 1, process.stderr
         assert log_lines.count(capability_warning) == 1, process.stderr
         assert log_lines.count(held_notice) == 1, process.stderr
-        for notice, count in ((not_saved, 1), (untold_facts, 1), (has_to, 1), (without, 1), (leaves_again, 2), (given_up[0], 1), (given_up[1], 1)):
+        for notice, count in ((not_saved, 1), (untold_facts, 1), (is_new, 1), (at_once, 1), (has_to, 1), (without, 1), (leaves_again, 2), (given_up[0], 1), (given_up[1], 1)):
             assert len([line for line in log_lines if line.startswith(notice)]) == count, process.stderr
         # expectation corrected: the lines behind the log are new. At its end the run says for each target which
         # orders have not arrived (runner/README.md, "Orders that have not arrived"): 1 at entries, 2 at exits.
@@ -389,7 +394,7 @@ with tempfile.TemporaryDirectory(prefix='pineforge-routing-e2e-') as directory:
         assert len(log_lines) - told == 14 and len(vain) == 2, process.stderr
         assert ': number 1. ' in vain[0] and ': number 2. ' in vain[1], process.stderr
         errors = [json.loads(line) for line in log_lines[:told] if line not in (warning, capability_warning, held_notice)
-                  and not line.startswith((not_saved, untold_facts, has_to, without, leaves_again, *given_up))]
+                  and not line.startswith((not_saved, untold_facts, is_new, at_once, has_to, without, leaves_again, *given_up))]
         assert len(errors) == 4 and all(row['event'] == 'webhook_delivery_error' for row in errors), process.stderr
         status = json.loads(invoke(['status', '--ledger', str(isolation_ledger)]).stdout)['targets']
         assert status['entries']['failed'] == 3 and status['exits']['failed'] == 1

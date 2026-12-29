@@ -69,6 +69,8 @@ constexpr const char* kStreamEndRecord = "{\"type\":\"stream_end\"}";
 constexpr const char* kRelease = "2.0.2-repaired";
 // The program as it was started, for a command that can be typed as it stands.
 std::string program = "pineforge-live";
+// The ledger that the line names. Whoever has none yet hears nothing of a new one.
+std::string ledger_name;
 // What a run says last, however it ends: main() prints it behind the reason or the summary.
 std::string last_words;
 bool last_words_unknown = false;
@@ -208,7 +210,8 @@ void help() {
                  "         --subscribe subscription.json (WebSocket only)\n"
                  "         --webhook-secret-env NAME --allow-insecure-http\n"
                  "         --webhook-routes FILE (strict per-action routing; optional webhooks)\n"
-                 "         --from-input N --max-events N --max-attempts 8\n"
+                 "         --from-input N --max-events N\n"
+                 "         --max-attempts 1 (each order leaves once, not up to 3 times; beside a routes file it does nothing)\n"
                  "         --checkpoint-interval K (first boundary, then doubles; default 1024)\n"
                  "         --native-config FILE (strict native run specification)\n"
                  "         --native-event-retention window|commands|full (native-config only; opt-in:\n"
@@ -246,9 +249,9 @@ void help() {
                  "       pineforge-live report --ledger L [--deployment D] [--at-input N] [--verify-full] [--delta-base]\n"
                  "       pineforge-live probe --status-file PATH --max-age S [--ready]\n"
                  "       pineforge-live redeliver --ledger L --deployment D --target T [--from N] [CHOICE]\n"
-                 "         --undelivered-only (also without a choice): what has never been taken, one after the\n"
-                 "           other; it stops at the first one that isn't taken\n"
-                 "         --failed-only: what failed at its last attempt\n"
+                 "         --undelivered-only (also without a choice): what your program has never answered with a yes,\n"
+                 "           one after the other; it stops at the first one that isn't taken\n"
+                 "         --failed-only: what got no yes at its last attempt; both can send what your program has had\n"
                  "         --include-delivered --yes: every order once more, also those that have been taken\n"
                  "       pineforge-live --version\n"
                  "Add --control-dir PATH to redeliver to request resending from a running runner.\n"
@@ -379,7 +382,7 @@ Config args(int argc, char **argv) {
         else if (a == "--feed-url")
             c.feed_url = v;
         else if (a == "--ledger")
-            c.ledger = v;
+            ledger_name = c.ledger = v;
         else if (a == "--webhook-url")
             c.webhook = v;
         else if (a == "--webhook-routes")
@@ -502,8 +505,8 @@ Config args(int argc, char **argv) {
             (pairing.pairing != calendar::TimeframePairing::CalendarToCalendar ||
              (input->unit() == calendar::TimeframeUnit::Day && input->count() == 1));
         if (pairing.pairing != calendar::TimeframePairing::Passthrough && !finer_bars)
-            throw std::runtime_error("chart delivery refuses --input-tf " + c.input_tf + " with --script-tf " + c.script_tf +
-                                     "; omit --input-tf or set it to " + c.script_tf + "; existing input-1 ledgers must redeploy with a new ledger");
+            throw LedgerCannotGoOn("chart delivery refuses --input-tf " + c.input_tf + " with --script-tf " + c.script_tf +
+                "; omit --input-tf or set it to " + c.script_tf + "; a ledger made with --input-tf 1 can't go on");
         if (finer_bars) c.finer_tf = c.input_tf;
         c.input_tf = c.script_tf;
         if (c.chart_timezone.empty())
@@ -1107,8 +1110,14 @@ class Strategy {
     }
 };
 
-struct InputGap : std::runtime_error { using std::runtime_error::runtime_error; };
-struct FinalLedgerError : std::runtime_error { using std::runtime_error::runtime_error; };
+// `here` is what helps a run to go on, most often with its ledger. Behind the replay of a recorded input it would not.
+struct InputGap : std::runtime_error {
+    std::string here;
+    bool another_run;
+    explicit InputGap(const std::string& text, std::string help = {}, bool another = false)
+        : std::runtime_error(text), here(std::move(help)), another_run(another) {}
+};
+struct FinalLedgerError : LedgerCannotGoOn { using LedgerCannotGoOn::LedgerCannotGoOn; };
 // Every run asks the market's calendar where a bar opens and where it ends,
 // whoever wrote the strategy.
 pineforge::native_calendar::NativeInterval interval_at(const Config& config,
@@ -1280,7 +1289,7 @@ void name_late_bar(const Config& config, std::int64_t opens) {
     std::cerr << "pineforge-live: notice: the bar of " << std::put_time(&local, "%Y-%m-%d %H:%M") << " ("
               << config.input_symbol.timezone << ") came when its chart bar had gone to the strategy, at the end of "
                  "the hours that session_corrections gives this date, so it is in none. If it is the closing print, "
-                 "set " << setting << '\n';
+                 "set " << setting << ". That is another run, so " << kBeginAnew << '\n';
 }
 // Says each warning of the engine once on the screen, as soon as the run has it. A backtest has them in its report.
 class EngineWarnings {
@@ -1422,7 +1431,7 @@ void apply(Strategy &s, const Config &c, Cursor &cursor, const Json &frame) {
             pineforge::native_calendar::closing_print_follows(*c.input_calendar, c.input_symbol, *c.input_clock,
                 cursor.bar_timestamp, b.timestamp, c.input_calendar_memo, cursor.quiet_until, days);
         if (!follows && (handed || !print || !c.closing_prints)) {
-            std::string words = "input bar cadence must follow the configured input timeframe and session calendar";
+            std::string words = "input bar cadence must follow the configured input timeframe and session calendar", here;
             const auto missing = pineforge::native_calendar::missing_bar(*c.input_calendar, c.input_symbol,
                 *c.input_clock, cursor.bar_timestamp, b.timestamp, c.input_calendar_memo, cursor.quiet_until, days);
             if (!missing) {  // It came before the next bar is due.
@@ -1432,13 +1441,23 @@ void apply(Strategy &s, const Config &c, Cursor &cursor, const Json &frame) {
                                                                                c.input_calendar_memo)
                     ? ": " + at + " does not follow " + std::to_string(cursor.bar_timestamp)
                     : ": the market is closed at " + at;
-                if (print && !c.closing_prints)
+                if (print && !c.closing_prints) {
                     words += std::string(". If the feed sends closing prints, set ") +
                              (c.native.present ? "closing_prints in the native config" : "--syminfo closing_prints=1") +
                              "; leave a print in front of a break inside the trading day, such as noon or the end of a"
                              " night, out of the feed";
-            }
-            throw InputGap(pineforge::native_calendar::gap_text(words.c_str(), *c.input_calendar, *c.input_clock, missing, c.input_calendar_memo));
+                    here = ". That setting is another run, so begin anew for it. To go on with this ledger leave the print at the "
+                           "close out of the feed, too, and start the same line again";
+                } else
+                    here = ". Leave this bar out of the feed and start the same line again";
+            } else
+                here = std::string(" In this program that is: the same line again, with ") + (c.native.present
+                    ? "the day in session_holidays or session_corrections of the native config"
+                    : "--syminfo session_holidays=YYYYMMDD for a day off, or --syminfo session_corrections=YYYYMMDD=HHMM-HHMM for a short "
+                      "day") + "; stream_advance_time is for programs that call the library themselves. If the market was open, hand in "
+                    "the missing bars and start the same line again";
+            throw InputGap(pineforge::native_calendar::gap_text(words.c_str(), *c.input_calendar, *c.input_clock, missing,
+                                                                c.input_calendar_memo), here, !missing && print && !c.closing_prints);
         }
         if (!c.chart_clock) {
             give(b);
@@ -1896,9 +1915,33 @@ std::string shell_word(const std::string& word) {
     return quoted + "'";
 }
 enum class Moment { Start, Pause, Stopped, LedgerFull, NotBegun };
-// If an order that may have arrived leaves once more, a start waits so long before anything leaves: whoever reads the
-// words can still keep it back. Terminal or not: in a container or behind `| tee` nobody can tell that somebody reads.
-constexpr int kPauseSeconds = 30;
+// An order that may have arrived, or that comes out of a price from before the start, waits so long before it leaves:
+// whoever reads the words can still keep it back. Terminal or not: in a container or behind `| tee` nobody can tell that
+// somebody reads. The variable is for tests: they play prices of long ago, and with 0 all leaves as it did before.
+constexpr const char* kPauseVariable = "PINEFORGE_LIVE_START_PAUSE_SECONDS";
+int pause_seconds() {
+    // Read once, before the sender's thread asks as well: the engine sets the environment's TZ now and then.
+    static const int seconds = [] {
+        const char* text = std::getenv(kPauseVariable);
+        if (!text || !*text) return 30;
+        int value = 0;
+        const char* const end = text + std::strlen(text);
+        const auto read = std::from_chars(text, end, value);
+        if (read.ec != std::errc{} || read.ptr != end || value < 0 || value > 30)
+            throw std::runtime_error(std::string(kPauseVariable) + " must be a whole number from 0 to 30");
+        return value;
+    }();
+    return seconds;
+}
+std::string pause_text() { return " in " + seconds_text(1000 * pause_seconds()); }
+// Whoever has set the variable, for tests, hears of it at every start.
+std::string pause_told() {
+    const char* text = std::getenv(kPauseVariable);
+    if (!text || !*text) return "";
+    return std::string("pineforge-live: notice: ") + kPauseVariable + '=' + text + (pause_seconds()
+        ? ": orders that are late, or that may have arrived, leave" + pause_text() + ".\n"
+        : ": orders that are late, or that may have arrived, leave at once.\n");
+}
 template <class Book>
 bool may_arrive_twice(const Book& ledger, const RoutingConfig& routing) {
     bool found = false;
@@ -1914,16 +1957,16 @@ bool may_arrive_twice(const Book& ledger, const RoutingConfig& routing) {
 // First the facts, a line for each kind. Then what to do: that depends on the program at the address.
 template <class Book>
 std::string undelivered_words(const Book& ledger, const std::string& path, const RoutingConfig& routing,
-                              const std::string& deployment, Moment moment) {
+                              const std::string& deployment, Moment moment,
+                              const std::function<std::string(std::uint64_t)>& price = {}) {
     constexpr std::uint64_t day = 86'400'000;
     const auto now = wall_time_ms();
     const bool pause = moment == Moment::Pause, start = pause || moment == Moment::Start;
     const std::string resume = moment == Moment::LedgerFull ? "start again with a larger --max-ledger-bytes"
         : moment == Moment::NotBegun ? "start again" : "start the same line again";
-    const std::string leaves = pause ? " in " + std::to_string(kPauseSeconds) + " seconds" : start ? " now"
+    const std::string leaves = pause ? pause_text() : start ? " now"
         : moment == Moment::NotBegun ? " as soon as a start gets through" : " when you " + resume;
-    const std::string anew = "look into your account, and begin anew by steps 3 and 5 under \"Before you name an address "
-                             "for the orders\" on https://github.com/pineforge-4pass/pineforge-engine/issues/1810\n";
+    const std::string anew = kBeginAnew + std::string("\n");
     const std::string type = start ? "stop this run (Ctrl-C), type the next line, then start it again"
                                    : "type this before you start again";
     const auto by = [](std::uint64_t count, const char* one, const char* more) {
@@ -1938,12 +1981,13 @@ std::string undelivered_words(const Book& ledger, const std::string& path, const
                   " Your program hasn't answered them with a yes; it may have had them all the same.");
     };
     std::string out;
+    bool waits = false;
     for (const auto& entry : routing.targets) {
         const auto command = [&](std::uint64_t first) {
             return shell_word(program) + " redeliver --ledger " + shell_word(path) + " --deployment " + deployment +
                 " --target " + entry.first + " --undelivered-only --from " + std::to_string(first) + "\n";
         };
-        std::uint64_t waiting = 0, first = 0, from = 0, older_from = 0;
+        std::uint64_t waiting = 0, first_waiting = 0, first = 0, from = 0, older_from = 0;
         OrderNumbers again, cut, asked, vain, older;
         ledger.visit_undelivered(entry.first, 1, [&](const UndeliveredAction& order) {
             if (!first) first = order.ordinal;
@@ -1966,24 +2010,27 @@ std::string undelivered_words(const Book& ledger, const std::string& path, const
             }
             if (!order.unsent) vain.add(order);
             else if (order.maybe_arrived) cut.add(order);
-            else ++waiting;
+            else if (!waiting++) first_waiting = order.ordinal;
             if (!from) from = order.ordinal;
             return true;
         });
         if (!waiting && !again.count && !cut.count && !asked.count && !vain.count && !older.count) continue;
+        waits = waits || waiting;
         if (routing.routed) out += "Target " + entry.first + ":\n";
         if (again.count)
             out += std::to_string(again.count) + by(again.count, " order reaches", " orders reach") +
-                " your program MORE THAN ONCE" + leaves + ", because a request to send " +
-                by(again.count, "it", "them") + " is still open: " + again.text() + "." + keeps(again.count);
+                " your program MORE THAN ONCE" + leaves + ", because `redeliver --control-dir` has asked for " +
+                by(again.count, "it", "them") + " and that is still open: " + again.text() + "." + keeps(again.count);
         // An order can be in the account twice, or be missing there, or have come behind a later one.
         const bool account = again.count || waiting > 1 || cut.count || asked.count || vain.count;
         if (waiting)
-            out += std::to_string(waiting) + by(waiting, " order never left: it leaves by itself",
-                                                " orders never left: they leave by themselves") + leaves +
-                by(waiting, ".\n", ", at one moment, and can arrive in another order.\n");
+            out += std::to_string(waiting) + by(waiting, " order never left", " orders never left") +
+                (pause ? by(waiting, ", with ", ", the oldest with ") + price(first_waiting) : std::string()) +
+                by(waiting, ": it leaves by itself", ": they leave by themselves") + leaves + (pause ? ", at today's price" : "") +
+                by(waiting, ".", ", at one moment, and can arrive in another order.") + keeps(waiting);
         if (waiting && !account)
-            out += std::string(pause ? "If you have settled it by hand, press Ctrl-C now, "
+            out += std::string(pause ? "If another ledger has sent it already, or if you have settled it by hand, press Ctrl-C now. "
+                                       "Then type that ledger's name, or "
                 : start ? "What leaves now is out by the time you read this. If you have settled it by hand, stop this run (Ctrl-C), "
                         : "If you have settled it by hand, don't start this ledger again: ") + anew;
         if (cut.count)
@@ -1994,8 +2041,8 @@ std::string undelivered_words(const Book& ledger, const std::string& path, const
         if (asked.count)
             out += std::to_string(asked.count) + by(asked.count, " order was tried in vain and leaves",
                                                     " orders were tried in vain and leave") +
-                " once more" + leaves + ", because a request to send " + by(asked.count, "it", "them") +
-                " is still open: " + asked.text() + "." + no_yes(asked.count) + keeps(asked.count);
+                " once more" + leaves + ", because `redeliver --control-dir` has asked for " + by(asked.count, "it", "them") +
+                " and that is still open: " + asked.text() + "." + no_yes(asked.count) + keeps(asked.count);
         if (vain.count)
             out += std::to_string(vain.count) +
                 by(vain.count, " order was tried in vain and does NOT leave by itself: ",
@@ -2018,9 +2065,11 @@ std::string undelivered_words(const Book& ledger, const std::string& path, const
             // The half that goes wrong comes first, ahead of every line that sends. The other one is just the rest: no
             // third case, and nobody for whom both are true. A program that doesn't leave out what it has had trades it
             // twice, one that acts at once can get an exit ahead of its entry, and what is settled by hand must stay here.
-            out += std::string("If your program doesn't leave out a number that it has had, acts on each message as it comes, "
-                               "or if you have settled one of these by hand, ") +
-                (pause ? "press Ctrl-C now, " : start ? "stop this run (Ctrl-C), "
+            const bool late = pause && waiting;
+            out += std::string("If your program doesn't leave out ") + kHadBefore + ", acts on each message as it comes, or if " +
+                (late ? "another ledger has sent one of these or you have settled it by hand, " : "you have settled one of these by hand, ") +
+                (late ? "press Ctrl-C now. Then type that ledger's name, or " : pause ? "press Ctrl-C now, "
+                    : start ? "stop this run (Ctrl-C), "
                     : vain.count || older.count ? "don't start this ledger again and send nothing from it: "
                                                 : "don't start this ledger again: ") + anew;
             const std::string rest = "Only if none of this is so (it waits for a missing number and leaves out one that it "
@@ -2041,14 +2090,51 @@ std::string undelivered_words(const Book& ledger, const std::string& path, const
                 ". If you haven't, and your program still waits for " + it + (start ? ": " : ", ") + type + today +
                 command(older_from) + "If neither is so, " + (start ? "stop this run (Ctrl-C), " : "") + anew;
     }
+    // Behind a start whose words have been taken to heart: the last line is the one that is read.
+    if (!start && waits && !ledger.has_sent()) out += "If you meant another ledger, type its name: nothing has left from this one.\n";
     return out;
 }
 constexpr const char* kNoneMissing = "No order is missing.\n";
+// "2026-12-29 09:30, America/New_York". For that the engine sets the time zone of the whole process for an instant, so only the
+// thread on which the strategy calculates asks for it.
+std::string market_clock(const Config& config, std::uint64_t time) {
+    std::tm local{};
+    pineforge::decompose_ms_local(static_cast<std::int64_t>(time), config.input_symbol.timezone, local);
+    std::ostringstream out;
+    out << std::put_time(&local, "%Y-%m-%d %H:%M") << ", " << config.input_symbol.timezone;
+    return out.str();
+}
+// "a price that is 41 minutes old (2026-12-29 09:30, America/New_York)"
+std::string price_text(std::uint64_t time, const std::string& clock) {
+    const auto now = wall_time_ms();
+    const auto seconds = now > time ? (now - time) / 1000 : 0;
+    const auto [count, unit] = seconds < 60 ? std::pair{seconds, "second"} : seconds < 3600 ? std::pair{seconds / 60, "minute"}
+        : seconds < 172800 ? std::pair{seconds / 3600, "hour"} : std::pair{seconds / 86400, "day"};
+    return "a price that is " + std::to_string(count) + ' ' + unit + (count == 1 ? "" : "s") + " old (" + clock + ')';
+}
+// Of orders from before the start that the feed brings. Whoever has mistyped the ledger's name, lost its file, taken a new
+// one or an old copy, or stands in another folder has traded them already. Whoever begins anew rightly knows them: they are
+// those from between the history's end and the start. For everybody else they are late. Behind a later group the right
+// ledger's name alone heals nothing any more: the groups before it can have left.
+std::string old_words(std::uint64_t orders, std::uint64_t oldest, const std::string& clock, bool more) {
+    const bool one = orders == 1;
+    return "pineforge-live: notice: " + std::to_string(orders) + (more ? " more" : "") +
+        (one ? " order comes from before this start, with " : " orders come from before this start, the oldest with ") +
+        price_text(oldest, clock) +
+        (one ? ". It leaves" : ". They leave") + pause_text() + ", at today's price, and no new order leaves ahead of " +
+        (one ? "it" : "them") + ".\npineforge-live: notice: if another ledger has "
+        "sent " + (one ? "it already, or if it is" : "them already, or if they are") + " too late for you, press Ctrl-C now: " +
+        (more ? one ? "it hasn't left, but those that were named before can have. So " : "none of these has left, but those that were "
+                "named before can have. So " : one ? "it hasn't left. Then type that ledger's name. Or begin with a history up to now: "
+                                                   : "none of them has left. Then type that ledger's name. Or begin with a history up to now: ") +
+        kBeginAnew + "\npineforge-live: notice: if you know " + (one ? "it" : "them") + ", as from step 4 there, and want " +
+        (one ? "it" : "them") + ", let it run.\n";
+}
 // What a run expects of the program at its address, for whoever has not read the guide. An answer that is no yes is final.
 std::string what_the_program_has_to_do(const RoutingConfig& routing) {
     const auto& delivery = routing.delivery;
-    const std::string told = "pineforge-live: notice: your program has to act on the orders in the order of their \"sequence\", to leave "
-        "out a number that it has had, and to answer each one with a yes (200 to 299) within " +
+    const std::string told = std::string("pineforge-live: notice: your program has to act on the orders in the order of their "
+        "\"sequence\", to leave out ") + kHadBefore + ", also after a restart of its own, and to answer each one with a yes (200 to 299) within " +
         seconds_text(delivery.total_timeout_ms) + ".\npineforge-live: notice: without an answer in that time ";
     if (!delivery.transport_retries)
         return told + "an order counts as tried in vain and doesn't leave again by itself.\n";
@@ -2058,7 +2144,19 @@ std::string what_the_program_has_to_do(const RoutingConfig& routing) {
         "stands under \"Your program can't leave out a number that it has had?\" at the top of "
         "https://github.com/pineforge-4pass/pineforge-engine/issues/1810\n";
 }
+// The same of a ledger with which no run is going on, for `status` and for a start that it refuses.
+std::string stopped_words(const std::string& path) {
+    const LedgerView view(path);
+    const auto document = view.routing_document();
+    if (document.empty()) throw std::runtime_error(kOldestLayout);
+    const auto routing = restore_routes(document);
+    if (routing.targets.empty()) return "This run has no address: its orders go to nobody.\n";
+    const auto words = undelivered_words(view, path, routing, view.identity(), Moment::Stopped);
+    return words.empty() ? kNoneMissing : words;
+}
 int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, SavedRun& saved) {
+    const auto begun_at = wall_time_ms();
+    pause_seconds(); // A wrong value of the variable is refused here.
     c.routing = c.routes_path.empty()
         ? single_target(c.webhook, c.secret_env, c.allow_http)
         : parse_routes(read_file(c.routes_path, MAX_FRAME), c.allow_http, c.webhook, c.secret_env);
@@ -2285,7 +2383,16 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
         pineforge::live::report_spool_file_limit().store(std::stoull(text));
     }
 #endif
-    Ledger ledger(c.ledger, deployment, c.max_ledger_bytes, ledger_options);
+    Ledger ledger = [&] {
+        try {
+            return Ledger(c.ledger, deployment, c.max_ledger_bytes, ledger_options);
+        } catch (const LedgerCannotGoOn&) {
+            // Whoever goes from here to a new ledger would never hear of an order that was on its way.
+            try { if (!c.routing.targets.empty()) last_words = stopped_words(c.ledger); }
+            catch (...) { last_words_unknown = true; }
+            throw;
+        }
+    }();
     ServiceFile service(c.status_file, c.status_interval * 1000);
     ledger.bind_routing(c.routing.stored_document());
     bool sending = false, storage_stop = false;
@@ -2452,18 +2559,18 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
             }
         } catch (const InputGap& gap) {
             // A one-minute ledger of 1.16.0 can hold minutes of a closed market.
-            throw std::runtime_error(std::string(gap.what()) +
-                " (the ledger holds this bar and cannot go on: begin a new one)");
+            throw LedgerCannotGoOn(std::string(gap.what()) + " (the ledger holds this bar and cannot go on: begin a new one)",
+                ". If you have named a day off or a short day since, one that was over already, take that out again and start the old line");
         }
         const auto state_hash = strategy.state_hash();
         taken_hash = state_hash;
         if (row->state_hash != std::to_string(state_hash) ||
             events.size() != row->events.size())
-            throw std::runtime_error("native replay state/action count mismatch");
+            throw LedgerCannotGoOn("native replay state/action count mismatch", kReplayDiffers);
         for (std::size_t k = 0; k < events.size(); ++k)
             if (events[k].id != row->events[k].id || events[k].payload != row->events[k].payload ||
                 events[k].target_id != row->events[k].target_id || events[k].delivery_id != row->events[k].delivery_id)
-                throw std::runtime_error("native replay order-action mismatch");
+                throw LedgerCannotGoOn("native replay order-action mismatch", kReplayDiffers);
         verify_report(i + 1, state_hash, row->report_json, verified_report_checkpoint);
         strategy.clear(strategy.state);
         if (!ledger_final && recorded - i <= 2) last_feed_input = std::move(parsed_input);
@@ -2488,9 +2595,9 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
     ledger.checkpoint_recovered_report(recorded);
     if (c.from_input > feed_recorded)
         throw std::runtime_error("from-input skips unrecorded inputs");
+    std::string held;
     if (strategy.has_current_engine_layout) {
         // The lots that the warmup and the recorded inputs leave open, oldest first.
-        std::string held;
         static_cast<const pineforge::NativeStrategyHost*>(
             pineforge::as_strategy(strategy.state))->native_visit_open_lots(
                 std::numeric_limits<double>::quiet_NaN(), &held,
@@ -2505,34 +2612,91 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
         if (held.empty()) held = "nothing";
         std::cerr << "pineforge-live: notice: before the first new input the strategy holds " + held + '\n';
     }
+    // An exit that comes hours later can't be named here. Whoever has mistyped the ledger's name can see it by this line.
+    if (!recorded && !c.routing.targets.empty())
+        std::cerr << "pineforge-live: notice: " << c.ledger << " is a new ledger. Before its first order leaves, your account has to "
+                     "hold what the strategy holds by your history" << (held.empty() ? "" : ": " + held) << ".\n";
     std::uint64_t processed = 0, replayed_prefix = 0;
     if (!c.routing.targets.empty()) std::cerr << what_the_program_has_to_do(c.routing);
     if (c.routing.routed && c.explicit_flags.count("--max-attempts"))
         std::cerr << "pineforge-live: notice: --max-attempts does nothing beside a routes file: its \"transport_retries\" counts\n";
-    const bool pause = may_arrive_twice(ledger, c.routing);
-    std::cerr << undelivered_words(ledger, c.ledger, c.routing, deployment, pause ? Moment::Pause : Moment::Start);
-    const auto pause_ends = std::chrono::steady_clock::now() + std::chrono::seconds(pause ? kPauseSeconds : 0);
+    // A trade has its own time, a bar the time of its close. A line with several of them has that of its newest one, for the
+    // feed is that far, or that of its oldest one: nobody can say out of which an order came, and one old price makes it late.
+    const auto source_time = [&](const Json& record, bool oldest) {
+        const auto one = [&](const Json& event) {
+            return event.at("type").text() == "bar"
+                ? static_cast<std::uint64_t>(input_close(c, event.at("bar").at("ts_open").integer<std::int64_t>()))
+                : event.at("ts").integer<std::uint64_t>();
+        };
+        if (record.at("type").text() != "batch") return one(record);
+        std::uint64_t time = oldest ? UINT64_MAX : 0;
+        for (const auto& event : record.at("events").items) time = oldest ? std::min(time, one(event)) : std::max(time, one(event));
+        return time;
+    };
+    const auto history_ends = static_cast<std::uint64_t>(input_close(c, warmup_end));
+    // An order from before this start is late, and another ledger can have sent it already: it is named, and waits. Here
+    // those that wait in the ledger, further on those that the feed brings out of prices from before the start. A short stop
+    // alone changes nothing: from a ledger that has sent before, what is younger than a minute leaves at once. From one that
+    // hasn't, what comes with the first new trade is old, too: a bar of the history has decided it, and an earlier trade can
+    // have carried it out. A bar that closes behind the start leaves no such question, for a feed can't leave one out.
+    const bool names_old = !c.routing.targets.empty() && pause_seconds();
+    if (!c.routing.targets.empty()) std::cerr << pause_told();
+    bool short_stop = names_old && ledger.has_sent(), first_trade = names_old && !short_stop && c.mode == "ticks";
+    const auto is_old = [&](std::uint64_t time) {
+        if (time > begun_at || (short_stop && begun_at < time + 60'000)) return false;
+        short_stop = false;
+        return true;
+    };
+    const auto price_time = [&](std::uint64_t place) {
+        const auto index = ledger.input_index(place);
+        const auto record = parse_json(ledger.input(index)->canonical_json);
+        if (record.at("type").text() != "stream_end") return source_time(record, true);
+        // The end of the stream has no time of its own, but that of the last price in front of it.
+        return index ? source_time(parse_json(ledger.input(index - 1)->canonical_json), false) : history_ends;
+    };
+    std::uint64_t first_waiting = 0;
+    if (names_old) for (const auto& entry : c.routing.targets)
+        ledger.visit_undelivered(entry.first, 1, [&](const UndeliveredAction& order) {
+            if (order.taken || !order.unsent || order.maybe_arrived || order.requests) return true;
+            first_waiting = first_waiting ? std::min(first_waiting, order.ordinal) : order.ordinal;
+            return false;
+        });
+    const bool late = first_waiting && is_old(std::min(begun_at, price_time(first_waiting)));
+    const bool pause = names_old && (may_arrive_twice(ledger, c.routing) || late);
+    std::cerr << undelivered_words(ledger, c.ledger, c.routing, deployment, pause ? Moment::Pause : Moment::Start,
+                                   [&](std::uint64_t place) { return price_text(price_time(place), market_clock(c, price_time(place))); });
+    const auto pause_ends = std::chrono::steady_clock::now() + std::chrono::seconds(pause ? pause_seconds() : 0);
     while (!stopped && std::chrono::steady_clock::now() < pause_ends) {
         service.heartbeat();
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
     }
     sending = true; // but nothing leaves if a stop has come: a sender that begins stopped ends at once
+    std::uint64_t last_order = names_old ? ledger.last_order() : 0;
+    OldOrders old_orders;
+    if (names_old) old_orders = {old_words, std::chrono::seconds(pause_seconds()), last_order};
     DeliveryWorker delivery(ledger, c.routing.delivery, std::move(targets), std::nullopt,
-                            [] { return stopped != 0; }, c.control_dir, deployment);
-    bool prefix_verified = feed_recorded == 0 || c.from_input == feed_recorded;
-    std::uint64_t source_timestamp = static_cast<std::uint64_t>(input_close(c, warmup_end));
-    std::uint64_t intake_bytes = 0;
-    const auto source_time = [&](const Json& record, const auto& self) -> std::uint64_t {
-        const auto type = record.at("type").text();
-        if (type == "batch") {
-            std::uint64_t newest = 0;
-            for (const auto& event : record.at("events").items) newest = std::max(newest, self(event, self));
-            return newest;
-        }
-        if (type == "bar") return static_cast<std::uint64_t>(input_close(c, record.at("bar").at("ts_open").integer<std::int64_t>()));
-        return record.at("ts").integer<std::uint64_t>();
+                            [] { return stopped != 0; }, c.control_dir, deployment, std::move(old_orders));
+    // Before these orders are committed: from then on the sender sees them.
+    const auto tell_the_sender = [&](const std::vector<Event>& events, bool with_a_price, const auto& price_from) {
+        if (!names_old) return;
+        const bool decided_before = first_trade;
+        if (with_a_price) first_trade = false;
+        last_order += events.size();
+        const auto orders = std::count_if(events.begin(), events.end(), [](const Event& event) { return event.target_id.has_value(); });
+        if (!orders) return;
+        const std::uint64_t time = price_from();
+        if (decided_before || is_old(time))
+            delivery.old_orders(last_order, static_cast<std::uint64_t>(orders), time, [&] { return market_clock(c, time); });
     };
-    if (feed_recorded) source_timestamp = source_time(last_feed_input, source_time);
+    const auto has_a_price = [](const Json& record) {
+        const auto* events = record.find("events");
+        const auto price = [](const Json& event) { return event.at("type").text() != "time"; };
+        return events ? std::any_of(events->items.begin(), events->items.end(), price) : price(record);
+    };
+    bool prefix_verified = feed_recorded == 0 || c.from_input == feed_recorded;
+    std::uint64_t source_timestamp = history_ends;
+    std::uint64_t intake_bytes = 0;
+    if (feed_recorded) source_timestamp = source_time(last_feed_input, false);
     last_feed_input = {};
     // Arrival age includes processing; it is independent of the stdin deadline clock.
     std::optional<std::chrono::steady_clock::time_point> feed_last_input;
@@ -2595,7 +2759,8 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
                                    std::to_string(feed_recorded) + "; start a new ledger to continue");
         if (auto previous = ledger.input(index)) {
             if (previous->canonical_json != canonical)
-                throw std::runtime_error("input conflicts with committed prefix");
+                throw LedgerCannotGoOn("input conflicts with committed prefix", ": input " + std::to_string(index) + " of the feed "
+                    "isn't the one that this ledger holds. Put the old feed back and start the same line again, or begin anew");
             ++replayed_prefix;
         } else {
             const auto committed_feed = ledger_final ? ledger.input_count() - 1 : ledger.input_count();
@@ -2617,8 +2782,13 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
                     apply_record(strategy, c, cursor, frame);
                     events = actions(strategy, c, deployment);
                 }
-            } catch (const InputGap&) { service.input_gap(); throw; }
+            } catch (const InputGap& gap) {
+                service.input_gap();
+                if (gap.another_run) throw LedgerCannotGoOn(gap.what() + gap.here);
+                throw std::runtime_error(gap.what() + gap.here);
+            }
             const auto calculation = std::chrono::steady_clock::now() - begun;
+            tell_the_sender(events, has_a_price(frame), [&] { return source_time(frame, true); });
             const bool last = final_input || (c.max_events && processed + 1 >= c.max_events);
             auto report = cumulative_report(strategy, deployment, index + 1, report_deltas,
                 report_accumulator, std::nullopt, last, [&](std::uint64_t hash, const std::string& payload) {
@@ -2627,7 +2797,7 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
                 });
             strategy.clear(strategy.state);
             ++processed;
-            source_timestamp = source_time(frame, source_time);
+            source_timestamp = source_time(frame, false);
             if (c.report_jsonl == ReportJsonlMode::Full) {
                 write_cumulative_line(report_deltas);
             } else if (c.report_jsonl != ReportJsonlMode::Off) {
@@ -2665,7 +2835,9 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
         }
         if (full_snapshot && !stopped && !storage_stop && !(c.max_events && processed >= c.max_events) &&
             index < feed_recorded)
-            throw std::runtime_error("input snapshot omits committed prefix");
+            throw LedgerCannotGoOn("input snapshot omits committed prefix", ": the feed has " + std::to_string(index) + " of the " +
+                std::to_string(feed_recorded) + " inputs that this ledger holds. Put the old feed back and start the same line "
+                "again, or begin anew");
     };
     const auto refresh_final_report = [&] {
         // EOF, stop and budget refusal can reveal the final cursor after its
@@ -2817,6 +2989,7 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
                 apply_record(strategy, c, cursor, end_frame);
                 events = actions(strategy, c, deployment);
             }
+            tell_the_sender(events, false, [&] { return source_timestamp; });
             auto report = cumulative_report(strategy, deployment, end_index + 1, report_deltas,
                 report_accumulator, std::nullopt, true, [&](std::uint64_t hash, const std::string& payload) {
                     ledger.commit_input(end_index, end_canonical, hash, events, payload);
@@ -2863,7 +3036,10 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
         try { service.stop("failed"); } catch (...) {}
         delivery.limit_drain();
         try { delivery.finish(false); } catch (...) {}
-        throw std::runtime_error(reason + "; " + std::to_string(ledger.unsent_count()) + " actions not sent");
+        const auto unsent = "; " + std::to_string(ledger.unsent_count()) + " actions not sent";
+        if (const auto* refusal = dynamic_cast<const LedgerCannotGoOn*>(&error))
+            throw LedgerCannotGoOn(reason, refusal->advice + unsent);
+        throw std::runtime_error(reason + unsent);
     }
     auto pending = ledger.unsent_count();
     pulse(true);
@@ -2972,8 +3148,8 @@ int send_undelivered(Ledger& ledger, const LedgerView& view, const DeliveryOptio
     std::cerr << not_taken;
     if (requested.count)
         std::cerr << 'N' << requested.text().substr(1) << (requested.count == 1
-            ? " was left out: a request for it is still open, so it leaves by itself when the run goes on.\n"
-            : " were left out: a request for them is still open, so they leave by themselves when the run goes on.\n");
+            ? " was left out: `redeliver --control-dir` has asked for it and that is still open, so it leaves by itself when the run goes on.\n"
+            : " were left out: `redeliver --control-dir` has asked for them and that is still open, so they leave by themselves when the run goes on.\n");
     return stopped ? 0 : (failed || pending ? 2 : 0);
 }
 
@@ -3045,12 +3221,7 @@ int ledger_command(int argc, char** argv) {
             return 0;
         }
         try {
-            const auto document = view.routing_document();
-            if (document.empty()) throw std::runtime_error("an older runner wrote this ledger: resume it with run first");
-            const auto routing = restore_routes(document);
-            const auto words = undelivered_words(view, path, routing, view.identity(), Moment::Stopped);
-            std::cerr << (!words.empty() ? words : routing.targets.empty()
-                ? "This run has no address: its orders go to nobody.\n" : kNoneMissing);
+            std::cerr << stopped_words(path);
         } catch (const std::exception& error) {
             std::cerr << "pineforge-live: which orders haven't arrived can't be said: " << error.what() << '\n';
         }
@@ -3073,7 +3244,7 @@ int ledger_command(int argc, char** argv) {
     if (!control_dir.empty() && seen.count("--max-ledger-bytes"))
         throw std::runtime_error("live redelivery uses the running owner's ledger budget; --max-ledger-bytes is for offline redelivery");
     const auto document = view.routing_document();
-    if (document.empty()) throw std::runtime_error("resume this phase-A ledger with run before redelivering");
+    if (document.empty()) throw std::runtime_error(kOldestLayout);
     auto routing = restore_routes(document);
     if (!routing.targets.count(target)) throw std::runtime_error("undefined webhook target: " + target);
     if (!from || from > static_cast<std::uint64_t>(INT64_MAX))
@@ -3111,7 +3282,8 @@ int ledger_command(int argc, char** argv) {
         const auto identifier = sha256_hex(deployment + ":" + std::to_string(getpid()) + ":" +
             std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
         ControlDirectory controls(control_dir, false);
-        if (!ledger_running(path)) throw std::runtime_error("no runner owns this ledger; use offline redeliver");
+        if (!ledger_running(path))
+            throw std::runtime_error("no run is going on with this ledger. Type the same line without --control-dir");
         controls.submit(Json::object({{"schema_version", Json::string("pineforge-redelivery-request/v1")},
             {"deployment", Json::string(deployment)}, {"request_id", Json::string(identifier)},
             {"target", Json::string(target)}, {"from", num(from)}, {"failed_only", Json::boolean(!include_delivered)}}));
@@ -3172,6 +3344,13 @@ int main(int argc, char **argv) {
         if (command == "actions" || command == "status" || command == "redeliver" || command == "report")
             return ledger_command(argc, argv);
         return end_of_run(run(argc, argv));
+    } catch (const LedgerCannotGoOn &e) {
+        std::cerr << "pineforge-live: " << e.what() << e.advice << '\n';
+        std::error_code unknown;
+        if (std::filesystem::exists(ledger_name, unknown))
+            std::cerr << "With an address for your orders a new ledger alone sends every one of them since the end of your history once "
+                         "more: " << kBeginAnew << '\n';
+        return end_of_run(1);
     } catch (const LedgerBudgetExceeded &e) {
         std::cerr << "pineforge-live: " << e.what() << '\n';
         return end_of_run(3);

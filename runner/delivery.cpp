@@ -207,10 +207,10 @@ DeliveryWorker::DeliveryWorker(Ledger& ledger, DeliveryOptions settings,
                                std::map<std::string, HttpOptions> targets,
                                std::optional<std::vector<StoredEvent>> redeliver,
                                std::function<bool()> stopped, std::string control_dir,
-                               std::string deployment)
+                               std::string deployment, OldOrders old)
     : ledger_(ledger), settings_(std::move(settings)), targets_(std::move(targets)),
       redeliver_(std::move(redeliver)), stopped_(std::move(stopped)),
-      control_dir_(std::move(control_dir)), deployment_(std::move(deployment)) {
+      control_dir_(std::move(control_dir)), deployment_(std::move(deployment)), old_(std::move(old)) {
     if (!targets_.empty() || !control_dir_.empty()) worker_ = std::thread([this] {
         try { run(); } catch (...) {
             error_ = std::current_exception();
@@ -238,6 +238,17 @@ void DeliveryWorker::check() const {
 void DeliveryWorker::limit_drain() {
     std::int64_t unset = 0;
     drain_until_.compare_exchange_strong(unset, clock_time() + settings_.total_timeout_ms);
+}
+
+void DeliveryWorker::old_orders(std::uint64_t through, std::uint64_t orders, std::uint64_t time,
+                                const std::function<std::string()>& clock) {
+    std::lock_guard<std::mutex> lock(old_mutex_);
+    if (!unnamed_.orders) { // The intake goes forward in time.
+        unnamed_.clock = clock();
+        unnamed_.oldest = time;
+    }
+    unnamed_.orders += orders;
+    old_through_ = unnamed_.through = through;
 }
 
 void DeliveryWorker::finish(bool cancel) {
@@ -282,6 +293,39 @@ void DeliveryWorker::run() {
         pending[*event.target_id].push_back({event, request_id});
         ++outstanding;
         queue_bytes_ += event.payload.size();
+    };
+    // The old orders that have been named, group by group: up to which place, and when they may leave.
+    std::deque<std::pair<std::uint64_t, DeliveryClock::time_point>> named;
+    std::uint64_t let_go = old_.after, inputs = 0;
+    bool gathering = false, named_before = false;
+    DeliveryClock::time_point gathered_since, last_input;
+    const auto name_the_old = [&] {
+        const auto now = DeliveryClock::now();
+        for (; !named.empty() && named.front().second <= now; named.pop_front()) let_go = named.front().first;
+        if (old_through_ <= (named.empty() ? let_go : named.back().first)) return;
+        if (const auto taken = ledger_.input_count(); !gathering || taken != inputs) {
+            if (!gathering) gathered_since = now;
+            gathering = true;
+            inputs = taken;
+            last_input = now;
+        }
+        // Behind a group that still waits the next one has time until that one leaves, unless the feed rests.
+        if (!finishing_ && now - last_input < std::chrono::milliseconds(named.empty() ? 100 : 1000) &&
+            (!named.empty() || now - gathered_since < std::chrono::seconds(1))) return;
+        decltype(unnamed_) group;
+        {
+            std::lock_guard<std::mutex> lock(old_mutex_);
+            std::swap(group, unnamed_);
+        }
+        error_line(old_.words(group.orders, group.oldest, group.clock, named_before));
+        named.emplace_back(group.through, DeliveryClock::now() + old_.wait);
+        named_before = true;
+        gathering = false;
+    };
+    // While an old order waits, what stands behind it waits, too, whatever its address: an exit must not come ahead of its
+    // entry. What a request asks for has been asked for by name.
+    const auto may_leave = [&](const QueuedDelivery& order) {
+        return order.event.ordinal <= let_go || !order.request_id.empty() || old_through_ <= let_go;
     };
     const auto start = [&](const StoredEvent& event, unsigned retry, const std::string& request_id) {
         const auto& target = *event.target_id;
@@ -362,11 +406,13 @@ void DeliveryWorker::run() {
             requested_after = next->event.ordinal;
             enqueue(next->event, next->request_id);
         }
+        if (old_.words) name_the_old();
         for (;;) {
             auto first = pending.end();
             for (auto position = pending.begin(); position != pending.end(); ++position)
                 if (!position->second.empty() && in_flight[position->first] < settings_.max_in_flight &&
                     !active_ids.count(position->second.front().event.id) &&
+                    (!old_.words || may_leave(position->second.front())) &&
                     (first == pending.end() || position->second.front().event.ordinal < first->second.front().event.ordinal))
                     first = position;
             if (first == pending.end()) break;
@@ -425,13 +471,14 @@ void DeliveryWorker::run() {
                                                    : "(the connection failed or ended)") +
                         " and leaves again in " + seconds_text(settings_.retry_backoff_ms.at(retry)) + ": try " +
                         std::to_string(retry + 2) + " of " + std::to_string(settings_.transport_retries + 1) +
-                        ". If your program has had it, it trades it once more, unless it leaves out a number that it has had.\n");
+                        ". If your program has had it, it trades it once more, unless it leaves out " + kHadBefore + ".\n");
                 } else if (result.status < 200 || result.status > 299) {
                     const auto tries = found->second.retries + 1;
                     error_line("pineforge-live: number " + std::to_string(order_number(attempt.event)) + " got " +
                         (result.status ? "the answer " + std::to_string(result.status)
                                        : "no answer in " + std::to_string(tries) + (tries == 1 ? " try" : " tries")) +
-                        " and does not leave again by itself. Your program may have had it.\n");
+                        " and does not leave again by itself. Your program may have had it. Look into your account now, "
+                        "wait half a minute, or as long as your program and your broker can need, and look once more.\n");
                 }
             }
             if (!retrying) { --outstanding; queue_bytes_ -= attempt.event.payload.size(); }

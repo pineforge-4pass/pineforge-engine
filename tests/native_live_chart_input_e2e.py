@@ -337,9 +337,12 @@ def minute_refusals(root, runner, library):
 
     for name, session, warm, live, text in (
             ("closed-warmup", True, [*minutes, closed], [],
+             # expectation corrected: "A ledger begun with such a bar cannot go on: begin a new one" -> the bar out of the history.
+             # The ledger goes on once the bar is out again, and whoever began a new one sent every order of the run once more.
              "native warmup bar is not aligned to the configured calendar; warmup must contain chart bars at the "
              "input timeframe, labelled at session-aware opening times. The market is closed at timestamp "
-             f"{closing}. A ledger begun with such a bar cannot go on: begin a new one{setting}"),
+             f"{closing}: take this bar out of the history file, then start the same line again. If it is a closing print, and the "
+             "feed sends such prints as well, set --syminfo closing_prints=1 instead"),
             ("gap-warmup", False, around[::2], [], "native warmup has an in-session gap"),
             ("closed-feed", True, minutes, [closed], f"{cadence}the market is closed at timestamp {closing}{setting}"),
             ("gap-feed", False, around[:22], [around[23]],

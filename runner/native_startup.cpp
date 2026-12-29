@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "native_startup.hpp"
 #include "capabilities.hpp"
+#include "store.hpp"
 #include "transport.hpp"
 #include "../src/timezone.hpp"
 
@@ -626,13 +627,13 @@ void require_native_warmup(const NativeConfigValues& spec, const std::vector<pf_
                 bars[static_cast<std::size_t>(result.index) - 1].timestamp, timestamp));
         std::string words = std::string(alignment) + ". The market is closed at timestamp " +
                             std::to_string(timestamp) +
-                            ". A ledger begun with such a bar cannot go on: begin a new one";
+                            ": take this bar out of the history file, then start the same line again";
         if (!prints && trades(timestamp - 1))  // the close itself
-            words += std::string(". If the feed sends closing prints, set ") +
+            words += std::string(". If it is a closing print, and the feed sends such prints as well, set ") +
                      (spec.present ? "closing_prints in the native config" : "--syminfo closing_prints=1") +
-                     "; leave a print in front of a break inside the trading day, such as noon or the end of a night,"
-                     " out of the feed";
-        throw std::runtime_error(words);
+                     " instead: that is another run, so with a ledger begin anew. Leave a print in front of a break inside the"
+                     " trading day, such as noon or the end of a night, out of the history and out of the feed";
+        throw LedgerCannotGoOn(words);
     }
     case pineforge::NativeInputPreflightError::OverlappingSlot:
         throw std::runtime_error("native warmup input intervals overlap");

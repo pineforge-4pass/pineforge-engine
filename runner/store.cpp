@@ -41,10 +41,11 @@ constexpr int lock_wait_ms = 60'000;
     // SQLite errors can quote values. Do not leak an opaque payload or config.
     constexpr const char* failed = "native ledger database operation failed";
     if (code == SQLITE_NOMEM) throw OutOfMemory(failed);
-    // The wait for a lock is over. SQLite's text for that is fixed and quotes nothing.
-    if (code == SQLITE_BUSY && db)
+    // SQLite's text for a code is fixed and quotes nothing: "database is locked" when the wait for a lock is over,
+    // "database or disk is full".
+    if (code != SQLITE_ERROR && db)
         throw std::runtime_error(std::string(failed) + ": SQLite "
-            + std::to_string(sqlite3_extended_errcode(db)) + ", " + sqlite3_errmsg(db));
+            + std::to_string(sqlite3_extended_errcode(db)) + ", " + sqlite3_errstr(code));
     throw std::runtime_error(failed);
 }
 
@@ -804,9 +805,11 @@ void read_undelivered(sqlite3* db, bool summarized, const std::string& target, s
         pending.bind(1, target);
         if (!pending.row() || !pending.integer(0)) return;
     }
+    // An attempt that a runner of the first layout made has no row in the log. Nobody can say what became of it.
     Statement query(db, ("SELECT e.ordinal,e.event_id,e.payload,e.attempts,r.target_id,r.delivery_id,l.ended_at,l.http_status,"
         "(SELECT COUNT(*) FROM delivery_log b WHERE b.event_id=e.event_id AND b.phase='started')>"
-        "(SELECT COUNT(*) FROM delivery_log a WHERE a.event_id=e.event_id AND a.phase='completed' AND a.http_status<>0)," +
+        "(SELECT COUNT(*) FROM delivery_log a WHERE a.event_id=e.event_id AND a.phase='completed' AND a.http_status<>0) "
+        "OR (e.attempts>0 AND NOT EXISTS(SELECT 1 FROM delivery_log c WHERE c.event_id=e.event_id))," +
         (asked ? requested : "0") + "," + missing + " FROM events e JOIN event_routes r ON r.ordinal=e.ordinal "
         "LEFT JOIN delivery_log l ON l.log_id=(SELECT d.log_id FROM delivery_log d WHERE d.event_id=e.event_id "
         "AND d.phase='completed' ORDER BY d.log_id DESC LIMIT 1) WHERE r.target_id=? AND e.ordinal>=? AND " +
@@ -1425,12 +1428,15 @@ Ledger::Ledger(const std::string& path, const std::string& deployment_identity,
         q.bind(1, deployment_identity);
         q.done();
     } else if (!supported_layout(table_count)) {
-        throw std::runtime_error("native ledger is not an empty or supported ledger database");
+        throw LedgerCannotGoOn("native ledger is not an empty or supported ledger database");
     }
     {
         Statement q(impl_->db, "SELECT schema_version,identity FROM metadata WHERE singleton=1");
         if (!q.row() || q.integer(0) != 1 || q.text(1) != deployment_identity)
-            throw std::runtime_error("native ledger deployment identity or schema mismatch (including webhook routing, and one-minute input under a coarser chart); reconcile the old deployment and redeploy with a new ledger");
+            throw LedgerCannotGoOn("native ledger deployment identity or schema mismatch (including webhook routing, and one-minute "
+                "input under a coarser chart); this ledger was begun with another history file, address, routes file, input or other "
+                "option, or with another build of the strategy (compiled again counts, too). If you changed that by mistake, put it "
+                "back, to the letter, and start the old line again. If you want the change, begin anew");
         if (q.row() || scalar(impl_->db, "SELECT COUNT(*) FROM metadata") != 1) database_error();
     }
     exec(impl_->db,
@@ -1527,6 +1533,27 @@ std::uint64_t Ledger::input_count() const {
     return scalar(impl_->queries(), "SELECT COALESCE(MAX(input_index)+1,0) FROM inputs");
 }
 
+// An order of the first layout can have been taken without a row in the log.
+constexpr const char* kHasSent = "SELECT EXISTS(SELECT 1 FROM delivery_log) OR EXISTS(SELECT 1 FROM events WHERE acknowledged=1)";
+
+bool Ledger::has_sent() const {
+    std::lock_guard<std::recursive_mutex> lock(impl_->mutex);
+    return scalar(impl_->queries(), kHasSent);
+}
+
+std::uint64_t Ledger::last_order() const {
+    std::lock_guard<std::recursive_mutex> lock(impl_->mutex);
+    return scalar(impl_->queries(), "SELECT COALESCE(MAX(ordinal),0) FROM events");
+}
+
+std::uint64_t Ledger::input_index(std::uint64_t ordinal) const {
+    std::lock_guard<std::recursive_mutex> lock(impl_->mutex);
+    Statement query(impl_->queries(), "SELECT input_index FROM events WHERE ordinal=?");
+    query.bind(1, ordinal);
+    if (!query.row()) database_error();
+    return query.integer(0);
+}
+
 std::uint64_t Ledger::report_cursor() const {
     std::lock_guard<std::recursive_mutex> lock(impl_->mutex);
     return scalar(impl_->queries(), "SELECT COALESCE(MAX(input_cursor),0) FROM report_snapshots");
@@ -1581,7 +1608,7 @@ void Ledger::commit_input(std::uint64_t index, const std::string& canonical_json
                    old->events[i].target_id == events[i].target_id && old->events[i].delivery_id ==
                    (events[i].delivery_id.empty() ? events[i].id : events[i].delivery_id);
         if (!same || old->report_json != report_json)
-            throw std::runtime_error("native ledger replay differs from committed input, state, events or report");
+            throw LedgerCannotGoOn("native ledger replay differs from committed input, state, events or report", kReplayDiffers);
         return;
     }
     if (index != input_count()) throw std::runtime_error("native ledger input sequence must be contiguous");
@@ -1676,7 +1703,7 @@ void Ledger::verify_report(std::uint64_t cursor, const std::string& report_json,
         const auto old = parse_json(*stored);
         if (!legacy_report || !old.members.count("schema_version") ||
             old.at("schema_version").text() != "pineforge-native-report/v1" ||
-            *stored != legacy_report()) throw std::runtime_error("native replay report mismatch");
+            *stored != legacy_report()) throw LedgerCannotGoOn("native replay report mismatch", kReplayDiffers);
     }
     verify_report_integrity(queries, cursor, *stored, replay.get());
     transaction.commit();
@@ -2151,7 +2178,7 @@ std::vector<StoredEvent> LedgerView::actions_after(std::uint64_t after, std::siz
 
 std::vector<StoredEvent> LedgerView::redelivery_events(const std::string& target,
                                                       std::uint64_t from, bool failed_only) const {
-    if (!impl_->routed) throw std::runtime_error("resume this phase-A ledger with run before redelivering");
+    if (!impl_->routed) throw std::runtime_error(kOldestLayout);
     std::string sql = "SELECT e.ordinal,e.event_id,e.payload,e.attempts,r.target_id,r.delivery_id FROM events e "
                       "JOIN event_routes r ON r.ordinal=e.ordinal WHERE r.target_id=? AND e.ordinal>=?";
     if (failed_only)
@@ -2165,10 +2192,12 @@ std::vector<StoredEvent> LedgerView::redelivery_events(const std::string& target
     return result;
 }
 
+bool LedgerView::has_sent() const { return scalar(impl_->db, kHasSent); }
+
 void LedgerView::visit_undelivered(const std::string& target, std::uint64_t from,
                                    const UndeliveredVisitor& visit) const {
     if (!scalar(impl_->db, "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='redelivery_requests'"))
-        throw std::runtime_error("an older runner wrote this ledger: resume it with run first");
+        throw std::runtime_error(kOldestLayout);
     read_undelivered(impl_->db, impl_->summarized, target, from, visit);
 }
 

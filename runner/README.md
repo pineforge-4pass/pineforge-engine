@@ -953,7 +953,9 @@ enough, leave out the script and `-DCURL_DIR`.
 
 The engine's own tests are more than two thousand further programs. For them configure with
 `-DPINEFORGE_BUILD_TESTS=ON`, build again and call
-`ctest --test-dir build-live --output-on-failure`.
+`ctest --test-dir build-live --output-on-failure`. The runner's tests play prices of long ago. So
+CTest sets `PINEFORGE_LIVE_START_PAUSE_SECONDS=0` for them, else each start with an address would
+wait [30 seconds](#orders-from-before-the-start). Set it as well when you call one of them by hand.
 
 `PINEFORGE_BUILD_LIVE_RUNNER` is **OFF** by default. Core-only engine users gain no SQLite,
 networking or cryptography dependencies. The optional runner requires
@@ -1182,6 +1184,11 @@ pineforge-live: notice: before the first new input the strategy holds long 2 at 
 Orders that still wait are not in this line, and a module without the current
 engine layout stamp gets none. Your broker bridge must reconcile actual
 account state before enabling submission; the runner does not read it.
+With an address a new ledger has one line more, for an exit can come hours later:
+
+```text
+pineforge-live: notice: orders.sqlite3 is a new ledger. Before its first order leaves, your account has to hold what the strategy holds by your history: long 2 at 101.5 "Long".
+```
 
 What the engine has to warn about comes on stderr, too, each warning once: those of the
 warmup and the recorded inputs ahead of that line, a later one behind the input that brought
@@ -1300,7 +1307,8 @@ old ledger for audit.
 Reconcile open positions with the receiver or broker before enabling a
 replacement deployment: the runner does not close, migrate or reconcile
 external positions. A fresh ledger transfers neither old unsent actions nor
-open positions. Redeploy with a **new ledger**, on chart-spaced warmup and feeds or,
+open positions, and it sends every action since the end of the warmup once more, so
+let the new warmup reach up to now. Redeploy with a **new ledger**, on chart-spaced warmup and feeds or,
 with `--mode bars`, on the one-minute bars themselves. Restoring the old
 configuration does not make the old ledger runnable with the new binary. Do not change
 the session/timezone to bypass calendar admission.
@@ -1611,8 +1619,8 @@ Replay fails closed if changed timezone rules or session configuration make
 recorded input incompatible with the calendar. A cadence or input-gap refusal
 can indicate this change, even when the feed bytes are unchanged. Restore the
 original compatible environment and configuration, or reconcile the old
-deployment and redeploy with a new ledger; do not relabel recorded bars to
-bypass the refusal.
+deployment and redeploy with a new ledger, behind a warmup that reaches up to now;
+do not relabel recorded bars to bypass the refusal.
 
 Files and HTTP snapshots normally repeat the full normalized event prefix;
 matching records are skipped, changed records are refused. `--from-input N`
@@ -1632,7 +1640,7 @@ normalized tick/bar/time events.
 commits one more input, `{"type":"stream_end"}`, with the actions and the report of the last
 chart bar, if that bar's trading is over; a bar that still forms isn't calculated.
 `inputs_committed` counts this input, too. The ledger is final after it: a further input is
-refused, and you begin a new ledger. A stop by a signal, by `--max-events` or by the
+refused, and you begin a new ledger, behind a warmup that reaches up to now. A stop by a signal, by `--max-events` or by the
 ledger's limit leaves the ledger open, and so does every run without the option.
 
 The webhook payload schema is `pineforge-native-order-action/v1`:
@@ -1736,7 +1744,9 @@ Under `--process-memory-limit` the state goes to the disk and comes back in
 pieces, so it can be larger than the memory of the run.
 
 With another build of the script, or with other settings, the ledger refuses the
-start, whether there is a state or not. Such a run needs a new ledger. You can add a
+start, whether there is a state or not. Such a run needs a new ledger, and a warmup
+that reaches up to now: a new ledger alone sends every action since the end of the old
+warmup once more. You can add a
 day off or a short day to the lists and keep the ledger. But the state was saved
 without that day, so the next start plays every input again, once.
 
@@ -1832,9 +1842,9 @@ your own applications, never exchanges or fill-ingestion endpoints.
   - updates that target's status (last error, redacted; failure count; time of last success);
   - writes one structured log line;
   - and goes on with the next actions. A failed action never parks newer actions behind its retries.
-- **Bounded transport retries.** A connection failure, a timeout before any response, or a reset is retried at most 2 times, after 1 s and then 2 s. The retries run beside newer actions and never delay them. Each has a line on stderr with the action's number, for a receiver that has acted and answers too late gets the same action again: `pineforge-live: number 14 got no answer in time (5 seconds) and leaves again in 1 second: try 2 of 3. …` An HTTP error response (any non-2xx, redirects included) is final, so it is shown and not retried. When an action does not leave again by itself, a last line says so: `pineforge-live: number 14 got no answer in 3 tries and does not leave again by itself. Your program may have had it.`, or `got the answer 500`.
+- **Bounded transport retries.** A connection failure, a timeout before any response, or a reset is retried at most 2 times, after 1 s and then 2 s. The retries run beside newer actions and never delay them. Each has a line on stderr with the action's number, for a receiver that has acted and answers too late gets the same action again: `pineforge-live: number 14 got no answer in time (5 seconds) and leaves again in 1 second: try 2 of 3. …` An HTTP error response (any non-2xx, redirects included) is final, so it is shown and not retried. When an action does not leave again by itself, a last line says so: `pineforge-live: number 14 got no answer in 3 tries and does not leave again by itself. Your program may have had it. Look into your account now, wait half a minute, or as long as your program and your broker can need, and look once more.`, or `got the answer 500`.
 - **Nothing is lost.** Every action and every delivery result stays in the ledger. `pineforge-live redeliver --ledger L --deployment D --target T [--from N] [CHOICE]` sends what has not arrived, or [what you choose](#orders-that-have-not-arrived), with the same `delivery_id`, and records each new attempt. N is the global action ordinal; deployment D must match `metadata.identity`. Offline redelivery refuses while the runner owns the ledger, counts selected/delivered/failed/pending, exits 2 for selected failed/pending actions, and reads only the selected target's secret. Add `--control-dir PATH` for [live submission](#live-redelivery-control-files). `pineforge-live actions --follow` streams every committed action, whatever happened to its delivery.
-- **Restart.** After the usual replay verification, an action that was committed but has no delivery result yet (the process died before sending, or mid-request) is sent once. If one was mid-request, it may have arrived, and the start [waits 30 seconds](#orders-that-have-not-arrived) before anything leaves. An action whose delivery failed is not re-sent automatically; `redeliver` does that. A stop gives up the retries that are still open, so an action whose first try has failed by then has failed.
+- **Restart.** After the usual replay verification, an action that was committed but has no delivery result yet (the process died before sending, or mid-request) is sent once. It [waits 30 seconds](#orders-from-before-the-start) first, unless the stop was a short one and none was mid-request. An action whose delivery failed is not re-sent automatically; `redeliver` does that. A stop gives up the retries that are still open, so an action whose first try has failed by then has failed.
 - **End of input.** At the end of its input the runner sends every action it has committed before it exits, so a run that ends normally never exits 0 with its last action unsent. Only a signal, the storage budget or a fatal error can leave actions unsent; they go out on restart or with `redeliver`.
 - **Acceptance order after redelivery.** A later action can be accepted before an earlier action whose first attempt failed finally and which is explicitly redelivered later. `redeliver --undelivered-only` sends one action after the other. The other two choices start in commit order, up to `max_in_flight` at once, and can arrive out of order. Global first-acceptance order is not guaranteed across these selections. Receivers still deduplicate by `delivery_id` and use action `sequence` for logical ordering.
 - **Fatal exit:** delivery drains without retries for at most one `total_timeout_ms` in total, regardless of targets or action count. The final error reports the number of actions with no delivery result, and behind it the run says [which orders have not arrived](#orders-that-have-not-arrived). SIGINT/SIGTERM promptly cancel delivery, including EOF drain and redelivery, and exit 0; see [service operation](#service-operation).
@@ -1854,7 +1864,7 @@ Number 11 was on its way when the run stopped: it may have arrived, and it leave
 8 orders were tried in vain and do NOT leave by themselves: numbers 3, 4, 5, 6, 7 and 3 more. Your program hasn't answered them with a yes; it may have had them all the same.
 The next line shows what these orders are, and sends nothing:
 pineforge-live actions --ledger orders.sqlite3 --after 2
-If your program doesn't leave out a number that it has had, acts on each message as it comes, or if you have settled one of these by hand, don't start this ledger again and send nothing from it: look into your account, and begin anew by steps 3 and 5 under "Before you name an address for the orders" on https://github.com/pineforge-4pass/pineforge-engine/issues/1810
+If your program doesn't leave out a number of the same run (its "deployment") that it has had, acts on each message as it comes, or if you have settled one of these by hand, don't start this ledger again and send nothing from it: look into your account, and begin anew by steps 3 and 5 under "Before you name an address for the orders" on https://github.com/pineforge-4pass/pineforge-engine/issues/1810
 Only if none of this is so (it waits for a missing number and leaves out one that it has had), type this before you start again. It sends once more what your program hasn't answered with a yes, one after the other, at today's price:
 pineforge-live redeliver --ledger orders.sqlite3 --deployment DEPLOYMENT --target default --undelivered-only --from 3
 ```
@@ -1868,10 +1878,9 @@ pineforge-live redeliver --ledger orders.sqlite3 --deployment DEPLOYMENT --targe
   newer ones it is named with its day, and the command leaves it out. If only such orders are
   missing, the command sends them: type it only if you haven't settled them by hand and your
   program still waits for them.
-- At a start the words come only a moment ahead of the orders that leave by themselves, with
-  one exception: if an order that may have arrived leaves once more, the run waits 30 seconds
-  between the words and all orders, in a service as well. Ctrl-C or SIGTERM in these seconds
-  keeps all of them back, and the ledger stays as it was.
+- At a start the orders that leave by themselves [wait 30 seconds](#orders-from-before-the-start)
+  behind the words. Ctrl-C or SIGTERM in these seconds keeps all of them back, and the ledger
+  stays as it was.
 - To read the words before a start, ask `pineforge-live status --ledger L`: it says the same,
   or `No order is missing.`, and sends nothing. While a run is going on it says that instead.
 - At a start the run holds the ledger: stop it with Ctrl-C before you type the command.
@@ -1890,8 +1899,8 @@ pineforge-live redeliver --ledger orders.sqlite3 --deployment DEPLOYMENT --targe
 
 | Choice | What it sends |
 |---|---|
-| `--undelivered-only`, also without a choice | what has never been taken: never tried, or tried in vain. One after the other, each with its transport retries. It stops at the first one that isn't taken, and names it |
-| `--failed-only` | what failed at its last attempt |
+| `--undelivered-only`, also without a choice | what your program has never answered with a yes: never tried, or tried in vain; it may have had it all the same. One after the other, each with its transport retries. It stops at the first one that isn't taken, and names it |
+| `--failed-only` | what got no yes at its last attempt; your program may have had it |
 | `--include-delivered --yes` | every order once more, also those that have been taken: a receiver that acts on each message trades them twice. Without `--yes` it says how many there are and sends nothing |
 
 `pineforge-live --version` says which program you have. This one is `2.0.2-repaired`: 2.0.2
@@ -1900,6 +1909,36 @@ the same ledgers. The program of 2.0.2 doesn't know `--version`, its `status` sa
 of missing orders, and its `redeliver` without `--failed-only` sends every order again, also
 those that have been taken. It refuses `--undelivered-only` and sends nothing, so the command
 above does no harm there.
+
+#### Orders from before the start
+
+An order is old if its price is older than this start of the run: a trade by its own time, a
+bar by its close, several trades in one line by the oldest of them. So is one that waits in the
+ledger, and, from a ledger that has never sent an order, one that comes with the first new trade
+(`--mode ticks`), for a bar of the warmup has decided it, and an earlier trade can have carried it
+out. Another ledger can have sent such an order already: behind a mistyped `--ledger`, a lost
+ledger or an old copy of it, or in another folder, the same feed makes the same orders once more.
+For everybody else it is late. So none leaves before it has been named for 30 seconds, in a
+service as well:
+
+```text
+pineforge-live: notice: 4 orders come from before this start, the oldest with a price that is 2 hours old (2026-12-29 09:30, America/New_York). They leave in 30 seconds, at today's price, and no new order leaves ahead of them.
+pineforge-live: notice: if another ledger has sent them already, or if they are too late for you, press Ctrl-C now: none of them has left. Then type that ledger's name. Or begin with a history up to now: look into your account, and begin anew by steps 3 and 5 under "Before you name an address for the orders" on https://github.com/pineforge-4pass/pineforge-engine/issues/1810
+pineforge-live: notice: if you know them, as from step 4 there, and want them, let it run.
+```
+
+- The feed is read on meanwhile. The run gathers these orders until the feed ends or pauses, for
+  a second at the most. What comes later is a group of its own, with its own 30 seconds; by then
+  the group before it can have left, and its words say so.
+- An order with a new price never waits, unless an old one still does: then it leaves behind that
+  one, also if it goes to another target, for an exit must not come ahead of its entry.
+- Behind a short stop nothing waits: from a ledger that has sent before, orders whose oldest
+  price is younger than a minute leave at once. One that was on its way at the stop waits all the
+  same, for it may have arrived.
+- What a [request](#live-redelivery-control-files) asks for beside a running program leaves at
+  once.
+- `PINEFORGE_LIVE_START_PAUSE_SECONDS`, 0 to 30, shortens the wait, for tests that play recorded
+  prices. With 0 no order is named and none waits. Each start with an address says so.
 
 ### 6. Idempotency and security
 - `delivery_id` = SHA-256 of `{"event_id","target_id"}`, sent as `Idempotency-Key`; the original `event_id` goes in `X-PineForge-Event-Id`. Both are stable across retries and restarts.
@@ -1924,8 +1963,11 @@ An action at a target whose in-flight limit is reached stays durable and
 unsent until that target has a slot; it never blocks computation or another
 target. New actions take priority over due transport retries.
 
-The routing file bytes join deployment identity. Restore the original file
-or choose a new ledger after any routing configuration change. Secrets are
+The routing file bytes join deployment identity. After any routing configuration
+change restore the original file, or begin anew by steps 3 and 5 under "Before you
+name an address for the orders" on
+https://github.com/pineforge-4pass/pineforge-engine/issues/1810: a new ledger alone
+sends every action since the end of the history once more. Secrets are
 read from the environment at startup, so rotating their values does not
 change deployment identity or payload bytes.
 

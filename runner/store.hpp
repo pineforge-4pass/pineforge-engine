@@ -9,11 +9,36 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace pineforge::live {
 
 inline constexpr std::uint64_t kDefaultReportCheckpointInterval = 1024;
+
+// How somebody begins anew: one wording for the whole program.
+inline constexpr const char* kBeginAnew =
+    "look into your account, and begin anew by steps 3 and 5 under \"Before you name an address for the orders\" on "
+    "https://github.com/pineforge-4pass/pineforge-engine/issues/1810";
+
+// A refusal that leads somebody to a new ledger, for the same line does not go on with this one. A new one knows of no
+// order: whatever is handed in again leaves again. main() says so behind each of them, where there is a ledger.
+struct LedgerCannotGoOn : std::runtime_error {
+    // Only for the end of a run. A saved state that is turned down for the same reason ends nothing.
+    std::string advice;
+    explicit LedgerCannotGoOn(const std::string& reason, std::string what_to_do = {})
+        : std::runtime_error(reason), advice(std::move(what_to_do)) {}
+};
+
+// For somebody who only wants to look, or to send what is missing: it names no run as the way, but says what one does.
+inline constexpr const char* kOldestLayout =
+    "a much older version wrote this ledger, and it can't be read like this. A run with it brings it up to date, and thirty seconds "
+    "behind its start it sends whatever hasn't been taken";
+
+// Behind a replay that doesn't give what the ledger holds. A day that is named too late is the usual cause.
+inline constexpr const char* kReplayDiffers =
+    ": with this line the ledger's own inputs don't give the same as before. Put back what you have changed, to the letter, "
+    "such as a day off or a short day that has passed already, and start the old line again, or begin anew";
 
 struct LedgerOptions {
     // First boundary; later boundaries double: K, 2K, 4K, ...
@@ -158,6 +183,9 @@ public:
     Ledger& operator=(Ledger&&) = delete;
 
     std::uint64_t input_count() const;
+    bool has_sent() const; // Has any order ever begun to leave from this ledger?
+    std::uint64_t last_order() const; // The place of the newest one, 0 without any.
+    std::uint64_t input_index(std::uint64_t ordinal) const; // Of the input that has brought this order.
     std::uint64_t report_cursor() const;
     std::optional<RecordedInput> input(std::uint64_t index) const;
     // Keep the immutable row alive through verify_report so it can use the
@@ -231,6 +259,7 @@ public:
                                               std::uint64_t from, bool failed_only) const;
     void visit_undelivered(const std::string& target, std::uint64_t from,
                            const UndeliveredVisitor& visit) const;
+    bool has_sent() const;
     std::string status_json(std::uint64_t* steps = nullptr) const;
     std::string report_json(std::optional<std::uint64_t> cursor = std::nullopt,
                             ReportReadStats* stats = nullptr) const;

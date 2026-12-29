@@ -7,6 +7,9 @@ A receiver of its own stands in the broker's place for each scene. It writes dow
 each order as the scene wants it, takes some milliseconds for it, another time for each, and never keeps a
 connection. Orders are named by their number, `sequence`. With a third argument, the program of an earlier
 release, three more scenes play both programs on one ledger.
+
+The bars lie in the days to come, for a live run gets prices from behind its start. Orders out of older prices are named
+and wait: scenes of their own begin some hours ago.
 """
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
@@ -17,6 +20,8 @@ import os
 from pathlib import Path
 import pty
 import re
+import resource
+import shlex
 import shutil
 import signal
 import socket
@@ -28,10 +33,21 @@ import threading
 import time
 
 runner, library = (str(Path(name).resolve()) for name in sys.argv[1:3])
+AT_THE_END = str(Path(library).with_name('issue_1165_live_stream_end_strategy.so'))   # its exit comes when the day's last bar ends
 earlier = str(Path(sys.argv[3]).resolve()) if len(sys.argv) > 3 else None
-environment = dict(os.environ, UNDELIVERED_HMAC='a-made-up-word')
+PAUSE = 'PINEFORGE_LIVE_START_PAUSE_SECONDS'   # for the tests that play old prices: here the program is as everybody has it
+environment = {name: value for name, value in os.environ.items() if name != PAUSE} | {'UNDELIVERED_HMAC': 'a-made-up-word'}
 STEPS = 'https://github.com/pineforge-4pass/pineforge-engine/issues/1810'
-BAR = 180_000
+BAR, DAY = 180_000, 86_400_000
+TO_COME = (int(time.time() * 1000) // DAY + 2) * DAY
+
+
+def now():
+    return int(time.time() * 1000)
+
+
+def hours_ago(hours):
+    return (now() - hours * 3_600_000) // BAR * BAR
 
 
 class Receiver:
@@ -42,6 +58,7 @@ class Receiver:
     def __init__(self):
         self.keeps, self.plan, self.every, self.free, self.lock = False, {}, 204, threading.Event(), threading.Lock()
         self.wire = []      # (number, answer), as they arrive
+        self.times = []     # and when
         self.taken = []     # the numbers that were answered with 200 to 299
         self.traded = []    # what a program that remembers nothing has done: the bar's time and the leg, once for each arrival
         self.identities = {}
@@ -57,6 +74,7 @@ class Receiver:
                     answers = owner.plan.get(number) or [owner.every]
                     answer = answers.pop(0) if len(answers) > 1 else answers[0]
                     owner.wire.append((number, answer))
+                    owner.times.append(time.monotonic())
                     owner.traded.append((action['timestamp'], action['order']['leg']))
                     owner.identities.setdefault(number, set()).add((action['event_id'], self.headers['Idempotency-Key']))
                     taken = isinstance(answer, int) and 200 <= answer < 300
@@ -111,7 +129,7 @@ class Screen:
     """What one run says, as it comes: on a terminal, or behind a pipe as in a container or with `| tee`."""
 
     def __init__(self, terminal):
-        self.bytes = b''
+        self.bytes, self.parts = b'', []
         self.reads, self.writes = pty.openpty() if terminal else os.pipe()
         self.reader = threading.Thread(target=self.read, daemon=True)
 
@@ -123,20 +141,27 @@ class Screen:
             except OSError:   # a terminal says so when the run has ended
                 part = b''
             self.bytes += part
+            self.parts.append((time.monotonic(), len(self.bytes)))
         os.close(self.reads)
 
     def text(self):
         return self.bytes.decode().replace('\r\n', '\n')
 
+    def when(self, text):
+        """The time at which this stood there for the first time."""
+        return next(at for at, length in self.parts if text.encode() in self.bytes[:length])
+
 
 class Scene:
     """One ledger in a folder of its own, with the runs that go on with it."""
 
-    def __init__(self, root, name, routes=None, program=runner):
+    def __init__(self, root, name, routes=None, program=runner, begins=TO_COME, chart=('--script-tf', '3', '--mode', 'bars'),
+                 strategy=library, feed='-'):
         self.folder, self.program, self.first, self.bars, self.process, self.says = root / name, program, 0, 0, None, None
+        self.begins, self.chart, self.trades, self.strategy, self.feed = begins, chart, 0, strategy, feed
         self.folder.mkdir()
         self.receiver = Receiver()
-        (self.folder / 'warmup.csv').write_text('timestamp,open,high,low,close,volume\n0,100,101,99,100,4\n')
+        (self.folder / 'warmup.csv').write_text(f'timestamp,open,high,low,close,volume\n{begins},100,101,99,100,4\n')
         self.ledger = 'orders.sqlite3'
         self.options = ['--webhook-url', self.receiver.url]
         if routes:
@@ -153,31 +178,58 @@ class Scene:
 
     def query(self, sql):
         """Reads the ledger beside the run that writes it."""
+        begun = time.monotonic()
         while True:
             try:
                 with closing(sqlite3.connect(f'file:{self.folder / self.ledger}?mode=ro', uri=True, timeout=0)) as book:
                     return book.execute(sql).fetchall()
             except sqlite3.OperationalError:
+                if time.monotonic() - begun > 60:   # there is none
+                    raise
                 time.sleep(0.01)
 
-    def begin(self, *more, program=None, terminal=False):
-        """The same line again goes on with the ledger. Where an order may come twice by it, it waits its thirty seconds."""
+    def line(self, *more, program=None, feed=None):
+        return [program or self.program, 'run', '--strategy', self.strategy, '--warmup', 'warmup.csv', *self.chart,
+                '--symbol', 'TEST:MOCK', '--feed', feed or self.feed, '--allow-insecure-http', '--ledger', self.ledger,
+                '--from-input', str(self.bars), *self.options, *more]
+
+    def begin(self, *more, program=None, terminal=False, pause=None, signals=True):
+        """The same line again goes on with the ledger. Where an order may come twice by it, it waits its thirty seconds.
+        `pause` shortens them; with 0 nothing waits, as if the prices had come when they were new."""
         self.says = Screen(terminal)
         self.process = subprocess.Popen(
-            [program or self.program, 'run', '--strategy', library, '--warmup', 'warmup.csv', '--script-tf', '3',
-             '--symbol', 'TEST:MOCK', '--mode', 'bars', '--feed', '-', '--allow-insecure-http', '--ledger', self.ledger,
-             '--from-input', str(self.bars), *self.options, *more],
-            cwd=self.folder, env=environment, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.says.writes, text=True)
+            self.line(*more, program=program), cwd=self.folder, env=environment | ({} if pause is None else {PAUSE: str(pause)}),
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.says.writes, text=True, restore_signals=signals)
         os.close(self.says.writes)
         self.says.reader.start()
         return self
 
     def bar(self, k):
-        return {'ts_open': k * BAR, 'o': 100 + k % 5, 'h': 106, 'l': 99, 'c': 101 + k % 5, 'v': 4}
+        return {'ts_open': self.begins + k * BAR, 'o': 100 + k % 5, 'h': 106, 'l': 99, 'c': 101 + k % 5, 'v': 4}
 
     def row(self):
         self.bars += 1
         return json.dumps({'type': 'bar', 'bar': self.bar(self.first + self.bars)})
+
+    def tick(self, at):
+        self.trades += 1
+        return {'type': 'tick', 'ts': at, 'seq': self.trades, 'price': 101, 'qty': 1}
+
+    def trade(self, *times):
+        """Single trades, each with a time of its own."""
+        for at in times:
+            self.bars += 1
+            self.process.stdin.write(json.dumps(self.tick(at)) + '\n')
+        self.process.stdin.flush()
+
+    def trades_in_one_line(self, *times):
+        self.bars += 1
+        self.process.stdin.write(json.dumps([self.tick(at) for at in times]) + '\n')
+        self.process.stdin.flush()
+
+    def another_ledger(self, name):
+        """The same line with another ledger's name: the feed hands in once more what it has handed in."""
+        self.ledger, self.bars, self.trades = name, 0, 0
 
     def anew(self):
         """Steps 3 and 5 of the list: a new history that ends with the last bar that the run has had, and a new ledger."""
@@ -191,8 +243,19 @@ class Scene:
         while self.bars < 2 * count:
             self.process.stdin.write(self.row() + '\n')
         self.process.stdin.flush()
+        self.holds(count)
+
+    def holds(self, count):
+        """Waits until the ledger holds so many orders."""
         wait_for(lambda: self.process.poll() is not None or
                  self.query('SELECT COUNT(*) FROM events WHERE payload LIKE \'%"event":"order_action"%\'') == [(count,)])
+
+    def sees(self, text):
+        """Waits until this stands on the screen, and two seconds more, in which nothing may leave."""
+        wait_for(lambda: self.process.poll() is not None or text in self.says.text())
+        mark = len(self.receiver.wire)
+        time.sleep(2)
+        assert self.process.poll() is None and len(self.receiver.wire) == mark, self.says.text()
 
     def answered(self, *numbers):
         """Waits until each of these orders has a finished attempt."""
@@ -215,6 +278,7 @@ class Scene:
         self.says.reader.join()
         self.screen = self.says.text()
         assert self.process.returncode == code, (self.process.returncode, self.summary, self.screen)
+        assert self.begins != TO_COME or not named(self.screen), self.screen   # no word of old orders where there are none
         return words(self.screen)
 
     def book(self):
@@ -286,6 +350,13 @@ def wait_for(there):
         time.sleep(0.01)
 
 
+def named(screen):
+    """The groups of old orders that the screen names: how many, and the seconds that they wait."""
+    return [(int(count), int(seconds)) for count, seconds in re.findall(
+        r"notice: (\d+) (?:more )?orders? comes? from before this start, .*leaves? in (\d+) seconds?, at today's price, and no new "
+        r'order leaves ahead of (?:it|them)\.', screen)]
+
+
 def words(screen):
     """The screen without the log's lines and without what the runner says of other things."""
     told = [line for line in screen.splitlines() if not line.startswith(('{', 'pineforge-live: '))]
@@ -293,7 +364,7 @@ def words(screen):
     # sends and of any "start again". Old orders alone have a condition of their own in front of theirs.
     warned = False
     for before, line in zip(['', *told], told):
-        warned = DANGER in line or warned and not re.match(r'\d+ (older )?orders? |Numbers? ', line)
+        warned = DANGER in line or LATE_DANGER in line or warned and not re.match(r'\d+ (older )?orders? |Numbers? ', line)
         sends = ' redeliver ' in line or line.startswith(REST)
         assert warned or not sends or before.startswith('If you have settled ') or line.startswith('If you have settled '), told
     return told
@@ -312,12 +383,32 @@ ON_ITS_WAY = 'Number {} was on its way when the run stopped: it may have arrived
 OLD_ALONE = '1 older order was tried in vain and does NOT leave by itself: number {} ({}).' + NO_YES
 OLD_TOO = '1 older order was tried in vain, too: number {} ({}).' + NO_YES
 ANEW = f'look into your account, and begin anew by steps 3 and 5 under "Before you name an address for the orders" on {STEPS}'
-DANGER = ("If your program doesn't leave out a number that it has had, acts on each message as it comes, or if you have settled one "
-          'of these by hand, ')
+HAD = 'a number of the same run (its "deployment") that it has had'
+DANGER = f"If your program doesn't leave out {HAD}, acts on each message as it comes, or if you have settled one of these by hand, "
+LATE_DANGER = (f"If your program doesn't leave out {HAD}, acts on each message as it comes, or if another ledger has sent one of these "
+               'or you have settled it by hand, ')
 NOT_AGAIN = f"{DANGER}don't start this ledger again: {ANEW}"
 NOT_THAT = f"{DANGER}don't start this ledger again and send nothing from it: {ANEW}"
 STOP_IT = f'{DANGER}stop this run (Ctrl-C), {ANEW}'
 PRESS_NOW = f'{DANGER}press Ctrl-C now, {ANEW}'
+LATE_PRESS_NOW = f"{LATE_DANGER}press Ctrl-C now. Then type that ledger's name, or {ANEW}"
+# A price's age and time, as the screen has them.
+PRICE = r'a price that is \d+ (?:second|minute|hour|day)s? old \(\d{4}-\d\d-\d\d \d\d:\d\d, UTC\)'
+THEM = [f"pineforge-live: notice: if another ledger has sent them already, or if they are too late for you, press Ctrl-C now: none of them "
+        f"has left. Then type that ledger's name. Or begin with a history up to now: {ANEW}",
+        'pineforge-live: notice: if you know them, as from step 4 there, and want them, let it run.']
+IT = [f"pineforge-live: notice: if another ledger has sent it already, or if it is too late for you, press Ctrl-C now: it hasn't left. "
+      f"Then type that ledger's name. Or begin with a history up to now: {ANEW}",
+      'pineforge-live: notice: if you know it, as from step 4 there, and want it, let it run.']
+# Behind a later group the right ledger's name alone heals nothing any more.
+LATER_ONES = ('pineforge-live: notice: if another ledger has sent them already, or if they are too late for you, press Ctrl-C now: none of '
+              f'these has left, but those that were named before can have. So {ANEW}')
+LATER_ONE = ('pineforge-live: notice: if another ledger has sent it already, or if it is too late for you, press Ctrl-C now: it '
+             f"hasn't left, but those that were named before can have. So {ANEW}")
+NEW_LEDGER = ('pineforge-live: notice: {} is a new ledger. Before its first order leaves, your account has to hold what the strategy holds '
+              'by your history: {}.')
+ANOTHER = 'If you meant another ledger, type its name: nothing has left from this one.'
+A_NEW_ONE = f'With an address for your orders a new ledger alone sends every one of them since the end of your history once more: {ANEW}'
 OUT_ALREADY = f'What leaves now is out by the time you read this. {STOP_IT}'
 REST = 'Only if none of this is so (it waits for a missing number and leaves out one that it has had), '
 JUST_START = f'{REST}just start the same line again.'
@@ -331,16 +422,24 @@ OLD_SETTLED = ('If you have settled it by hand and your program goes on without 
 ONE_NEVER = '1 order never left: it leaves by itself {}.'
 SETTLED = f"If you have settled it by hand, don't start this ledger again: {ANEW}"
 SETTLED_NOW = f'What leaves now is out by the time you read this. If you have settled it by hand, stop this run (Ctrl-C), {ANEW}'
-HAS_TO = ('pineforge-live: notice: your program has to act on the orders in the order of their "sequence", to leave out a number that '
-          'it has had, and to answer each one with a yes (200 to 299) within {}.')
-GIVEN_UP = 'pineforge-live: number {} got {} and does not leave again by itself. Your program may have had it.'
+HAS_TO = (f'pineforge-live: notice: your program has to act on the orders in the order of their "sequence", to leave out {HAD}, also '
+          'after a restart of its own, and to answer each one with a yes (200 to 299) within {}.')
+GIVEN_UP = ('pineforge-live: number {} got {} and does not leave again by itself. Your program may have had it. Look into your account '
+            'now, wait half a minute, or as long as your program and your broker can need, and look once more.')
 WITHOUT = 'pineforge-live: notice: without an answer in that time '
 # The heading stands just so at the top of the list. Whoever changes it here has to change it there, and the other way round.
 ONLY_ONCE = (WITHOUT + "the same order leaves again, up to {} times in all. If your program can't leave out a number: how each order is "
              'sent only once, and what you give up for it, stands under "Your program can\'t leave out a number that it has had?" at '
              f'the top of {STEPS}')
 NONE_MISSING = 'No order is missing.'
+OTHER_LINE = ('pineforge-live: native ledger deployment identity or schema mismatch (including webhook routing, and one-minute input under '
+              'a coarser chart); this ledger was begun with another history file, address, routes file, input or other option, or with '
+              'another build of the strategy (compiled again counts, too). If you changed that by mistake, put it back, to the letter, '
+              'and start the old line again. If you want the change, begin anew')
+OLDEST = ("a much older version wrote this ledger, and it can't be read like this. A run with it brings it up to date, and thirty seconds "
+          "behind its start it sends whatever hasn't been taken")
 GOING_ON ="A run is going on with this ledger. Ask again when it is stopped: then this says which orders haven't arrived."
+TRADES = ('--script-tf', '3', '--mode', 'ticks')
 SCENES = []
 
 
@@ -465,7 +564,7 @@ def an_answer_that_comes_too_late(root):
         return [line for line in s.screen.splitlines() if line.startswith('pineforge-live: ' + what)]
 
     again = ('pineforge-live: number 2 got no answer in time (5 seconds) and leaves again in {}: try {} of 3. If your program has '
-             'had it, it trades it once more, unless it leaves out a number that it has had.')
+             f'had it, it trades it once more, unless it leaves out {HAD}.')
     s = Scene(root, 'late')
     s.receiver.plan = {2: ['hold'], 3: ['hold'], 4: ['cut']}
     s.begin()
@@ -535,7 +634,7 @@ def somebody_else_holds_the_ledger(root):
 
 @scene
 def whoever_goes_by_the_notice(root):
-    """A routes file, and a program that can't leave out a number. The notice sends its owner to the list and names no new ledger:
+    """A routes file, and a program that can't leave out a number. The notice sends its owner to the list and advises no new ledger:
     one knows of no order, and whatever is handed in again would leave again. The list says: the changed file, which this ledger
     refuses, and steps 3 and 5, a new ledger behind a new history that ends where the run has ended. So nothing comes twice."""
     s = Scene(root, 'by-the-notice', routes={'delivery': {'transport_retries': 2, 'retry_backoff_ms': [50, 50]}})
@@ -545,7 +644,8 @@ def whoever_goes_by_the_notice(root):
     s.end('input')
     assert s.receiver.wire.count((2, 'cut')) == 3, s.receiver.wire
     told = s.screen.splitlines()
-    assert HAS_TO.format('60 seconds') in told and ONLY_ONCE.format(3) in told and 'new ledger' not in s.screen, s.screen
+    assert HAS_TO.format('60 seconds') in told and ONLY_ONCE.format(3) in told, s.screen
+    assert [line for line in told if 'new ledger' in line] == [NEW_LEDGER.format('orders.sqlite3', 'nothing')], s.screen
     s.begin('--max-attempts', '1')
     s.end('input')
     assert ('pineforge-live: notice: --max-attempts does nothing beside a routes file: its "transport_retries" counts'
@@ -569,6 +669,39 @@ def whoever_goes_by_the_notice(root):
 
 
 @scene
+def a_changed_file_under_an_old_ledger(root):
+    """The start is refused, and no order leaves. 2.0.2 said "redeploy with a new ledger": whoever did sent every order of the run
+    again. Now the screen names the old line, with which the run goes on, and the way to begin anew. The same where a chart is
+    asked for that the ledger can't have; whoever has no ledger yet hears nothing of one."""
+    s = Scene(root, 'changed', routes={'delivery': {}})
+    s.begin()
+    s.orders(3)
+    s.end('input')
+    file = s.folder / 'routes.json'
+    before = file.read_text()
+    routes = json.loads(before)
+    routes['delivery']['total_timeout_ms'] = 5000
+    routes['delivery']['connect_timeout_ms'] = 2000
+    file.write_text(json.dumps(routes))
+    s.begin()
+    assert s.end('input', 1) == [A_NEW_ONE, NONE_MISSING], s.screen
+    assert OTHER_LINE in s.screen.splitlines(), s.screen
+    refused = ("pineforge-live: chart delivery refuses --input-tf 2 with --script-tf 3; omit --input-tf or set it to 3; a ledger made with "
+               "--input-tf 1 can't go on")
+    s.begin('--input-tf', '2')
+    assert s.end('input', 1) == [A_NEW_ONE] and s.screen.splitlines()[0] == refused, s.screen
+    right, s.ledger = s.ledger, 'never.sqlite3'
+    s.begin('--input-tf', '2')
+    assert s.end('input', 1) == [] and s.screen.splitlines() == [refused] and not (s.folder / s.ledger).exists(), s.screen
+    s.ledger = right
+    assert len(s.receiver.wire) == 3
+    file.write_text(before)
+    s.begin()
+    s.orders(4)
+    assert s.end('input') == [NONE_MISSING] and s.receiver.taken == [1, 2, 3, 4], s.screen
+
+
+@scene
 def one_that_never_left(root):
     """Exactly one, and nothing else is missing. Whoever has settled it by hand reads what to do, in `status`, at an end and at a start."""
     s = Scene(root, 'one')
@@ -584,6 +717,7 @@ def one_that_never_left(root):
         book.execute('DROP TRIGGER delivery_log_no_delete')
         book.execute('DELETE FROM delivery_log WHERE event_id=(SELECT event_id FROM events WHERE ordinal=4)')
         book.execute('UPDATE delivery_state SET has_log=0 WHERE ordinal=4')
+        book.execute('UPDATE events SET attempts=0 WHERE ordinal=4')
         book.execute(rule)
         book.commit()
     s.receiver.well()
@@ -770,7 +904,7 @@ def status_says_it_before_the_start(root):
     s.begin()
     s.answered(6, 7, 8)
     start = s.end('input')[:len(end)]
-    numbers = [[re.findall(r'\d+', line.replace(' in 30 seconds', '')) for line in some] for some in (end, start)]
+    numbers = [[re.findall(r'\d+', re.sub(rf', the oldest with {PRICE}| in 30 seconds', '', line)) for line in some] for some in (end, start)]
     assert numbers[0] == numbers[1] and start[-2] == end[-2], start
     assert sorted(number for number, _ in s.receiver.wire[mark:]) == [6, 7, 8]
 
@@ -958,12 +1092,15 @@ def beside_a_running_program(root):
 def a_request_that_a_stop_cuts_off(root):
     """It goes on at the next start and sends each order that it names, begun or not. So the command leaves these out,
     and each arrives once, however the run has ended."""
-    of_one = ('1 order was tried in vain and leaves once more {}, because a request to send it is still open: number 3.' + NO_YES,
+    of_one = ('1 order was tried in vain and leaves once more {}, because `redeliver --control-dir` has asked for it and that is still '
+              'open: number 3.' + NO_YES,
               ' Ctrl-C keeps it back.',
-              'Number 3 was left out: a request for it is still open, so it leaves by itself when the run goes on.')
-    of_three = ('3 orders were tried in vain and leave once more {}, because a request to send them is still open: numbers 3, '
+              'Number 3 was left out: `redeliver --control-dir` has asked for it and that is still open, so it leaves by itself when the run '
+              'goes on.')
+    of_three = ('3 orders were tried in vain and leave once more {}, because `redeliver --control-dir` has asked for them and that is still open: numbers 3, '
                 '4 and 5.' + NO_YES_FOR_THEM, ' Ctrl-C keeps them back.',
-                'Numbers 3, 4 and 5 were left out: a request for them is still open, so they leave by themselves when the run goes on.')
+                'Numbers 3, 4 and 5 were left out: `redeliver --control-dir` has asked for them and that is still open, so they leave by themselves '
+                'when the run goes on.')
 
     def one(how, code, vain, told, kept, left_out):
         s = Scene(root, f'request-{how}-{len(vain)}', routes={'delivery': {}})
@@ -1005,7 +1142,7 @@ def an_order_would_come_more_than_once(root):
 
     def told(orders, it, numbers, first, start=False):
         when, kept = ('in 30 seconds', f' Ctrl-C keeps {it} back.') if start else ('when you start the same line again', '')
-        return ['Target main:', f'{orders} your program MORE THAN ONCE {when}, because a request to send {it} is still open: '
+        return ['Target main:', f'{orders} your program MORE THAN ONCE {when}, because `redeliver --control-dir` has asked for {it} and that is still open: '
                 f'{numbers}.{kept}', *s.shows(first, one=it == 'it'), *([PRESS_NOW, NONE_MISSING] if start else [NOT_AGAIN, JUST_START])]
 
     s.begin('--control-dir', 'control')
@@ -1111,6 +1248,20 @@ def a_start_that_does_not_get_through(root):
     assert s.receiver.taken == []
 
 
+def as_of_the_first_layout(s, taken):
+    """This ledger as the first versions wrote it, with so many orders taken."""
+    with closing(sqlite3.connect(s.folder / s.ledger)) as book:
+        for name, in book.execute("SELECT name FROM sqlite_master WHERE type='trigger'").fetchall():
+            book.execute(f'DROP TRIGGER {name}')
+        for name in ('delivery_state', 'delivery_targets', 'delivery_totals', 'delivery_log', 'event_routes',
+                     'routing_configuration', 'redelivery_requests', 'report_checkpoints', 'report_integrity',
+                     'report_snapshots'):
+            book.execute(f'DROP TABLE {name}')
+        book.execute('ALTER TABLE events DROP COLUMN created_at_ms')
+        book.execute('UPDATE events SET acknowledged=ordinal<=?,attempts=ordinal<=?', (taken, taken))
+        book.commit()
+
+
 @scene
 def a_ledger_of_the_first_layout(root):
     """It has no log and no routes. Two of its four orders have been taken, or three: only their mark says so."""
@@ -1121,21 +1272,12 @@ def a_ledger_of_the_first_layout(root):
         words_now = ([ONE_NEVER.format('now'), SETTLED_NOW] if taken == 3 else
                      ['2 orders never left: they leave by themselves now, at one moment, and can arrive in another order.',
                       *s.shows(3), OUT_ALREADY])
-        with closing(sqlite3.connect(s.folder / s.ledger)) as book:
-            for name, in book.execute("SELECT name FROM sqlite_master WHERE type='trigger'").fetchall():
-                book.execute(f'DROP TRIGGER {name}')
-            for name in ('delivery_state', 'delivery_targets', 'delivery_totals', 'delivery_log', 'event_routes',
-                         'routing_configuration', 'redelivery_requests', 'report_checkpoints', 'report_integrity',
-                         'report_snapshots'):
-                book.execute(f'DROP TABLE {name}')
-            book.execute('ALTER TABLE events DROP COLUMN created_at_ms')
-            book.execute('UPDATE events SET acknowledged=ordinal<=?', (taken,))
-            book.commit()
-        assert 'resume this phase-A ledger with run before redelivering' in s.ask(code=1).stderr
+        as_of_the_first_layout(s, taken)
+        assert s.ask(code=1).stderr == f'pineforge-live: {OLDEST}\n'
         # `status` never counted such a ledger with an SQLite before 3.39, as a release has it: exit 1. Else it says that it can't say.
         done = subprocess.run([runner, 'status', '--ledger', s.ledger], cwd=s.folder, capture_output=True, text=True)
         assert (done.returncode, done.stdout, done.stderr) == (1, '', 'pineforge-live: native ledger database operation failed\n') or \
-            "which orders haven't arrived can't be said" in done.stderr and 'resume it with run first' in done.stderr, done
+            done.stderr == f"pineforge-live: which orders haven't arrived can't be said: {OLDEST}\n", done
         mark = len(s.receiver.taken)
         begun = time.monotonic()
         s.begin()
@@ -1151,6 +1293,441 @@ def the_program_says_which_one_it_is(root):
     assert done.returncode == 0 and re.fullmatch(r'pineforge-live \d+\.\d+\.\d+\S*\n', done.stdout), done
     text = subprocess.run([runner, '--help'], capture_output=True, text=True).stdout
     assert all(word in text for word in ('--undelivered-only', '--failed-only', '--include-delivered --yes'))
+
+
+def the_running_bar():
+    """When the bar opened that runs now. It has twenty seconds to go at least."""
+    while BAR - now() % BAR < 20_000:
+        time.sleep(1)
+    return now() // BAR * BAR
+
+
+def a_line_like(pattern, screen):
+    found = [line for line in screen.splitlines() if re.fullmatch(pattern, line)]
+    assert len(found) == 1, (pattern, screen)
+    return found[0]
+
+
+@scene
+def a_mistyped_ledger(root):
+    """The run has sent four orders. The same line with another ledger's name: that one is new, the feed hands in the same prices, and
+    all four would leave again. The screen names them, and Ctrl-C keeps them back. The same slip once more is no different. The
+    right ledger goes on."""
+    s = Scene(root, 'mistyped', begins=hours_ago(3))
+    s.begin(pause=0)
+    s.orders(4)
+    s.answered(1, 2, 3, 4)
+    assert s.end('input') == [NONE_MISSING] and NEW_LEDGER.format('orders.sqlite3', 'nothing') in s.screen.splitlines(), s.screen
+    s.another_ledger('life.sqlite3')
+    s.begin()
+    s.orders(4)
+    s.sees(THEM[-1])
+    assert s.end('ctrl-c') == [NEVER.format(4), *s.shows(1), NOT_AGAIN, JUST_START, ANOTHER] == s.status(), s.screen
+    a_line_like(rf"pineforge-live: notice: 4 orders come from before this start, the oldest with {PRICE}\. They leave in 30 seconds, "
+                r"at today's price, and no new order leaves ahead of them\.", s.screen)
+    assert set(THEM) <= set(s.screen.splitlines()) and NEW_LEDGER.format('life.sqlite3', 'nothing') in s.screen, s.screen
+    s.begin(terminal=True)
+    s.sees(LATE_PRESS_NOW)
+    told = s.end('ctrl-c')
+    assert re.fullmatch(rf"4 orders never left, the oldest with {PRICE}: they leave by themselves in 30 seconds, at today's price, at one "
+                        r'moment, and can arrive in another order\. Ctrl-C keeps them back\.', told[0]), told
+    assert told[1:] == [*s.shows(1), LATE_PRESS_NOW, NEVER.format(4), *s.shows(1), NOT_AGAIN, JUST_START, ANOTHER], told
+    assert 'is a new ledger' not in s.screen and sorted(s.receiver.wire) == [(n, 204) for n in (1, 2, 3, 4)]
+    s.ledger, s.bars = 'orders.sqlite3', 8
+    s.begin(pause=2)
+    s.orders(5)
+    s.answered(5)
+    assert s.end('input') == [NONE_MISSING] and named(s.screen) == [(1, 2)] and s.receiver.wire[4:] == [(5, 204)], s.screen
+    a_line_like(rf"pineforge-live: notice: 1 order comes from before this start, with {PRICE}\. It leaves in 2 seconds, at today's price, "
+                r'and no new order leaves ahead of it\.', s.screen)
+    assert set(IT) <= set(s.screen.splitlines()), s.screen
+
+
+@scene
+def nobody_stops_it(root):
+    """Behind `| tee` and in a file no terminal is there, and behind the first one somebody sits all the same. The words stand there,
+    thirty seconds are given, and then all of them leave in their order."""
+    def play(name, behind):
+        s = Scene(root, name, routes={'delivery': {}}, begins=hours_ago(5))
+        (s.folder / 'feed.jsonl').write_text(''.join(s.row() + '\n' for _ in range(8)))
+        s.bars, begun = 0, time.monotonic()
+        done = subprocess.run(['sh', '-c', shlex.join(s.line(feed='feed.jsonl')) + behind], cwd=s.folder, env=environment,
+                              capture_output=True, text=True)
+        log = (s.folder / 'run.log').read_text()
+        assert done.returncode == 0 and named(log) == [(4, 30)] and set(THEM) <= set(log.splitlines()), (done, log)
+        assert s.receiver.wire == [(n, 204) for n in (1, 2, 3, 4)] and s.receiver.times[0] - begun >= 30, (s.receiver.times, begun)
+        assert log.index(THEM[-1]) < log.index(NONE_MISSING), log
+    with ThreadPoolExecutor(2) as both:
+        list(both.map(lambda how: play(*how), (('tee', ' 2>&1 | tee -i run.log'), ('file', ' > run.log 2>&1'))))
+
+
+@scene
+def an_old_copy_of_the_ledger(root):
+    """Last night's ledger, brought back, or the same line in the folder of a copy: it has sent orders, but not those behind it."""
+    s = Scene(root, 'copy', begins=hours_ago(4))
+    s.begin(pause=0)
+    s.orders(2)
+    s.answered(1, 2)
+    s.end('input')
+    shutil.copy(s.folder / s.ledger, s.folder / 'copy.sqlite3')
+    s.begin(pause=0)
+    s.orders(4)
+    s.answered(3, 4)
+    s.end('input')
+    s.ledger, s.bars = 'copy.sqlite3', 4
+    s.begin()
+    s.orders(4)
+    s.sees(THEM[-1])
+    assert s.end('ctrl-c') == [NEVER.format(2), *s.shows(3), NOT_AGAIN, JUST_START] and named(s.screen) == [(2, 30)], s.screen
+    assert sorted(s.receiver.wire) == [(n, 204) for n in (1, 2, 3, 4)], s.receiver.wire
+
+
+@scene
+def a_feed_that_takes_long(root):
+    """The old prices come in two halves. Each half is named by itself and leaves behind its own seconds, and one out of the bar that
+    still runs waits behind them, for they are in front of it. All in their order."""
+    s = Scene(root, 'slow-feed', routes={'delivery': {}}, begins=the_running_bar() - 10 * BAR)
+    s.begin(pause=4)
+    s.orders(2)
+    s.sees(THEM[-1])
+    s.orders(4)
+    wait_for(lambda: s.process.poll() is not None or len(named(s.says.text())) == 2)
+    s.orders(5)
+    s.answered(5)
+    assert s.end('input') == [NONE_MISSING] and named(s.screen) == [(2, 4), (2, 4)] and '2 more orders come from' in s.screen, s.screen
+    told = s.screen.splitlines()
+    assert [told.count(line) for line in (THEM[0], LATER_ONES, THEM[1])] == [1, 1, 2], s.screen
+    assert s.receiver.wire == [(n, 204) for n in (1, 2, 3, 4, 5)], s.receiver.wire
+    first, second = s.says.when('notice: 2 orders come'), s.says.when('notice: 2 more orders come')
+    assert s.receiver.times[0] - first >= 3.9 and s.receiver.times[2] - second >= 3.9, (first, second, s.receiver.times)
+
+
+@scene
+def a_missed_exit_and_a_new_entry(root):
+    """The run stood while its exit was due. The exit is named and waits, and the entry of the bar that still runs doesn't pass it."""
+    s = Scene(root, 'exit', routes={'delivery': {}}, begins=the_running_bar() - 6 * BAR)
+    s.begin(pause=0)
+    s.orders(1)
+    s.answered(1)
+    s.end('input')
+    s.begin(pause=2)
+    s.orders(3)
+    s.answered(3)
+    assert s.end('input') == [NONE_MISSING] and named(s.screen) == [(1, 2)] and set(IT) <= set(s.screen.splitlines()), s.screen
+    assert s.receiver.wire == [(1, 204), (2, 204), (3, 204)] and [leg for _, leg in s.receiver.traded] == ['entry', 'exit', 'entry']
+    assert s.receiver.times[1] - s.says.when(IT[-1]) >= 1.9
+
+
+@scene
+def two_addresses_and_one_sequence(root):
+    """Entries go to one address and exits to another. The entry is old and waits; its exit comes with a new price, and must not be
+    there half a minute ahead of it: whoever keeps one account behind both would hold the position for good."""
+    s = Scene(root, 'one-sequence', begins=the_running_bar() - 8 * BAR)
+    other = Receiver()
+    (s.folder / 'routes.json').write_text(json.dumps({
+        'schema_version': 1, 'default_target': 'entries', 'rules': [{'match': {'kind': 'exit'}, 'target': 'exits'}],
+        'targets': {'entries': {'url': s.receiver.url, 'secret_env': 'UNDELIVERED_HMAC'},
+                    'exits': {'url': other.url, 'secret_env': 'UNDELIVERED_HMAC'}}}))
+    s.options = ['--webhook-routes', 'routes.json']
+    s.begin(pause=0)
+    s.orders(2)
+    s.answered(1, 2)
+    s.end('input')
+    s.begin(pause=3)
+    s.orders(4)
+    s.answered(3, 4)
+    assert s.end('input') == [NONE_MISSING] and named(s.screen) == [(1, 3)], s.screen
+    assert s.receiver.wire == [(1, 204), (3, 204)] and other.wire == [(2, 204), (4, 204)], (s.receiver.wire, other.wire)
+    said = s.says.when(IT[-1])
+    assert s.receiver.times[1] - said >= 2.9 and other.times[1] - said >= 2.9, (said, s.receiver.times, other.times)
+
+
+def a_day_at_its_end(scene):
+    """The last trading day in front of today. The history goes up to half past three, and the feed is a file: the last half hour. The
+    exit has been given at half past three; it comes when the day's last chart bar ends, by a later time or by the end of the stream."""
+    day = now() // DAY * DAY - DAY
+    while datetime.fromtimestamp(day / 1000, timezone.utc).weekday() > 4:
+        day -= DAY
+    (scene.folder / 'native.json').write_text(json.dumps({
+        'run': {'session_key': 'the-end', 'run_number': 1},
+        'clock': {'input_tf': '1', 'script_tf': '60', 'timezone': 'UTC', 'session': '0930-1600:23456', 'chart_timezone': 'UTC'},
+        'instrument': {'ticker': 'MOCK', 'tickerid': 'TEST:MOCK', 'type': 'stock', 'currency': 'USD', 'basecurrency': 'USD',
+                       'description': 'the end', 'volumetype': 'base'},
+        'execution': {'initial_capital': 10000, 'point_value': 1, 'account_fx': 1, 'price_tick': 0.01, 'slippage_ticks': 0,
+                      'fee_kind': 'Percent', 'fee_value': 0, 'quantity_grid': None, 'close_execution': 'NextEligiblePoint',
+                      'max_abs_units': None, 'max_open_lots': None, 'allowed_open_directions': 3, 'initial_margin_fraction': None,
+                      'closing_prints': True}}))
+    minutes = [{'ts_open': day + (570 + k) * 60_000, 'o': 100, 'h': 101, 'l': 99, 'c': 100, 'v': 4} for k in range(390)]
+    (scene.folder / 'warmup.csv').write_text('timestamp,open,high,low,close,volume\n' + ''.join(
+        ','.join(map(str, minute.values())) + '\n' for minute in minutes[:360]))
+    rows = [{'type': 'bar', 'bar': minute} for minute in minutes[360:]]
+    if '--feed-complete' not in scene.options:
+        rows.append({'type': 'time', 'ts': day + 961 * 60_000})
+    (scene.folder / 'feed.jsonl').write_text(''.join(json.dumps(row) + '\n' for row in rows))
+
+
+@scene
+def what_waits_leaves_at_the_next_start(root):
+    """Whatever has brought an old order: a bar, a trade, a line with several of them, a time alone, the end of the stream, or a run
+    of the first versions. Ctrl-C keeps it back, and the same line again names it by its price and sends it, once. The end of a
+    stream has no time of its own: it has that of the last price in front of it."""
+    def one(kind):
+        native = kind.startswith(('time', 'end'))
+        s = Scene(root, 'waits-' + kind, begins=hours_ago(3), **(
+            {'strategy': AT_THE_END, 'feed': 'feed.jsonl', 'chart': ('--native-config', 'native.json', '--mode', 'bars')} if native
+            else {'chart': TRADES} if kind in ('trade', 'line') else {}))
+        s.options += {'end': ['--feed-complete'], 'end-with-events': ['--feed-complete', '--order-events']}.get(kind, [])
+        at = s.begins + 2 * BAR + (kind in ('bar', 'first-layout')) * BAR
+        if native:
+            a_day_at_its_end(s)
+            at = json.loads((s.folder / 'feed.jsonl').read_text().splitlines()[29])['bar']['ts_open'] + (1 + (kind == 'time')) * 60_000
+        s.begin(pause=0 if kind == 'first-layout' else 4)
+        if kind == 'trade':
+            s.trade(s.begins + BAR, s.begins + 2 * BAR)
+        elif kind == 'line':
+            s.trade(s.begins + BAR)
+            s.trades_in_one_line(s.begins + 2 * BAR, s.begins + 2 * BAR + 1000)
+        elif not native:
+            s.orders(1)
+        if kind == 'first-layout':
+            s.answered(1)
+            s.end('input')
+            as_of_the_first_layout(s, 0)
+            s.receiver.wire.clear()
+            s.begin(pause=4)
+            s.sees('it leaves by itself in 4 seconds')
+        else:
+            s.sees(IT[-1])
+        told = s.end('ctrl-c')
+        assert told[-3 if kind != 'first-layout' else 0].startswith('1 order never left') and s.receiver.wire == [], (kind, s.screen)
+        s.begin(pause=4)
+        wait_for(lambda: s.process.poll() is not None or s.receiver.wire)
+        told = s.end('itself' if native else 'input')
+        when = datetime.fromtimestamp(at / 1000, timezone.utc).strftime('%Y-%m-%d %H:%M, UTC')
+        assert re.fullmatch(r'1 order never left, with a price that is \d+ (?:hour|day)s? old \(' + when + r"\): it leaves by itself in 4 "
+                            r"seconds, at today's price\. Ctrl-C keeps it back\.", told[0]) and told[-1] == NONE_MISSING, (kind, s.screen)
+        assert s.receiver.wire == [(1, 204)], (kind, s.receiver.wire)
+
+    kinds = 'bar', 'trade', 'line', 'time', 'end', 'end-with-events', 'first-layout'
+    with ThreadPoolExecutor(len(kinds)) as hands:
+        for played in [hands.submit(one, kind) for kind in kinds]:
+            played.result()
+
+
+@scene
+def an_old_trade_in_a_line_with_new_ones(root):
+    """The feed hands in at once what it has missed, in one line, up to a trade from behind the start. An earlier trade of that line has
+    carried the exit out, so the exit is old: it is named, by the oldest price of its line."""
+    s = Scene(root, 'one-line', begins=hours_ago(1), chart=TRADES)
+    s.begin(pause=0)
+    s.trade(s.begins + BAR, s.begins + 2 * BAR)
+    s.answered(1)
+    s.end('input')
+    s.begin(pause=3)
+    wait_for(lambda: s.process.poll() is not None or 'before the first new input' in s.says.text())
+    s.trades_in_one_line(s.begins + 3 * BAR, s.begins + 4 * BAR, now() + 1)
+    s.holds(2)
+    s.answered(2)
+    assert s.end('input') == [NONE_MISSING] and named(s.screen) == [(1, 3)], s.screen
+    when = datetime.fromtimestamp((s.begins + 3 * BAR) / 1000, timezone.utc).strftime('%Y-%m-%d %H:%M, UTC')
+    assert f'old ({when}). It leaves in 3 seconds' in s.screen and [leg for _, leg in s.receiver.traded] == ['entry', 'exit'], s.screen
+    assert s.receiver.times[1] - s.says.when(IT[-1]) >= 2.9
+
+
+@scene
+def begun_rightly(root):
+    """In the middle of a bar, with a history up to the last one that is over. The order of the bar that still runs leaves at once
+    and without a word, also if the history's last bar has decided it: no feed can have left that bar out. With single trades it can:
+    there an earlier trade may have carried it out, for another ledger, so it is named, however new its price is. Once the ledger
+    has sent an order, that is no question any more."""
+    s = Scene(root, 'rightly', begins=the_running_bar() - 2 * BAR)
+    begun = time.monotonic()
+    s.begin()
+    s.orders(2)
+    s.answered(1, 2)
+    assert time.monotonic() - begun < 25 and s.end('input') == [NONE_MISSING] and named(s.screen) == [], s.screen
+    for chart, waits in ('bars', []), ('ticks', [(1, 2)]):
+        s = Scene(root, 'decided-' + chart, begins=TO_COME + DAY, chart=('--script-tf', '3', '--mode', chart))
+        with (s.folder / 'warmup.csv').open('a') as history:   # its last bar decides the first order
+            history.write(','.join(map(str, s.bar(1).values())) + '\n')
+        s.first = 1
+
+        def hand_in(*bars):
+            if chart == 'ticks':
+                return s.trade(*(s.begins + k * BAR + 1 for k in bars))
+            s.process.stdin.write(''.join(s.row() + '\n' for _ in bars))
+            s.process.stdin.flush()
+        s.begin(pause=2)
+        hand_in(2)
+        s.answered(1)
+        hand_in(3, 4, 5)   # the third one decides the third order
+        s.answered(2)
+        assert s.end('input') == [NONE_MISSING] and named(s.screen) == waits, s.screen
+        assert not waits or s.receiver.times[0] - s.says.when(IT[-1]) >= 1.9
+        s.begin()
+        hand_in(6)
+        s.answered(3)
+        assert s.end('input') == [NONE_MISSING] and named(s.screen) == [] and len(s.receiver.wire) == 3, s.screen
+
+
+@scene
+def a_short_stop(root):
+    """Behind a stop of less than a minute a ledger that has sent goes on as ever: what is younger than a minute leaves at once and
+    without a word. An older one is named, and from a ledger that has never sent one each is."""
+    def play(name, age, has_sent):
+        s = Scene(root, name, begins=hours_ago(1), chart=TRADES)
+        if has_sent:
+            s.begin(pause=0)
+            s.trade(s.begins + BAR, s.begins + 2 * BAR)
+            s.holds(1)
+            s.answered(1)
+            assert s.end('input') == [NONE_MISSING] and len(s.receiver.wire) == 1, s.screen
+        s.begin(pause=2)
+        s.trade(s.begins + (3 if has_sent else 1) * BAR, now() - age)
+        s.holds(1 + has_sent)
+        s.answered(1 + has_sent)
+        assert s.end('input') == [NONE_MISSING] and len(s.receiver.wire) == 1 + has_sent, s.screen
+        return named(s.screen)
+    assert play('twenty-seconds', 20_000, True) == []
+    assert play('ninety-seconds', 90_000, True) == [(1, 2)]
+    assert play('never-sent', 20_000, False) == [(1, 2)]
+
+
+@scene
+def a_chart_of_a_day(root):
+    """Its bar still runs. The entry has left with today's first trade. The same trades into a mistyped ledger: the order's bar isn't
+    over, but its price is from before the start."""
+    today = now() // DAY * DAY
+    s = Scene(root, 'day', begins=today - 2 * DAY, chart=('--script-tf', '1D', '--mode', 'ticks'))
+    trades = today - DAY + 36_000_000, today - DAY + 39_600_000, max(today, now() - 600_000)
+    s.begin(pause=0)
+    s.trade(*trades)
+    s.holds(1)
+    s.answered(1)
+    s.end('input')
+    s.another_ledger('life.sqlite3')
+    s.begin()
+    s.trade(*trades)
+    s.holds(1)
+    s.sees(IT[-1])
+    assert s.end('ctrl-c') == [ONE_NEVER.format('when you start the same line again'), SETTLED, ANOTHER], s.screen
+    assert named(s.screen) == [(1, 30)] and s.receiver.wire == [(1, 204)], s.screen
+
+
+@scene
+def the_switch_for_tests(root):
+    """With 0 nothing is named and nothing waits, as before, and each start says so. What isn't a number of seconds is refused."""
+    s = Scene(root, 'switch', begins=hours_ago(2))
+    s.begin(pause=0)
+    s.orders(2)
+    s.answered(1, 2)
+    assert s.end('input') == [NONE_MISSING] and named(s.screen) == [], s.screen
+    assert f'pineforge-live: notice: {PAUSE}=0: orders that are late, or that may have arrived, leave at once.' in s.screen.splitlines(), s.screen
+    for wrong in '31', '-1', 'ten', '3 ':
+        s.begin(pause=wrong)
+        s.end('input', 1)
+        assert f'pineforge-live: {PAUSE} must be a whole number from 0 to 30' in s.screen.splitlines(), s.screen
+    assert len(s.receiver.wire) == 2
+
+
+@scene
+def a_refused_start(root):
+    """Whoever goes from a refusal to a new ledger has to hear what one does, and which orders haven't arrived. 2.0.2 said nothing of
+    either. And whoever puts back what was changed goes on."""
+    s = Scene(root, 'refused')
+    s.begin()
+    s.orders(3)
+    s.answered(1, 2, 3)
+    s.receiver.every = 'hold'
+    s.orders(4)
+    wait_for(lambda: s.receiver.wire[-1] == (4, 'hold'))
+    end = s.end('ctrl-c')
+    s.receiver.well()
+    right, mark = s.options, len(s.receiver.wire)
+    s.options = ['--webhook-url', s.receiver.url + '/2']
+    s.begin()
+    assert s.end('input', 1) == [A_NEW_ONE, *end] and OTHER_LINE in s.screen.splitlines(), s.screen
+    s.options = right
+    s.begin(pause=1)
+    s.orders(5)
+    s.answered(4, 5)
+    assert s.end('input')[-1] == NONE_MISSING and sorted(s.receiver.wire[mark:]) == [(4, 204), (5, 204)], s.screen
+    # A feed that hands in other prices than the ledger holds; a day off that is over already.
+    bars, s.bars = s.bars, 0
+    s.begin()
+    s.process.stdin.write(json.dumps({'type': 'bar', 'bar': {**s.bar(1), 'c': 105}}) + '\n')
+    s.process.stdin.flush()
+    wait_for(lambda: s.process.poll() is not None)
+    assert s.end('input', 1) == [A_NEW_ONE, NONE_MISSING], s.screen
+    assert ("pineforge-live: input conflicts with committed prefix: input 0 of the feed isn't the one that this ledger holds. Put the old "
+            'feed back and start the same line again, or begin anew; 0 actions not sent') in s.screen.splitlines(), s.screen
+    s.bars = bars
+    with closing(sqlite3.connect(s.folder / s.ledger)) as book:   # as if a day off had been named that was over already
+        book.execute("UPDATE inputs SET state_hash='1' WHERE input_index=4")
+        book.commit()
+    s.begin()
+    assert s.end('input', 1) == [A_NEW_ONE] and len(s.receiver.wire) == mark + 2, s.screen
+    assert ("pineforge-live: native replay state/action count mismatch: with this line the ledger's own inputs don't give the same as before. "
+            'Put back what you have changed, to the letter, such as a day off or a short day that has passed already, and start the old line '
+            'again, or begin anew') in s.screen.splitlines(), s.screen
+
+
+@scene
+def a_run_that_has_ended(root):
+    """`--feed-complete` closes a ledger for good. Its refusal says what a new one does, and that nothing is missing."""
+    s = Scene(root, 'complete')
+    s.begin('--feed-complete')
+    s.orders(2)
+    s.answered(1, 2)
+    s.end('input')
+    count = len(s.receiver.wire)
+    s.begin()
+    s.process.stdin.write(s.row() + '\n')
+    s.process.stdin.flush()
+    wait_for(lambda: s.process.poll() is not None)
+    assert s.end('input', 1) == [A_NEW_ONE, NONE_MISSING] and len(s.receiver.wire) == count, s.screen
+    assert 'pineforge-live: this ledger is final: its stream ended after input 4; start a new ledger to continue' in s.screen.splitlines(), s.screen
+
+
+@scene
+def a_bar_is_missing(root):
+    """The most usual stop of all. The screen says what helps this run, and that the ledger goes on by it."""
+    s = Scene(root, 'gap')
+    s.begin()
+    s.orders(1)
+    s.answered(1)
+    s.row()   # this one is lost
+    s.process.stdin.write(s.row() + '\n')
+    s.process.stdin.flush()
+    wait_for(lambda: s.process.poll() is not None)
+    told = s.end('input', 1)
+    assert told == [NONE_MISSING] and 'In this program that is: the same line again, with --syminfo session_holidays=' in s.screen, s.screen
+    assert 'hand in the missing bars and start the same line again; 0 actions not sent' in s.screen, s.screen
+    s.bars = 2
+    s.begin()
+    s.orders(3)
+    s.answered(3)
+    assert s.end('input') == [NONE_MISSING] and sorted(s.receiver.wire) == [(1, 204), (2, 204), (3, 204)], s.screen
+
+
+@scene
+def the_disk_says_no(root):
+    """The run stops when its ledger can't be written. 2.0.2 said no more than that; SQLite's own reason stands behind it now."""
+    s = Scene(root, 'disk')
+    s.begin(signals=False)   # python has none for a file that may not grow: the write is refused then, as on a full disk
+    s.orders(1)
+    s.answered(1)
+    size = max((s.folder / name).stat().st_size for name in (s.ledger, s.ledger + '-wal'))
+    resource.prlimit(s.process.pid, resource.RLIMIT_FSIZE, (size, size))
+    try:
+        while s.process.poll() is None:
+            s.process.stdin.write(s.row() + '\n')
+            s.process.stdin.flush()
+    except BrokenPipeError:
+        pass
+    s.process.stdin = None
+    s.end('input', 1)
+    assert re.search(r'pineforge-live: native ledger database operation failed: SQLite \d+, (disk I/O error|database or disk is full)', s.screen), s.screen
 
 
 def the_line_in_an_earlier_program(root):

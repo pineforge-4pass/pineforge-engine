@@ -1684,3 +1684,10 @@ if(TARGET pineforge-run AND TARGET pineforge-live AND TARGET batch_price_step_st
         COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_report_trade_fields.py
             $<TARGET_FILE:pineforge-run> $<TARGET_FILE:pineforge-live> $<TARGET_FILE:batch_price_step_strategy>)
 endif()
+
+# The tests play prices of long ago out of new ledgers. There a start with an address waits 30 seconds, as for somebody who
+# has mistyped the ledger's name (README.md, "Orders from before the start").
+if(PINEFORGE_BUILD_TESTS)
+    get_property(_pf_live_tests DIRECTORY PROPERTY TESTS)
+    set_property(TEST ${_pf_live_tests} APPEND PROPERTY ENVIRONMENT "PINEFORGE_LIVE_START_PAUSE_SECONDS=0")
+endif()
