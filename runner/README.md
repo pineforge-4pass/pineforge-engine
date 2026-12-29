@@ -1614,7 +1614,12 @@ Use `--mode ticks`. Trade sequence numbers must be positive and contiguous
 Exact duplicates may be replayed as the recorded input prefix on reconnect;
 changed records or duplicates introduced at new input indexes are refused.
 Timestamps cannot
-regress. Every tick updates native OHLCV and runs resting-order evaluation
+regress. **A trade that is older than the last one that the run has had, even by a millisecond, or
+older than your last `time`, ends the run (`native tick timestamp is backwards`), at every start
+again, with your position open. Leave it out and don't count it in `seq`, as `my_stream.py` of
+lesson 7 does, else the next one ends the run as well (`tick sequence gap or regression`). If `seq`
+is the exchange's own number, take as many off each later one as you have left out since the run
+began, behind a stop as well.** Every tick updates native OHLCV and runs resting-order evaluation
 at its observed price/time. Strategies calculate on script-bar close, and one
 that declares `calc_on_every_tick=true` on each trade as well. An explicit
 `time` event declares input completeness before that
