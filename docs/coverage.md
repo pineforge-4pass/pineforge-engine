@@ -1381,9 +1381,3 @@ others.
 
 `verify_corpus.py` ends with 0 when no strategy is below `strong`. A release asks for
 more: `scripts/check_corpus_parity.sh` fails as soon as one isn't `excellent`.
-
-The benchmark under [benchmarks/](../benchmarks/) grades PineForge, [PyneCore](https://github.com/PyneSys/pynecore)
-and vectorbt with the verifier's rubric; [PineTS](https://github.com/LuxAlgo/PineTS)
-runs indicators only. In our own private tests, 100 strategies with both told TradingView's first
-bar and the market's smallest quantity, PineForge 2.0.0 grades 100 excellent and PyneCore 6.18.1
-98.
