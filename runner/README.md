@@ -689,8 +689,7 @@ pineforge-live run --strategy strategy.so --warmup history-15m.csv --script-tf 1
   --symbol EXCHANGE:SYMBOL --mode bars --feed - --ledger orders.sqlite3 \
   --webhook-url https://receiver.example/order-actions \
   --status-file status.json --status-interval 1 --control-dir control \
-  --feed-idle-timeout 1200 --feed-message-timeout 15 --checkpoint-interval 1024 \
-  --max-ledger-bytes 1073741824
+  --feed-idle-timeout 1200 --feed-message-timeout 15 --checkpoint-interval 1024
 pineforge-live probe --status-file status.json --max-age 3
 pineforge-live probe --status-file status.json --max-age 3 --ready
 ```
@@ -699,6 +698,16 @@ The feed comes in on stdin here. `--feed-idle-timeout` has to be longer than the
 between two messages, or the run stops with an error: 1200 seconds fit a bar every 15 minutes
 from a market that never closes. For a market that closes, leave the option out. Call the two
 probes from another terminal while the run goes on.
+
+**If your line has `--max-ledger-bytes`, as this command had until 30 December 2026, take it out at
+the next stop, before the ledger is full, and go on by step 6 of
+[the list on live runs](https://github.com/pineforge-4pass/pineforge-engine/issues/1810).**
+With it the run ends by itself when its ledger has grown to that size, with its position open, and
+ends so again at every start. How large the ledger is now you see by its files: `orders.sqlite3` and
+the two beside it, `orders.sqlite3-wal` and `orders.sqlite3-shm`, together. One trade takes about 1.6 kB with a small script, so with ten trades a
+second 1 GB is full after some 19 hours. The same line without the option goes on with the same
+ledger. Without it the ledger grows as long as the run goes on, at that pace some 1.4 GB a day: keep
+room for it on the disk, for a full one ends the run as well.
 
 - `--status-file PATH` enables private atomic JSON replacement, coalesced to at
   most once per `--status-interval S` seconds (default 1, integer 1..300),
@@ -877,7 +886,8 @@ that the observed request belongs to the contract's allowed set, is no larger
 than the logical-page (FULL) request, and admits at `used + request` with growth
 at most `request`; it does not pin the estimator to the resident-page count.
 **64 MB (64,000,000 bytes)** is a workable
-fresh-ledger budget for short ordinary inputs at both page sizes; the test
+fresh-ledger budget for short ordinary inputs at both page sizes, for a test: with ten trades a second
+it is full after about an hour, and the run ends with its position open; the test
 covers initialization and 1/10/100-action inputs. Large payloads and history
 need additional space.
 Auto-vacuum or unavailable cache observation uses the whole logical page
