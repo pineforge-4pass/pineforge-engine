@@ -23,11 +23,14 @@ sudo apt-get install -y git cmake g++ python3
 ## Build
 
 ```bash
-git clone https://github.com/pineforge-4pass/pineforge-engine.git
+git clone --branch v2.0.2 --depth 1 https://github.com/pineforge-4pass/pineforge-engine.git
 cd pineforge-engine
 cmake -B build -DCMAKE_BUILD_TYPE=Release -DPINEFORGE_BUILD_TESTS=OFF
 cmake --build build -j 4
 ```
+
+This is PineForge 2.0.2, the newest release. Leave `--branch v2.0.2` in: without it you get
+`main`, which holds what the next version will be, and not what we have released.
 
 `-j 4` starts four compilers at once. Take a larger number on a machine with more
 processors. GCC prints warnings on the way; the build is good when it ends without an

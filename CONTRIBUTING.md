@@ -71,6 +71,9 @@ Two consequences that are easy to miss:
 
 ## Development setup
 
+`main` holds what the next version will be. For runs of your own take the released version
+([Install](docs/pages/install.md)).
+
 ```bash
 git clone https://github.com/pineforge-4pass/pineforge-engine.git
 cd pineforge-engine
