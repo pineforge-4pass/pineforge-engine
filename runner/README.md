@@ -1840,7 +1840,9 @@ So wherever this guide says "a new ledger", do two things:
    first without the address and with a history that reaches up to now, then compare what the
    strategy holds with your account, and only then with the address.
 
-Without an address for your orders another name behind `--ledger` is enough.
+**A program of your own that reads the orders with `pineforge-live actions` and deals them is such
+an address, too:** let it read the new ledger from step 5 on, and not before. Only if nothing
+deals the run's orders is another name behind `--ledger` enough.
 
 ### The saved state
 
