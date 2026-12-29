@@ -889,8 +889,13 @@ Then submit without stopping the runner:
 
 ```sh
 pineforge-live redeliver --ledger orders.sqlite3 --deployment DEPLOYMENT \
-  --target default --failed-only --control-dir control
+  --target default --failed-only --from N --control-dir control
 ```
+
+`N` is the place of the first order that is to leave again in the list of
+`pineforge-live actions --ledger orders.sqlite3 --after 0`, 1 for the first line; every failed one
+behind it leaves with it. **Without `--from` every failed order since the run began leaves, also
+those that you have settled by hand.**
 
 `DEPLOYMENT` is the value of `deployment` in the status file, in every action and in the last
 line that a run prints. `default` is the name of the target that `--webhook-url` gives. A run
@@ -2007,8 +2012,8 @@ successful attempts (including previously acknowledged v1 events), `failed`
 counts failed attempts, and timestamps are epoch milliseconds. `last_error`
 contains only a fixed category, HTTP status and time, never receiver response
 text or a URL. `actions --after N` is exclusive; `redeliver --from N` is
-inclusive. Both cursors are ledger action ordinals, equal to the action sequence
-in this runner. `--failed-only` selects actions
+inclusive. Both count the lines that `actions --after 0` prints; only without
+`--order-events` is that the same as an action's `sequence`. `--failed-only` selects actions
 whose latest completed attempt failed, not successful or never-attempted
 actions. Redelivery reads target endpoints and environment variable names
 from the ledger; it cannot change an action’s target.
