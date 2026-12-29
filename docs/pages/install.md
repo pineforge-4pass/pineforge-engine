@@ -9,6 +9,9 @@ On Windows or a Mac, run [the ready image](https://github.com/pineforge-4pass/pi
 with Docker instead; a Mac with Apple silicon can also run a strategy without
 Docker (@ref mac_without_docker).
 
+To run your own Pine script on Linux you needn't build PineForge at all: a release
+brings it ready built (@ref linux_without_docker).
+
 It takes git, CMake, a C++ compiler and Python 3
 ([versions](@ref getting_started)). On Debian and Ubuntu these two lines bring them:
 

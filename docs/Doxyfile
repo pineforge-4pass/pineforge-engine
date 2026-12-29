@@ -118,6 +118,7 @@ INPUT                  = groups.dox \
                          pages/getting-started.md \
                          pages/install.md \
                          pages/mac-without-docker.md \
+                         pages/linux-without-docker.md \
                          pages/upgrading-2.0.md \
                          pages/integration-cmake.md \
                          pages/lifecycle.md \

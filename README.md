@@ -26,7 +26,8 @@ The quickest way needs only Docker, on Linux, a Mac or Windows. The page of our
 [ready image][image] starts with a block to copy that runs an example, and goes on
 with your own Pine script.
 
-On a Mac without Docker, follow
+Without Docker, follow
+[Run a strategy on Linux without Docker](docs/pages/linux-without-docker.md) or
 [Run a strategy on a Mac without Docker](docs/pages/mac-without-docker.md).
 
 From source, on Linux with git, CMake, a C++ compiler and Python 3
