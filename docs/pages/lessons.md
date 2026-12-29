@@ -657,6 +657,11 @@ These rules keep the run right:
 - Only add to the end of `trades.csv`, and don't open it in an editor while the source is writing.
 - The lines stand in the order of their times. If one comes too late, `my_stream.py` names it and
   leaves it out.
+- **A line with a time from the future silences the run until that time has come:** every right line
+  behind it is older, so `my_stream.py` names it and leaves it out, and no stop leaves, after a new
+  start either. Look at the first lines that your source writes, above all at those that it fetches
+  after an outage: the time is in milliseconds since 1970 in UTC, not in your local time. If it has
+  happened, look at your account first, and begin anew with step 1 above.
 - Write real trades alone. `my_stream.py` leaves out a price of 0, which some sources send while
   trading is halted. If your market can really trade at 0 or below, as a spread can, take out the
   two lines behind `if price is not None:`.
