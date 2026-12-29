@@ -680,6 +680,22 @@ confirmed-bar E2E comparison.
 
 ## Service operation
 
+**If a service starts your run (systemd, Docker with `--restart`, a loop of your own), let it only go on with a run, never begin one.** And only if your program waits for a missing number and leaves out one that it has had (or reads the orders from the ledger with `actions` and keeps the last number): behind a crash whatever was on its way to an address leaves once more, by itself. The service types your line again behind every end, and nobody reads the screen. If the ledger isn't there then, the program makes a new one. With an address every order since the end of your history leaves once more. Or, if your feed hands in only what comes from now on, the numbers begin at 1 again, and a program that leaves out the numbers that it has had, or reads `actions` only behind its last one, misses new orders, and nothing says so.
+
+- Keep the ledger and the files beside it (its name with `-wal`, `-shm` and `.state` behind it), the history file, the strategy, what your feed keeps (`trades.csv` in lesson 7, the folder behind `--state-dir` with `pineforge-feed`), and the file in which your own program keeps the numbers that it has had, in a folder of the computer: not inside a container (hand the folder in with `-v`), and not in a folder that is emptied at a stop or a restart, such as `/run` or `/tmp`. Never move or copy the ledger without the files beside it: its newest orders can stand in `-wal` alone, above all behind a crash.
+- Begin by hand, by the steps of [the list on live runs](https://github.com/pineforge-4pass/pineforge-engine/issues/1810). Then put these three lines into the script that the service runs with `bash`, in front of the one that starts the run, and let that one be the last of the script. Write what stands behind `--ledger` in your line in place of `orders.sqlite3`, with its folder if your line has one, and in place of `pineforge-live` whatever you start it with (in a copy of lesson 7's `stream.sh` they take the place of its first four lines, which begin a new ledger if there is none; to begin anew by hand you need the first form again):
+
+  ```bash
+  set -o pipefail
+  had=$(pineforge-live report --ledger orders.sqlite3 | grep -o '"input_cursor":[0-9]*' | cut -d: -f2)
+  [ -n "$had" ] || { echo 'the ledger gives no answer, nothing started: the line above says why. If its file or its -wal is missing or empty, find it, or begin anew: steps 3 and 5 of https://github.com/pineforge-4pass/pineforge-engine/issues/1810' >&2; exit 1; }
+  ```
+
+  **The first line is for a feed and a run in one line with a pipe between them:** without it the service sees only the run's end, which is 0 when the feed has given up. With `Restart=on-failure` it then starts nothing again, it tells nobody, and your position stays open. The other two ask the ledger itself, for its file alone proves nothing: in a young run all of it can still stand in `-wal`. If only its newest part is missing, they don't notice it: the run goes on from an older place, and what came behind that leaves once more, under the old numbers. An older copy does answer, too, and a computer that comes back from a backup or a snapshot brings one along: every order since then would leave once more. Don't let the service start there, but begin anew by steps 3 and 5. (Put a ledger back only while the service is stopped, with all the files beside it, and then type `systemctl start` with your unit's name: systemd gives up by itself after five quick ends, `Start request repeated too quickly`.)
+- `$had` says how far the run has come: write `--from-input "$had"` into the line that starts the run, and hand in what came in between, as [lesson 7](https://github.com/pineforge-4pass/pineforge-engine/blob/docs-live/docs/pages/lessons.md#lesson-7-a-stream-of-your-own-lesson_own_stream) does. (A feed that hands in everything from its beginning at each start, such as a whole file, or an address behind `--feed-url` that begins with `http`, goes without it: the program leaves out what it has had.) Don't let the script fetch the history anew.
+- **The service doesn't ask you: behind a long stop every order of the time in between leaves by itself, at the price of that moment.** If that would be too late for you, don't let it start by itself when the computer comes up, but decide first, by step 6 of the list. **And before you change your account by hand while the run is down, as by closing a position, stop the service, and begin anew by steps 3 and 5 afterwards:** the run doesn't know of it, and its exit leaves all the same. **With Docker look at `docker ps` behind each stop of the service:** a container can outlive its unit of systemd and goes on sending, also beside the run that you begin anew, and then each order leaves twice. `docker stop` with the name in the last column ends it.
+- Let your own program be up before the run is, also when the computer comes up: an order that finds nobody there is given up after three tries, some seconds later. It doesn't leave again by itself, and a program that waits for its number waits for good (what helps stands in the list under "Orders that leave at one moment, in their order").
+
 **This command sends orders from closed bars, so with `pineforge-live` 2.0.0 and 2.0.2 a market order
 leaves one chart bar late. For real orders hand in single trades and write `--mode ticks`, as the top
 of this page says.**
@@ -702,11 +718,11 @@ probes from another terminal while the run goes on.
 **If your line has `--max-ledger-bytes`, as this command had until 30 December 2026, take it out at
 the next stop, before the ledger is full, and go on by step 6 of
 [the list on live runs](https://github.com/pineforge-4pass/pineforge-engine/issues/1810).**
-With it the run ends by itself when its ledger has grown to that size, with its position open, and
-ends so again at every start. How large the ledger is now you see by its files: `orders.sqlite3` and
-the two beside it, `orders.sqlite3-wal` and `orders.sqlite3-shm`, together. One trade takes about 1.6 kB with a small script, so with ten trades a
-second 1 GB is full after some 19 hours. The same line without the option goes on with the same
-ledger. Without it the ledger grows as long as the run goes on, at that pace some 1.4 GB a day: keep
+With it the run ends by itself when its ledger has grown to that size, with its position open, and a
+new start doesn't help: it ends so again, at once or a little later. How large the ledger is now you see by its files: `orders.sqlite3` and
+the two beside it, `orders.sqlite3-wal` and `orders.sqlite3-shm`, together. One trade takes about 1.9 kB with a small script, so with ten trades a
+second 1 GB is full after some 16 hours. The same line without the option goes on with the same
+ledger. Without it the ledger grows as long as the run goes on, at that pace some 1.6 GB a day: keep
 room for it on the disk, for a full one ends the run as well.
 
 - `--status-file PATH` enables private atomic JSON replacement, coalesced to at
@@ -1888,7 +1904,7 @@ with it from the start. Days off and days with hours of their own can be added (
 
 **A program of your own that reads the orders with `pineforge-live actions` and deals them is such
 an address, too:** let it read only the ledger that step 5
-begins, not before that step, and the first time from its first line on (`--after 0`). The number
+begins, not before that step, and the first time from its first line on (`--after 0`). End it and start it again for that, also if the new ledger has the old one's name: with `--follow` it stays in the old file, even in a deleted one, and no order of the new run reaches it. The number
 that it has kept belongs to the old ledger: with it the first orders of the new run never reach the
 program, and nothing says so. After that it goes on with
 [a number of the new one](#3-webhooks-are-optional). Only if nothing
@@ -2023,7 +2039,7 @@ your own applications, never exchanges or fill-ingestion endpoints.
 - It keeps all of v1's fields: event, event_id, deployment, strategy, symbol, timeframe, sequence, timestamp, bar_index, order id/comment, buy/sell, leg, contracts, price, reduce_only, entry_incarnation.
 - It adds `target_id`, `delivery_id`, `order.kind` and `order.side`. `order.alert_message` is added only where B2 provides it.
 - The routing decision and the payload bytes are fixed when the action is committed. A restart never re-routes queued actions under changed rules.
-- Rotating a secret changes only the signature.
+- Rotating a secret changes only the signature. Change it on both sides while the run stands still: an order that meets the other word is refused with 401, and that is final.
 
 ### 5. Delivery: alert-like, never blocking
 - **Send once, in commit order.** Each action is committed to the ledger first, then POSTed in commit order when its target has capacity.
