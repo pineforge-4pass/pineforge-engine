@@ -691,6 +691,24 @@ These rules keep the run right:
   the file yet, and only then newer ones. If your exchange numbers its trades, go by the number:
   several trades can have the same time, and none may stand there twice. If your source can't get
   them, begin again at step 1.
+- **If your source is ended in the middle of a line, or the power goes, the end of `trades.csv` can be
+  half a line or a row of empty bytes. So let your source take away everything behind the last whole
+  line at each start, and wait a second before it writes on:** else the next trade is glued to it, and
+  the run ends at this line, at every start, with your position open. `my_stream.py` says
+  `a line has to look like ...` then, or `the time has to be in milliseconds`. (A run that is reading
+  while the file gets shorter says that it `was written anew` and ends: start it again, as after any
+  stop.) **When the power goes, the last whole lines can be gone as well, although the run has had them:
+  its ledger is on the disk at once, your file some seconds later. Let your source write the same lines
+  once more:** at each start the run passes over as many lines as it has had, so without them it passes
+  over new ones, and no screen says a word. **Has your run ended at a broken line?** Stop the source and
+  take the half, or the empty bytes, out of that line, so that only the whole trade behind it is left (a
+  time has thirteen digits). This takes out empty bytes:
+  ``tr -d '\000' < trades.csv > mended.csv && mv mended.csv trades.csv``.
+  Then look at the times: if trades are missing in front of that line, as the one that the half belonged
+  to, or those of the seconds before the power went, put them back there, each in a line of its own. If
+  you can't get them, look at your account and begin anew with step 1 above. Else start both again, as
+  after any stop: the source first writes what was traded while you mended the file, as the rule above
+  says.
 - A source that goes on without the missing trades has to write a new `start` line first, again
   with the time of the trade that follows. `my_stream.py` stops there, and the run doesn't trade
   on a hole.
