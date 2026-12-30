@@ -80,9 +80,9 @@ Pine functions like `time(timeframe.period, "0930-1600")` and
 attached to the strategy script.
 
 The runtime carries a `tz_util::ScopedTimezone` mutex around timezone
-changes — concurrent backtests on different timezones are safe, but
-each handle should stay on a single thread. See [Lifecycle](@ref
-lifecycle) for the threading rule.
+changes. Every `.so` has a mutex of its own, so run what is to run at the same
+time in a process of its own. See [Lifecycle](@ref lifecycle) for the threading
+rule.
 
 A bar of 1440 minutes is one part of a trading day. Most days have one part, and
 then `"1440"` has the opening and the close of the day. A comma in the hours parts

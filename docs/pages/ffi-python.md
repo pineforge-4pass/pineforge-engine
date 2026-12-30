@@ -395,6 +395,7 @@ lib.strategy_free(s)
 | Tried to `report_free` twice. | Safe — it's idempotent. |
 | Held `report.trace_names[i]` past the next run or `strategy_free`. | The strings live on the strategy and each run clears them. Copy them first. |
 | Tried to share a handle across threads. | Don't — handles are not thread-safe. One handle per worker. |
+| Let two runs go at the same time in two threads. | Other trades, or a run that never comes back, and no error. Give each a process of its own, or run them one behind the other ([Multi-strategy harness](@ref examples_multi)). |
 
 ## See also
 

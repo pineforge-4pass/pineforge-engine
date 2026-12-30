@@ -178,8 +178,10 @@ ABI symbols out at load time.
 This means you can:
 
 - Swap strategies at runtime — no harness rebuild
-- Load multiple strategies simultaneously (different `.so` files,
-  different handles, no symbol clashes — internal symbols are hidden)
+- Load several strategies into one process (different `.so` files,
+  different handles, no symbol clashes — internal symbols are hidden) and run
+  them one behind the other. To run at the same time each needs a process of its
+  own ([Multi-strategy harness](@ref examples_multi) says why)
 - Ship a single harness binary that runs any future PineForge `.so`
 
 ## See also

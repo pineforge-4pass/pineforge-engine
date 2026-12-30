@@ -25,7 +25,9 @@ if (!s) {
 
 The argument is reserved for future use; pass `NULL` today. Each handle
 owns its own state machine and is **not thread-safe** — one handle per
-worker thread.
+worker thread. What is to run at the same time gets a process of its own: two
+runs at once in one process can give wrong trades, and no error says so
+([Multi-strategy harness](@ref examples_multi) says why).
 
 ## 2. Configure (optional)
 
