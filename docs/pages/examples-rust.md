@@ -40,7 +40,7 @@ libloading = "0.8"   # safe wrapper around dlopen / dlsym
 ```rust
 use libloading::{Library, Symbol};
 use std::env;
-use std::ffi::{c_char, c_int, c_void};
+use std::ffi::{c_char, c_int, c_void, CStr};
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 
@@ -199,6 +199,8 @@ struct StrategyLib {
         *mut PfReport,
     ),
     free_report:   unsafe extern "C" fn(*mut PfReport),
+    last_error:    unsafe extern "C" fn(*mut c_void) -> *const c_char,
+    run_status:    unsafe extern "C" fn(*mut c_void) -> c_int,
 }
 
 impl StrategyLib {
@@ -217,17 +219,25 @@ impl StrategyLib {
                 = lib.get(b"run_backtest_full")?;
             let free_report: Symbol<unsafe extern "C" fn(*mut PfReport)>
                 = lib.get(b"report_free")?;
+            let last_error: Symbol<unsafe extern "C" fn(*mut c_void) -> *const c_char>
+                = lib.get(b"strategy_get_last_error")?;
+            let run_status: Symbol<unsafe extern "C" fn(*mut c_void) -> c_int>
+                = lib.get(b"strategy_last_run_status")?;
             Ok(Self {
                 create:      *create,
                 free_handle: *free_handle,
                 run_full:    *run_full,
                 free_report: *free_report,
+                last_error:  *last_error,
+                run_status:  *run_status,
                 _lib: lib,
             })
         }
     }
 
-    fn run(&self, bars: &[PfBar]) -> Vec<PfTrade> {
+    /// The trades, or the reason if the run failed: a script can stop in the
+    /// middle, as with runtime.error(), and the report then holds the trades up to there.
+    fn run(&self, bars: &[PfBar]) -> Result<Vec<PfTrade>, String> {
         unsafe {
             let h = (self.create)(std::ptr::null());
             let mut r = PfReport::default();
@@ -235,6 +245,11 @@ impl StrategyLib {
                             b"\0".as_ptr() as _, b"\0".as_ptr() as _,
                             0, 4, PF_MAGNIFIER_ENDPOINTS,
                             &mut r as *mut _);
+
+            let why = (self.last_error)(h);
+            let why = if why.is_null() { String::new() }
+                      else { CStr::from_ptr(why).to_string_lossy().into_owned() };
+            let failed = !why.is_empty() || (self.run_status)(h) == 1;
 
             let trades: Vec<PfTrade> = if r.trades.is_null() || r.trades_len <= 0 {
                 Vec::new()   // from_raw_parts needs a non-null pointer even for 0 rows
@@ -244,7 +259,10 @@ impl StrategyLib {
 
             (self.free_report)(&mut r as *mut _);
             (self.free_handle)(h);
-            trades
+            if failed {
+                return Err(if why.is_empty() { "no reason given".to_string() } else { why });
+            }
+            Ok(trades)
         }
     }
 }
@@ -282,7 +300,10 @@ fn main() {
     println!("loaded {} bars", bars.len());
 
     let lib = StrategyLib::open(&args[1]).expect("dlopen");
-    let trades = lib.run(&bars);
+    let trades = lib.run(&bars).unwrap_or_else(|why| {
+        eprintln!("the run failed: {why}");
+        std::process::exit(1);
+    });
     let net: f64 = trades.iter().map(|t| t.pnl).sum();
 
     println!("{} trades, net pnl: {:+.2}", trades.len(), net);
