@@ -6,7 +6,7 @@ A complete, self-contained C harness that loads a compiled MACD
 strategy `.so`, feeds it OHLCV from a CSV, runs the backtest, prints
 the trade list, and frees everything cleanly.
 
-No Python, no scripting, no extra deps beyond `libc`. Total: ~120 lines.
+No Python, no scripting, no extra deps beyond `libc`. Total: ~140 lines.
 
 ## What you'll build
 
@@ -46,6 +46,8 @@ typedef void          (*run_backtest_full_fn)(pf_strategy_t,
                                               pf_report_t *);
 typedef void          (*report_free_fn)(pf_report_t *);
 typedef pf_version_t  (*pf_version_get_fn)(void);
+typedef const char   *(*last_error_fn)(pf_strategy_t);
+typedef int           (*run_status_fn)(pf_strategy_t);
 
 struct strategy_so {
     void                  *handle;
@@ -54,6 +56,8 @@ struct strategy_so {
     run_backtest_full_fn   run_full;
     report_free_fn         report_free;
     pf_version_get_fn      version_get;
+    last_error_fn          last_error;
+    run_status_fn          run_status;
 };
 
 static int load_strategy(const char *path, struct strategy_so *out)
@@ -66,8 +70,11 @@ static int load_strategy(const char *path, struct strategy_so *out)
     out->run_full    = (run_backtest_full_fn)  dlsym(out->handle, "run_backtest_full");
     out->report_free = (report_free_fn)        dlsym(out->handle, "report_free");
     out->version_get = (pf_version_get_fn)     dlsym(out->handle, "pf_version_get");
+    out->last_error  = (last_error_fn)         dlsym(out->handle, "strategy_get_last_error");
+    out->run_status  = (run_status_fn)         dlsym(out->handle, "strategy_last_run_status");
 
-    if (!out->create || !out->free || !out->run_full || !out->report_free) {
+    if (!out->create || !out->free || !out->run_full || !out->report_free ||
+        !out->last_error || !out->run_status) {
         fprintf(stderr, "missing ABI symbol in %s\n", path);
         return -1;
     }
@@ -134,6 +141,18 @@ int main(int argc, char **argv)
                 /* magnifier */ 0, /* samples */ 4,
                 PF_MAGNIFIER_ENDPOINTS,
                 &r);
+
+    /* A script can stop in the middle, as with runtime.error(). The report then
+     * holds the trades up to there, so ask before you read it. */
+    const char *why = so.last_error(s);
+    if ((why && *why) || so.run_status(s) == 1) {
+        fprintf(stderr, "the run failed: %s\n", why && *why ? why : "no reason given");
+        so.report_free(&r);
+        so.free(s);
+        free(bars);
+        dlclose(so.handle);
+        return 1;
+    }
 
     printf("trades: %d  net pnl: %.2f\n", r.trades_len, r.net_profit);
     for (int i = 0; i < r.trades_len; ++i) {

@@ -10,9 +10,11 @@ threads of one process and said that they never collide. They can: **two
 different compiled strategies that run at the same time in one process can give
 other trades than each of them alone, or never come back, and no error says
 so.** With this page's old program and a market of its own for each strategy,
-158 of 768 runs had other trades in our test of 2.0.2; with the new program
-none, and it took a ninth of the time. If you have used this page as it was, run
-each strategy once alone and hold its trades against those that you have.
+158 of 768 runs had other trades in our test of 2.0.2, in another test without
+any market 94 of 960; with the new program none. If you have used this page as
+it was, run each strategy once alone and hold its trades against those that you
+have. **A run that had failed got a tick here as well,** with the trades up to the
+bar on which it stopped, and a place in the ranking; now it gets neither.
 
 The PineForge ABI is **pure C**, and each `.so` keeps its internals to itself.
 So different strategies, even compiled at different runtime versions, can be
@@ -55,8 +57,12 @@ are illustrative, standing in for your own strategies.
 - **One runtime per `.so`** — each `.so` carries its own copy of the
   runtime, so `.so` files built against different engine releases load side
   by side. `pf_report_t` grows with the ABI (4 in v1.0.0, 3 in v0.13.1), so
-  check each one's `pf_abi_version()` before handing it the `ReportC` below
-  (see [ABI stability](@ref abi_stability)).
+  the program checks each one's `pf_abi_version()` before it hands it a
+  `ReportC` (see [ABI stability](@ref abi_stability)).
+- **A failed run is no result** — a script can stop in the middle, as with
+  `runtime.error()`, and its report then holds the trades up to there. So the
+  program asks each run for its error (`run_error`). A strategy that has failed
+  gets `✗` and the reason, no place in the ranking, and the program ends with 1.
 
 ## Threading rule
 
@@ -66,14 +72,18 @@ serial advance. Whatever is to run at the same time gets a process of its own.
 **That holds for one strategy with other inputs, too:** if its script uses
 `timestamp`, runs on several threads can give other trades, and no error says
 so. In our test of 2.0.2, eight at once, it was so in 675 of 2,880 runs, and one
-behind the other in none. A process of its own is the way that we have tried
-without any limit.
+behind the other in none.
 
 ## Source: multi.py
 
-Save it two directories below the repository root (for example
-`demo/python/multi.py` in a clone): the `ROOT` and `sys.path` lines assume that
-depth.
+Save it as `demo/python/multi.py` in a clone of
+[pineforge-engine](https://github.com/pineforge-4pass/pineforge-engine); make
+the two folders. (The `ROOT` and `sys.path` lines assume that depth.) Put your
+compiled strategies into `demo/python/strategies/` and start it in
+`demo/python`, as above. [Lesson 6](@ref lesson_live) shows how the image
+compiles a script: its library is `strategy.so`; give each a name of its own.
+
+`trades` counts a position that is still open at the end, `pnl` doesn't.
 
 ```python
 #!/usr/bin/env python3
@@ -84,7 +94,7 @@ from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent / "../../tutorial"))
-from run import BarC, ReportC          # noqa: E402
+from run import BarC, ReportC, check_abi, declare_error_code, run_error  # noqa: E402
 
 ROOT  = Path(__file__).resolve().parent.parent.parent
 OHLCV = ROOT / "tutorial" / "data" / "made_up_15m_7d.csv"
@@ -117,11 +127,18 @@ def make_lib(so_path: str):
         ctypes.c_int, ctypes.c_int, ctypes.c_int,
         ctypes.POINTER(ReportC)]
     lib.report_free.argtypes = [ctypes.POINTER(ReportC)]
+    lib.strategy_get_last_error.argtypes = [ctypes.c_void_p]
+    lib.strategy_get_last_error.restype  = ctypes.c_char_p
+    declare_error_code(lib)
+    check_abi(lib)
     return lib
 
 def run_one(so_path: str):
     name = Path(so_path).stem
-    lib  = make_lib(so_path)
+    try:
+        lib = make_lib(so_path)
+    except (OSError, RuntimeError) as why:   # not a library, or of another release
+        return {"name": name, "failure": str(why)}
 
     state = lib.strategy_create(b"{}")
     report = ReportC()
@@ -135,6 +152,7 @@ def run_one(so_path: str):
         "trades":   report.trades_len,
         "pnl":      report.net_profit,
         "elapsed":  elapsed_ms,
+        "failure":  run_error(lib, state),   # None if the run is whole
     }
     lib.report_free(ctypes.byref(report))
     lib.strategy_free(state)
@@ -145,13 +163,17 @@ def main(so_paths: list[str]) -> int:
     print(f"loaded {len(so_paths)} strategies, {n} bars")
     print(f"running {len(so_paths)} backtests across 8 workers...")
 
-    results = []
+    results, failed = [], 0
     # Processes, not threads: two runs must not go at the same time in one
     # process. A worker takes its strategies one behind the other.
     with ProcessPoolExecutor(max_workers=8, initializer=start_worker) as ex:
         futures = {ex.submit(run_one, p): p for p in so_paths}
         for f in futures:
             r = f.result()
+            if r["failure"]:
+                failed += 1
+                print(f"  [ ✗] {r['name']:25s} FAILED: {r['failure']}")
+                continue
             results.append(r)
             print(f"  [ ✓] {r['name']:25s} trades={r['trades']:3d}  "
                   f"pnl={r['pnl']:+9.2f}  {r['elapsed']:.1f} ms")
@@ -159,7 +181,9 @@ def main(so_paths: list[str]) -> int:
     print("\nranking:")
     for i, r in enumerate(sorted(results, key=lambda x: -x["pnl"])[:5], 1):
         print(f"  {i:2d}. {r['name']:25s} pnl={r['pnl']:+8.2f}  trades={r['trades']}")
-    return 0
+    if failed:
+        print(f"\n{failed} of {len(so_paths)} failed and have no place here")
+    return 1 if failed else 0
 
 if __name__ == "__main__":
     sys.exit(main(sys.argv[1:]))

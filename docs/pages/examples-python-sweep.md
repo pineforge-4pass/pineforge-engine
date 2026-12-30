@@ -38,6 +38,16 @@ inputs and builds its TA objects once per handle. The example
 still creates a fresh handle per grid point so every configuration is explicit
 and the same pattern works with workers that are processes of their own.
 
+**Put right on 30 December 2026:** until then this said that the pattern works
+safely with concurrent workers. On threads of one process it doesn't if the
+script uses `timestamp`: runs can give other trades, and no error says so
+([why](@ref examples_multi)). If yours does and you have swept on threads, sweep
+again as below, one run behind the other: the setting that came out on top may be
+a wrong one, and a better one may lie hidden among the wrong runs. **A setting
+whose run had failed was counted here as well,** with the trades up to the bar on
+which it stopped, and could come out on top; now the program says that it failed
+and leaves it out.
+
 Do not use repeated one-shot calls to model a continuous session: use the
 [streaming lifecycle](@ref streaming), which deliberately preserves the
 warmed strategy and broker state across the data-source handoff.
@@ -58,7 +68,7 @@ from pathlib import Path
 
 # Reuse the ctypes mirror from tutorial/run.py.
 sys.path.insert(0, str(Path(__file__).parent / "../../tutorial"))
-from run import BarC, ReportC          # noqa: E402
+from run import BarC, ReportC, check_abi, declare_error_code, run_error  # noqa: E402
 
 ROOT  = Path(__file__).resolve().parent.parent.parent
 SO    = ROOT / "tutorial" / "macd"  / "strategy.so"
@@ -87,10 +97,15 @@ def make_lib():
         ctypes.POINTER(ReportC)]
     lib.report_free.argtypes  = [ctypes.POINTER(ReportC)]
     lib.strategy_free.argtypes = [ctypes.c_void_p]
+    lib.strategy_get_last_error.argtypes = [ctypes.c_void_p]
+    lib.strategy_get_last_error.restype  = ctypes.c_char_p
+    declare_error_code(lib)
+    check_abi(lib)
     return lib
 
-def run_one(lib, bars, n, inputs: dict, overrides: dict) -> ReportC:
-    """One backtest with a freshly-allocated strategy handle."""
+def run_one(lib, bars, n, inputs: dict, overrides: dict):
+    """One backtest with a freshly-allocated strategy handle: its report, and
+    the reason if the run failed, else None."""
     state = lib.strategy_create(b"{}")
     for k, v in overrides.items():
         lib.strategy_set_override(state, k.encode(), str(v).encode())
@@ -100,9 +115,10 @@ def run_one(lib, bars, n, inputs: dict, overrides: dict) -> ReportC:
     report = ReportC()
     lib.run_backtest_full(state, bars, n, b"", b"", 0, 4, 3,
                           ctypes.byref(report))
+    failure = run_error(lib, state)      # ask before the handle goes away
     # Caller frees the report; handle can go away now (report has its own arrays).
     lib.strategy_free(state)
-    return report
+    return report, failure
 
 def main() -> int:
     if not SO.exists():
@@ -116,10 +132,15 @@ def main() -> int:
     combos = [(f, sl, sg) for f, sl, sg in product(fasts, slows, signals) if f < sl]
 
     print(f"sweeping {len(combos)} combos")
-    results, t0 = [], time.time()
+    results, failed, t0 = [], 0, time.time()
     for fast, slow, sig in combos:
         inputs = {"Fast Length": fast, "Slow Length": slow, "Signal Length": sig}
-        report = run_one(lib, bars, n, inputs, overrides)
+        report, failure = run_one(lib, bars, n, inputs, overrides)
+        if failure:
+            failed += 1
+            print(f"  fast={fast:02d} slow={slow:02d} sig={sig:02d}  FAILED: {failure}")
+            lib.report_free(ctypes.byref(report))
+            continue
 
         wins = sum(1 for i in range(report.trades_len) if report.trades[i].pnl > 0)
         win_pct = (wins / report.trades_len * 100) if report.trades_len else 0.0
@@ -136,7 +157,9 @@ def main() -> int:
     print("\ntop 3 by net pnl:")
     for f, sl, sg, _, pnl, _ in sorted(results, key=lambda r: -r[4])[:3]:
         print(f"  ({f:2d},{sl:2d},{sg:2d})  pnl={pnl:+.2f}")
-    return 0
+    if failed:
+        print(f"\n{failed} of {len(combos)} runs failed and have no place here")
+    return 1 if failed else 0
 
 if __name__ == "__main__":
     sys.exit(main())
@@ -157,10 +180,11 @@ for start in range(0, n - window, step):
     ctypes.memmove(sub, ctypes.byref(bars, ctypes.sizeof(BarC) * start),
                    ctypes.sizeof(BarC) * window)
 
-    report = run_one(lib, sub, window,
-                     inputs={"Fast Length": 12, "Slow Length": 26, "Signal Length": 9},
-                     overrides={"initial_capital": 100000})
-    print(f"window [{start:5d}..{start+window:5d}]  pnl={report.net_profit:+.2f}")
+    report, failure = run_one(lib, sub, window,
+                              inputs={"Fast Length": 12, "Slow Length": 26, "Signal Length": 9},
+                              overrides={"initial_capital": 100000})
+    print(f"window [{start:5d}..{start+window:5d}]  "
+          + (f"FAILED: {failure}" if failure else f"pnl={report.net_profit:+.2f}"))
     lib.report_free(ctypes.byref(report))
 ```
 
