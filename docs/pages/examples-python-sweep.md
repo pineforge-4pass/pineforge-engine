@@ -36,7 +36,7 @@ each one-shot run. Configuration persists on the handle, and so do the
 generated script's own members: the committed tutorial strategy reads its
 inputs and builds its TA objects once per handle. The example
 still creates a fresh handle per grid point so every configuration is explicit
-and the same pattern works safely with concurrent workers.
+and the same pattern works with workers that are processes of their own.
 
 Do not use repeated one-shot calls to model a continuous session: use the
 [streaming lifecycle](@ref streaming), which deliberately preserves the

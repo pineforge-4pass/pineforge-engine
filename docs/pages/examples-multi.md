@@ -5,9 +5,20 @@
 Load N different compiled strategies, run them in parallel against the
 same OHLCV feed, and rank by net PnL.
 
-The PineForge ABI is **pure C** with **no global state** beyond what
-each `.so` keeps internally — different strategy handles never collide,
-even across `.so` files compiled at different runtime versions.
+**Put right on 30 December 2026.** Until then this page ran the strategies on
+threads of one process and said that they never collide. They can: **two
+different compiled strategies that run at the same time in one process can give
+other trades than each of them alone, or never come back, and no error says
+so.** With this page's old program and a market of its own for each strategy,
+158 of 768 runs had other trades in our test of 2.0.2; with the new program
+none, and it took a ninth of the time. If you have used this page as it was, run
+each strategy once alone and hold its trades against those that you have.
+
+The PineForge ABI is **pure C**, and each `.so` keeps its internals to itself.
+So different strategies, even compiled at different runtime versions, can be
+loaded into one process and run there **one behind the other**. At the same
+time each run needs **a process of its own**: the time zone belongs to the whole
+process, and two runs that go on at once can pull it away from each other.
 
 ## What you'll build
 
@@ -38,9 +49,9 @@ are illustrative, standing in for your own strategies.
   [ABI stability](@ref abi_stability)). Internal C++
   classes (`BacktestEngine`, `ta::*`) stay hidden. No symbol clashes between
   strategies.
-- **No global runtime state** — every strategy handle owns its own bar
-  loop, TA buffers, security caches. Two handles can run on different
-  threads with zero coordination.
+- **A process for each worker** — every strategy handle owns its own bar
+  loop, TA buffers, security caches. What handles share is their process, its
+  time zone above all. In a process of its own a run meets no other.
 - **One runtime per `.so`** — each `.so` carries its own copy of the
   runtime, so `.so` files built against different engine releases load side
   by side. `pf_report_t` grows with the ABI (4 in v1.0.0, 3 in v0.13.1), so
@@ -49,9 +60,14 @@ are illustrative, standing in for your own strategies.
 
 ## Threading rule
 
-**One handle per thread.** A single `pf_strategy_t` is *not*
-thread-safe — its internal state machine assumes serial advance. But
-N handles on N threads is fine.
+**One handle per thread, and one run at a time per process.** A single
+`pf_strategy_t` is *not* thread-safe — its internal state machine assumes
+serial advance. Whatever is to run at the same time gets a process of its own.
+**That holds for one strategy with other inputs, too:** if its script uses
+`timestamp`, runs on several threads can give other trades, and no error says
+so. In our test of 2.0.2, eight at once, it was so in 675 of 2,880 runs, and one
+behind the other in none. A process of its own is the way that we have tried
+without any limit.
 
 ## Source: multi.py
 
@@ -61,10 +77,10 @@ depth.
 
 ```python
 #!/usr/bin/env python3
-"""Run multiple strategy.so files in parallel against a shared feed."""
+"""Run multiple strategy.so files in parallel, a process for each worker."""
 from __future__ import annotations
 import csv, ctypes, sys, time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent / "../../tutorial"))
@@ -72,6 +88,7 @@ from run import BarC, ReportC          # noqa: E402
 
 ROOT  = Path(__file__).resolve().parent.parent.parent
 OHLCV = ROOT / "tutorial" / "data" / "made_up_15m_7d.csv"
+BARS, N = None, 0                      # each worker process loads its own
 
 def load_bars():
     with OHLCV.open(newline="") as f:
@@ -82,6 +99,11 @@ def load_bars():
         bars[i] = BarC(float(r["open"]), float(r["high"]), float(r["low"]),
                        float(r["close"]), float(r["volume"]), int(r["timestamp"]))
     return bars, n
+
+def start_worker():
+    """Runs once in each worker process, before its first strategy."""
+    global BARS, N
+    BARS, N = load_bars()
 
 def make_lib(so_path: str):
     """Open the .so once, wire argtypes, return a ready callable bundle."""
@@ -97,14 +119,14 @@ def make_lib(so_path: str):
     lib.report_free.argtypes = [ctypes.POINTER(ReportC)]
     return lib
 
-def run_one(so_path: str, bars, n: int):
+def run_one(so_path: str):
     name = Path(so_path).stem
     lib  = make_lib(so_path)
 
     state = lib.strategy_create(b"{}")
     report = ReportC()
     t0 = time.time()
-    lib.run_backtest_full(state, bars, n, b"", b"", 0, 4, 3,
+    lib.run_backtest_full(state, BARS, N, b"", b"", 0, 4, 3,
                           ctypes.byref(report))
     elapsed_ms = (time.time() - t0) * 1000
 
@@ -119,13 +141,15 @@ def run_one(so_path: str, bars, n: int):
     return result
 
 def main(so_paths: list[str]) -> int:
-    bars, n = load_bars()
+    _, n = load_bars()
     print(f"loaded {len(so_paths)} strategies, {n} bars")
     print(f"running {len(so_paths)} backtests across 8 workers...")
 
     results = []
-    with ThreadPoolExecutor(max_workers=8) as ex:
-        futures = {ex.submit(run_one, p, bars, n): p for p in so_paths}
+    # Processes, not threads: two runs must not go at the same time in one
+    # process. A worker takes its strategies one behind the other.
+    with ProcessPoolExecutor(max_workers=8, initializer=start_worker) as ex:
+        futures = {ex.submit(run_one, p): p for p in so_paths}
         for f in futures:
             r = f.result()
             results.append(r)
@@ -141,14 +165,10 @@ if __name__ == "__main__":
     sys.exit(main(sys.argv[1:]))
 ```
 
-## A note on the GIL
+## Threads or processes
 
-`ctypes` releases the GIL across the C call. Multiple Python threads
-running `run_backtest_full` concurrently *do* execute in parallel
-inside the runtime — the bottleneck is real CPU, not the GIL.
-
-For embarrassingly-parallel workloads (e.g. 1000-strategy comparison
-sweeps), `ThreadPoolExecutor` keeps one backtest running per worker.
+Use processes, as above: `ProcessPoolExecutor` keeps one backtest running per
+worker, and a worker takes its next strategy only when the last one has ended.
 
 ## See also
 

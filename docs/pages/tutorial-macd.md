@@ -234,7 +234,7 @@ is a self-contained, runnable example targeting a specific use case.
 | [Pure C example](@ref examples_c) | Same MACD run, no Python. End-to-end C code with `gcc` build. |
 | [Historical to realtime streaming](@ref streaming) | Warm the same MACD instance on OHLCV, then continue it on ordered trade ticks. |
 | [Parameter sweep in Python](@ref examples_python_sweep) | Re-run one `.so` with a 2-D MACD grid. No recompile per run. |
-| [Multi-strategy harness](@ref examples_multi) | Load N `.so` files, run them in parallel against the same feed. |
+| [Multi-strategy harness](@ref examples_multi) | Load N `.so` files, run them in parallel against the same feed, a process for each worker. |
 | [Magnifier on vs off](@ref examples_magnifier) | A/B comparison showing how intra-bar fills change the trade list. |
 | [Calling from Rust](@ref examples_rust) | Idiomatic safe Rust wrapper around the C ABI. |
 
