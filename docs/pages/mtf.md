@@ -59,9 +59,11 @@ The run is refused where it can't say which of the feed's rows a chart bar has. 
 where the file stamps the first day of a chart bar inside the hours of the day before. With
 the days stamped at their openings it runs.
 
-A feed can go on behind the run's own data. No request shows what lies there, also with
+An auxiliary feed can go on behind the run's own data. No request shows what lies there, also with
 lookahead on: a chart bar that the run joins ends for them with the run's last row, and the last
-one of a chart within the day ends as every other one does, such as at a break.
+one of a chart within the day ends as every other one does, such as at a break. The exchange's own
+bars of days (`strategy_set_native_security_feed`) are another matter: with lookahead on, the week
+and the month in which the chart ends show what lies behind it, as said below.
 
 For the upward path and the chart-aggregation rules, see also
 @ref timeframes.
@@ -135,7 +137,9 @@ that of a holiday which the exchange joins with the day behind it. Where no rows
 divide the requested timeframe, the request keeps its last value.
 
 They can also go on behind the chart's end. With lookahead on, the week and the month in
-which the chart ends then hold those later days, too, as recorded on TradingView.
+which the chart ends then hold those later days, too, as recorded on TradingView: in our test every
+bar of the chart's last month showed a close from 13 days behind the chart's end. If you don't want
+that, end this file with the chart, or leave lookahead off.
 
 Between two chart bars they can have a day, a week or a month in which the chart has no bar,
 as while a share is halted. It is a bar of a longer request all the same. As recorded on
@@ -207,7 +211,8 @@ to the next Monday at 14:00 then. It is the same where the run's own bars are da
 month that opens with the day at its stamp and closes with the one in front of the next stamp lasts
 from stamp to stamp, also on a chart of weeks or months that the run joins from these days. Several
 weeks, such as `2W`, and several months, such as `3M`, go by the dates of these days there. On a
-chart within the day they are made of the weeks and the months on file, as `W` and `M` show them.
+chart within the day they are made of the weeks and the months on file if these are cut like that,
+as `W` and `M` show them.
 Where the prices don't show it, a bar counts for the date of its
 stamp, and it ends with the hours if these
 have a close between two days or are `24x7`. So cut such a file where the hours open. The chart's
@@ -338,7 +343,10 @@ these are still counted from whole weeks, with the warning. Its monthly bars on 
 several months: `"3M"` ends with the last day of its third month, if the file has all three.
 Where one is missing, the chart's bars make it, with the warning. On a chart of several days,
 hand in the daily bars, too, as a second feed or as the input, and list every day off of that
-year in `session_holidays`, New Year's Day among them.
+year in `session_holidays`, New Year's Day among them. On a chart of hours or of single days 2.0.2
+passes over a file of whole months for `"3M"`: the chart's own bars make it, and no warning says so.
+For the exchange's prices hand in its daily bars of whole trading days there, or its own bars of
+three months, each with its end (`time_close`).
 
 A file of the exchange's own `"2D"` or `"3D"` bars beside a chart of weeks or months is read as it
 stands. Each bar has so many trading days from its own stamp on, up to the next one on file, and
@@ -566,8 +574,11 @@ strategy_set_syminfo_metadata(s, "security_range_start_ms", 1577836800000.0);
 run_backtest_full(s, bars, n, "15", "15", 0, 4, PF_MAGNIFIER_ENDPOINTS, &r);
 ```
 
-Without `security_range_start_ms` the earlier bars are no history. Days from before the
-chart make no weeks or months: these need a feed of their own. With this setting an
+Without `security_range_start_ms` the earlier bars are no history: on charts of `2D` and `3D` that
+we handed in, the same files without it left 14 weekly and 55 monthly closes blank. Days from before
+the chart make no weeks or months: these need a feed of their own. A week or a month that the first
+day of your data cuts doesn't show, also if you have named the hours: begin with a whole one. With
+this setting an
 auxiliary feed of finer bars brings the history of every longer timeframe, too. The other
 way, in older versions as well, is a longer chart: hand in its bars from further back, and
 say with `strategy_set_trade_start_time` where trading begins. The earlier bars calculate
@@ -649,7 +660,10 @@ hours only if you give them, as below; without them `"regular"` given to
 requested day, week or month. The default is `regular`.
 Set `extended` whenever the chart includes bars before the open or after the
 close. On a `regular` chart within the day such a bar is in no requested day, week
-or month: each of these ends with the last bar that opens inside the hours. A chart
+or month: each of these ends with the last bar that opens inside the hours. It stays on the chart
+all the same, and the strategy trades on it: with `0930-1600` named for a US share, 263 of 441
+entries on half hours came outside these hours in our test. If none may come there, leave these bars
+out of the data. A condition on the entries alone isn't enough, for the exits still come there. A chart
 bar that the run joins can go on behind the close, as one of four hours from 13:30 on
 does with `0930-1600`. It keeps all of its bars, and the requested day ends with the
 last one of them before the close. At the usual close a chart bar that you hand in counts
@@ -928,7 +942,11 @@ index, and in the `runtime_overrides` of `scripts/run_strategy.py`.
 On each chart bar the site sees the **last bar of the other symbol that has
 closed by the chart bar's close** (`lookahead_off`) or **that opened by the
 chart bar's open** (`lookahead_on`). The chart bar's own times count, whether the
-chart's bars came in as they are or are cut from finer ones. A bar of a day or longer that
+chart's bars came in as they are or are cut from finer ones. A bar within the day that doesn't say
+when it ends counts with its whole length in 2.0.2: the last hour of a US share, from 15:30 to 16:00,
+is over at 16:30 then, so a chart bar that ends at 16:00 still shows the hour before, and no warning
+says so. Give each bar of that file its end (`time_close`): then every bar was right in our test, and
+without it the last one of each day was an hour behind. A bar of a day or longer that
 is stamped at midnight carries only a date, the chart's as well as the other symbol's: it
 stands for the opening of that date's trading, by the hours, the days off and the list of its
 own symbol. When Tokyo opens on a Monday, New York's Monday has not begun, and a request
@@ -941,7 +959,10 @@ really run from midnight to midnight UTC, and only the end of each bar tells the
 So beside a
 chart whose own bars have real times, such as those of an hour, a bar of the other symbol opens at
 the later of the two, its stamp and the opening of its date: yesterday's close, `close[1]` with
-lookahead, never comes before yesterday is over. If the stamps are dates and the market opens on
+lookahead, never comes before yesterday is over. With 2.0.2 it needs today's row in that file: where
+the file ends with yesterday, it shows the close of the day before yesterday all day long. Put a row
+for today at the end, with the prices so far, or ask for `close` without lookahead, which is
+yesterday's then. If the stamps are dates and the market opens on
 the evening before, the new day shows only from midnight on there. The run warns of it once
 (`other_symbol_stamped_late`), unless the file shows that it is cut there. To have it from the
 evening on, stamp the days at their openings, or hand in the end of each (`time_close`). Days that
@@ -1014,7 +1035,10 @@ the timeframe; a feed installed with no bars reads na on every chart bar, and
 an invalid symbol reads na under `ignore_invalid_symbol`.
 A script can also work the symbol out on each bar. Hand in the bars of every
 symbol that it can name: each one is read by the same rules and keeps a history
-of its own. The chart's own symbol reads the chart's bars. A symbol without a feed
+of its own. The chart's own symbol reads the chart's bars, and so does its ticker without the
+exchange (`syminfo.ticker`), of which 2.0.2 says nothing. For a share that another exchange lists
+under the same ticker, write the exchange as well, such as `"XETR:SAP"` on a chart of `NYSE:SAP`,
+and hand in its bars. A symbol without a feed
 then stops the run on the first bar that reads it.
 For another symbol, `request.security_lower_tf` stops the run on an invalid
 symbol by default and returns an empty array on every chart bar with
@@ -1140,7 +1164,10 @@ own, as from its auctions. The run then reads it by the hours, too. If its volum
 are those of the rows up to the next stamp, the warning says that the volumes show the cut. There
 are two ways to mend it:
 
-- Leave the file out. The run makes its days, weeks and months from the chart's own bars.
+- Leave the file out. The run makes its days, weeks and months from the chart's own bars. That isn't
+  enough for a chart of weeks or months that the run makes of days which are cut in the same way: it
+  keeps the cut, each week with the first hours of the next one, and in our test it began with a week
+  too many. Hand in whole days and weeks there, as the next point says, and name the days off.
 - Cut the file where the market's hours open, and stamp each bar there: 09:30 in New York for
   `0930-1600`, 17:00 for `1700-1700`, midnight for `24x7`. The warning names that time, and for
   a file of days how many hours early a price can come, or how far a stamp lies from its opening.
@@ -1169,8 +1196,10 @@ On hours with a night apart from the day a midnight inside or beside the night c
 its openings and closes aren't those of the rows, the run may not see it, and a price can show too
 early without a warning: mostly by some hours, for a week by up to three days. And if you gave one
 date an earlier opening (`session_corrections`) and the file is cut at 00:00 UTC inside that evening,
-the bar of the day before shows its last price some hours too early. Hand in a file that begins
-where the hours open.
+the bar of the day before shows its last price some hours too early. Hand in whole trading days
+that begin where the hours open, that date's with its evening, each with its end as well
+(`time_close`), or leave the file out. New stamps beside the old prices don't help: the day before
+still ends with the evening's price.
 
 Some files cut their days at 21:00 UTC all year, as for currencies and spot metals. Beside hours such
 as `1700-1700` in New York that is an hour ahead of the opening in winter. On a chart within the day,

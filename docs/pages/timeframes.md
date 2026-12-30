@@ -398,9 +398,11 @@ These are counted in `pf_report_t::security_complete_total` and
 Every requested bar, one within a day as well as a day, a week or a month, is
 complete on the first chart bar that reaches its end. The bar that opens the
 period is asked like every later one, so a week with a single trading date is
-complete on that date. Only on a chart made of the market's own bars of several days,
-such as `2D`, can a period that ends with the very last bar of the data wait for the
-next one: such a bar doesn't show on which day it ends.
+complete on that date. Two can wait at the very end of the data. On a chart made of the
+market's own bars of several days, such as `2D`, it is a period that ends with the last bar:
+such a bar doesn't show on which day it ends. In a market that trades from Sunday to
+Thursday, such as Riyadh's shares, it is the last week on file: in our test with 2.0.2 the
+data's last Thursday still showed the week before, on charts of an hour and of a day.
 
 With a list of trading days (`session_holidays`, `session_corrections`) the list
 says when a day ends: the days that it names at their own close, all others at

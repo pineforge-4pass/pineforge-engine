@@ -1018,6 +1018,9 @@ $A/bin/pineforge-feed --help
 **Do your orders go to an address? Then take [the repaired program for 2.0.2](https://github.com/pineforge-4pass/pineforge-engine/releases/tag/live-2.0.2-repaired) in place of this one:**
 its `redeliver` leaves out every order that your program has answered with a yes, and at its end and at each start it names the others and says what to do with them.
 
+**Do your prices come from OKX? Then take [the repaired feed](https://github.com/pineforge-4pass/pineforge-data/releases/tag/feed-for-live-2.0.2) in place of this `pineforge-feed`:**
+this one gets no prices there, and it doesn't stop. The repaired program above brings the repaired feed along.
+
 The `README.md` in the archive has the three commands that lead from the first price to
 the orders. Your strategy is compiled by [the ready image](../docker/README.md#two-phase-run);
 [lesson 6](../docs/pages/lessons.md#lesson_live) has the command.
@@ -1130,7 +1133,8 @@ strategy implementation is required.
 The program `pineforge-feed` reads public market prices and writes the events that this runner
 takes. It needs no account and no key, and it sends no orders. It belongs to the repository
 [pineforge-data](https://github.com/pineforge-4pass/pineforge-data/tree/main/native/feed), and
-its page there says how to build it. The [ready programs](#ready-programs) have it, too. The
+its page there says how to build it. The [ready programs](#ready-programs) have it, too; from OKX the
+one of 2.0.2 gets no prices, so take [the repaired feed](https://github.com/pineforge-4pass/pineforge-data/releases/tag/feed-for-live-2.0.2) there. The
 commands below find it at `build-feed/pineforge-feed`.
 
 First say what to read. The feed program's page lists its venues and markets; `ticker` is the same
