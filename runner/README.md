@@ -649,9 +649,10 @@ equity points and broker hashes. The runner never enables tracing and refuses
 nonempty `trace`: traces can contain several records per bucket, so enabling
 them would require replacing the entire provisional bucket's trace suffix,
 not just its last record. `trace_names` likewise has no active trace updates.
-Older ledgers acquire reports by deterministic replay; resume them with `run`
-before export. Ledgers written before integrity digests were added also require
-one verified replay to populate the digests; old full/delta rows stay unchanged.
+**Don't start a run only to read its report:** with an address in its line, what it hasn't sent yet
+leaves then, at the price of that moment. A ledger of 1.16.0 or an earlier version doesn't go on with
+2.0.0 or a later one at all: read its report with `report` of the version that made it. Ledgers from
+before 1.2.0 hold none.
 Stored report deltas are immutable and never change with webhook timing.
 The deployment already binds strategy-library bytes, warmup bytes, effective
 settings, symbol units, broker configuration and routing. Operational export
@@ -992,9 +993,11 @@ The row and oldest index copy the target name. `delivery_targets` adds one
 row, a primary-key index entry and an eligible pending-index entry per distinct
 target, shared by its actions. These grow alongside the original action and
 attempt history; there is no pruning.
-This is a one-way runner upgrade: back up the ledger before upgrading; earlier
-runner versions cannot open the migrated database. Strategy/deployment identity
-and historical action payload bytes remain unchanged.
+The migration goes one way: runner versions from before it cannot open the ledger
+afterwards. Strategy/deployment identity and historical action payload bytes
+remain unchanged. **A copy of a ledger is for reading only:** a run that goes on from an older copy
+sends every order since then once more, under its old number. Make a copy only while the run is
+stopped, with the files beside the ledger (its name with `-wal`, `-shm` and `.state` behind it).
 
 ## Ready programs
 
@@ -1467,7 +1470,10 @@ configuration does not make the old ledger runnable with the new binary. Do not 
 the session/timezone to bypass calendar admission.
 
 An accidental settings or routing identity mismatch in an otherwise compatible
-deployment can be resolved by restoring its original configuration. The
+deployment can be resolved by restoring its original configuration. With an address for its orders
+decide first whether it is to go on, by step 6 of
+[the list on live runs](https://github.com/pineforge-4pass/pineforge-engine/issues/1810):
+what it missed meanwhile leaves at once, at the price of that moment. The
 input-1/coarser-clock upgrade specifically requires the reconciliation and new
 ledger above.
 
@@ -1610,7 +1616,10 @@ text subscription/authentication message. Feed requests never receive webhook
 HMAC or idempotency headers. WebSocket close, malformed/binary frames or an
 idle/message timeout stop the runner. Reconnection and gap healing are not
 guessed: reconnect using your feed service's resume mechanism and a verified
-input prefix/tail. Neither feed deadline is set unless you give it; see
+input prefix/tail. With an address for your orders decide first whether the run is to go on, by
+step 6 of [the list on live runs](https://github.com/pineforge-4pass/pineforge-engine/issues/1810):
+what it missed meanwhile leaves at once, at the price of that moment.
+Neither feed deadline is set unless you give it; see
 [service operation](#service-operation) for independent idle/assembly controls.
 
 HTTP and WebSocket URLs identify **your own normalized feed service**, never
@@ -1820,7 +1829,9 @@ recorded input incompatible with the calendar. A cadence or input-gap refusal
 can indicate this change, even when the feed bytes are unchanged. Restore the
 original compatible environment and configuration, or reconcile the old
 deployment and redeploy with [a new ledger](#begin-a-run-anew); do not relabel recorded bars to
-bypass the refusal.
+bypass the refusal. If you restore them, decide by step 6 of
+[the list on live runs](https://github.com/pineforge-4pass/pineforge-engine/issues/1810)
+whether the run is to go on: with an address, what it missed meanwhile leaves at once.
 
 Files and HTTP snapshots normally repeat the full normalized event prefix;
 matching records are skipped, changed records are refused. `--from-input N`
@@ -1907,6 +1918,12 @@ and the current `calc_on_order_fills` limit.
 
 ### Begin a run anew
 
+**If you begin a run anew, stop the old one first, and see to it that nothing starts it again.**
+Beside the new one it goes on sending: each order is dealt twice then, and no screen says a word of
+it. If a service or Docker starts it, the lines in front of the six steps of
+[the list on live runs](https://github.com/pineforge-4pass/pineforge-engine/issues/1810)
+say how to stop it, and what you must see then.
+
 **With an address for your orders (`--webhook-url` or `--webhook-routes`) another name behind
 `--ledger` alone sends every order since the end of the history file once more,** and the program
 of 2.0.2 doesn't say so. The new run also holds what its history gives it, and not what your
@@ -1918,7 +1935,7 @@ So wherever this guide says "a new ledger", do two things:
    history file, the strategy, a setting, the address, the routes), put it back to the letter:
    the old ledger goes on then, as after any stop. Read step 6 of [the list on live runs](https://github.com/pineforge-4pass/pineforge-engine/issues/1810)
    first: it says what leaves at that moment, and when to begin anew instead.
-2. If you need one, begin by steps 3 and 5 of [the list on live runs](https://github.com/pineforge-4pass/pineforge-engine/issues/1810):
+2. If you need one, stop the old run, then begin by steps 3 and 5 of [the list on live runs](https://github.com/pineforge-4pass/pineforge-engine/issues/1810):
    first without the address and with a history that reaches up to now, then compare what the
    strategy holds with your account, and only then with the address.
 
@@ -2109,7 +2126,9 @@ unsent until that target has a slot; it never blocks computation or another
 target. New actions take priority over due transport retries.
 
 The routing file bytes join deployment identity. Restore the original file
-or choose [a new ledger](#begin-a-run-anew) after any routing configuration change. Secrets are
+or choose [a new ledger](#begin-a-run-anew) after any routing configuration change. If you restore
+it, decide by step 6 of [the list on live runs](https://github.com/pineforge-4pass/pineforge-engine/issues/1810)
+whether the run is to go on: what it missed meanwhile leaves at once. Secrets are
 read from the environment at startup, so rotating their values does not
 change deployment identity or payload bytes.
 
