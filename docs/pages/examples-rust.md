@@ -303,8 +303,9 @@ fn main() {
   belongs to the handle, and each run clears it).
 - **Threading** — `StrategyLib` holds only the library and function
   pointers, so it is `Send` and `Sync`; `run` creates and frees its own
-  handle, and a handle must stay on one thread. Many handles per process is
-  fine.
+  handle, and a handle must stay on one thread. Many handles in one process are
+  fine, one run behind the other; what is to run at the same time gets a process
+  of its own ([Multi-strategy harness](@ref examples_multi) says why).
 - **Empty-string TFs** — Rust string literals are `&str`, not C strings.
   Use `b"\0".as_ptr()` or `CString::new("")?.into_raw()` and remember
   to reclaim it.

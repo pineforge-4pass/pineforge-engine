@@ -102,7 +102,7 @@ End-to-end, runnable examples that go beyond the MACD tutorial.
 | [Tutorial: MACD on a made-up week](@ref tutorial_macd) | The 60-second backtest. Start here. |
 | [Pure C harness](@ref examples_c) | One file, no Python, `dlopen` + run. |
 | [Parameter sweep in Python](@ref examples_python_sweep) | Re-run one `.so` over a 2-D grid; sticky configuration; walk-forward variant. |
-| [Multi-strategy harness](@ref examples_multi) | Load N `.so` files; rank by net PnL; thread-pool execution. |
+| [Multi-strategy harness](@ref examples_multi) | Load N `.so` files; rank by net PnL; a process for each worker. |
 | [Magnifier on vs off](@ref examples_magnifier) | A/B comparison with all six distribution modes. |
 | [Multi-timeframe (MTF)](@ref mtf) | `script_tf` switching, `request.security`, and the bars of a lower timeframe. |
 | [Historical to realtime streaming](@ref streaming) | Warm on confirmed OHLCV and continue the same strategy on ordered trades. |
@@ -285,7 +285,7 @@ Build the generated strategy module with the repository recipe (or
 | [PineScript v6 coverage](@ref coverage) | What this runtime owns, what codegen emits inline, what is out of scope. |
 | [Pure C harness](@ref examples_c) | `dlopen` a strategy, feed it a CSV, print the trades. |
 | [Parameter sweep in Python](@ref examples_python_sweep) | Re-running one `.so` over a grid. |
-| [Multi-strategy harness](@ref examples_multi) | N strategies, ranked, in a thread pool. |
+| [Multi-strategy harness](@ref examples_multi) | N strategies, ranked, a process for each worker. |
 | [Magnifier on vs off](@ref examples_magnifier) | The A/B that shows what the magnifier changes. |
 | [Calling from Rust](@ref examples_rust) | A safe `libloading` wrapper. |
 
