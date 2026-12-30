@@ -187,7 +187,8 @@ The runner defaults input to the script clock. Closed bars can also be
 [finer](../runner/README.md#finer-bars): the runner cuts the chart bars out of them,
 and the strategy sees only these, so the rules above stay the same. A ledger that a
 runner before 1.4.0 made of one-minute input under a coarser script clock is refused:
-such a deployment begins a new one. Feeds must deliver actual bars of the input
+stop such a deployment and [begin it anew](../runner/README.md#begin-a-run-anew).
+Feeds must deliver actual bars of the input
 timeframe, labelled at session-aware opening times. The market's calendar says
 where each bar begins and ends, for every period of seconds, minutes, days, weeks
 or months, so a live run starts wherever a run over history starts
@@ -199,7 +200,8 @@ for old unsent actions, external open positions and fresh-ledger guidance.
 Upgrading an original-receipt runner to one that recognizes the confirmed-bar
 extension changes the deployment identity of every dual-receipt library,
 including ordinary strategies. Its old ledger cannot silently resume: keep the
-original runner/library for that ledger, or create a new deployment and ledger.
+original runner/library for that ledger, or stop the run and
+[begin it anew](../runner/README.md#begin-a-run-anew).
 
 | Runner | Library | Admission |
 | --- | --- | --- |
