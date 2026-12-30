@@ -17,6 +17,10 @@ loaded 672 bars
   ...
 ```
 
+**Put right on 30 December 2026:** until then the program didn't ask a library for its
+`pf_abi_version()`. One of another release was read in the wrong form, and it printed a wrong
+profit without a word: +2,006,172.87 for a strategy that makes +31.79. Now it refuses such a one.
+
 This is the tutorial's strategy on the tutorial's made-up prices. The program adds up the `pnl`
 of every trade, also of the last one, which is still open when the data end. The other examples
 print the report's `net_profit`. It counts closed trades alone: +33.51.
@@ -182,9 +186,9 @@ impl Default for PfReport {
 
 const PF_MAGNIFIER_ENDPOINTS: c_int = 3;
 
-// PfReport is CALLER-allocated: before any run, resolve `pf_abi_version`
-// via libloading and assert it returns 10 (PF_ABI_VERSION). Rebuild the
-// module for 2.0.0; PfTrade includes the trailing entry_commission field.
+// PfReport is CALLER-allocated, so `open` asks a library for its
+// `pf_abi_version` first and refuses any but 10 (PF_ABI_VERSION): one of
+// another release writes the report in another form.
 
 // ── Safe wrapper ──────────────────────────────────────────────────────
 
@@ -207,6 +211,8 @@ impl StrategyLib {
     fn open(path: &str) -> Result<Self, libloading::Error> {
         unsafe {
             let lib = Library::new(path)?;
+            let abi: Symbol<unsafe extern "C" fn() -> c_int> = lib.get(b"pf_abi_version")?;
+            assert_eq!(abi(), 10, "{path} is of another release: compile it again");
             let create:      Symbol<unsafe extern "C" fn(*const c_char) -> *mut c_void>
                 = lib.get(b"strategy_create")?;
             let free_handle: Symbol<unsafe extern "C" fn(*mut c_void)>

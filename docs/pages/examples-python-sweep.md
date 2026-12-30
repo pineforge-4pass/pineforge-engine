@@ -46,7 +46,9 @@ again as below, one run behind the other: the setting that came out on top may b
 a wrong one, and a better one may lie hidden among the wrong runs. **A setting
 whose run had failed was counted here as well,** with the trades up to the bar on
 which it stopped, and could come out on top; now the program says that it failed
-and leaves it out.
+and leaves it out. **If settings that differ in one input gave the same line, look at
+that input's name:** one that the script hasn't got was passed over without a word,
+and the script's own value ran in place of each of yours.
 
 Do not use repeated one-shot calls to model a continuous session: use the
 [streaming lifecycle](@ref streaming), which deliberately preserves the
@@ -57,6 +59,12 @@ warmed strategy and broker state across the data-source handoff.
 Save it two directories below the repository root (for example
 `demo/python/sweep.py` in a clone): the `ROOT` and `sys.path` lines assume
 that depth.
+
+The names in `inputs` are your script's own titles, letter for letter. One that it
+hasn't got gives `FAILED: Fast Length = 8: unknown input key`, and so does a value
+outside the limits that the script sets. The library that `tutorial/run.sh` builds
+can't tell: its three names are the ones below. One that the image has compiled
+([Lesson 6](@ref lesson_live)) can.
 
 ```python
 #!/usr/bin/env python3
@@ -101,16 +109,24 @@ def make_lib():
     lib.strategy_get_last_error.restype  = ctypes.c_char_p
     declare_error_code(lib)
     check_abi(lib)
+    for name in ("strategy_set_input_checked", "strategy_set_override_checked"):
+        if hasattr(lib, name):           # not in the tutorial's own library
+            getattr(lib, name).argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p,
+                                           ctypes.c_char_p, ctypes.c_size_t]
     return lib
 
 def run_one(lib, bars, n, inputs: dict, overrides: dict):
     """One backtest with a freshly-allocated strategy handle: its report, and
     the reason if the run failed, else None."""
     state = lib.strategy_create(b"{}")
-    for k, v in overrides.items():
-        lib.strategy_set_override(state, k.encode(), str(v).encode())
-    for k, v in inputs.items():
-        lib.strategy_set_input(state, k.encode(), str(v).encode())
+    why = ctypes.create_string_buffer(300)
+    for name, settings in (("strategy_set_override", overrides), ("strategy_set_input", inputs)):
+        for k, v in settings.items():
+            if not hasattr(lib, name + "_checked"):
+                getattr(lib, name)(state, k.encode(), str(v).encode())
+            elif getattr(lib, name + "_checked")(state, k.encode(), str(v).encode(), why, len(why)):
+                lib.strategy_free(state)   # a name that the script hasn't got, or a value outside its limits
+                return ReportC(), f"{k} = {v}: {why.value.decode()}"
 
     report = ReportC()
     lib.run_backtest_full(state, bars, n, b"", b"", 0, 4, 3,
@@ -169,9 +185,16 @@ if __name__ == "__main__":
 
 Same fresh-handle pattern, sliced bar windows. It needs a feed longer than one
 window: on the tutorial's 672-bar CSV `range(0, n - window, step)` is empty and
-the loop never runs.
+the loop never runs. `python3 tutorial/data/make_prices.py --bars 4320 -o my_45_days.csv`
+makes one up; name it in the `OHLCV` of `sweep.py`. Save the lines as a file of
+their own beside `sweep.py`:
 
 ```python
+import ctypes
+from sweep import BarC, load_bars, make_lib, run_one
+
+lib = make_lib()
+bars, n = load_bars()
 window = 30 * 24 * 4   # 30 days at 15m
 step   = 7  * 24 * 4   #  7 days
 

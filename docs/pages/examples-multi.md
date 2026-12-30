@@ -17,10 +17,11 @@ have. **A run that had failed got a tick here as well,** with the trades up to t
 bar on which it stopped, and a place in the ranking; now it gets neither.
 
 The PineForge ABI is **pure C**, and each `.so` keeps its internals to itself.
-So different strategies, even compiled at different runtime versions, can be
-loaded into one process and run there **one behind the other**. At the same
-time each run needs **a process of its own**: the time zone belongs to the whole
-process, and two runs that go on at once can pull it away from each other.
+So different strategies, also of different releases with the same
+`pf_abi_version()`, can be loaded into one process and run there **one behind
+the other**. At the same time each run needs **a process of its own**: the time
+zone belongs to the whole process, and two runs that go on at once can pull it
+away from each other.
 
 ## What you'll build
 
@@ -56,9 +57,10 @@ are illustrative, standing in for your own strategies.
   time zone above all. In a process of its own a run meets no other.
 - **One runtime per `.so`** — each `.so` carries its own copy of the
   runtime, so `.so` files built against different engine releases load side
-  by side. `pf_report_t` grows with the ABI (4 in v1.0.0, 3 in v0.13.1), so
-  the program checks each one's `pf_abi_version()` before it hands it a
-  `ReportC` (see [ABI stability](@ref abi_stability)).
+  by side. But `pf_report_t` grows with the ABI (10 in 2.0.0 to 2.0.2, 7 in
+  1.16.0), so the program asks each one for its `pf_abi_version()` first. One of
+  another release gets `✗`: compile it again
+  (see [ABI stability](@ref abi_stability)).
 - **A failed run is no result** — a script can stop in the middle, as with
   `runtime.error()`, and its report then holds the trades up to there. So the
   program asks each run for its error (`run_error`). A strategy that has failed
@@ -137,7 +139,7 @@ def run_one(so_path: str):
     name = Path(so_path).stem
     try:
         lib = make_lib(so_path)
-    except (OSError, RuntimeError) as why:   # not a library, or of another release
+    except (AttributeError, OSError, RuntimeError) as why:   # no strategy, or of another release
         return {"name": name, "failure": str(why)}
 
     state = lib.strategy_create(b"{}")
