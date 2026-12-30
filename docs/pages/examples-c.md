@@ -6,7 +6,7 @@ A complete, self-contained C harness that loads a compiled MACD
 strategy `.so`, feeds it OHLCV from a CSV, runs the backtest, prints
 the trade list, and frees everything cleanly.
 
-No Python, no scripting, no extra deps beyond `libc`. Total: ~140 lines.
+No Python, no scripting, no extra deps beyond `libc`. Total: ~150 lines.
 
 ## What you'll build
 
@@ -48,6 +48,7 @@ typedef void          (*report_free_fn)(pf_report_t *);
 typedef pf_version_t  (*pf_version_get_fn)(void);
 typedef const char   *(*last_error_fn)(pf_strategy_t);
 typedef int           (*run_status_fn)(pf_strategy_t);
+typedef int           (*abi_version_fn)(void);
 
 struct strategy_so {
     void                  *handle;
@@ -76,6 +77,13 @@ static int load_strategy(const char *path, struct strategy_so *out)
     if (!out->create || !out->free || !out->run_full || !out->report_free ||
         !out->last_error || !out->run_status) {
         fprintf(stderr, "missing ABI symbol in %s\n", path);
+        return -1;
+    }
+    /* The report is memory of ours: a library of another release writes it in another form. */
+    abi_version_fn abi = (abi_version_fn) dlsym(out->handle, "pf_abi_version");
+    if (!abi || abi() != PF_ABI_VERSION) {
+        fprintf(stderr, "%s is of another release (%d, this program needs %d): compile it again\n",
+                path, abi ? abi() : 0, PF_ABI_VERSION);
         return -1;
     }
     return 0;
@@ -172,14 +180,25 @@ int main(int argc, char **argv)
 
 ## Build
 
+The header comes out of the image that compiles your strategy, into a folder
+`include` beside the program:
+
 ```bash
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/out" --entrypoint cp \
+  ghcr.io/pineforge-4pass/pineforge-release -r /opt/pineforge/include /out/
 cc -O2 -Wall -Wextra \
-   -I/usr/local/include \
+   -Iinclude \
    macd_runner.c \
    -ldl -o macd_runner
 ```
 
-(On macOS, drop `-ldl` — `dlopen` lives in `libSystem`.)
+(On macOS, drop `-ldl` — `dlopen` lives in `libSystem`. If you have
+[installed the engine](@ref install), its own folder does as well, such as
+`-I/usr/local/include`.)
+
+**Put right on 30 December 2026:** until then the program didn't ask a library for
+its `pf_abi_version()`. One of another release was read in the wrong form, and it
+printed wrong trades without a word. Now it refuses such a one.
 
 The runtime is statically linked **inside** `strategy.so` — the harness
 binary itself only links `libdl` (and the `<pineforge/pineforge.h>`
@@ -201,7 +220,8 @@ This means you can:
   different handles, no symbol clashes — internal symbols are hidden) and run
   them one behind the other. To run at the same time each needs a process of its
   own ([Multi-strategy harness](@ref examples_multi) says why)
-- Ship a single harness binary that runs any future PineForge `.so`
+- Ship a single harness binary that runs every PineForge `.so` with the same
+  `pf_abi_version()`, and refuses the others
 
 ## See also
 
