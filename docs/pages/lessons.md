@@ -468,7 +468,8 @@ with open("trades.csv", "x") as file:  # "x" never writes over a file that is th
 ```
 
 A second program hands the trades on to the run. It stays the same when you write a source of your
-own. Save it as `my_stream.py`:
+own. Save it as `my_stream.py`. (Is an older one there, with a run of yours? Stop the run, save this
+one over it, and start the run again: it goes on with the same files.)
 
 ```python
 import json
@@ -511,9 +512,16 @@ def lines():
 
 
 before = handed = number = 0
+started = now = time.monotonic()
+anew = "stop the run, look at your account, mend the source, and begin anew with step 1 of lesson 7."
 close = None  # the price of the last trade in the last bar of history.csv
+ahead = begin / 1000 - time.monotonic()  # the last line's time, against a clock that nobody sets
+aside, since, least = [], 0, 0  # lines from the future wait here for the next ones, a minute long
+left_out = open("left-out.csv", "a+")  # number and text of those with a wrong time: out at each start
+left_out.seek(0)
+wrong = set(left_out.read().splitlines())
 for place, line in enumerate(lines(), 1):
-    here = f"Line {place} of trades.csv, {line!r}: "
+    here, name = f"Line {place} of trades.csv, {line!r}: ", f"{place},{line}"
     try:
         when, price, quantity = line.split(",")
         when, begins = int(float(when)), price == "start"
@@ -527,32 +535,69 @@ for place, line in enumerate(lines(), 1):
         sys.exit(here + "the time has to be in milliseconds.")
     if begins:
         if max(when, before) > begin:
-            sys.exit(here + "the source began to listen too late. Trades before this are missing.")
+            sys.exit(here + "the source began to listen too late, so trades before this are missing, or it "
+                     "writes local time in place of UTC.")
         close = None
+        continue
+    if place == 1:
+        sys.exit(here + "the first line has to say when the source began: 1777486500000,start,")
+    if name in wrong:
+        print(here + "left out, because its time is wrong.", file=sys.stderr)
         continue
     if when < before:
         print(here + "left out, because it is older than the line before it.", file=sys.stderr)
         continue
-    before = when
-    if place == 1:
-        sys.exit(here + "the first line has to say when the source began: 1777486500000,start,")
-    if when < begin:
-        close = price or close
+    now, last_now = time.monotonic(), now
+    lead, clock = when / 1000 - now, time.time() - now  # the line's time, and this computer's
+    far = handed >= had and lead > max(ahead, clock) + 60  # a minute further than the last line taken
+    if far and not aside:
+        print(here + "its time is ahead of this computer's clock. The next lines show which of the two is "
+              "wrong; until then all lines like it wait.", file=sys.stderr)
+    if far:  # their minute begins, and it begins anew if they run faster than time
+        since, least = (now, lead) if not aside or lead > least + 60 else (since, min(least, lead))
+    if (far and now < since + 60) or (aside and price is None and not far):  # a time alone decides nothing
+        aside.append((when, price, quantity, here, name, lead))
         continue
-    if close not in (None, float(last[4])):
-        sys.exit(f"The last bar in history.csv ends at {last[4]}, but the last trade in it was at {close}. "
-                 "Was the bar still running when you saved it?")
-    event = {"type": "time", "ts": when}
-    if price is not None:
-        if price <= 0:
+    if far:
+        print("For a minute every line was ahead of this computer's clock, so they count now. Is the clock "
+              "wrong? Set it. Is it right? Then your source writes wrong times: " + anew, file=sys.stderr)
+    taken = []
+    for one in [*aside, (when, price, quantity, here, name, lead)]:
+        if one[5] <= lead + 60:  # it was no further ahead than this last one, so its time is right
+            taken.append(one)
+            if one[5] > ahead - 60:  # one that lags by more was held up on its way: no measure
+                ahead = one[5]
             continue
-        number += 1
-        event = {"type": "tick", "ts": when, "seq": number, "price": price}
-    if quantity is not None:
-        event["qty"] = quantity
-    handed += 1
-    if handed > had:
-        print(json.dumps(event), flush=True)
+        print(one[3] + "left out, because its time is wrong.", file=sys.stderr)
+        print(one[4], file=left_out, flush=True)
+    aside = []
+    for when, price, quantity, here, *_ in taken:
+        if when < before:
+            print(here + "left out, because it is older than the line before it.", file=sys.stderr)
+            continue
+        before = when
+        if when < begin:
+            close = price or close
+            if clock - lead > 1500 and now > max(started + 60, last_now + 0.1):  # written just now, yet old
+                print(f"{here}it is older than the end of history.csv, as every line so far, so the run "
+                      f"hears nothing. It is {(clock - lead) / 3600:.1f} hours behind this computer's clock: "
+                      "does your source write local time in place of UTC? Then " + anew, file=sys.stderr)
+                started = math.inf  # said once
+            continue
+        if close not in (None, float(last[4])):
+            sys.exit(f"The last bar in history.csv ends at {last[4]}, but the last trade in it was at {close}. "
+                     "Was the bar still running when you saved it?")
+        event = {"type": "time", "ts": when}
+        if price is not None:
+            if price <= 0:
+                continue
+            number += 1
+            event = {"type": "tick", "ts": when, "seq": number, "price": price}
+        if quantity is not None:
+            event["qty"] = quantity
+        handed += 1
+        if handed > had:
+            print(json.dumps(event), flush=True)
 ```
 
 This command starts the run. Everything is as in lesson 6 but for `--mode ticks`, the feed and the
@@ -604,7 +649,7 @@ behind a new ledger, as from step 4 below on, it begins with `--after 0`.)
 Ctrl-C ends the run as well. Try it while the source is still writing, then start the run again with
 the same command. It takes the trades that came in the meantime and goes on. After a crash it does
 the same. (With an address for your orders do first what the beginning of this lesson says.) Leave
-`history.csv`, `trades.csv` and the ledger in place for that.
+`history.csv`, `trades.csv`, `left-out.csv` and the ledger in place for that.
 
 **With an address for your orders look before each start whether you are in the right folder and
 `stream.sqlite3` still lies there.** If it doesn't, `stream.sh` begins a new ledger, with the program
@@ -613,7 +658,8 @@ of it sends again whatever the right one has sent since. **Has that happened, or
 Then begin anew at step 1 below: going back to the old ledger sends orders twice as well.**
 
 Now write a source of your own, in any language. For each trade it adds a line to the end of
-`trades.csv`: the time in milliseconds since 1970 (UTC), the price, the quantity.
+`trades.csv`: the time in milliseconds since 1970 (UTC), the price, the quantity, without a minus
+also for a sale.
 
 ```text
 1777486500000,1000.25,0.5
@@ -624,8 +670,8 @@ between the two files:
 
 1. Stop the run and your source, if they are going, and whatever reads the orders with `--follow`:
    it stays in the old file, even in a deleted one, and no order of the new run reaches it. (Start it
-   again behind step 4, with `--after 0`.) Then delete what the trial has left:
-   `trades.csv` and each file whose name begins with `stream.sqlite3`. If the run has sent real
+   again behind step 4, with `--after 0`.) Then delete what the trial has left: `trades.csv`,
+   `left-out.csv` and each file whose name begins with `stream.sqlite3`. If the run has sent real
    orders, move these files to another folder instead: the ledger is the list of what the run has
    ordered, not of what has arrived.
 2. Start your source. Its first line repeats the time of the first trade that it gets, with the
@@ -635,7 +681,9 @@ between the two files:
 3. Wait until the bar in which that trade lies is over. Then save your bars up to and including
    it as `history.csv`, in the form of lesson 6, with times in milliseconds. Leave out the bar that
    is still running: many exchanges give it as the last row.
-4. Start the run. If your source began too late, `my_stream.py` says so and stops. **With an address
+4. Start the run. If your source began too late, `my_stream.py` says so and stops. If it writes local
+   time in place of UTC and is hours behind by that, the run hears nothing, and `my_stream.py` says so
+   behind a minute. **With an address
    for your orders do this step by steps 3 and 5 of
    [the six steps](https://github.com/pineforge-4pass/pineforge-engine/issues/1810), first without
    the address:** the new run can hold something else than your account. A program that reads the
@@ -663,11 +711,30 @@ These rules keep the run right:
 - Only add to the end of `trades.csv`, and don't open it in an editor while the source is writing.
 - The lines stand in the order of their times. If one comes too late, `my_stream.py` names it and
   leaves it out.
-- **A line with a time from the future silences the run until that time has come:** every right line
-  behind it is older, so `my_stream.py` names it and leaves it out, and no stop leaves, after a new
-  start either. Look at the first lines that your source writes, above all at those that it fetches
-  after an outage: the time is in milliseconds since 1970 in UTC, not in your local time. If it has
-  happened, look at your account first, and begin anew with step 1 above.
+- **A line whose time is more than a minute ahead of this computer's clock waits,** and so does each
+  further one like it: either its time is wrong, or the clock is. As soon as a trade comes with a
+  right time, theirs were wrong, and they are left out: else every right line behind them would come
+  too late, and the run would hear nothing more. If you set the clock, the next trade hands them on.
+  If every line is as far ahead for a minute, they are handed on as well, and the screen asks you to
+  look at the clock. **Is it right? Then your source writes wrong times, and to mend it isn't enough,
+  for each right line is older than those: stop the run, look at your account, mend the source, and
+  begin anew with step 1 above.** A stop that one of the waiting lines touches leaves only when they
+  are handed on, so keep the clock in time. A line with the time alone waits behind them, too, until
+  the next trade: if the day's last trade has a wrong time, an exit at the close comes only with the
+  next morning's first one. `left-out.csv` keeps the lines with a wrong time, for each later start has
+  to leave them out again.
+- **After an outage let your source write what it has missed in one go, and in UTC.** A wrong time
+  creeps in there most easily, if the trades that it fetches are in local time: look at the first
+  lines of that part. If `my_stream.py` leaves them out, the run has never heard of these trades: stop
+  it, look at your account, mend that part, and begin anew with step 1 above.
+- **Does the screen say for longer than a minute, of every new line, that it is older than the line
+  before it? Then the run hears nothing more:** wrong times have gone through, as those of a source
+  that runs ahead for a while, or of an outage that comes in pieces, more than a minute apart. Stop
+  the run, look at your account, mend the source, and begin anew with step 1 above. Do the same if a
+  start names the trades of more than a minute in a row as older: a line in front of them has a wrong
+  time, whose hour has passed while the run was stopped, and the run has never heard of them.
+- A line up to a minute ahead goes through, and the right ones behind it come too late until the clock
+  has reached its time: a stop that the price touches only in between doesn't leave.
 - Write real trades alone. `my_stream.py` leaves out a price of 0, which some sources send while
   trading is halted. If your market can really trade at 0 or below, as a spread can, take out the
   two lines behind `if price is not None:`.
