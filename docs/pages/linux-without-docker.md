@@ -91,6 +91,9 @@ This takes less than a minute, and you see `strategy.so`. Keep
 You see nothing, or lines that begin with `warning:` and speak of your file. The
 report is in `report.json`.
 
+Other pages of ours write `pineforge-run` without its folder. In this window that
+works once you have typed `PATH="$PF/bin:$PATH"`.
+
 ## 8. Read the report
 
 ```bash
@@ -113,7 +116,7 @@ TradingView's "Download chart data" file works as it is, with the volume shown o
 the chart.
 
 To try another setting without changing the script, add it to the line of section 7
-under the title that the script gives it: `--inputs '{"Fast Length": 5}'` in the
+under the title that the script gives it: ``--inputs '{"Fast Length": 5}'`` in the
 example. Then sections 7 and 8 are enough.
 
 **Which market is your file from?** A run takes every file for one of a coin that
