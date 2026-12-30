@@ -62,7 +62,7 @@ import csv, ctypes, sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent / "../../tutorial"))
-from run import BarC, ReportC          # noqa: E402
+from run import BarC, ReportC, check_abi, declare_error_code, run_error  # noqa: E402
 
 ROOT  = Path(__file__).resolve().parent.parent.parent
 SO    = ROOT / "tutorial" / "macd"  / "strategy.so"
@@ -105,6 +105,10 @@ def make_lib():
         ctypes.c_int, ctypes.c_int, ctypes.c_int,
         ctypes.POINTER(ReportC)]
     lib.report_free.argtypes = [ctypes.POINTER(ReportC)]
+    lib.strategy_get_last_error.argtypes = [ctypes.c_void_p]
+    lib.strategy_get_last_error.restype  = ctypes.c_char_p
+    declare_error_code(lib)
+    check_abi(lib)
     return lib
 
 def run(lib, bars, n, *, magnifier: int, samples: int = 4,
@@ -115,6 +119,9 @@ def run(lib, bars, n, *, magnifier: int, samples: int = 4,
     # input_tf=15, script_tf=60 — magnifier samples intra-hour from 15m feed.
     lib.run_backtest_full(s, bars, n, b"15", b"60",
                           magnifier, samples, dist, ctypes.byref(r))
+    failure = run_error(lib, s)          # a run that stopped is no result
+    if failure:
+        sys.exit(f"the run failed: {failure}")
     return r, s
 
 def main() -> int:
