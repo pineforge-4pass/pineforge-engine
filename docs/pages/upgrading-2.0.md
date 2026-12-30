@@ -77,7 +77,7 @@ See the [full changelog](../../CHANGELOG.md).
 - In `str.format()`, a pattern that can't be read stops the run, such as `"a{"` or `"{x}"`, and so does a text under `{0,number}` or `{0,date}`.
   Put a brace that should be printed between single quotes, as in ``"'{' {0} '}'"``.
 - A number pattern that TradingView refuses, such as `"0#"`, `"#.#0"` or `"#,"`, stops the run in `str.tostring()`, `str.format()` and `log.*()`; 1.16.0 printed a number with it.
-  Next to the point stands `0`, and `#` only outside of it: write `"#0"` and `"0.0#"`. Put a text in quotes and write an apostrophe twice: `"0.00'EUR'"`, `"0 o''clock"`.
+  Next to the point stands `0`, and `#` only outside of it: write `"#0"` and `"0.0#"`. Put a text in quotes and write an apostrophe twice: ``"0.00'EUR'"``, ``"0 o''clock"``.
 - A constant or input length of 0 or less now stops the run in `ta.stdev`, `ta.linreg`, `ta.alma`, `math.sum` and others as well, as it did in `ta.sma`.
   So does a percentage outside 0 to 100 in the two percentiles. Give the input a range, as in `input.int(14, minval = 1)`.
 - Matrix calls stop the run when their arguments don't fit: a row or a column outside the matrix, sizes that don't match in `matrix.sum`,

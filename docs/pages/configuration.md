@@ -198,7 +198,7 @@ times in Unix milliseconds:
 
 For the batch runner and the Docker image it stands among the symbol's other facts,
 in the file that `--syminfo` or `PINEFORGE_SYMINFO` names. The live runner takes the
-list itself, `--syminfo currency_rates='[...]'`.
+list itself, ``--syminfo currency_rates='[...]'``.
 
 If a pair was handed in the other way round only, the engine divides by its rate.
 On TradingView the two directions are two pairs, whose rates differ in the last
