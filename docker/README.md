@@ -727,7 +727,8 @@ A setting of an earlier version that is no longer one stops the run with
 `pricescale` and `minmove` can stand here or in the record itself. A script reads them as
 `syminfo.pricescale` and `syminfo.minmove`, and the engine takes its price
 steps from them. Leave them out and a script reads `na`; the converter then
-notes each read with `PF-W1520`.
+notes each read with `PF-W1520`. (This image doesn't show the converter's notes; the line that does stands in
+[its list](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/867).)
 The runner puts its type and its other texts inside
 `_pineforge_runner_syminfo` (`type` and `strings`, respectively), the only place
 where an older image reads them. They count over the same fields of the record.
