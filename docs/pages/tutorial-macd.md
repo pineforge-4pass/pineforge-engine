@@ -198,6 +198,19 @@ lib.run_backtest_full(state, bars, n,
 elapsed = time.time() - t0
 ```
 
+A script can stop in the middle, as with `runtime.error()`. Its report then holds
+the trades up to there and looks like any other, so the harness asks before it
+reads it (`run_error` is in the same file):
+
+```python
+failure = run_error(lib, state)
+if failure is not None:
+    lib.report_free(ctypes.byref(report))
+    lib.strategy_free(state)
+    print(f"engine error: {failure}", file=sys.stderr)
+    return 1
+```
+
 ### 5. Read the report
 
 ```python

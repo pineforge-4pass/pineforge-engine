@@ -61,10 +61,12 @@ Save it two directories below the repository root (for example
 that depth.
 
 The names in `inputs` are your script's own titles, letter for letter. One that it
-hasn't got gives `FAILED: Fast Length = 8: unknown input key`, and so does a value
-outside the limits that the script sets. The library that `tutorial/run.sh` builds
-can't tell: its three names are the ones below. One that the image has compiled
-([Lesson 6](@ref lesson_live)) can.
+hasn't got gives `FAILED: Fast Length = 8: unknown input key`, and a value outside
+the script's limits `FAILED: Fast Length = 16: value above maximum`. Write a check
+box of the script (`input.bool`) as `"true"` or `"false"`, in quotes: Python's own `True` is refused with
+`invalid boolean`. The library that `tutorial/run.sh` builds can't tell any of this,
+nor a wrong name in `overrides`: its three inputs are the ones below. One that the
+image has compiled ([Lesson 6](@ref lesson_live)) can: name it in `SO`.
 
 ```python
 #!/usr/bin/env python3

@@ -374,6 +374,10 @@ lib.run_backtest_full(s, bars, n, b"15", b"15",
                       0, 4, PF_MAGNIFIER_ENDPOINTS,
                       ctypes.byref(report))
 
+# A script can stop in the middle: the report then holds the trades up to there.
+if lib.strategy_get_last_error_code(s):
+    raise SystemExit("the run failed: " + (lib.strategy_get_last_error(s).decode() or "no reason given"))
+
 print(f"trades:    {report.trades_len}")
 print(f"net pnl:   {report.net_profit:+.2f}")
 for i in range(report.trades_len):
@@ -394,6 +398,8 @@ lib.strategy_free(s)
 | `int` parameters silently truncated. | Set `argtypes` explicitly — never rely on inference. |
 | Tried to `report_free` twice. | Safe — it's idempotent. |
 | Held `report.trace_names[i]` past the next run or `strategy_free`. | The strings live on the strategy and each run clears them. Copy them first. |
+| Every value of an input gives the same result. | The script hasn't got that name, and `strategy_set_input` passes it over without a word. The names are the script's own titles, letter for letter; `strategy_set_input_checked` says which one is wrong ([Parameter sweep](@ref examples_python_sweep) has it). |
+| A result out of a run that stopped in the middle. | Ask `strategy_get_last_error_code` before you read the report, as above. |
 | Tried to share a handle across threads. | Don't — handles are not thread-safe. One handle per worker. |
 | Let two runs go at the same time in two threads. | Other trades, or a run that never comes back, and no error. Give each a process of its own, or run them one behind the other ([Multi-strategy harness](@ref examples_multi)). |
 
