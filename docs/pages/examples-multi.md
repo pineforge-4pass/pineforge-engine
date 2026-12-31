@@ -58,8 +58,8 @@ are illustrative, standing in for your own strategies.
 - **One runtime per `.so`** — each `.so` carries its own copy of the
   runtime, so `.so` files built against different engine releases load side
   by side. But `pf_report_t` grows with the ABI (10 in 2.0.0 to 2.0.2, 7 in
-  1.16.0), so the program asks each one for its `pf_abi_version()` first. One of
-  another release gets `✗`: compile it again
+  1.16.0), so the program asks each one for its `pf_abi_version()` first. One with
+  another number gets `✗`: compile it again
   (see [ABI stability](@ref abi_stability)).
 - **A failed run is no result** — a script can stop in the middle, as with
   `runtime.error()`, and its report then holds the trades up to there. So the

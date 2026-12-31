@@ -208,18 +208,28 @@ per-run broker/report state. The `strategy_stream_*` lifecycle is the explicit
 way to preserve and continue state across historical and realtime sources.
 
 For parameter sweeps, walk-forward windows, or any A/B comparison,
-**create a fresh handle per run**:
+**create a fresh handle per run**. The loop needs a library that the image has
+compiled ([Lesson 6](@ref lesson_live)): the one that `tutorial/run.sh` builds hasn't got
+`strategy_set_input_checked`, and the linker says so:
 
 ```c
 for (int len = 10; len <= 30; len += 2) {
     pf_strategy_t s = strategy_create(NULL);
 
     char buf[16]; snprintf(buf, sizeof buf, "%d", len);
-    strategy_set_input(s, "Length", buf);
-
+    char why[200];
     pf_report_t r = {0};
-    run_backtest(s, bars, n, &r);
-    printf("len=%d  pnl=%.2f\n", len, r.net_profit);
+    /* Says so if the script hasn't got that name, or allows no such value. */
+    if (strategy_set_input_checked(s, "Length", buf, why, sizeof why) != PF_SETTINGS_OK) {
+        printf("len=%d  FAILED: %s\n", len, why);
+    } else {
+        run_backtest(s, bars, n, &r);
+        /* A script can stop in the middle: the report then holds the trades up to there. */
+        if (*strategy_get_last_error_code(s))
+            printf("len=%d  FAILED: %s\n", len, strategy_get_last_error(s));
+        else
+            printf("len=%d  pnl=%.2f\n", len, r.net_profit);
+    }
 
     report_free(&r);
     strategy_free(s);

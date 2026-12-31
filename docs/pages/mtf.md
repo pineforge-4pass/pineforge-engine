@@ -788,7 +788,8 @@ A chart bar that the hours do not cover lasts as long as its timeframe says,
 but not beyond the next opening: with `0930-1600` an hourly bar of 09:00 ends
 at 09:30, and `time_close` says so. Every request on it reads what has closed by then.
 On TradingView's chart with extended hours that bar ends at 10:00, and it does so in
-a run that is given these hours, `0400-2000`.
+a run that is given these hours, `0400-2000`, with the two fields that belong to them
+(@ref report_schema).
 `PINEFORGE_HAS_SESSION_KIND_V1` covers `session_kind` in both setters. In a
 requests manifest, `symbols[key].facts` has `type`, `timezone`, `session`,
 `currency` and `mintick`; `session` is the kind there. Add optional
@@ -997,7 +998,8 @@ own symbol. When Tokyo opens on a Monday, New York's Monday has not begun, and a
 with lookahead shows New York's Friday. An array of `request.security_lower_tf` begins at that
 opening, too, not at midnight. A chart of days that is given early and late trading,
 such as `0400-2000`, opens at 04:00 there; the other symbol's days open with its regular
-hours, if you give them. A symbol without hours keeps its stamps, and so does one whose market
+hours, if you give them. The fields that belong to such hours stand in @ref report_schema.
+A symbol without hours keeps its stamps, and so does one whose market
 opens at that very time: midnight UTC is 19:00 in Chicago's summer. Some files have days that
 really run from midnight to midnight UTC, and only the end of each bar tells their stamps from dates.
 So beside a
