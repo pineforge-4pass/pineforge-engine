@@ -125,8 +125,16 @@ from which on the night opens at 17:00. In Osaka the last trade is made on the m
 be missing. Osaka trades on most of Japan's public holidays, too. Name them as days off all the same:
 that trading counts for the next trading day.
 
+Hong Kong has short days, too: the eves of Christmas, of New Year and of the Lunar New Year, until
+12:30. Give each of them its hours (`session_corrections`), such as
+`[20261224, "1700F-0300U0915-1230"]` and `[20261231, "1700F-0300U0915-1230"]`. Without them such a day's
+close shows only with the next trading day's first bar, and on bars of five minutes it is the wrong one,
+the price of 12:00 in place of 12:30. The week or the month that ends there closes with it, too.
+For a Monday write `1700F3-0300F2U0915-1230`, and for dates before 20 July 2026 `1715` in place of `1700`.
+
 With these lines every day and every week had the exchange's own prices in our test, from November 2025
-to December 2026. That was with the engine. The local server, `pineforge-backtest-mcp` 0.9.56, can't read a
+to December 2026. For Hong Kong and Osaka it was so, too, where the run builds the chart of days, weeks
+or months out of shorter bars. That was with the engine. The local server, `pineforge-backtest-mcp` 0.9.56, can't read a
 date in the hours: where the days of a price file have dates alone, it counts each Monday a trading day
 early with Hong Kong's line. Give it the hours of the years that you play, for today what stands behind `#20260720/`.
 
