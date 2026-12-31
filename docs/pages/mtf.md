@@ -740,7 +740,7 @@ trading before and behind them. A bar is told by its opening: an hourly bar of
 Without `regular_hours` every bar of such a chart is in the market. On a Saturday that
 trades, the words hold at the usual times, or as `session_corrections` lists it. But if
 the hours name their days and leave it out, or if they name none and join a night to the
-day with `U`, as in `1500-0500U0845-1345`, `session.ismarket`, `session.ispremarket` and
+day with `U`, as in `1900-0745U0830-1320`, `session.ismarket`, `session.ispremarket` and
 `session.ispostmarket` are false on it. Beside `regular_hours` with a break the last two
 are false on it in any case.
 
@@ -1083,7 +1083,10 @@ If an order can fill in the same bar, as with `process_orders_on_close` or
 
 So name each day off in `session_holidays` and each short day with its hours in
 `session_corrections`. Name all of them: on daily bars, a run that was told of one day doesn't
-warn of the others. A holiday on which the market still trades for some hours is a short day,
+warn of the others. In a file of days leave no row for a day that you name as off: on such a row
+the script can see the other symbol up to the close of the next trading day, and nothing warns of it
+([#1807](https://github.com/pineforge-4pass/pineforge-engine/issues/1807) has a row on that).
+A holiday on which the market still trades for some hours is a short day,
 too, if the exchange has a daily bar of that date: by its date alone a week can show its close
 before it is over.
 

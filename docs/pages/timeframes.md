@@ -102,6 +102,34 @@ on up to the date's own close. So does `time_close()` for minutes that don't div
 such as `"420"`, and both do with `bars_back`, too. The bars of a chart or a request of
 1440 minutes still last as long as the date or their part of it.
 
+In some markets a Monday opens on Friday's evening. For the index futures of three of them write the
+hours just so, and name every day off as well (`session_holidays`):
+
+<table>
+<tr><th>Index future of</th><th>What you write as its hours</th></tr>
+<tr><td>Taiwan</td><td><code>1500-0500,0845-1345E0845-1346:23456</code></td></tr>
+<tr><td>Hong Kong</td><td><code>1715F-0300A1700U0915-1200U1300-1630:3456|1715F3-0300F2U0915-1200U1300-1630:2#20260720/1700F-0300U0915-1200U1300-1630:3456|1700F3-0300F2U0915-1200U1300-1630:2</code></td></tr>
+<tr><td>Osaka, since 5 November 2024</td><td><code>1700F-0601U0845-1546:3456|1700F3-0601F2U0845-1546:2</code></td></tr>
+</table>
+
+Taiwan's bars begin anew in the morning, so a comma stands there: with a `U` in its place, as in
+`1500-0500U0845-1345:23456`, the bars of a chart of hours would count on from the night into the day.
+`E0845-1346` takes in the last price, which is printed in the minute behind the close. For Taiwan take
+[the ready file](https://pineforge.dev/markets/) if you can: it has these hours and the days off. Its
+note names the days without trading that aren't among them yet.
+
+In Hong Kong and Osaka the bars do count on from the night into the day: that is the `U`. What stands
+behind the `|` is Monday's, where `F3` names Friday and `F2` Saturday. Hong Kong's line has the date
+from which on the night opens at 17:00. In Osaka the last trade is made on the minute of the close, at
+15:45 and at 6:00, so each part ends one minute later: with the exchange's own times that price would
+be missing. Osaka trades on most of Japan's public holidays, too. Name them as days off all the same:
+that trading counts for the next trading day.
+
+With these lines every day and every week had the exchange's own prices in our test, from November 2025
+to December 2026. That was with the engine. The local server, `pineforge-backtest-mcp` 0.9.56, can't read a
+date in the hours: where the days of a price file have dates alone, it counts each Monday a trading day
+early with Hong Kong's line. Give it the hours of the years that you play, for today what stands behind `#20260720/`.
+
 ### Holidays and dates with hours of their own
 
 `strategy_add_syminfo_session_holiday` lists a date as off, and
