@@ -707,8 +707,13 @@ value came that late.
 as Korean and Taiwanese shares. It takes TradingView's table as one text: a step,
 the price up to which it applies, the next step, and so on, and last the step
 above the highest of these prices, for example
-`"0.01 10 0.05 50 0.1 100 0.5 500 1 2500 5"`. Without the table a run takes
-`mintick` for the only step.
+`"0.01 10 0.05 50 0.1 100 0.5 500 1 2500 5"`. Only a strategy that you write in C++
+uses this table, and for two things alone: an order that trades at once on the nearest
+step, and the value of a position that is still open at the end. Its other orders go
+by `mintick`, too. A Pine strategy takes `mintick` for its only step, with the table
+as without it: its orders, `math.round_to_mintick()` and all that counts in steps,
+such as `slippage`, go by it at every price. So write the step of your prices into
+`mintick`, `pricescale` and `minmove`.
 
 `scripts/run_strategy.py --runner docker` sends the remaining by-name numeric
 settings in a separate `syminfo_metadata` object. For example:
