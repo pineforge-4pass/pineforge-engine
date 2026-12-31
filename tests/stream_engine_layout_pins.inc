@@ -75,7 +75,9 @@
 // 8 bytes larger, and the members from trades_ on sit 8 bytes later.
 // expectation corrected: 37u -> 39u (no release has 38), because the engine also keeps whether somebody has set the session's kind,
 // regular or extended. bar_magnifier_enabled_ sits 1 byte later; no size and no other offset below moves.
-PF_STREAM_LAYOUT_STAMP(39u)
+// expectation corrected: 39u -> 40u (no release has 39), because the machine of the orders also keeps where it writes down what a
+// script's calls change. No size and no offset below moves.
+PF_STREAM_LAYOUT_STAMP(40u)
 PF_STREAM_LAYOUT_SIZE(BacktestEngine, 6184)
 PF_STREAM_LAYOUT_MEMBER(BacktestEngine, active_equity_report_mode_, 3324, 4)
 PF_STREAM_LAYOUT_MEMBER(BacktestEngine, bar_magnifier_enabled_, 1078, 1)

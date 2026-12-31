@@ -122,6 +122,7 @@ PF_SAVED_NOT(order_machine::Machine, market_, "a rule of the run; the unit of it
 PF_SAVED_NOT(order_machine::Machine, marked_, "the last answers, kept to spare a question");
 PF_SAVED_NOT(order_machine::Machine, band_gap_, "worked out from the rules of the run");
 PF_SAVED_NOT(order_machine::Machine, grid_, "worked out from the rules of the run");
+PF_SAVED_NOT(order_machine::Machine, changes_, "stands beside a call while that is made, so nothing between two inputs");
 PF_SAVED_NOT(order_machine::Machine, money_, "from the start: the account beside it");
 PF_SAVED_NOT(order_machine::Machine, limits_, "from the start: the limits beside it");
 PF_SAVED_NOT(order_machine::Machine, holdings_, "added up as the lots come back");

@@ -7,6 +7,8 @@ fewer, and has a diagnostics catalogue only where a row gives one.
 import json
 import os
 from pathlib import Path
+import re
+import shutil
 import subprocess
 import sys
 
@@ -25,6 +27,8 @@ from .errors import CompileError, Diagnostic
 def _cpp():
     if "STUB_FINDINGS" in os.environ:
         raise CompileError([Diagnostic(**row) for row in json.loads(os.environ["STUB_FINDINGS"])])
+    if "STUB_CPP_ROWS" in os.environ:
+        return "".join(f"int pf_value_{i} = {i};\\n" for i in range(int(os.environ["STUB_CPP_ROWS"])))
     return "int pf_stand_in = 1;\\n"
 
 
@@ -100,9 +104,13 @@ GUARD = {"PINEFORGE_COMPILE_WALL_MS": "9007199254740990"}  # a wall that is neve
 KILLED = ("g++: fatal error: Killed signal terminated program cc1plus\n"
           "compilation terminated.\n")
 NO_MEMORY = (
-    "[pineforge] The compiler was stopped because the container has no memory left. Compiling needs"
-    " about 384 MiB, for a long script more: give the container more, or compile once with"
-    " PINEFORGE_BUILD_ONLY=1 in a larger one and run the result here.\n")
+    "[pineforge] The compiler was stopped because the container has no memory left."
+    " Compiling this strategy takes about 552 MiB. Give it more memory, or compile elsewhere"
+    " with PINEFORGE_BUILD_ONLY=1 and bring the library here.\n")
+# In a container with more than the estimate the number would send nobody anywhere.
+MORE_THAN = NO_MEMORY.replace("takes about 552 MiB", "takes more than the {} MiB of this container")
+A_DISK = (" With a disk for its files the compiler needs less: start the container with"
+          " --mount type=volume,dst={}.\n")
 
 
 class Box:
@@ -125,6 +133,11 @@ class Box:
             '#define PINEFORGE_VERSION_STRING  "8.8.8"\n')
         (root / "bin/g++").write_text(GXX)
         (root / "bin/g++").chmod(0o755)
+        # The script reads the limit of the container with cat. The one of this machine stays out of it.
+        (root / "bin/cat").write_text(
+            '#!/bin/sh\ncase "$1" in\n    /sys/fs/cgroup/memory*) echo "${STUB_LIMIT:-max}" ;;\n'
+            f'    *) exec {shutil.which("cat")} "$@" ;;\nesac\n')
+        (root / "bin/cat").chmod(0o755)
         (self.indir / "ohlcv.csv").write_text("timestamp,open,high,low,close,volume\n")
 
     def run(self, extra):
@@ -200,6 +213,75 @@ def test_a_compiler_killed_for_memory_is_not_called_our_fault(tmp_path, killed, 
     assert result.stdout == ""
     assert result.stderr.endswith(f"[pineforge] compile failed\n{below}"), result.stderr
     assert "fault of ours" not in result.stderr
+
+
+@pytest.mark.parametrize("guard", [
+    pytest.param({}, id="plain"),
+    pytest.param(GUARD, id="guarded", marks=pytest.mark.skipif(
+        sys.platform != "linux", reason="the compile guards are Linux only")),
+])
+@pytest.mark.parametrize("limit,disk", [("1073741824", True), ("max", False)], ids=["a-limit", "no-limit"])
+def test_a_compiler_killed_without_a_disk_is_told_of_one(tmp_path, limit, disk, guard):
+    """In a container with a limit the compiler puts into files what has no room, if they lie on a disk. The library
+    for that isn't in this box, so it is as in a container without a disk."""
+    box = Box(tmp_path)
+    (box.indir / "strategy.pine").write_text("//@version=6\nstrategy('x')\n")
+    result = box.run({"STUB_GXX_SAYS": KILLED, "STUB_LIMIT": limit, **guard})
+    assert result.returncode == 3, result.stderr
+    below = MORE_THAN.format(1024)[:-1] + A_DISK.format(box.root / "tmp") if disk else NO_MEMORY
+    assert result.stderr.endswith(f"[pineforge] compile failed\n{below}"), result.stderr
+
+
+@pytest.mark.parametrize("guard", [
+    pytest.param({}, id="plain"),
+    pytest.param(GUARD, id="guarded", marks=pytest.mark.skipif(
+        sys.platform != "linux", reason="the compile guards are Linux only")),
+])
+def test_a_small_container_gets_the_strategy_estimate_before_and_after_a_kill(tmp_path, guard):
+    box = Box(tmp_path)
+    (box.indir / "strategy.pine").write_text("//@version=6\nstrategy('x')\n")
+
+    def compile_with(rows, limit):
+        result = box.run({"STUB_CPP_ROWS": str(rows), "STUB_LIMIT": str(limit),
+                          "STUB_GXX_SAYS": KILLED, **guard})
+        assert (result.returncode, result.stdout) == (3, ""), result.stderr
+        before, started, after = result.stderr.partition("[pineforge] compiling strategy.cpp ...\n")
+        # The warning must not stop the compile: the diagnostic comes from g++.
+        assert started and after.startswith(f"{KILLED}[pineforge] compile failed\n"), result.stderr
+        assert "fault of ours" not in after
+        return before, after
+
+    # Same Pine and limit; only the size of the converter's output changes.
+    estimates = []
+    for rows in (20_000, 80_000):
+        before, after = compile_with(rows, 448 << 20)
+        warning = re.findall(r"Compiling this strategy takes about (\d+) MiB; "
+                             r"this container may use 448 MiB\.", before, re.IGNORECASE)
+        assert len(warning) == 1 and "PINEFORGE_BUILD_ONLY=1" in before, before
+        estimates.append(int(warning[0]))
+        assert f"about {warning[0]} mib" in after.lower(), after
+        room = (estimates[-1] * 11 + 9) // 10
+        assert f"Give it {room} MiB" in before
+        just_short, _ = compile_with(rows, (room << 20) - 1)
+        enough, _ = compile_with(rows, room << 20)
+        assert "Compiling this strategy" in just_short
+        assert "Compiling this strategy" not in enough
+    assert 448 < estimates[0] < estimates[1]
+
+    for limit in (64 << 30, "max"):
+        before, _ = compile_with(80_000, limit)
+        assert before == "[pineforge] transpiling strategy.pine ...\n"
+
+
+def test_an_image_that_can_write_nowhere_says_what_helps(tmp_path):
+    box = Box(tmp_path)
+    (box.indir / "strategy.pine").write_text("//@version=6\nstrategy('x')\n")
+    nowhere = box.root / "nowhere"
+    result = box.run({"TMPDIR": str(nowhere)})
+    assert (result.returncode, result.stdout) == (1, ""), result.stderr
+    assert result.stderr.splitlines()[-1] == (
+        f"[pineforge] the image can't write in {nowhere}: start the container with"
+        f" --mount type=volume,dst={nowhere}")
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="/dev/shm and the compile guards are Linux only")

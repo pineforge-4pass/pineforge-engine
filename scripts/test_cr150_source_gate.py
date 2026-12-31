@@ -2270,7 +2270,9 @@ class RealTree(unittest.TestCase):
         # sources and 6 come, U3769 to U3774.
         # expectation corrected: 2161 -> 2169, because 1 group has no place left in the
         # sources (U2681) and 9 come, U3775 to U3783.
-        expected_open = 2169
+        # expectation corrected: 2169 -> 2195, because 26 groups come, U3784 to U3809. All
+        # of them remain OPEN.
+        expected_open = 2195
         self.assertEqual(c['OPEN'], expected_open)
         # Every matched entry is exactly one of PASS(bounded) / OPEN.
         self.assertEqual(c['PASS(bounded)'] + c['OPEN'], c['entries_matched'])

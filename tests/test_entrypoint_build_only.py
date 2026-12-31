@@ -601,10 +601,10 @@ def test_a_run_that_the_system_has_ended_gets_its_sentence(tmp_path, newer, olde
                      sys.platform != "linux", reason="the compile guards are Linux only")),
 ])
 @pytest.mark.parametrize("newer,older,small,said", [
-    ("268435456", "", True, True), ("", "268435456", True, True), ("402653183", "", True, True),
-    ("402653184", "", True, False), ("1073741823", "", True, False), ("1073741824", "", False, False),
+    ("268435456", "", True, True), ("", "268435456", True, True), (str((608 << 20) - 1), "", True, True),
+    (str(608 << 20), "", True, False), ("1073741823", "", True, False), ("1073741824", "", False, False),
     ("max", "", False, False), ("", "9223372036854771712", False, False), ("", "", False, False),
-], ids=["newer-file", "older-file", "too-small", "384-MiB", "small", "1-GiB", "no-limit", "older-no-limit",
+], ids=["newer-file", "older-file", "too-small", "608-MiB", "small", "1-GiB", "no-limit", "older-no-limit",
         "no-file"])
 def test_a_small_container_is_told_what_compiling_takes(tmp_path, newer, older, small, said, guard):
     box = Box(tmp_path)
@@ -616,8 +616,8 @@ def test_a_small_container_is_told_what_compiling_takes(tmp_path, newer, older, 
     assert len(told) == (1 if said else 0), lines
     if said:
         assert lines.index(told[0]) < lines.index("[pineforge] compiling strategy.cpp ..."), lines
-        assert f"the container has {int(newer or older) // 1048576} MiB" in told[0]
-        assert "about 384 MiB" in told[0] and "PINEFORGE_BUILD_ONLY=1" in told[0]
+        assert f"this container may use {int(newer or older) // 1048576} MiB" in told[0]
+        assert "about 552 MiB" in told[0] and "PINEFORGE_BUILD_ONLY=1" in told[0]
     # In a small one the compiler clears up its memory earlier. Everywhere else it is called as before.
     earlier = ["--param", "ggc-min-expand=5", "--param", "ggc-min-heapsize=8192"] if small else []
     arguments = box.compiled.read_text().splitlines()

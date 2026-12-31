@@ -160,6 +160,19 @@ class Desk : public om::Machine {
             write(near_[at]);
         }
         void set(Ticket owner, const T& label) { edit(owner, [&](T& old) { old = label; }); }
+        // A fresh ticket can take the old one's slot without an erase and another search.
+        void replace(Ticket old, Ticket fresh, const T& label) {
+            if (old) {
+                const auto at = place(old);
+                if (at < room) {
+                    owners_[at] = fresh;
+                    near_[at] = label;
+                    return;
+                }
+                table_.erase(old);
+            }
+            set(fresh, label);
+        }
         void insert(Ticket owner, const T& label = {}) { if (!count(owner)) set(owner, label); }
         void erase(Ticket owner) {
             if (const auto at = place(owner); at < room) owners_[at] = nobody;
@@ -221,6 +234,8 @@ public:
     // was none. What a script sends behind it is a batch of its own: between two senders the
     // order of sending decides.
     std::uint64_t batch = 0;
+    // A call that is made again (om::Machine::call_anew) has the batch that it had the first time.
+    std::optional<std::uint64_t> had_batch;
 
     // Another sender's order is named by a number. A script's calls name texts, so they find
     // and withdraw no other order, also where a script calls one of its own "5".
@@ -316,8 +331,48 @@ public:
     }
 
 protected:
+    // A caller that has already found the working order can pass its ticket
+    // straight through. The quote, funding and placement rules are shared.
+    template<class Label>
+    Results send_at(Address, om::Instruction&&, Sender, om::Side, SizedOrder, Price,
+                    std::optional<std::size_t>, std::optional<om::OrderSize>, Label&);
+    // Both an owned Call and the link's borrowed exit provide a key,
+    // a sender and the instruction to put in the book.
+    template<class Words>
+    Results exit_from(const Words&, const om::Scope&, Wish, om::storage::Held<Leg>&&);
+    // What the script has here, with the labels of all of it.
+    struct Stood : om::Machine::Stood {
+        template<class T>
+        using Rows = std::vector<std::pair<Ticket, T>, pineforge::detail::Live<std::pair<Ticket, T>>>;
+        Rows<PlacedCall> order_labels, call_labels;
+        Rows<Bracket> exit_labels;
+    };
+    void note(Stood& stood);
+    void put_back(const Stood& stood);
+    struct Changes : om::Machine::Changes {
+        Stood stood;
+        std::vector<PlacedCall, pineforge::detail::Live<PlacedCall>> labels; // one per step
+    };
+    void begin_changes(Changes& changes) const {
+        om::Machine::begin_changes(changes);
+        changes.labels.clear();
+    }
+    void note_all() override { note(static_cast<Changes&>(*changes_).stood); }
+    // A call for exits that has come again (om::Machine::Changes::Step), in the words that stand here for it.
+    struct SameExit {
+        Call call;
+        om::Scope scope;
+        Wish wish;
+        om::storage::Held<Leg> legs;
+    };
+    // `tell` hears of each step, from the last one to the first, what its call has said.
+    template<class Tell>
+    void go_back(const Changes& changes, const Tell& tell);
     void start_book() { om::Machine::start(); }
     void retire_calls();
+    // The same in a round, where only the labels of what it has collected stay.
+    void settle_labels();
+    bool has_collected(Ticket place) const;
     template<class StillHeld>
     void retire(StillHeld held);
     void move_rows(const om::storage::Shared& pool) override {
@@ -343,9 +398,11 @@ protected:
     bool limits_bind_orders() const override { return false; }
 
 private:
-    om::Instruction instruction(const Call& call) const {
+    std::uint64_t own_batch() const noexcept { return had_batch ? *had_batch : batch; }
+    template<class Words>
+    om::Instruction instruction(const Words& call) const {
         auto terms = call.terms();
-        terms.batch = batch;
+        terms.batch = own_batch();
         return terms;
     }
 
@@ -359,13 +416,13 @@ private:
     void ended(const om::Cover& c) override { ended_calls_.push_back({c.number, c.scope.id}); }
     void ended(const om::Exit& x) override { departed_.push_back({x.number, Owner::Exit}); }
     Address address(const std::string& key);
-    Ticket cover_ticket(const std::string& key, const om::Scope&) const;
-    om::Cover bracket(const Call&, om::Scope, Wish, om::storage::Held<Leg>);
+    std::size_t cover_place(const std::string& key, const om::Scope&) const;
+    template<class Words>
+    om::Cover bracket(const Words&, om::Scope, Wish, om::storage::Held<Leg>);
     Results issue(Sender, Address, Quote&&, double own = none, bool close_only = false,
                   double sizing_price = none, const Wish* close_wish = nullptr, double granted = none);
     void reserved(Ticket old, Ticket number) override {
-        if (old != number) records_.covers.erase(old);
-        records_.covers.set(number, pending_);
+        records_.covers.replace(old, number, pending_);
     }
     // Once a call was repeated, the label at its cover can be newer than those
     // of its exits. One that outlives the call then takes that label over. It
@@ -436,7 +493,14 @@ template<class Label>
 inline Desk::Results Desk::send(const Call& call, om::Side side, SizedOrder size, Price price,
                                std::optional<std::size_t> cap, std::optional<om::OrderSize> limit, Label label) {
     const auto target = address(call.key);
-    auto terms = instruction(call);
+    return send_at(target, call.terms(), call.sender(), side, size, price, cap, limit, label);
+}
+
+template<class Label>
+inline Desk::Results Desk::send_at(Address target, om::Instruction&& terms, Sender sender, om::Side side,
+                                  SizedOrder size, Price price, std::optional<std::size_t> cap,
+                                  std::optional<om::OrderSize> limit, Label& label) {
+    terms.batch = own_batch();
     terms.funding = funding;
     // A script's market order is in no group. It keeps the group's name, which
     // tells two calls under one id apart.
@@ -451,7 +515,6 @@ inline Desk::Results Desk::send(const Call& call, om::Side side, SizedOrder size
         if (limit) limit->steps = count(limit->units);
     }
     auto quoted = quote(std::move(terms), side, size, price, cap, target, limit);
-    auto sender = call.sender();
     label(sender, quoted.why, size.units);
     if (quoted.why == Why::UnrepresentableQuantity)
         return place(std::move(quoted), target.place);
@@ -477,8 +540,20 @@ inline Desk::Results Desk::issue(Sender sender, Address target, Quote&& quoted, 
     if (close_wish && close_wish->kind() == Wish::Kind::Fraction)
         placed.origin.requested_percent = close_wish->numerator();
     withdrawals_.clear();
+    const auto written = changes_ ? changes_->orders.size() : 0;
     auto result = target.place ? amend(target, std::move(quoted)) : place(std::move(quoted));
     const auto& outcome = result.front();
+    if (changes_ && changes_->orders.size() != written) {
+        auto& labels = static_cast<Changes&>(*changes_).labels;
+        if (outcome.what == What::Kept && target.place == outcome.place) {
+            records_.orders.edit(target.place, [&](PlacedCall& old) {
+                labels.push_back(old);
+                old = placed;
+            });
+            return result;
+        }
+        labels.push_back(lookup(records_.orders, target.place));
+    }
     if (target.place && target.place != outcome.place) records_.orders.erase(target.place);
     if (outcome.place && outcome.what != What::Refused && outcome.what != What::Nothing)
         record_call(records_.orders, outcome.place, placed);
@@ -488,7 +563,8 @@ inline Desk::Results Desk::issue(Sender sender, Address target, Quote&& quoted, 
 inline Desk::Results Desk::close(const Call& call, om::Scope scope, Wish wish, bool by_id) {
     make_room(0);
     if (by_id) {
-        const auto ticket = cover_ticket(call.key, scope);
+        const auto place = cover_place(call.key, scope);
+        const auto ticket = place < cover().size() ? cover()[place].number : 0;
         const auto last = lookup(records_.covers, ticket);
         auto next = bracket(call, scope, wish, {{Price::Market, 0, false, 0, call.text}});
         Results result{close_lots(ticket, std::move(next))};
@@ -499,14 +575,14 @@ inline Desk::Results Desk::close(const Call& call, om::Scope scope, Wish wish, b
                  none, false, none, &wish);
 }
 
-inline om::Ticket Desk::cover_ticket(const std::string& key, const om::Scope& scope) const {
-    const auto place = find_call(scope, [&](const om::Cover& c) {
+inline std::size_t Desk::cover_place(const std::string& key, const om::Scope& scope) const {
+    return find_call(scope, [&](const om::Cover& c) {
         return !om::is_account_call(c.terms) && c.terms.key == key && !queued(c);
     });
-    return place < cover().size() ? cover()[place].number : 0;
 }
 
-inline om::Cover Desk::bracket(const Call& call, om::Scope scope, Wish wish,
+template<class Words>
+inline om::Cover Desk::bracket(const Words& call, om::Scope scope, Wish wish,
                               om::storage::Held<Leg> legs) {
     om::Cover next{instruction(call), std::move(scope), wish, std::move(legs)};
     pending_ = {call.sender(), call_origin(call.sender(), none, none)};
@@ -515,23 +591,29 @@ inline om::Cover Desk::bracket(const Call& call, om::Scope scope, Wish wish,
 
 inline Desk::Results Desk::exit(const Call& call, om::Scope scope, Wish wish,
                                om::storage::Held<Leg> legs) {
+    return exit_from(call, scope, wish, std::move(legs));
+}
+
+template<class Words>
+inline Desk::Results Desk::exit_from(const Words& call, const om::Scope& scope, Wish wish,
+                                    om::storage::Held<Leg>&& legs) {
     make_room(0);
-    const auto ticket = cover_ticket(call.key, scope);
+    const auto place = cover_place(call.key, scope);
+    const auto ticket = place < cover().size() ? cover()[place].number : 0;
     const auto last = lookup(records_.covers, ticket);
     auto next = bracket(call, scope, wish, std::move(legs));
     // Another line of the script gives each working price another label.
-    if (last.sender == pending_.sender) {
+    if (ticket && last.sender == pending_.sender && place < cover().size() && cover()[place].number == ticket) {
         // A call that changes nothing keeps its turn, among the batches too.
-        if (batch && ticket)
-            next.terms.batch = cover()[find_call(scope, [ticket](const om::Cover& c) {
-                return c.number == ticket;
-            })].terms.batch;
+        if (batch) next.terms.batch = cover()[place].terms.batch;
         // One with other prices is a call of the batch that is sent now.
-        if (auto same = repeated(ticket, next, next.terms.batch == batch)) {
+        if (auto same = repeated(ticket, next, next.terms.batch == own_batch(), place)) {
+            // The same sender can have a different bar, price and equity on this call.
+            if (changes_ && !changes_->whole) static_cast<Changes&>(*changes_).labels.push_back(last);
             repeats_ = true;
             return {std::move(*same)};
         }
-        next.terms.batch = batch;
+        next.terms.batch = own_batch();
     }
     Results result{ticket ? amend(ticket, std::move(next)) : protect(std::move(next))};
     replaced(scope.id, ticket, last);
@@ -574,6 +656,8 @@ inline Desk::Results Desk::cancel_all(bool every) {
     // As long as nobody else has sent an order here, all are the script's.
     const auto other = [](const om::Order& order) { return !order.margin && !named(order); };
     const Stays stays = every || !batch ? Stays{} : Stays(other);
+    // note() settles pending departures. Save the labels before marking them for retirement.
+    if (!orders().empty()) changes_more();
     for (const auto& order : orders())
         if ((!order.margin || !order.close) && !(stays && stays(order)))
             departed_.push_back({order.place, Owner::Order});
@@ -639,7 +723,10 @@ inline void Desk::start() {
 // A cover can lend its ticket to a reservation, so each has its own label.
 inline void Desk::retire_calls() {
     // An order that a round has collected has left the queue, and its fill still needs its label.
-    if (in_round()) return;
+    if (!in_round()) settle_labels();
+}
+
+inline void Desk::settle_labels() {
     count_work(&pineforge::order_action::TradeWork::asked, departed_.size() + ended_calls_.size());
     if (repeats_ && exit_count() && !ended_calls_.empty()) {
         om::storage::Index<> calls(match_pool()), ids(match_pool());
@@ -652,11 +739,84 @@ inline void Desk::retire_calls() {
     }
     for (const auto& call : ended_calls_) records_.covers.erase(call.number);
     ended_calls_.clear();
-    for (const auto [number, owner] : departed_) {
+    std::size_t kept = 0;
+    for (const auto departure : departed_) {
+        const auto [number, owner] = departure;
         if (owner == Owner::Exit) records_.exits.erase(number);
+        else if (in_round() && has_collected(number)) departed_[kept++] = departure;
         else records_.orders.erase(number);
     }
-    departed_.clear();
+    departed_.resize(kept);
+}
+
+inline bool Desk::has_collected(Ticket place) const {
+    bool found = false;
+    each_collected([&](const om::Order& order) { found = found || order.place == place; });
+    return found;
+}
+
+inline void Desk::note(Stood& stood) {
+    settle_labels();
+    om::Machine::note(stood);
+    const auto add = [](auto& rows, Ticket owner, const auto& label) {
+        if (label) rows.emplace_back(owner, *label);
+    };
+    stood.order_labels.clear();
+    stood.call_labels.clear();
+    stood.exit_labels.clear();
+    for (const auto& order : stood.orders) add(stood.order_labels, order.place, records_.orders.find(order.place));
+    for (const auto& c : stood.calls) add(stood.call_labels, c.number, records_.covers.find(c.number));
+    for (const auto& lot : stood.lots)
+        for (const auto& x : lot.exits) add(stood.exit_labels, x.number, records_.exits.find(x.number));
+}
+
+inline void Desk::put_back(const Stood& stood) {
+    for (const auto& order : orders())
+        if (!order.terms.key.number()) records_.orders.erase(order.place);
+    for (const auto& c : cover()) records_.covers.erase(c.number);
+    for (const auto& lot : lots())
+        for (const auto& x : lot.exits) records_.exits.erase(x.number);
+    om::Machine::put_back(stood);
+    for (const auto& [place, label] : stood.order_labels) records_.orders.set(place, label);
+    for (const auto& [number, label] : stood.call_labels) records_.covers.set(number, label);
+    for (const auto& [number, label] : stood.exit_labels) records_.exits.set(number, label);
+}
+
+template<class Tell>
+void Desk::go_back(const Changes& changes, const Tell& tell) {
+    // What has ended since then stands again, so nobody takes its label away any more.
+    settle_labels();
+    if (changes.whole) put_back(changes.stood);
+    assert(changes.labels.size() == changes.steps.size());
+    for (auto index = changes.steps.size(); index-- > 0;) {
+        const auto& step = changes.steps[index];
+        if (step.order) {
+            take_back(changes, index);
+            records_.orders.erase(step.now);
+            records_.orders.set(step.before, changes.labels[index]);
+            continue;
+        }
+        const auto standing = std::find_if(cover().begin(), cover().end(),
+                                           [&](const om::Cover& c) { return c.number == step.now; });
+        assert(standing != cover().end());
+        const auto& terms = standing->terms;
+        const auto label = lookup(records_.covers, step.now);
+        Call call;
+        call.key = terms.key.letters();
+        call.lot_id = terms.lot_id.letters();
+        call.function = label.sender.function;
+        call.ref = label.sender.ref;
+        call.text = label.sender.text;
+        call.from = terms.from;
+        call.group = terms.group;
+        call.highest = terms.highest;
+        tell(index, SameExit{std::move(call), standing->scope, standing->wish, standing->legs});
+        take_back(changes, index);
+        records_.covers.erase(step.now);
+        records_.covers.set(step.before, changes.labels[index]);
+    }
+    for (const auto ticket : changes.added) records_.orders.erase(ticket);
+    gone_back(changes);
 }
 
 template<class StillHeld>

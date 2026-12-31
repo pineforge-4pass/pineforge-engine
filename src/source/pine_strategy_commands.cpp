@@ -117,31 +117,26 @@ void PineStrategyHost::strategy_exit_with_leg_comments(
         return;
     }
     if (!begin_order_command()) return;
-    // Without a target nothing is sent. A name that no entry can have is refused all the same.
-    if (!link_.has_exit_target(from_entry)) return admit_text(from_entry, value_field::exit_from_entry);
+    const OrderLink::ExitWords words{id, from_entry, qty, qty_percent, limit_price, stop_price, trail_price,
+                                     profit_ticks, loss_ticks, trail_points, trail_offset, oca_name, comment,
+                                     comment_profit, comment_loss, comment_trailing};
+    const bool target = link_.has_exit_target(from_entry), keeps = link_.keeps_calls();
     // Only a group can leave an order with fewer units than the call asked for.
     // Make the texts once, while the script's values still belong to this call.
     std::optional<ExitAlertTexts> texts;
-    if (!oca_name.empty() && alerts) texts.emplace(alerts());
+    if ((target || keeps) && !oca_name.empty() && alerts) texts.emplace(alerts());
     const auto* made = texts ? &*texts : nullptr;
-    admit_strategy_exit(id, from_entry, limit_price, stop_price, trail_points, trail_offset,
-                        trail_price, qty_percent, comment, qty, oca_name, profit_ticks,
-                        loss_ticks, comment_profit, comment_loss, comment_trailing, made);
-    send_exit(id, from_entry, limit_price, stop_price, trail_points, trail_offset, trail_price,
-              qty_percent, comment, qty, oca_name, profit_ticks, loss_ticks,
-              comment_profit, comment_loss, comment_trailing, made);
-}
-
-void PineStrategyHost::send_exit(
-        const std::string& id, const std::string& from_entry, double limit_price, double stop_price,
-        double trail_points, double trail_offset, double trail_price, double qty_percent,
-        const std::string& comment, double qty, const std::string& oca_name,
-        double profit_ticks, double loss_ticks, const std::optional<std::string>& comment_profit,
-        const std::optional<std::string>& comment_loss, const std::optional<std::string>& comment_trailing,
-        const ExitAlertTexts* alerts) {
-    link_.exit_on_target({id, from_entry, qty, qty_percent, limit_price, stop_price, trail_price,
-                          profit_ticks, loss_ticks, trail_points, trail_offset, oca_name, comment,
-                          comment_profit, comment_loss, comment_trailing}, alerts);
+    auto kept = !keeps ? OrderLink::Kept() : link_.keep_exit(words, made, OrderLink::Kept::Door::Host, target);
+    // Without a target nothing is sent. A name that no entry can have is refused all the same.
+    if (!target) {
+        admit_text(from_entry, value_field::exit_from_entry);
+    } else {
+        admit_strategy_exit(id, from_entry, limit_price, stop_price, trail_points, trail_offset,
+                            trail_price, qty_percent, comment, qty, oca_name, profit_ticks,
+                            loss_ticks, comment_profit, comment_loss, comment_trailing, made);
+        link_.exit_on_target(words, made);
+    }
+    kept.exit_done();
 }
 
 void PineStrategyHost::strategy_exit_cancel_bracket(const std::string& exit_id,
@@ -155,12 +150,21 @@ void PineStrategyHost::strategy_exit_cancel_bracket(const std::string& exit_id,
     }
     if (!begin_order_command()) return;
     // A bracket withdrawal is an exit with no live prices (rule 9).
-    if (!link_.has_exit_target(from_entry))
-        return admit_text(from_entry, value_field::exit_cancel_bracket_from_entry);
-    admit_strategy_exit_cancel_bracket(exit_id, from_entry, comment, qty_percent, qty);
     constexpr double none = std::numeric_limits<double>::quiet_NaN();
-    send_exit(exit_id, from_entry, none, none, none, none, none, qty_percent, comment, qty,
-              {}, none, none, std::nullopt, std::nullopt, std::nullopt, nullptr);
+    const std::string no_group;
+    const std::optional<std::string> no_comment;
+    const OrderLink::ExitWords words{exit_id, from_entry, qty, qty_percent, none, none, none, none, none, none, none,
+                                     no_group, comment, no_comment, no_comment, no_comment};
+    const bool target = link_.has_exit_target(from_entry);
+    auto kept = !link_.keeps_calls() ? OrderLink::Kept()
+        : link_.keep_exit(words, nullptr, OrderLink::Kept::Door::Bracket, target);
+    if (!target) {
+        admit_text(from_entry, value_field::exit_cancel_bracket_from_entry);
+    } else {
+        admit_strategy_exit_cancel_bracket(exit_id, from_entry, comment, qty_percent, qty);
+        link_.exit_on_target(words, nullptr);
+    }
+    kept.exit_done();
 }
 
 void PineStrategyHost::strategy_cancel(const std::string& id) {

@@ -2313,6 +2313,16 @@ public:
         list_.resize(kept);
         return true;
     }
+    // In the order of their places, as they have come. No order moves in memory.
+    void sort_by_place() {
+        Table<std::uint32_t> rows;
+        rows.reserve(size());
+        for (std::size_t slot = 0; slot < size(); ++slot) rows.push_back(list_[slot]);
+        std::stable_sort(rows.begin(), rows.end(), [this](std::uint32_t a, std::uint32_t b) {
+            return rows_[a]->place < rows_[b]->place;
+        });
+        for (std::size_t slot = 0; slot < size(); ++slot) list_[slot] = rows[slot];
+    }
 
     // Where its rows lie, and for how many it has room.
     const void* table() const { return rows_.data(); }
@@ -3440,6 +3450,12 @@ public:
     // The lots of an id, all of them without one, as Scope::includes says.
     template<class Use>
     void each_named(const Name& id, Use use) const {
+        // One equality check also distinguishes numbered openings from ids written in digits.
+        if (lots().size() == 1) {
+            order_action::count_work(&order_action::TradeWork::asked);
+            if (id.empty() || lots()[0].id == id) goes_on(use, 0, lots()[0]);
+            return;
+        }
         const auto opening = id.empty() ? std::nullopt : Openings::number_of(id);
         if (!opening) return each_in(id, lots(), lots_by_name_, use);
         each_opened(*opening, [&](std::size_t place) {
@@ -3609,7 +3625,8 @@ protected:
     // can be others: they are written where they stand, with the places that
     // the exits made anew would get. Any other call gets no answer and changes
     // nothing.
-    std::optional<Outcome> repeated(Ticket ticket, const Cover& next, bool may_move);
+    std::optional<Outcome> repeated(Ticket ticket, const Cover& next, bool may_move,
+                                    std::size_t standing = std::string::npos);
     // The place of the first standing call for this scope that is the wanted one, or
     // the number of calls.
     template<class Wanted>
@@ -3659,6 +3676,108 @@ protected:
     // what it was to close.
     void trade_first(const detail::Borrowed<bool()>& trade, const detail::Borrowed<bool(const Order&)>& for_all,
                      const Order* here = nullptr, const detail::Borrowed<Steps(const Order&)>& own = {});
+    // What a script has in this machine, as it stands: its orders, its calls for exits and their exits on the lots.
+    // What another one sends beside the calculations (sends_in) goes by numbers and is not in it.
+    struct Stood {
+        std::vector<Order, detail::Live<Order>> orders;
+        std::vector<Cover, detail::Live<Cover>> calls;
+        struct OnLot {
+            Ticket lot;
+            Exits exits;
+            storage::Held<Ticket> spent;
+        };
+        std::vector<OnLot, detail::Live<OnLot>> lots; // those with an exit
+        struct Named {
+            Group group;
+            Ticket team;
+        };
+        std::vector<Named, detail::Live<Named>> groups;
+        order_action::SizeStep step; // the unit of all these counts
+    };
+    void note(Stood& stood) const;
+    // What the calls of a script change here, so that it can be taken back. A script calls on every bar, and mostly it
+    // says what stands already. So a call for exits that comes again, in the same words or with other prices alone,
+    // writes down the little that it changes (repeated()), and so does an order at a price that comes again under its
+    // id (submit()). Any other one has all that stands noted before it changes the first of it, and behind that
+    // nothing more is written.
+    struct Changes {
+        struct Step {
+            Ticket before, now;         // the number of the call, or the place of the order
+            std::uint64_t batch;        // of the orders that are sent now. The call keeps an older one.
+            std::size_t levels, prices; // where its own begin in the lists below; of an order its row and its label
+            bool moved;                 // it has other prices, or the order another place
+            bool order = false;
+        };
+        struct Price {
+            Ticket place;
+            std::optional<double> level;
+            std::size_t leg;
+            Passage first_leg;
+        };
+        // A renewal leaves all three names and the group kind in its row. A later
+        // replacement is undone first, so no name needs copying or borrowing.
+        struct Renewal {
+            Steps steps, lowered, spare;
+            order_machine::Price sent;
+            std::uint64_t batch, call, opened;
+            MarketRank rank;
+            std::optional<double> highest;
+            std::optional<std::int64_t> subgroup;
+            std::optional<std::uint32_t> ticks_through;
+            From from;
+            Side side;
+            Funding funding;
+            bool once_per_lot, account_call, as_sent;
+            struct Moved {
+                order_machine::Price price;
+                Passage first_leg;
+                bool armed, start_ahead, no_side;
+            };
+            std::optional<Moved> moved;
+
+            Renewal(const Order& order, bool moves) noexcept;
+            void restore(Order& order, Ticket before) const noexcept;
+        };
+        static_assert(std::is_trivially_copyable_v<Renewal>);
+        std::vector<Step, detail::Live<Step>> steps;
+        std::vector<double, detail::Live<double>> levels; // of the legs that such a call had
+        std::vector<Price, detail::Live<Price>> prices;   // of their exits on the lots
+        std::vector<Renewal, detail::Live<Renewal>> orders;
+        // New ungrouped prices need only their tickets. Undo them after later
+        // renewals have restored those tickets, even across a full snapshot.
+        std::vector<Ticket, detail::Live<Ticket>> added;
+        order_action::SizeStep unit;                      // of their counts
+        bool whole = false; // all that stood is noted, and no step comes any more
+        std::vector<Ticket, detail::Live<Ticket>> account; // the orders and calls of the account itself
+        std::size_t names = 0, places = 0; // of State::seen, and of its table
+        Ticket margin_calls = 0;
+    };
+    // From now on. It writes only while changes_ says where.
+    void begin_changes(Changes& changes) const;
+    // Are the orders of the account still those that stood there then?
+    bool account_as(const Changes& changes) const;
+    // Does a close of the account's wait for its turn, in the queue or in a round? It has put every exit to sleep.
+    bool account_close_waits() const;
+    // Something changes that has no step.
+    void changes_more() {
+        if (changes_ && !changes_->whole) {
+            changes_->whole = true;
+            note_all();
+        }
+    }
+    // Notes all that stands with what its owner knows of it.
+    virtual void note_all() {}
+    // Takes back all that the calls since then have sent, changed and cancelled. The lots have to be those that stood
+    // then. What the other one has sent since stays, and no number is given a second time. First what was noted whole,
+    // then each step, the last one first, and behind them what follows from the rows.
+    void put_back(const Stood& stood);
+    void take_back(const Changes& changes, std::size_t step);
+    void gone_back(const Changes& changes);
+    Changes* changes_ = nullptr;
+    // The same calls once more, at the price of their calculation, on what an order that goes by a number has left. In
+    // a round they have their turns as if they had come before it. `looked`: the look behind that calculation is over,
+    // so the trails that these calls send have theirs here.
+    void call_anew(double price, bool looked, const detail::Borrowed<void()>& calls);
     // What waits at market plays into a projected book that knows only the lots, in the order of the
     // calls. An order that goes by a number does not, and in a round only what was called there does.
     // `but`: the calls that don't.
@@ -4839,6 +4958,8 @@ private:
         if (!sleeps_) return;
         for (const auto& lot : lots()) wake_at(lot, Passage::Jump);
     }
+    // Makes State::seen_at anew from the names, as the look-ups of the run have. `places`: so many the table has had.
+    static void index_names(State& state, std::size_t places);
     // A number is no name of the table.
     void remember(const Name& id) { if (!id.number()) remember_letters(id); }
     void remember_letters(const Name& id);
@@ -4944,6 +5065,7 @@ private:
     void free_name(const Group& group, Ticket team); // unless the group still has a member
     void lose_name(const Group& group);
     OrderQueue::iterator previous(Ticket ticket);
+    Outcomes submit_at(Quote&& next, Address target, Ticket continuing, OrderQueue::iterator old, bool same_member);
     std::size_t row_of(Ticket ticket) const; // the number of orders without one
     void displace(OrderQueue::iterator old, Ticket continuing, Outcomes& result);
     static bool member(Address target, const Order& old, const Order& next);

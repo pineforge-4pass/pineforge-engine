@@ -17,6 +17,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <functional>
 #include <limits>
 #include <map>
@@ -697,9 +698,14 @@ public:
     int pending_order_effective_levels(int index, double* stop, double* limit,
                                        double* trail_activation) const;
     const PendingIntentView& pending_intent_view() const noexcept;
-    // Generated constructors call this. It does nothing: every script's run has its
-    // limits and the order of its fills without it.
-    void attach_pine_execution_adapter() {}
+    // Generated constructors call this. It changes no trade: every script's run has its
+    // limits and the order of its fills without it. It only notes their class, whose table of
+    // functions the object has at this moment.
+    void attach_pine_execution_adapter() noexcept {
+        const void* functions = nullptr;
+        std::memcpy(&functions, static_cast<const void*>(this), sizeof functions);
+        link_.generated_class(functions);
+    }
     // The report-only terminal quote has three
     // writers, and none stores once a selected-window run has sealed
     // (selected_window.h; the fence of query_refusal.hpp): set_syminfo_metadata,
@@ -2897,14 +2903,6 @@ private:
     void send_order(const std::string& id, bool is_long, double qty, double limit_price,
                     double stop_price, const std::string& oca_name, int oca_type,
                     const std::string& comment);
-    void send_exit(const std::string& id, const std::string& from_entry, double limit_price,
-                   double stop_price, double trail_points, double trail_offset, double trail_price,
-                   double qty_percent, const std::string& comment, double qty,
-                   const std::string& oca_name, double profit_ticks, double loss_ticks,
-                   const std::optional<std::string>& comment_profit,
-                   const std::optional<std::string>& comment_loss,
-                   const std::optional<std::string>& comment_trailing,
-                   const ExitAlertTexts* alerts);
     bool scheduler_coof_enabled() const noexcept {
         return config_.calc_on_order_fills && !config_.calc_on_every_history_tick;
     }

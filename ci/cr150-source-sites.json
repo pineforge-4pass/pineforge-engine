@@ -10691,6 +10691,28 @@
   },
   {
    "file": "include/pineforge/order_machine.hpp",
+   "symbol": "steps",
+   "scope": [
+    "namespace pineforge :: order_machine #1",
+    "inline OrderSize whole_step_size ( double units , const order_action :: SizeStep & step ) noexcept #1"
+   ],
+   "cls": "assign",
+   "spelling": "steps = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/order_machine.hpp",
+   "symbol": "steps",
+   "scope": [
+    "namespace pineforge :: order_machine #1",
+    "inline double beyond_steps ( double units , Steps count , const order_action :: SizeStep & step ) noexcept #1"
+   ],
+   "cls": "assign",
+   "spelling": "steps = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/order_machine.hpp",
    "symbol": "with",
    "scope": [
     "namespace pineforge :: order_machine #1",
@@ -10797,6 +10819,28 @@
   },
   {
    "file": "include/pineforge/order_machine.hpp",
+   "symbol": "steps",
+   "scope": [
+    "namespace pineforge :: order_machine #1",
+    "struct Working #1"
+   ],
+   "cls": "assign",
+   "spelling": "steps = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/order_machine.hpp",
+   "symbol": "steps",
+   "scope": [
+    "namespace pineforge :: order_machine #1",
+    "struct Lot #1"
+   ],
+   "cls": "assign",
+   "spelling": "steps = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/order_machine.hpp",
    "symbol": "exits",
    "scope": [
     "namespace pineforge :: order_machine #1",
@@ -10864,6 +10908,17 @@
    "cls": "assign",
    "spelling": "row = . . .",
    "ordinal": 2
+  },
+  {
+   "file": "include/pineforge/order_machine.hpp",
+   "symbol": "steps",
+   "scope": [
+    "namespace pineforge :: order_machine #1",
+    "struct BookLot #1"
+   ],
+   "cls": "assign",
+   "spelling": "steps = . . .",
+   "ordinal": 1
   },
   {
    "file": "include/pineforge/order_machine.hpp",
@@ -11119,6 +11174,18 @@
   },
   {
    "file": "include/pineforge/order_machine.hpp",
+   "symbol": "steps",
+   "scope": [
+    "namespace pineforge :: order_machine #1",
+    "class ProjectedBook #1",
+    "void set_steps ( std :: size_t i , Steps steps ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "steps = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/order_machine.hpp",
    "symbol": "rows_",
    "scope": [
     "namespace pineforge :: order_machine #1",
@@ -11139,6 +11206,17 @@
    ],
    "cls": "temp",
    "spelling": "Rows < Row >",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/order_machine.hpp",
+   "symbol": "steps",
+   "scope": [
+    "namespace pineforge :: order_machine #1",
+    "struct Order #1"
+   ],
+   "cls": "assign",
+   "spelling": "steps = . . .",
    "ordinal": 1
   },
   {
@@ -11188,6 +11266,66 @@
    "cls": "grow",
    "spelling": "list_ . resize ( . . . )",
    "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/order_machine.hpp",
+   "symbol": "rows",
+   "scope": [
+    "namespace pineforge :: order_machine #1",
+    "class OrderQueue #1",
+    "void sort_by_place ( ) #1"
+   ],
+   "cls": "decl",
+   "spelling": "Table < std :: uint32_t >",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/order_machine.hpp",
+   "symbol": "rows",
+   "scope": [
+    "namespace pineforge :: order_machine #1",
+    "class OrderQueue #1",
+    "void sort_by_place ( ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "rows . reserve ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/order_machine.hpp",
+   "symbol": "slot",
+   "scope": [
+    "namespace pineforge :: order_machine #1",
+    "class OrderQueue #1",
+    "void sort_by_place ( ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "slot = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/order_machine.hpp",
+   "symbol": "rows",
+   "scope": [
+    "namespace pineforge :: order_machine #1",
+    "class OrderQueue #1",
+    "void sort_by_place ( ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "rows . push_back ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/order_machine.hpp",
+   "symbol": "slot",
+   "scope": [
+    "namespace pineforge :: order_machine #1",
+    "class OrderQueue #1",
+    "void sort_by_place ( ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "slot = . . .",
+   "ordinal": 2
   },
   {
    "file": "include/pineforge/order_machine.hpp",
@@ -11370,6 +11508,17 @@
   },
   {
    "file": "include/pineforge/order_machine.hpp",
+   "symbol": "steps",
+   "scope": [
+    "namespace pineforge :: order_machine #1",
+    "struct Deal #1"
+   ],
+   "cls": "assign",
+   "spelling": "steps = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/order_machine.hpp",
    "symbol": "margin_call_name",
    "scope": [
     "namespace pineforge :: order_machine #1"
@@ -11398,6 +11547,17 @@
    ],
    "cls": "temp",
    "spelling": "std :: to_string ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/order_machine.hpp",
+   "symbol": "steps",
+   "scope": [
+    "namespace pineforge :: order_machine #1",
+    "struct Fill #1"
+   ],
+   "cls": "assign",
+   "spelling": "steps = . . .",
    "ordinal": 1
   },
   {
@@ -11553,6 +11713,49 @@
   },
   {
    "file": "include/pineforge/order_machine.hpp",
+   "symbol": "levels",
+   "scope": [
+    "namespace pineforge :: order_machine #1",
+    "struct Market #1"
+   ],
+   "cls": "assign",
+   "spelling": "levels = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/order_machine.hpp",
+   "symbol": "steps",
+   "scope": [
+    "namespace pineforge :: order_machine #1"
+   ],
+   "cls": "assign",
+   "spelling": "steps = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/order_machine.hpp",
+   "symbol": "steps",
+   "scope": [
+    "namespace pineforge :: order_machine #1",
+    "struct Due #1"
+   ],
+   "cls": "assign",
+   "spelling": "steps = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/order_machine.hpp",
+   "symbol": "prices",
+   "scope": [
+    "namespace pineforge :: order_machine #1",
+    "class Machine #1"
+   ],
+   "cls": "assign",
+   "spelling": "prices = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/order_machine.hpp",
    "symbol": "row",
    "scope": [
     "namespace pineforge :: order_machine #1",
@@ -11561,6 +11764,18 @@
    ],
    "cls": "assign",
    "spelling": "row = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/order_machine.hpp",
+   "symbol": "groups",
+   "scope": [
+    "namespace pineforge :: order_machine #1",
+    "class Machine #1",
+    "void release_workspace ( ) noexcept #1"
+   ],
+   "cls": "assign",
+   "spelling": "groups = . . .",
    "ordinal": 1
   },
   {
@@ -11649,6 +11864,139 @@
   },
   {
    "file": "include/pineforge/order_machine.hpp",
+   "symbol": "orders",
+   "scope": [
+    "namespace pineforge :: order_machine #1",
+    "class Machine #1",
+    "struct Stood #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: vector < Order , detail :: Live < Order > >",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/order_machine.hpp",
+   "symbol": "calls",
+   "scope": [
+    "namespace pineforge :: order_machine #1",
+    "class Machine #1",
+    "struct Stood #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: vector < Cover , detail :: Live < Cover > >",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/order_machine.hpp",
+   "symbol": "exits",
+   "scope": [
+    "namespace pineforge :: order_machine #1",
+    "class Machine #1",
+    "struct Stood #1",
+    "struct OnLot #1"
+   ],
+   "cls": "decl",
+   "spelling": "Exits",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/order_machine.hpp",
+   "symbol": "lots",
+   "scope": [
+    "namespace pineforge :: order_machine #1",
+    "class Machine #1",
+    "struct Stood #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: vector < OnLot , detail :: Live < OnLot > >",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/order_machine.hpp",
+   "symbol": "groups",
+   "scope": [
+    "namespace pineforge :: order_machine #1",
+    "class Machine #1",
+    "struct Stood #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: vector < Named , detail :: Live < Named > >",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/order_machine.hpp",
+   "symbol": "steps",
+   "scope": [
+    "namespace pineforge :: order_machine #1",
+    "class Machine #1",
+    "struct Changes #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: vector < Step , detail :: Live < Step > >",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/order_machine.hpp",
+   "symbol": "levels",
+   "scope": [
+    "namespace pineforge :: order_machine #1",
+    "class Machine #1",
+    "struct Changes #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: vector < double , detail :: Live < double > >",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/order_machine.hpp",
+   "symbol": "prices",
+   "scope": [
+    "namespace pineforge :: order_machine #1",
+    "class Machine #1",
+    "struct Changes #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: vector < Price , detail :: Live < Price > >",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/order_machine.hpp",
+   "symbol": "orders",
+   "scope": [
+    "namespace pineforge :: order_machine #1",
+    "class Machine #1",
+    "struct Changes #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: vector < Renewal , detail :: Live < Renewal > >",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/order_machine.hpp",
+   "symbol": "added",
+   "scope": [
+    "namespace pineforge :: order_machine #1",
+    "class Machine #1",
+    "struct Changes #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: vector < Ticket , detail :: Live < Ticket > >",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/order_machine.hpp",
+   "symbol": "account",
+   "scope": [
+    "namespace pineforge :: order_machine #1",
+    "class Machine #1",
+    "struct Changes #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: vector < Ticket , detail :: Live < Ticket > >",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/order_machine.hpp",
    "symbol": "unseen",
    "scope": [
     "namespace pineforge :: order_machine #1",
@@ -11657,6 +12005,18 @@
    ],
    "cls": "decl",
    "spelling": "std :: vector < Ticket , detail :: Live < Ticket > >",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/order_machine.hpp",
+   "symbol": "account",
+   "scope": [
+    "namespace pineforge :: order_machine #1",
+    "class Machine #1",
+    "struct Queued : Turn #1"
+   ],
+   "cls": "assign",
+   "spelling": "account = . . .",
    "ordinal": 1
   },
   {
@@ -12133,6 +12493,30 @@
    ],
    "cls": "decl",
    "spelling": "Places",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/order_machine.hpp",
+   "symbol": "steps",
+   "scope": [
+    "namespace pineforge :: order_machine #1",
+    "class Machine #1",
+    "void count_held ( Order & order ) const #1"
+   ],
+   "cls": "assign",
+   "spelling": "steps = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/order_machine.hpp",
+   "symbol": "steps",
+   "scope": [
+    "namespace pineforge :: order_machine #1",
+    "class Machine #1",
+    "struct CallRow #1"
+   ],
+   "cls": "assign",
+   "spelling": "steps = . . .",
    "ordinal": 1
   },
   {
@@ -37585,6 +37969,112 @@
   },
   {
    "file": "src/order_machine.cpp",
+   "symbol": "groups",
+   "scope": [
+    "namespace pineforge :: order_machine #1",
+    "void Machine :: note ( Stood & stood ) const #1",
+    "const auto name = [ & ] ( const Instruction & terms , Ticket team ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "groups . push_back ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/order_machine.cpp",
+   "symbol": "orders",
+   "scope": [
+    "namespace pineforge :: order_machine #1",
+    "void Machine :: note ( Stood & stood ) const #1",
+    "for ( const auto & order : orders ( ) ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "orders . push_back ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/order_machine.cpp",
+   "symbol": "calls",
+   "scope": [
+    "namespace pineforge :: order_machine #1",
+    "void Machine :: note ( Stood & stood ) const #1"
+   ],
+   "cls": "grow",
+   "spelling": "calls . push_back ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/order_machine.cpp",
+   "symbol": "lots",
+   "scope": [
+    "namespace pineforge :: order_machine #1",
+    "void Machine :: note ( Stood & stood ) const #1",
+    "for ( const auto & lot : lots ( ) ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "lots . push_back ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/order_machine.cpp",
+   "symbol": "account",
+   "scope": [
+    "namespace pineforge :: order_machine #1",
+    "void Machine :: begin_changes ( Changes & changes ) const #1",
+    "each_of_account ( * this , first_possible_call ( ) , [ & ] ( Ticket own ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "account . push_back ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/order_machine.cpp",
+   "symbol": "places",
+   "scope": [
+    "namespace pineforge :: order_machine #1",
+    "void Machine :: begin_changes ( Changes & changes ) const #1"
+   ],
+   "cls": "assign",
+   "spelling": "places = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/order_machine.cpp",
+   "symbol": "orders",
+   "scope": [
+    "namespace pineforge :: order_machine #1",
+    "void Machine :: put_back ( const Stood & stood ) #1",
+    "for ( auto order : stood . orders ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "orders . emplace_back ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/order_machine.cpp",
+   "symbol": "cover",
+   "scope": [
+    "namespace pineforge :: order_machine #1",
+    "void Machine :: put_back ( const Stood & stood ) #1",
+    "for ( auto call : stood . calls ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "cover . push_back ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/order_machine.cpp",
+   "symbol": "exits",
+   "scope": [
+    "namespace pineforge :: order_machine #1",
+    "void Machine :: put_back ( const Stood & stood ) #1",
+    "for ( auto & lot : state_ . lots ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "exits = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/order_machine.cpp",
    "symbol": "<temp:Row>",
    "scope": [
     "namespace pineforge :: order_machine #1",
@@ -37727,7 +38217,7 @@
    "symbol": "earlier_",
    "scope": [
     "namespace pineforge :: order_machine #1",
-    "Outcomes Machine :: submit ( Quote && quote , Address target , Ticket continuing ) #1",
+    "Outcomes Machine :: submit_at ( Quote && quote , Address target , Ticket continuing , OrderQueue :: iterator old , bool same_member ) #1",
     "const auto keep_earlier = [ & ] ( bool corrected ) #1",
     "else #1"
    ],
@@ -37737,10 +38227,48 @@
   },
   {
    "file": "src/order_machine.cpp",
+   "symbol": "rows",
+   "scope": [
+    "namespace pineforge :: order_machine #1",
+    "Outcomes Machine :: submit_at ( Quote && quote , Address target , Ticket continuing , OrderQueue :: iterator old , bool same_member ) #1",
+    "if ( changes_ && ! changes_ -> whole && ( found || next . steps || waits ) ) #1",
+    "if ( again && ! old -> close && ! old -> margin && ! next . margin && ! old -> terms . key . number ( ) && old -> terms . key = = next . terms . key && old -> terms . lot_id = = next . terms . lot_id ) #1",
+    "const auto room = [ ] ( auto & rows ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "rows . reserve ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/order_machine.cpp",
+   "symbol": "steps",
+   "scope": [
+    "namespace pineforge :: order_machine #1",
+    "Outcomes Machine :: submit_at ( Quote && quote , Address target , Ticket continuing , OrderQueue :: iterator old , bool same_member ) #1",
+    "const auto remember = [ & ] #1"
+   ],
+   "cls": "grow",
+   "spelling": "steps . push_back ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/order_machine.cpp",
+   "symbol": "orders",
+   "scope": [
+    "namespace pineforge :: order_machine #1",
+    "Outcomes Machine :: submit_at ( Quote && quote , Address target , Ticket continuing , OrderQueue :: iterator old , bool same_member ) #1",
+    "const auto remember = [ & ] #1"
+   ],
+   "cls": "grow",
+   "spelling": "orders . emplace_back ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/order_machine.cpp",
    "symbol": "corrected",
    "scope": [
     "namespace pineforge :: order_machine #1",
-    "Outcomes Machine :: submit ( Quote && quote , Address target , Ticket continuing ) #1",
+    "Outcomes Machine :: submit_at ( Quote && quote , Address target , Ticket continuing , OrderQueue :: iterator old , bool same_member ) #1",
     "if ( keep_place ) #1"
    ],
    "cls": "grow",
@@ -37752,7 +38280,7 @@
    "symbol": "result",
    "scope": [
     "namespace pineforge :: order_machine #1",
-    "Outcomes Machine :: submit ( Quote && quote , Address target , Ticket continuing ) #1",
+    "Outcomes Machine :: submit_at ( Quote && quote , Address target , Ticket continuing , OrderQueue :: iterator old , bool same_member ) #1",
     "if ( next . steps || waits ) #1"
    ],
    "cls": "grow",
@@ -37764,7 +38292,7 @@
    "symbol": "result",
    "scope": [
     "namespace pineforge :: order_machine #1",
-    "Outcomes Machine :: submit ( Quote && quote , Address target , Ticket continuing ) #1",
+    "Outcomes Machine :: submit_at ( Quote && quote , Address target , Ticket continuing , OrderQueue :: iterator old , bool same_member ) #1",
     "else #1"
    ],
    "cls": "grow",
@@ -37776,7 +38304,7 @@
    "symbol": "replaced",
    "scope": [
     "namespace pineforge :: order_machine #1",
-    "Outcomes Machine :: submit ( Quote && quote , Address target , Ticket continuing ) #1",
+    "Outcomes Machine :: submit_at ( Quote && quote , Address target , Ticket continuing , OrderQueue :: iterator old , bool same_member ) #1",
     "else #2"
    ],
    "cls": "grow",
@@ -37785,10 +38313,22 @@
   },
   {
    "file": "src/order_machine.cpp",
+   "symbol": "added",
+   "scope": [
+    "namespace pineforge :: order_machine #1",
+    "Outcomes Machine :: submit_at ( Quote && quote , Address target , Ticket continuing , OrderQueue :: iterator old , bool same_member ) #1",
+    "else #2"
+   ],
+   "cls": "grow",
+   "spelling": "added . push_back ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/order_machine.cpp",
    "symbol": "corrected",
    "scope": [
     "namespace pineforge :: order_machine #1",
-    "Outcomes Machine :: submit ( Quote && quote , Address target , Ticket continuing ) #1",
+    "Outcomes Machine :: submit_at ( Quote && quote , Address target , Ticket continuing , OrderQueue :: iterator old , bool same_member ) #1",
     "else #2"
    ],
    "cls": "grow",
@@ -38471,6 +39011,19 @@
   },
   {
    "file": "src/order_machine.cpp",
+   "symbol": "noted",
+   "scope": [
+    "namespace pineforge :: order_machine #1",
+    "What Machine :: move_exits ( const Cover & call , Ticket before ) #1",
+    "each_named ( call . scope . id , [ & ] ( std :: size_t place , const Lot & ) #1",
+    "for ( auto & x : lot . exits ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "noted . push_back ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/order_machine.cpp",
    "symbol": "text",
    "scope": [
     "namespace pineforge :: order_machine #1",
@@ -38481,6 +39034,30 @@
    ],
    "cls": "assign",
    "spelling": "text = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/order_machine.cpp",
+   "symbol": "steps",
+   "scope": [
+    "namespace pineforge :: order_machine #1",
+    "std :: optional < Outcome > Machine :: repeated ( Ticket ticket , const Cover & next , bool may_move , std :: size_t standing ) #1",
+    "if ( changes_ && ! changes_ -> whole ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "steps . push_back ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/order_machine.cpp",
+   "symbol": "levels",
+   "scope": [
+    "namespace pineforge :: order_machine #1",
+    "std :: optional < Outcome > Machine :: repeated ( Ticket ticket , const Cover & next , bool may_move , std :: size_t standing ) #1",
+    "if ( changes_ && ! changes_ -> whole ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "levels . push_back ( . . . )",
    "ordinal": 1
   },
   {
@@ -51262,6 +51839,18 @@
   },
   {
    "file": "src/source/order_link_calls.cpp",
+   "symbol": "id",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "namespace #1",
+    "struct OpeningCall #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: string",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/order_link_calls.cpp",
    "symbol": "args",
    "scope": [
     "namespace pineforge :: source #1",
@@ -51403,6 +51992,42 @@
   },
   {
    "file": "src/source/order_link_calls.cpp",
+   "symbol": "custom",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "void OrderLink :: entry ( const std :: string & id , bool is_long , double limit , double stop , double qty , const std :: string & comment , const std :: string & group , int group_kind , int qty_kind ) #1",
+    "if ( given && size_kind ( qty_kind ) ! = pine :: orders :: SizeKind :: Units ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "custom . emplace ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/order_link_calls.cpp",
+   "symbol": "<temp:string>",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "void OrderLink :: Run :: make ( const Calls :: Call & call ) #1",
+    "const auto text = [ & ] ( std :: size_t i ) #1"
+   ],
+   "cls": "temp",
+   "spelling": "std :: string",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/order_link_calls.cpp",
+   "symbol": "<temp:string>",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "void OrderLink :: Run :: make ( const Calls :: Call & call ) #1",
+    "const auto text = [ & ] ( std :: size_t i ) #1"
+   ],
+   "cls": "temp",
+   "spelling": "std :: string",
+   "ordinal": 2
+  },
+  {
+   "file": "src/source/order_link_calls.cpp",
    "symbol": "peers",
    "scope": [
     "namespace pineforge :: source #1",
@@ -51471,6 +52096,18 @@
   },
   {
    "file": "src/source/order_link_calls.cpp",
+   "symbol": "id",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "std :: size_t OrderLink :: Run :: own_number ( const std :: string & entry ) const #1",
+    "const auto look = [ & ] ( const order_machine :: Order & order ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "id = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/order_link_calls.cpp",
    "symbol": "args",
    "scope": [
     "namespace pineforge :: source #1",
@@ -51522,7 +52159,31 @@
    "symbol": "given",
    "scope": [
     "namespace pineforge :: source #1",
-    "inline order_machine :: storage :: Held < pine :: orders :: Leg > exit_legs ( const pine :: orders :: ExitCall & call , double tick ) #1"
+    "template < class Prices > inline order_machine :: storage :: Held < pine :: orders :: Leg > exit_legs ( const Prices & call , double tick , std :: size_t limit_text , std :: size_t stop_text , std :: size_t trail_text ) #1",
+    "if ( std :: isnan ( call . profit ) && std :: isnan ( call . loss ) && std :: isnan ( call . trail_price ) && std :: isnan ( call . trail_points ) ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "given . push_back ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/order_link_exit.hpp",
+   "symbol": "given",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "template < class Prices > inline order_machine :: storage :: Held < pine :: orders :: Leg > exit_legs ( const Prices & call , double tick , std :: size_t limit_text , std :: size_t stop_text , std :: size_t trail_text ) #1",
+    "if ( std :: isnan ( call . profit ) && std :: isnan ( call . loss ) && std :: isnan ( call . trail_price ) && std :: isnan ( call . trail_points ) ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "given . push_back ( . . . )",
+   "ordinal": 2
+  },
+  {
+   "file": "src/source/order_link_exit.hpp",
+   "symbol": "given",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "template < class Prices > inline order_machine :: storage :: Held < pine :: orders :: Leg > exit_legs ( const Prices & call , double tick , std :: size_t limit_text , std :: size_t stop_text , std :: size_t trail_text ) #1"
    ],
    "cls": "grow",
    "spelling": "given . assign ( . . . )",
@@ -51585,6 +52246,149 @@
    ],
    "cls": "alloc",
    "spelling": "make_shared",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/order_link_requests.cpp",
+   "symbol": "made",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "OrderLink :: Run :: Calls :: Call & OrderLink :: Run :: keep_call ( Calls :: Door door , std :: initializer_list < const std :: string * > texts ) #1",
+    "if ( calls . used = = calls . made . size ( ) ) #1",
+    "if ( ! calls . made . capacity ( ) ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "made . reserve ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/order_link_requests.cpp",
+   "symbol": "letters",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "OrderLink :: Run :: Calls :: Call & OrderLink :: Run :: keep_call ( Calls :: Door door , std :: initializer_list < const std :: string * > texts ) #1",
+    "if ( calls . used = = calls . made . size ( ) ) #1",
+    "if ( ! calls . made . capacity ( ) ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "letters . reserve ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/order_link_requests.cpp",
+   "symbol": "made",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "OrderLink :: Run :: Calls :: Call & OrderLink :: Run :: keep_call ( Calls :: Door door , std :: initializer_list < const std :: string * > texts ) #1",
+    "if ( calls . used = = calls . made . size ( ) ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "made . emplace_back ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/order_link_requests.cpp",
+   "symbol": "letters",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "OrderLink :: Run :: Calls :: Call & OrderLink :: Run :: keep_call ( Calls :: Door door , std :: initializer_list < const std :: string * > texts ) #1",
+    "for ( const auto * const text : texts ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "letters . append ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/order_link_requests.cpp",
+   "symbol": "all",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "void OrderLink :: Run :: write_steps ( Calls :: Repeated said ) #1"
+   ],
+   "cls": "decl",
+   "spelling": "Rows < Calls :: Call >",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/order_link_requests.cpp",
+   "symbol": "all",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "void OrderLink :: Run :: write_steps ( Calls :: Repeated said ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "all . reserve ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/order_link_requests.cpp",
+   "symbol": "all",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "void OrderLink :: Run :: write_steps ( Calls :: Repeated said ) #1",
+    "const auto write_until = [ & ] ( std :: size_t end ) #1",
+    "+ + step ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "all . emplace_back ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/order_link_requests.cpp",
+   "symbol": "same",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "void OrderLink :: Run :: write_steps ( Calls :: Repeated said ) #1",
+    "const auto write_until = [ & ] ( std :: size_t end ) #1",
+    "+ + step ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "same . push_back ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/order_link_requests.cpp",
+   "symbol": "all",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "void OrderLink :: Run :: write_steps ( Calls :: Repeated said ) #1",
+    "for ( auto & call : calls . made ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "all . push_back ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/order_link_requests.cpp",
+   "symbol": "made",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "void OrderLink :: Run :: take_calls_back ( ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "made . resize ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/order_link_requests.cpp",
+   "symbol": "waited",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "void OrderLink :: Run :: take_calls_back ( ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "waited . push_back ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/order_link_requests.cpp",
+   "symbol": "accepted",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "void OrderLink :: Run :: make_calls_again ( ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "accepted = . . .",
    "ordinal": 1
   },
   {
@@ -51762,6 +52566,79 @@
    ],
    "cls": "temp",
    "spelling": "Queue",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/order_link_run.hpp",
+   "symbol": "letters",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "struct OrderLink :: Run final : order_machine :: Host , order_machine :: Money #1",
+    "struct Calls #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: basic_string < char , std :: char_traits < char > , :: pineforge :: detail :: Live < char > >",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/order_link_run.hpp",
+   "symbol": "made",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "struct OrderLink :: Run final : order_machine :: Host , order_machine :: Money #1",
+    "struct Calls #1"
+   ],
+   "cls": "decl",
+   "spelling": "Rows < Call >",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/order_link_run.hpp",
+   "symbol": "same",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "struct OrderLink :: Run final : order_machine :: Host , order_machine :: Money #1",
+    "struct Calls #1"
+   ],
+   "cls": "decl",
+   "spelling": "Rows < JournalDesk :: SameExit >",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/order_link_run.hpp",
+   "symbol": "declared",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "struct OrderLink :: Run final : order_machine :: Host , order_machine :: Money #1",
+    "struct Calls #1"
+   ],
+   "cls": "decl",
+   "spelling": "Rows < Declared >",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/order_link_run.hpp",
+   "symbol": "waited",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "struct OrderLink :: Run final : order_machine :: Host , order_machine :: Money #1",
+    "struct Calls #1"
+   ],
+   "cls": "decl",
+   "spelling": "Rows < Waited >",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/order_link_run.hpp",
+   "symbol": "declared",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "struct OrderLink :: Run final : order_machine :: Host , order_machine :: Money #1",
+    "template < class Change > void declares ( const Change & change ) #1",
+    "const auto row = [ & ] ( std :: size_t steps ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "declared . push_back ( . . . )",
    "ordinal": 1
   },
   {
@@ -58233,6 +59110,28 @@
    ],
    "cls": "grow",
    "spelling": "texts . emplace ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_strategy_commands.cpp",
+   "symbol": "no_group",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "void PineStrategyHost :: strategy_exit_cancel_bracket ( const std :: string & exit_id , const std :: string & from_entry , const std :: string & comment , double qty_percent , double qty ) #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: string",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_strategy_commands.cpp",
+   "symbol": "no_comment",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "void PineStrategyHost :: strategy_exit_cancel_bracket ( const std :: string & exit_id , const std :: string & from_entry , const std :: string & comment , double qty_percent , double qty ) #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: optional < std :: string >",
    "ordinal": 1
   },
   {

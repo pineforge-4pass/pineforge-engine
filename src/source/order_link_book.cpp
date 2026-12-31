@@ -145,12 +145,16 @@ void OrderLink::Run::publish_orders(order_machine::Ticket previous) {
     auto& accepted = machine.accepted_orders;
     if (accepted.retire(machine, previous, orders.end() - first, legs_looked_up == machine.legs_left()))
         legs_looked_up = machine.legs_left();
+    // An order that has been called again behind one of the host is the same one in the journal, and so is an exit that
+    // waits for it.
+    const bool made_again = std::exchange(calls.made_again, false);
 
     const auto old_parents = accepted.parents();
     for (auto it = first; it != orders.end(); ++it) {
         const auto& order = *it;
         // A request of the host is in the journal already.
         if (order.margin || order.close || requested(order.terms)) continue;
+        if (made_again && accepted.count(order.place)) continue;
         auto& consumer = detail::run_consumer(host);
         NativeExecutionConsumer::OrderSource source{};
         auto receipt = consumer.take_order_acceptance(host, order.place, &source);
@@ -188,6 +192,7 @@ void OrderLink::Run::publish_orders(order_machine::Ticket previous) {
                 const auto& leg = cover.legs[i];
                 if (!deferred(leg)) continue;
                 const ChildKey key{parent.incarnation, cover.number, i};
+                if (made_again && pending_children.find(key)) continue;
                 const auto ticket = available ? std::exchange(available, 0) : machine.reserve_ticket();
                 if (!ticket)
                     throw coded<std::overflow_error>(RunFailureCode::engine_invariant, {}, "child order identity exhausted");

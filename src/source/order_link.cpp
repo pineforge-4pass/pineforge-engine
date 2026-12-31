@@ -127,6 +127,7 @@ void OrderLink::bind() {
         || !internal::same_version(internal::functions_of(&host_), plain_functions(host_),
                                    &PineStrategyHost::on_native_applied_event)) run_->walk.ask();
     if (auto* const link = consumer.order_link()) run_->requests.join(*link);
+    run_->calls.kept = internal::functions_of(&host_) != generated_;
 }
 
 const pine::orders::Settings& OrderLink::sizing_settings() const {
@@ -214,15 +215,23 @@ OrderLink::Run::Run(PineStrategyHost& owner, const PineStrategyConfig& config, P
         const auto shown = book_position(machine, host.position_cycle_seq_,
                                          host.next_position_cycle_seq_);
         pine::orders::CallOrigin origin{
-            point ? point->decision.coordinate.input_interval_index : bar.index,
+            calls.again ? calls.again->bar : point ? point->decision.coordinate.input_interval_index : bar.index,
             shown.first, shown.second, basis.equity, basis.price};
         origin.sizing_price = std::isnan(sizing_price) ? basis.price : sizing_price;
         origin.rate = basis.rate;
-        const auto note = notes.records[sender.ref];
-        if (note.kind == Note::Entry || note.kind == Note::Order) {
+        // The sender already tells us whether this call can open a lot.
+        // An exit without legs uses the reserved limit note. Neither opens.
+        const bool opening = sender.function == pine::orders::Function::Entry
+                          || sender.function == pine::orders::Function::Order;
+#ifndef NDEBUG
+        // A program that sends to this book itself names no note, and the first one stands for none.
+        const auto kind = notes.records[sender.ref].kind;
+        assert(!sender.ref || opening == (kind == Note::Entry || kind == Note::Order));
+#endif
+        if (opening) {
             origin.requested_units = own;
-            if (note.partition != PF_FILL_QTY_PARTITION_EXPLICIT
-                && settings.size_kind != pine::orders::SizeKind::Units)
+            if (settings.size_kind != pine::orders::SizeKind::Units
+                && notes.records[sender.ref].partition != PF_FILL_QTY_PARTITION_EXPLICIT)
                 origin.frozen_units = own;
             // Earlier closes have spent part of the book. Projected openings
             // carry nothing into this call.
@@ -299,6 +308,7 @@ void OrderLink::live_prices(const Bar& bar, LivePoint point) {
     if (traded) run.requests.before_round = run.machine.state().tail;
     run.walk.prices({previous.close, previous.high, previous.low}, {bar.close, bar.high, bar.low},
                     point == LivePoint::BarEnd || (point == LivePoint::State && !first), before);
+    run.end_calls();
     run.so_far = {bar.open, bar.high, bar.low, bar.close};
 }
 
@@ -414,6 +424,7 @@ bool OrderLink::Run::keep_pieces(const PieceAt& piece_at, std::size_t first, std
             }
     }
     requests.before_round = machine.state().tail; // the bars have opened, too
+    end_calls();
     account.keep_margin(values.back());
     so_far.high = std::max(so_far.high, high);
     so_far.low = std::min(so_far.low, low);
@@ -504,6 +515,7 @@ void OrderLink::finish_bar() {
 }
 
 pine::orders::Moment OrderLink::Run::moment() const {
+    if (calls.again) return *calls.again->moment;
     const double price = order_action::nearest_tick(here, market.tick, 0, market.unit).mark;
     return {price, account.equity(price), rate};
 }
@@ -549,6 +561,7 @@ NativePathPhase OrderLink::calculation_phase() const {
 }
 
 void OrderLink::Run::calculate(double price, bool at_close) {
+    end_calls();
     machine.retire([this](order_machine::Ticket ticket) {
         const auto opening = openings.find(ticket);
         return opening && opening->place;
@@ -560,9 +573,12 @@ void OrderLink::Run::calculate(double price, bool at_close) {
     update_open_excursions();
     const auto previous = machine.state().tail;
     if (requests.in_turn) requests.calculation_begins();
+    calls.open = true;
     (*script)(so_far, closing);
     // What the host sends when it hears of its trades has the rest of the way, too, or the round on the close.
     if (requests.in_turn) requests.tell_trades();
+    calls.open = false;
+    calls.looked = at_close; // which comes next (order_machine::Run::closing_print)
     // Cancellation can remove a waiting pair without issuing a ticket.
     if (machine.state().tail != previous || !pending_children.empty()) publish_orders(previous);
     if (requests.in_turn) requests.let_go(); // no row says that a call has ended an exit
@@ -578,6 +594,9 @@ void OrderLink::Run::leaving(NativePathPhase next) {
     if (host.config_.calc_on_order_fills || host.config_.calc_on_every_history_tick)
         detail::run_consumer(host).check_calculation(host);
     if (requests.in_turn) requests.tell_starts();
+    // The round that has just ended was the first for what the script has called here. Behind a calculation at a live
+    // print none has come yet, and no way of a bar either.
+    if (next != NativePathPhase::None) end_calls();
     phase = next;
     if (requests.in_turn) requests.meet_lots(); // what came where this way begins, also if it goes nowhere
 }
@@ -703,6 +722,9 @@ void OrderLink::Run::count_in(const order_action::SizeStep& unit) {
 }
 
 bool OrderLink::Run::passed(double price) {
+    // All that waited has had its turn at this price, but for what a closing calculation has sent. That waits for the
+    // next opening, unless its orders trade on the close.
+    if (!closing || host.config_.process_orders_on_close) end_calls();
     if (requests.in_turn) {
         requests.meet_lots();
         requests.tell_starts();
@@ -1131,6 +1153,7 @@ void OrderLink::Run::renew_notes() {
 
         free_note = 0;
         note_behind = {}; // a free number answers nobody
+        default_leg = {};
         for (auto i = notes.size(); i-- > 0;) {
             auto row = notes.records[i];
             if (noted[i]) {

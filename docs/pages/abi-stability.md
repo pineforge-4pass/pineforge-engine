@@ -727,6 +727,11 @@ the chart's bars tell whether it has early and late trading only where nobody di
 structures and setter signatures are unchanged. Rebuild native hosts and the live runner's modules
 against the headers of the version that runs them.
 
+Stream layout 40 follows it, and no release has 39 alone. The machine of the orders also keeps where it
+writes down what a script's calls change, so that they can be taken back behind an order of your own
+program. No size and no other measured offset moves, and the C structures and setter signatures are
+unchanged.
+
 Stream layout 26 also introduced the unfilled order cap.
 `NativeRunSpec` gains `max_unfilled_orders`, a 64-bit word after
 `exact_waypoint_execution`, so the consumer's `state_` grows from 1320 to 1328

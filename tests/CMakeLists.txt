@@ -8786,6 +8786,7 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
         "${PROJECT_SOURCE_DIR}/src/order_machine.cpp"
         "${PROJECT_SOURCE_DIR}/src/source/order_link.cpp"
         "${PROJECT_SOURCE_DIR}/src/source/order_link_calls.cpp"
+        "${PROJECT_SOURCE_DIR}/src/source/order_link_requests.cpp"
         "${PROJECT_SOURCE_DIR}/src/source/order_link_book.cpp")
     target_include_directories(bench_waiting_orders PRIVATE "${PROJECT_SOURCE_DIR}/src")
     target_link_libraries(bench_waiting_orders PRIVATE pineforge)
