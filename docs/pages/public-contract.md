@@ -758,6 +758,9 @@ The native C++ API is the kernel's host surface: `<pineforge/native_host.hpp>`,
 `<pineforge/execution.hpp>`, the header-only `<pineforge/native_toolkit.hpp>`
 and `<pineforge/native_module.hpp>` (@ref native_engine).
 
+`WorkingRequestCore` in `<pineforge/native_order.hpp>` is the engine's own: any
+release can change its members.
+
 A native program's `price_tick` counts its slippage and its distances in ticks.
 Its fills and its order levels stay as they are unless the run declares a
 `price_grid`. The instrument's `pricescale` and `minmove` change no price.

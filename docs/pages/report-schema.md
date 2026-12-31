@@ -762,10 +762,13 @@ weeks or months joined from shorter bars, has bars that open outside every windo
 of the run's `session` on a trading day. `args` holds `hint` (string), what to do, and
 `session` (string), the hours that the run used. With `0930-1600`,
 `time("D")` and `timeframe.change("D")` begin the day at the first bar
-inside those hours. A chart with bars from 04:00 to 20:00 sets the run's
-`session` to `0400-2000` and `session_kind` to `extended`: the day then
-begins with the first early bar, and early and late bars count in a
-requested day, week or month if the run has no `regular_hours`. Setting
+inside those hours. For early and late bars the `hint` says only half: three fields belong
+together, for a share in New York `session` `0400-2000`, `regular_hours` `0930-1600` and
+`session_kind` `extended`. [Our page of markets](https://pineforge.dev/en/markets/) has a
+ready file with them, the days off and the short days. The day then begins with the first
+early bar. A requested day, week or month made of the chart's bars holds those from 09:30 to
+16:00, as on TradingView's chart with extended hours; without `regular_hours` it counts the
+early and late ones, too. Setting
 `extended_hours` alone does not move the start of the day. A single date that opens
 earlier or ends later than the others goes into `session_corrections` with its hours.
 A chart of days, weeks or months that the run joins from shorter bars leaves these
@@ -777,6 +780,24 @@ behind the close, write the hours with an ending that holds them, such as
 `1300-1600E1300-1611` for the afternoon in Hong Kong (@ref mtf): then each belongs to the last
 bar in front of that close. On hours with a night apart from the day, such
 as `1500-0500,0845-1345`, such a chart keeps every bar and does not warn.
+
+Have you written the wide hours already, as that `hint` says? Then add `regular_hours`, but not in
+these two cases:
+
+- A live run that is going on:
+  [leave its hours as they are](https://github.com/pineforge-4pass/pineforge-engine/blob/docs-live/runner/README.md#begin-a-run-anew).
+- Daily, weekly or monthly bars that you hand in and that close with the price of 20:00: leave the
+  field out ([the row on them](https://github.com/pineforge-4pass/pineforge-engine/issues/1807)
+  begins with "A US share's own days, weeks or months").
+
+In our test on 2.0.2, on charts of 15 and 60 minutes and of a day, a script then made the same
+trades as before, unless it requested a day or longer, asked a word of `session` that goes by the
+regular hours, such as `session.ismarket` or `session.ispremarket`, or called `time` or `time_close`
+with `session.regular`: these go by 09:30 to 16:00 from then on.
+
+If your file says `0400-2000` and no `session_kind`, add `regular_hours` alone, but not in the same
+two cases: the exchange's own daily bars have the prices of just these hours, and then your file
+says so. In the same test only `time` and `time_close` with `session.regular` changed by it.
 
 `no_bars_outside_regular_hours` appears once when `session_kind` is `extended` and the run's bars,
 shorter than a day, trade on twenty days or more without one that opens outside the regular hours.

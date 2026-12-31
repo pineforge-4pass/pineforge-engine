@@ -42,9 +42,11 @@ the run with `strategy_get_last_error`. The `--inputs` and `PINEFORGE_INPUTS`
 interfaces can report the error earlier when the strategy offers checked
 setters, which validate inputs before execution.
 
-@note Unknown keys are silently accepted and ignored. This lets
-harnesses set a superset of inputs across multiple strategies without
-per-strategy gating.
+@note #strategy_set_input accepts an unknown key without a word and ignores it.
+This lets harnesses set a superset of inputs across multiple strategies without
+per-strategy gating. It also hides a typing error: in a sweep every value of that input
+then gives the same result, that of the script's own value. #strategy_set_input_checked
+refuses such a key, and a value outside the limits that the script sets, and says why.
 
 ## Strategy declaration overrides
 
@@ -230,6 +232,10 @@ it has any.
 
 What the last one prints is a whole file for `--syminfo`: save it and change what you like.
 
+**None of these profiles lists days off yet. The full files, with days off, short days and breaks, stand
+at [pineforge.dev/markets](https://pineforge.dev/markets/):** save the one of your market and name it with
+`--syminfo FILE`.
+
 What you say yourself counts first, name by name. Then comes the profile, and last the
 engine's own value. `null` and an empty text say nothing.
 
@@ -338,7 +344,9 @@ to every #run_backtest on that handle until overwritten or
 
 One-shot backtests reset broker and report state before every run, while these
 configuration values persist on the handle. Fresh handles remain a clear
-default for parameter sweeps (see [Lifecycle](@ref lifecycle)):
+default for parameter sweeps (see [Lifecycle](@ref lifecycle)). The loop needs a library that the image has
+compiled ([Lesson 6](@ref lesson_live)): the one that `tutorial/run.sh` builds hasn't got
+`strategy_set_input_checked`, and the linker says so:
 
 ```c
 for (int len = 10; len <= 30; len += 2) {
@@ -346,10 +354,20 @@ for (int len = 10; len <= 30; len += 2) {
     strategy_set_override(s, "initial_capital", "100000");
 
     char buf[16]; snprintf(buf, sizeof buf, "%d", len);
-    strategy_set_input(s, "Length", buf);
-
+    char why[200];
     pf_report_t r = {0};
-    run_backtest(s, bars, n, &r);
+    /* Says so if the script hasn't got that name, or allows no such value. */
+    if (strategy_set_input_checked(s, "Length", buf, why, sizeof why) != PF_SETTINGS_OK) {
+        printf("len=%d  FAILED: %s\n", len, why);
+    } else {
+        run_backtest(s, bars, n, &r);
+        /* A script can stop in the middle: the report then holds the trades up to there. */
+        if (*strategy_get_last_error_code(s))
+            printf("len=%d  FAILED: %s\n", len, strategy_get_last_error(s));
+        else
+            printf("len=%d  pnl=%.2f\n", len, r.net_profit);
+    }
+
     report_free(&r);
     strategy_free(s);
 }
